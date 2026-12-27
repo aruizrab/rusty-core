@@ -16,6 +16,7 @@ use online::{HOST, PHONE_ADDRESS, accept, id};
 use rusty_core_codec::{
     load::{Burst, LoadPacket},
     nas::sm::{ReleaseCommand, SmCause},
+    push::{Push, PushOrder, Schedule},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::Time;
@@ -350,4 +351,124 @@ fn a_saved_phone_goes_on_with_its_traffic() {
     assert!(did.len() > 10);
     assert_eq!(saved.wait(20 * SECOND), did);
     assert_eq!(saved.counts(), bench.counts());
+}
+
+/// Three packets of 200 octets about every ten seconds, until 100 s.
+fn schedule() -> Schedule {
+    Schedule {
+        push: Push::new(burst(3, 200), 10 * SECOND).unwrap(),
+        start: Duration::ZERO,
+        until: 100 * SECOND,
+        random: Some(5),
+        real: true,
+    }
+}
+
+fn order_push(schedule: Schedule) -> Command {
+    Command::OrderPush {
+        session: id(1),
+        to: HOST,
+        schedule,
+    }
+}
+
+/// The order that the phone sent, which is all that it did.
+fn ordered(did: &[Did]) -> (PushOrder, Amount, Amount) {
+    let [
+        Did::Packet(session, flow, packet),
+        Did::Reported(Event::PushOrdered { amount, .. }),
+    ] = did
+    else {
+        panic!("no order: {did:?}");
+    };
+    assert_eq!((*session, flow.get()), (id(1), 5));
+    let order = PushOrder::decode(&packet.octets).unwrap();
+    (order, *amount, packet.amount())
+}
+
+#[test]
+fn a_phone_orders_traffic_and_takes_it() {
+    let mut bench = Bench::online();
+    bench.wait(7 * SECOND);
+    let start = bench.sim.now().since(Time::ZERO);
+    let (order, all, sent) = ordered(&bench.tell(order_push(schedule())));
+    assert_eq!((order.source, order.destination), (PHONE_ADDRESS, HOST));
+    // It counts from now.
+    let expected = Schedule {
+        start,
+        ..schedule()
+    };
+    assert_eq!(order.schedule, expected);
+    assert_eq!(all, expected.amount());
+    assert!(all.packets >= 24, "{all:?}");
+    let expected = TrafficCounts {
+        sent,
+        wanted: all,
+        ..TrafficCounts::default()
+    };
+    assert_eq!(bench.counts(), expected);
+    // It orders only once.
+    assert_eq!(bench.wait(SECOND), NOTHING);
+
+    let did = bench.load(1, burst(3, 200), answer(), true);
+    assert_eq!(did, [(); 3].map(|()| received(amount(1, 200))));
+    assert_eq!(bench.counts().received, amount(3, 600));
+    // Not from others, and not more than it ordered.
+    let stranger = LoadPacket {
+        source: Ipv4Addr::new(198, 51, 100, 2),
+        ..answer()
+    };
+    assert_eq!(bench.load(1, burst(1, 200), stranger, true), [dropped(1)]);
+    assert_eq!(
+        bench.load(1, burst(1000, 200), answer(), false),
+        [dropped(1)]
+    );
+}
+
+#[test]
+fn an_order_waits_for_the_data_session() {
+    let mut bench = Bench::registered();
+    assert_eq!(bench.tell(order_push(schedule())), NOTHING);
+    assert_eq!(bench.counts(), TrafficCounts::default());
+    bench.open(1, 1, accept());
+    let counts = bench.counts();
+    assert_eq!(counts.sent.packets, 1);
+    assert_eq!(counts.wanted.octets, counts.wanted.packets * 200);
+    assert!(counts.wanted.packets > 0);
+}
+
+#[test]
+fn an_order_for_no_time_is_not_sent() {
+    let mut bench = Bench::online();
+    let schedule = Schedule {
+        until: Duration::ZERO,
+        ..schedule()
+    };
+    assert_eq!(bench.tell(order_push(schedule)), NOTHING);
+    assert_eq!(bench.counts(), TrafficCounts::default());
+}
+
+/// A phone can order traffic and send its own at the same time.
+#[test]
+fn an_order_and_bursts_do_not_replace_each_other() {
+    let mut bench = Bench::online();
+    ordered(&bench.tell(order_push(schedule())));
+    assert_eq!(bench.start(traffic(), Time::MAX), NOTHING);
+    let did = bench.load(1, burst(1, 200), answer(), true);
+    assert_eq!(did, [received(amount(1, 200))]);
+    sent(&bench.wait(SECOND));
+    assert_eq!(bench.start(traffic(), Time::MAX), NOTHING);
+    let did = bench.load(1, burst(1, 200), answer(), true);
+    assert_eq!(did, [received(amount(1, 200))]);
+}
+
+#[test]
+fn a_phone_that_leaves_takes_no_more_of_its_order() {
+    for leave in [Command::Deregister, Command::SwitchOff] {
+        let mut bench = Bench::registered();
+        assert_eq!(bench.tell(order_push(schedule())), NOTHING);
+        bench.tell(leave);
+        assert_eq!(bench.counts(), TrafficCounts::default());
+        assert!(format!("{:?}", bench.phone()).contains("order: None"));
+    }
 }

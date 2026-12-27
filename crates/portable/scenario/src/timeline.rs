@@ -8,10 +8,10 @@ use rusty_core_types::{Snssai, Supi, Tac};
 use serde::Serialize;
 
 use crate::{
-    Action, Group, MessageFault, Misbehavior, Name, OpenSession, Scenario, SessionType, Traffic,
-    as_nanos, as_nanos_if_there,
+    Action, Group, GroupPush, MessageFault, Misbehavior, Name, OpenSession, PushOrder, Scenario,
+    SessionType, Timing, Traffic, as_nanos, as_nanos_if_there,
     file::DEFAULT_SESSION,
-    groups::{LAST_ANSWERS, is_real, random_time},
+    groups::{LAST_ANSWERS, is_real, random_bits, random_time},
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
@@ -359,6 +359,10 @@ impl Scenario {
             );
             // What they asked for still arrives then.
             let until = self.stop.at.saturating_sub(LAST_ANSWERS);
+            if let Some(push) = group.push.filter(|_| opens_at < until) {
+                let order = self.order(push, member.supi, until);
+                add(opens_at, Action::OrderPush(order));
+            }
             if let Some(traffic) = group.traffic.filter(|_| opens_at < until) {
                 let traffic = Traffic {
                     session: DEFAULT_SESSION,
@@ -371,6 +375,17 @@ impl Scenario {
                 };
                 add(opens_at, Action::StartTraffic(traffic));
             }
+        }
+    }
+
+    /// What a phone tells the host to send on its own.
+    fn order(&self, group: GroupPush, supi: Supi, until: Duration) -> PushOrder {
+        PushOrder {
+            session: DEFAULT_SESSION,
+            push: group.push,
+            random: (group.timing == Timing::Random).then(|| random_bits("push", self.seed, supi)),
+            real: is_real(self.seed, supi, group.real_percent),
+            until,
         }
     }
 
@@ -412,6 +427,7 @@ const fn ends_registration(action: &Action, is_later: bool) -> bool {
         | Action::NetworkCloseSession(_)
         | Action::Ping(_)
         | Action::StartTraffic(_)
+        | Action::OrderPush(_)
         | Action::Misbehave(_) => false,
     }
 }

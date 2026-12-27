@@ -436,6 +436,9 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::StartTraffic { session, to, .. } => {
             format!("command to exchange traffic with {to} in data session {session}")
         }
+        ue::Command::OrderPush { session, to, .. } => {
+            format!("command to order traffic from {to} in data session {session}")
+        }
         ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
     }
 }
@@ -853,11 +856,14 @@ fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, Stri
         data_network::Event::TrafficReceived { from, amount } => {
             format!("got {} of traffic from {from}", size(*amount))
         }
+        data_network::Event::Ordered { by } => {
+            format!("got the order of {by} to send traffic from time to time")
+        }
         data_network::Event::TrafficSent { to, amount } => {
             format!("sent {} of traffic to {to}", size(*amount))
         }
         data_network::Event::Dropped => {
-            "dropped a packet that is neither a ping nor traffic for it".to_owned()
+            "dropped a packet that is neither a ping, traffic nor an order for it".to_owned()
         }
         data_network::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(names, *from))
@@ -1201,12 +1207,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::PingNotSent { session, reason } => {
             format!("could not send a ping in data session {session}: {reason}")
         }
-        ue::Event::BurstSent { session, amount } => {
-            format!(
-                "sent {} of traffic in data session {session}",
-                size(*amount)
-            )
-        }
+        ue::Event::BurstSent { session, amount } => sent_burst(*session, *amount),
+        ue::Event::PushOrdered { session, amount } => ordered_push(*session, *amount),
         ue::Event::BurstNotSent { session, reason } => {
             format!("could not send traffic in data session {session}: {reason}")
         }
@@ -1221,6 +1223,16 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             format!("dropped a packet that it did not expect in data session {session}")
         }
     })
+}
+
+fn sent_burst(session: PduSessionId, amount: Amount) -> String {
+    let size = size(amount);
+    format!("sent {size} of traffic in data session {session}")
+}
+
+fn ordered_push(session: PduSessionId, amount: Amount) -> String {
+    let size = size(amount);
+    format!("ordered {size} of traffic from time to time in data session {session}")
 }
 
 fn refused_challenge(why: &str) -> String {

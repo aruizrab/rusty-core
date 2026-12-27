@@ -54,6 +54,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
+      - run: cargo run --locked -- sim scenarios/push.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml

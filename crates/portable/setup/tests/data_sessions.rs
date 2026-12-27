@@ -189,10 +189,11 @@ impl Network {
             let node = replaced.remove(&id).unwrap_or_else(|| node.clone());
             sim.insert(id, node, Time::ZERO).unwrap();
         }
-        let company = AnyNode::DataNetwork(DataNetwork::new(data_network::Config {
+        let company = DataNetwork::new(data_network::Config {
             upf: UPF,
             host: HOST_OF_COMPANY,
-        }));
+        });
+        let company = AnyNode::DataNetwork(Box::new(company));
         sim.insert(COMPANY, company, Time::ZERO).unwrap();
         let mut network = Self {
             sim,

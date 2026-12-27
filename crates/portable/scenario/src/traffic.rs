@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use rusty_core_codec::load::Burst;
+use rusty_core_codec::{load::Burst, push::Push};
 use rusty_core_types::PduSessionId;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::as_nanos;
 
@@ -43,7 +43,39 @@ pub struct GroupTraffic {
     pub real_percent: u8,
 }
 
-/// How regular the bursts of a phone are.
+/// What the host sends to each phone of a group on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct GroupPush {
+    /// The bursts, and how often they come.
+    #[serde(serialize_with = "in_nanos")]
+    pub push: Push,
+    /// How regular they are.
+    pub timing: Timing,
+    /// The chance in percent of each phone to get every packet. For the others, one message
+    /// stands for each burst.
+    pub real_percent: u8,
+}
+
+/// What one phone tells a host to send on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PushOrder {
+    /// The data session to use.
+    pub session: PduSessionId,
+    /// The bursts, and how often they come.
+    #[serde(serialize_with = "in_nanos")]
+    pub push: Push,
+    /// Decides the times if they are random.
+    pub random: Option<u64>,
+    /// Whether every packet is sent. Otherwise, one message stands for each burst.
+    pub real: bool,
+    /// Virtual time from which the host sends nothing.
+    #[serde(serialize_with = "as_nanos")]
+    pub until: Duration,
+}
+
+/// How regular bursts are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Timing {
@@ -93,6 +125,10 @@ impl Device {
             real_percent: 100,
         }
     }
+}
+
+fn in_nanos<S: Serializer>(push: &Push, serializer: S) -> Result<S::Ok, S::Error> {
+    (push.burst(), push.every().as_nanos()).serialize(serializer)
 }
 
 const fn burst(packets: u16, octets: u16) -> Burst {

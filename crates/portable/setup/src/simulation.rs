@@ -11,6 +11,7 @@ use rusty_core_amf as amf;
 use rusty_core_codec::{
     nas::{GmmCause, sm::SmCause},
     ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
+    push::Schedule,
     session::SessionType,
 };
 use rusty_core_gnb::{self as gnb, Gnb};
@@ -260,11 +261,7 @@ impl Simulation {
                         self.expect_gone(node);
                     }
                     target = AMF;
-                    amf::Command::Deregister {
-                        supi: phone.supi,
-                        cause: REMOVED,
-                    }
-                    .into()
+                    remove(phone.supi).into()
                 }
                 Action::OpenSession(open) => {
                     self.expect_open((node, open.session), step.at, &mut last);
@@ -305,6 +302,10 @@ impl Simulation {
                 Action::StartTraffic(traffic) => {
                     self.expect_traffic((node, traffic.session), &mut last);
                     start_traffic(traffic).into()
+                }
+                Action::OrderPush(order) => {
+                    self.expect_traffic((node, order.session), &mut last);
+                    order_push(order).into()
                 }
                 Action::Misbehave(misbehavior) => {
                     self.expect_anything(node);
@@ -480,7 +481,10 @@ fn interrupts(action: &Action, session: PduSessionId) -> bool {
         | Action::NetworkDeregister
         | Action::Misbehave(_) => true,
         Action::CloseSession(closed) | Action::NetworkCloseSession(closed) => *closed == session,
-        Action::OpenSession(_) | Action::Ping(_) | Action::StartTraffic(_) => false,
+        Action::OpenSession(_)
+        | Action::Ping(_)
+        | Action::StartTraffic(_)
+        | Action::OrderPush(_) => false,
     }
 }
 
@@ -507,6 +511,28 @@ fn start_traffic(traffic: &scenario::Traffic) -> Command {
             real: traffic.real,
         },
         until: Time::ZERO.after(traffic.until),
+    }
+}
+
+const fn remove(supi: Supi) -> amf::Command {
+    amf::Command::Deregister {
+        supi,
+        cause: REMOVED,
+    }
+}
+
+fn order_push(order: &scenario::PushOrder) -> Command {
+    Command::OrderPush {
+        session: order.session,
+        to: HOST,
+        schedule: Schedule {
+            push: order.push,
+            // The phone puts the time here at which it sends the order.
+            start: Duration::ZERO,
+            until: order.until,
+            random: order.random,
+            real: order.real,
+        },
     }
 }
 

@@ -11,7 +11,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Authentication, Device, GroupTraffic, Movement, Name, Phone, Scenario, Subscription,
+    Authentication, Device, GroupPush, GroupTraffic, Movement, Name, Phone, Scenario, Subscription,
     timeline::{Member, StepsByWho},
 };
 
@@ -57,6 +57,10 @@ pub struct Group {
     /// What each phone sends once it opens its data session. If absent, nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<GroupTraffic>,
+    /// What a host sends to each phone on its own once it opens its data session. If absent,
+    /// nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<GroupPush>,
     /// How its phones move. If absent, they are nowhere, and always hear their gNB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mobility: Option<Mobility>,
@@ -164,7 +168,7 @@ fn random_below(purpose: &str, seed: u64, supi: Supi, limit: u128) -> u128 {
     (u128::from(random_bits(purpose, seed, supi)) * limit) >> 64
 }
 
-fn random_bits(purpose: &str, seed: u64, supi: Supi) -> u64 {
+pub(crate) fn random_bits(purpose: &str, seed: u64, supi: Supi) -> u64 {
     let hash = Sha256::digest(format!("rusty-core random time/{purpose}/{seed}/{supi}"));
     u64::from_be_bytes(std::array::from_fn(|i| hash[i]))
 }

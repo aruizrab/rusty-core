@@ -438,6 +438,10 @@
           "$ref": "#/$defs/Time",
           "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
         },
+        "push": {
+          "$ref": "#/$defs/PushFile",
+          "description": "What a host in the data network sends to each phone on its own, from when the phone opened\nits data session until one second before the end of the run. If absent, nothing."
+        },
         "real_packets": {
           "$ref": "#/$defs/Percent",
           "default": "100%",
@@ -753,6 +757,41 @@
       ],
       "type": "object"
     },
+    "PushFile": {
+      "additionalProperties": false,
+      "description": "Bursts of packets that a host in the data network sends to a phone without being asked for\neach.",
+      "properties": {
+        "every": {
+          "$ref": "#/$defs/Time",
+          "description": "Time from one burst to the next, at least 1 ms. An average if `timing` is `random`."
+        },
+        "octets": {
+          "description": "Length of each IP packet.",
+          "format": "uint16",
+          "maximum": 1358,
+          "minimum": 32,
+          "type": "integer"
+        },
+        "packets": {
+          "description": "How many packets each burst has.",
+          "format": "uint16",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timing": {
+          "$ref": "#/$defs/Timing",
+          "default": "random",
+          "description": "How regular the bursts are."
+        }
+      },
+      "required": [
+        "every",
+        "packets",
+        "octets"
+      ],
+      "type": "object"
+    },
     "RadioFile": {
       "additionalProperties": false,
       "description": "How well phones hear the gNBs, by the model of TR 38.901.",
@@ -1030,7 +1069,7 @@
       "type": "string"
     },
     "Timing": {
-      "description": "How regular the bursts of a phone are.",
+      "description": "How regular bursts are.",
       "oneOf": [
         {
           "const": "random",

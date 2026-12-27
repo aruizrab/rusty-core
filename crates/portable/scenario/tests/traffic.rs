@@ -1,14 +1,17 @@
-//! Tests of the traffic of groups against `scenarios/traffic.yaml`.
+//! Tests of the traffic of groups against `scenarios/traffic.yaml` and `scenarios/push.yaml`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_codec::load::Burst;
-use rusty_core_scenario::{Action, Device, Name, Scenario, Timing, Traffic, json_schema};
+use rusty_core_codec::{load::Burst, push::Push};
+use rusty_core_scenario::{
+    Action, Device, Name, PushOrder, Scenario, Timing, Traffic, json_schema,
+};
 use rusty_core_types::PduSessionId;
 use serde_json::Value;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
+const PUSH: &str = include_str!("../../../../scenarios/push.yaml");
 const UPLINK: &str = "uplink: {packets: 2, octets: 200}";
 
 /// The example with one piece of text, which must exist, replaced.
@@ -214,7 +217,9 @@ fn the_defaults_in_the_schema_are_real() {
     assert_eq!(share, Some(&"100%".into()));
     let timing = default("TrafficFile/properties/timing");
     assert_eq!(timing, Some(&"random".into()));
-    for key in ["device", "traffic"] {
+    let timing = default("PushFile/properties/timing");
+    assert_eq!(timing, Some(&"random".into()));
+    for key in ["device", "traffic", "push"] {
         assert_eq!(default(&format!("GroupFile/properties/{key}")), None);
     }
 }
@@ -240,7 +245,7 @@ fn rejects_traffic_that_cannot_be() {
             "    device: camera\n",
             "",
             "real_packets:",
-            "needs the key `device` or `traffic`",
+            "needs the key `device`, `traffic` or `push`",
         ),
         ("every: 5s", "every: 0s", "every: 0s", "more than zero"),
         ("packets: 2", "packets: 0", "uplink:", LIMITS),
@@ -332,5 +337,108 @@ fn a_first_registration_needs_time() {
     let without = without.collect::<Vec<_>>().join("\n");
     for who in ["cameras", "cameras-2"] {
         rejects(&without.replace("WHO", who), "zz:", "the run stops before");
+    }
+}
+
+/// The scenario in which a host sends on its own, with one piece of text replaced.
+fn push_edited(from: &str, to: &str) -> String {
+    assert!(PUSH.contains(from), "the example does not contain {from:?}");
+    PUSH.replacen(from, to, 1)
+}
+
+/// What each phone orders, and when.
+fn orders(scenario: &Scenario) -> BTreeMap<String, (Duration, PushOrder)> {
+    let steps = scenario.every_step().into_iter();
+    let orders = steps.filter_map(|step| match step.action {
+        Action::OrderPush(order) => Some((step.phone.as_str().to_owned(), (step.at, order))),
+        _ => None,
+    });
+    orders.collect()
+}
+
+#[test]
+fn phones_order_what_their_group_says() {
+    let scenario = parse(PUSH);
+    let orders = orders(&scenario);
+    assert_eq!(orders.len(), 15);
+    for (phone, packets, octets, every, is_random) in [
+        ("phones-10", 3, 500, 20, true),
+        ("meters-5", 1, 60, 30, false),
+    ] {
+        let (at, order) = &orders[phone];
+        let burst = Burst::new(packets, octets).unwrap();
+        let push = Push::new(burst, Duration::from_secs(every)).unwrap();
+        assert_eq!(order.push, push, "{phone}");
+        assert_eq!(order.random.is_some(), is_random, "{phone}");
+        assert_eq!(order.session, PduSessionId::new(1).unwrap());
+        assert_eq!(order.until, Duration::from_secs(119));
+        assert!(order.real);
+        let steps = scenario.every_step();
+        let mut steps = steps.iter().filter(|step| step.phone.as_str() == phone);
+        let open = steps.find(|step| matches!(step.action, Action::OpenSession(_)));
+        assert_eq!(open.unwrap().at, *at, "{phone}");
+    }
+    // Each phone has times of its own.
+    assert_ne!(orders["phones-1"].1.random, orders["phones-2"].1.random);
+    // The sensors still have the traffic of their device.
+    assert_eq!(traffic(&scenario).len(), 5);
+    let examples = push_edited("    push:", "    real_packets: \"0%\"\n    push:");
+    assert!(!self::orders(&parse(&examples))["phones-1"].1.real);
+}
+
+#[test]
+fn hash_covers_what_the_host_sends() {
+    let original = parse(PUSH).hash();
+    for (from, to) in [
+        ("every: 20s", "every: 21s"),
+        ("timing: steady", "timing: random"),
+        ("packets: 3", "packets: 4"),
+        ("octets: 500", "octets: 501"),
+        ("    push:", "    real_packets: \"1%\"\n    push:"),
+        (
+            "    push:\n      every: 20s\n      packets: 3\n      octets: 500\n",
+            "",
+        ),
+    ] {
+        assert_ne!(parse(&push_edited(from, to)).hash(), original, "{to}");
+    }
+    let spelled_out = push_edited("packets: 3", "timing: random\n      packets: 3");
+    assert_eq!(parse(&spelled_out).hash(), original);
+}
+
+#[test]
+fn rejects_what_a_host_cannot_send() {
+    let packets = "a burst from the host has 1 to 32 packets";
+    let octets = "a burst from the host has 32 to 1358 octets in each packet";
+    let every = "at least 1 ms";
+    for (from, to, line, message) in [
+        ("packets: 3", "packets: 0", "packets: 0", packets),
+        ("packets: 3", "packets: 33", "packets: 33", packets),
+        ("octets: 500", "octets: 31", "octets: 31", octets),
+        ("octets: 500", "octets: 1359", "octets: 1359", octets),
+        ("every: 20s", "every: 0s", "every: 0s", every),
+        ("every: 20s", "every: 999us", "every: 999us", every),
+        ("every: 20s", "each: 20s", "each: 20s", "unknown field"),
+        (
+            "    open_session_after: 1s\n    push:",
+            "    push:",
+            "every: 20s",
+            "`push` needs the key `open_session_after`",
+        ),
+        (
+            "at: 2min",
+            "at: 12s",
+            "phones-start:",
+            "not all of these phones can send traffic",
+        ),
+    ] {
+        rejects(&push_edited(from, to), line, message);
+    }
+    for (from, to) in [
+        ("packets: 3", "packets: 32"),
+        ("octets: 500", "octets: 32"),
+        ("every: 20s", "every: 1ms"),
+    ] {
+        parse(&push_edited(from, to));
     }
 }

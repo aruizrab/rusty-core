@@ -34,7 +34,7 @@ pub use live::{
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use timeline::{NamedStep, PhoneRate, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
-pub use traffic::{Device, GroupTraffic, Timing, Traffic};
+pub use traffic::{Device, GroupPush, GroupTraffic, PushOrder, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -300,6 +300,9 @@ pub enum Action {
     /// The phone exchanges traffic with a host in the data network from now on. Only phones
     /// in groups do this.
     StartTraffic(Traffic),
+    /// The phone tells the host in the data network what to send to it on its own, once its data
+    /// session is open. Only phones in groups do this.
+    OrderPush(PushOrder),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),

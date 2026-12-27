@@ -143,7 +143,7 @@ impl Core<'_> {
             (
                 INTERNET,
                 user_plane::INTERNET,
-                AnyNode::DataNetwork(internet),
+                AnyNode::DataNetwork(Box::new(internet)),
             ),
         ];
         if has_nssf {

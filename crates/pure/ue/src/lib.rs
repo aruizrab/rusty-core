@@ -12,7 +12,8 @@
 //! Once registered, it [opens](Command::OpenSession) and
 //! [closes](Command::CloseSession) data sessions, and keeps what the network gives it for
 //! each ([`DataSession`]). In an open IPv4 session it can [ping](Command::Ping) a host, and
-//! exchange [test traffic](Command::StartTraffic) with it.
+//! exchange [test traffic](Command::StartTraffic) with it, also such that the host
+//! [sends on its own](Command::OrderPush).
 //!
 //! It leaves the network when it is told to [deregister](Command::Deregister) or is
 //! [switched off](Command::SwitchOff), or when the network says so. A phone without a
@@ -500,6 +501,11 @@ impl Phone {
                 self.give_up_bursts(ctx);
                 self.traffic.start(session, to, (traffic, until), ctx);
             }
+            Command::OrderPush {
+                session,
+                to,
+                schedule,
+            } => self.traffic.order(session, to, schedule),
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
             }
@@ -964,6 +970,7 @@ impl Node for Phone {
         }
         self.open_wanted(ctx);
         self.send_waiting(ctx);
+        self.send_order(ctx);
         self.listen_if_idle(ctx);
     }
 }

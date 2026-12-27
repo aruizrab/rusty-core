@@ -434,9 +434,9 @@ gnbs:
 ```
 
 It connects again when it has something to send. If a packet for it arrives, the core calls it through the gNBs of its
-tracking area, and the UPF keeps the packet meanwhile. The hosts in the data network only answer, so with
-a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
-`inactivity_timer`, a phone stays connected until it leaves.
+tracking area, and the UPF keeps the packet meanwhile. A host in the data network that
+[sends on its own](#what-a-host-sends-on-its-own) makes this happen. Without an `inactivity_timer`, a phone stays
+connected until it leaves.
 
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it. Until the core has accepted that, a
@@ -497,6 +497,7 @@ timeline:
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `push` | What a host sends to the phones [on its own](#what-a-host-sends-on-its-own) | Nothing |
 | `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
@@ -668,6 +669,40 @@ The traffic starts when the phone opens the data session, and ends one second be
 so that everything arrives. A phone that cannot send a burst, for example because its
 session is not open yet, reports that and drops it. That is not a failure of the run, but
 its last line says how many there were.
+
+#### What a host sends on its own
+
+With `traffic` or a `device`, the host only answers. With `push`, it also sends without being asked for each burst, as a
+server does that has messages for a phone. In a network with an
+[`inactivity_timer`](#quiet-phones), most phones sleep when that happens, and the core calls them. Try
+[`push.yaml`](../scenarios/push.yaml).
+
+```yaml
+groups:
+  phones:
+    # and everything else that a group needs
+    open_session_after: 1s
+    push:
+      every: 20s
+      packets: 3
+      octets: 500
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `every` | Time from one burst to the next, at least 1 ms | Required |
+| `timing` | `steady`: always this time, also before the first one. `random`: one burst in each stretch of this length, at a random time | `random` |
+| `packets` | How many packets each burst has, from 1 to 32. The core keeps as many for a phone that sleeps | Required |
+| `octets` | The length of each packet with the IP header, from 32 to 1358 | Required |
+
+A group can have `push` together with `traffic` or a `device`, or alone. `real_packets` holds for both.
+
+The host has to know a phone before it can send to it. So each phone sends it one packet as soon as its data session is
+open, which orders this traffic. If [faults](#faults) lose this packet, the host sends nothing to that phone. A phone that
+registers again orders again. The host does not hear that a phone has left and goes on, but the UPF drops these packets.
+
+The traffic ends one second before the run, and a phone that did not get all of it makes the run fail, as with the
+traffic that it asks for.
 
 ## Faults
 

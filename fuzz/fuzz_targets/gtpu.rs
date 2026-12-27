@@ -8,6 +8,7 @@ use libfuzzer_sys::fuzz_target;
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
     load::LoadPacket,
+    push::PushOrder,
     traffic::Ipv4Header,
     udp::Datagram,
 };
@@ -21,6 +22,7 @@ fuzz_target!(|octets: &[u8]| {
     let _ = Ipv4Header::decode(octets);
     let _ = Echo::decode(octets);
     let _ = LoadPacket::decode(octets);
+    let _ = PushOrder::decode(octets);
     let _ = Datagram::decode(octets);
     check_ping(octets);
 });

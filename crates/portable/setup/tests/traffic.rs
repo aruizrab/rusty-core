@@ -10,6 +10,8 @@ use rusty_core_sim::Sim;
 use rusty_core_ue::{self as ue, TrafficCounts};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
+/// The host sends on its own, and the phones sleep in between.
+const PUSH: &str = include_str!("../../../../scenarios/push.yaml");
 
 fn edited(changes: &[(&str, &str)]) -> String {
     let mut yaml = EXAMPLE.to_owned();
@@ -25,6 +27,8 @@ fn edited(changes: &[(&str, &str)]) -> String {
 struct Log {
     phones: BTreeMap<String, Vec<(u64, ue::Event)>>,
     on_n3: usize,
+    /// How often the network called each phone, by name.
+    paged: BTreeMap<String, u32>,
 }
 
 struct Watch<'a>(&'a Simulation, Log);
@@ -39,9 +43,15 @@ impl Observer<AnyNode> for Watch<'_> {
             }
             _ => return,
         };
+        if matches!(report, ue::Event::Paged) {
+            let phone = self.0.names[&event.node].clone();
+            *self.1.paged.entry(phone).or_default() += 1;
+        }
         if matches!(
             report,
-            ue::Event::BurstSent { .. } | ue::Event::BurstNotSent { .. }
+            ue::Event::BurstSent { .. }
+                | ue::Event::BurstNotSent { .. }
+                | ue::Event::PushOrdered { .. }
         ) {
             let phone = self.0.names[&event.node].clone();
             let events = self.1.phones.entry(phone).or_default();
@@ -265,4 +275,97 @@ fn traffic_of_phones_that_misbehave_is_not_checked() {
     let uncounted = simulation.uncounted_traffic.iter();
     let uncounted: Vec<_> = uncounted.map(|id| &simulation.names[id]).collect();
     assert_eq!(uncounted, ["cameras-1", "cameras-2"]);
+}
+
+#[test]
+fn a_host_wakes_phones_with_what_it_sends_on_its_own() {
+    let run = Run::new(PUSH);
+    let [sent, received] = run.sent_and_received();
+    assert_eq!(run.upf, [sent, received, Amount::default()]);
+    assert_eq!(run.phones.len(), 15);
+    for (phone, counts) in &run.phones {
+        assert_eq!(counts.received, counts.wanted, "{phone}");
+        assert!(run.log.paged[phone] >= 2, "{phone}: {:?}", run.log.paged);
+    }
+    // From 2 s to 119 s, once in each 20 s and perhaps in the rest.
+    let phone = run.phones["phones-1"].received;
+    assert!([15, 18].contains(&phone.packets), "{phone:?}");
+    assert_eq!(phone.octets, phone.packets * 500);
+}
+
+/// It orders again with each data session. The host goes on to send to one that has left.
+#[test]
+fn a_phone_that_registers_again_orders_again() {
+    let steps = "timeline:
+  again: {at: 50s, who: meters-1, do: register}
+  leave: {at: 50s, who: meters-2, do: switch_off}
+";
+    let yaml = PUSH.replacen("timeline:\n", steps, 1);
+    let run = Run::new(&yaml);
+    let orders = |phone: &str| {
+        let events = run.log.phones[phone].iter();
+        let orders = events.filter(|(_, event)| matches!(event, ue::Event::PushOrdered { .. }));
+        orders.count()
+    };
+    assert_eq!(["meters-1", "meters-2", "meters-3"].map(orders), [2, 1, 1]);
+    // Two of the three packets of its first order come when it has another address.
+    let missing = |phone: &str| {
+        let counts = run.phones[phone];
+        counts.wanted.packets - counts.received.packets
+    };
+    assert_eq!(missing("meters-1"), 2);
+    assert_eq!(missing("meters-3"), 0);
+
+    let simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+    let uncounted = simulation.uncounted_traffic.iter();
+    let uncounted: Vec<_> = uncounted.map(|id| &simulation.names[id]).collect();
+    assert_eq!(uncounted, ["meters-1", "meters-2"]);
+}
+
+/// The phones that get examples sleep and wake like the others.
+#[test]
+fn examples_from_the_host_count_like_real_packets() {
+    let real = Run::new(PUSH);
+    let examples = PUSH.replace(
+        "open_session_after: 1s",
+        "open_session_after: 1s\n    real_packets: \"0%\"",
+    );
+    let examples = Run::new(&examples);
+    assert_eq!(examples.phones, real.phones);
+    assert_eq!(examples.upf, real.upf);
+    assert_eq!(examples.log.paged, real.log.paged);
+    assert!(examples.log.on_n3 < real.log.on_n3);
+}
+
+#[test]
+fn a_host_sends_the_same_to_a_phone_whatever_the_others_do() {
+    let of_phones = |yaml: &str| {
+        let run = Run::new(yaml);
+        let mut phones = run.phones;
+        phones.retain(|phone, _| phone.starts_with("phones-"));
+        (phones, run.log.paged["phones-1"])
+    };
+    let original = of_phones(PUSH);
+    let meters = PUSH.find("  meters:").unwrap();
+    let timeline = PUSH.find("timeline:").unwrap();
+    let others = "  meters-start: {at: 1s, who: meters, do: register, gap: 1s}\n";
+    let steps = &PUSH[timeline..];
+    assert!(steps.contains(others));
+    let alone = format!("{}{}", &PUSH[..meters], steps.replace(others, ""));
+    assert_eq!(of_phones(&alone), original);
+    assert_ne!(of_phones(&PUSH.replace("seed: 1", "seed: 2")).0, original.0);
+}
+
+#[test]
+fn a_saved_run_goes_on_with_what_the_host_sends() {
+    let scenario = Scenario::parse(PUSH).unwrap();
+    let mut sim = Simulation::new(&scenario).unwrap().sim;
+    sim.run_until(Time::from_nanos(30_000_000_000), &mut ());
+    let text = serde_json::to_string(&sim).unwrap();
+    let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&text).unwrap();
+    let end = Time::from_nanos(119_500_000_000);
+    sim.run_until(end, &mut ());
+    restored.run_until(end, &mut ());
+    let restored = serde_json::to_string(&restored).unwrap();
+    assert_eq!(restored, serde_json::to_string(&sim).unwrap());
 }

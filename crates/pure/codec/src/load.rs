@@ -70,6 +70,18 @@ impl Burst {
         }
     }
 
+    /// How many packets it has.
+    #[must_use]
+    pub const fn packets(self) -> u16 {
+        self.packets
+    }
+
+    /// How long each one is.
+    #[must_use]
+    pub const fn octets(self) -> u16 {
+        self.octets
+    }
+
     /// All of its packets.
     #[must_use]
     pub fn amount(self) -> Amount {

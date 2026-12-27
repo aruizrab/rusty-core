@@ -28,6 +28,9 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
+- A host in the data network can send to the phones of a group on its own, with the new key
+  [`push`](docs/scenarios.md#what-a-host-sends-on-its-own). New in the events of a run are `PushOrdered` of a
+  phone, `Ordered` of the data network and its timer `Push`.
 
 ## [0.3.0] - 2026-12-28
 

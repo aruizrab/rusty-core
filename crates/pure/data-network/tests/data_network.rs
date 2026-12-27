@@ -5,11 +5,12 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
     load::{Burst, LoadPacket},
+    push::{Push, PushOrder, Schedule},
     traffic::{Amount, IpPacket},
 };
 use rusty_core_data_network::{Config, DataNetwork, Event, Timer};
@@ -34,13 +35,18 @@ const PING: Echo<'_> = Echo {
 #[derive(Default)]
 struct Log {
     sent: Vec<(NodeId, IpPacket)>,
+    /// When.
+    times: Vec<Time>,
     reports: Vec<Event>,
 }
 
 impl Observer<DataNetwork> for Log {
     fn event(&mut self, event: &RunEvent<'_, IpPacket, Timer, Event>) {
         match event.kind {
-            EventKind::Sent { to, message } => self.sent.push((to, message.with_keys().clone())),
+            EventKind::Sent { to, message } => {
+                self.sent.push((to, message.with_keys().clone()));
+                self.times.push(event.time);
+            }
             EventKind::Reported(report) => self.reports.push(report.clone()),
             _ => {}
         }
@@ -53,15 +59,23 @@ fn packet(octets: Vec<u8>, stands_for: Option<Amount>) -> IpPacket {
 
 /// What the data network does with a packet from this node.
 fn after(from: NodeId, packet: IpPacket) -> Log {
+    after_all([(Time::ZERO, from, packet)], Time::ZERO)
+}
+
+/// What the data network does up to a time with these packets.
+fn after_all(packets: impl IntoIterator<Item = (Time, NodeId, IpPacket)>, until: Time) -> Log {
     let network = DataNetwork::new(Config {
         upf: UPF,
         host: HOST,
     });
     let mut sim = Sim::new(1);
     sim.insert(NETWORK, network, Time::ZERO).unwrap();
-    sim.send(from, NETWORK, packet, &mut ());
     let mut log = Log::default();
-    sim.run_until(Time::ZERO, &mut log);
+    for (at, from, packet) in packets {
+        sim.run_until(at, &mut log);
+        sim.send(from, NETWORK, packet, &mut ());
+    }
+    sim.run_until(until, &mut log);
     log
 }
 
@@ -144,6 +158,91 @@ fn traffic_that_asks_for_nothing_gets_nothing() {
     assert_eq!(log.reports, [Event::TrafficReceived { from, amount }]);
 }
 
+fn second(number: u64) -> Time {
+    Time::ZERO.after(Duration::from_secs(number))
+}
+
+/// Two packets of 100 octets every five seconds until 21 s.
+fn order(phone: Ipv4Addr) -> PushOrder {
+    PushOrder {
+        source: phone,
+        destination: HOST,
+        schedule: Schedule {
+            push: Push::new(burst(2, 100), Duration::from_secs(5)).unwrap(),
+            start: Duration::from_secs(1),
+            until: Duration::from_secs(21),
+            random: None,
+            real: true,
+        },
+    }
+}
+
+/// The packets of a burst to a phone.
+fn pushed(phone: Ipv4Addr, burst: Burst, real: bool) -> Vec<(NodeId, IpPacket)> {
+    let packet = LoadPacket {
+        source: HOST,
+        destination: phone,
+        wanted: None,
+    };
+    burst
+        .send(packet, real)
+        .map(|packet| (UPF, packet))
+        .collect()
+}
+
+#[test]
+fn an_order_brings_traffic_until_its_end() {
+    let log = after_all([(second(1), UPF, order(PHONE).encode())], second(60));
+    // The end itself does not count.
+    let expected = [6, 6, 11, 11, 16, 16].map(second);
+    assert_eq!(log.times, expected);
+    assert_eq!(
+        log.sent,
+        [(); 3]
+            .map(|()| pushed(PHONE, burst(2, 100), true))
+            .concat()
+    );
+    let sent = Event::TrafficSent {
+        to: PHONE,
+        amount: burst(2, 100).amount(),
+    };
+    let mut reports = vec![Event::Ordered { by: PHONE }];
+    reports.extend(vec![sent; 3]);
+    assert_eq!(log.reports, reports);
+}
+
+#[test]
+fn an_order_can_ask_for_examples() {
+    let mut order = order(PHONE);
+    order.schedule.real = false;
+    let log = after_all([(second(1), UPF, order.encode())], second(6));
+    assert_eq!(log.sent, pushed(PHONE, burst(2, 100), false));
+}
+
+/// It is late when the bursts at 6 s and 11 s are due.
+#[test]
+fn a_late_order_brings_what_is_due_at_once() {
+    let log = after_all([(second(12), UPF, order(PHONE).encode())], second(60));
+    assert_eq!(log.times, [12, 12, 12, 12, 16, 16].map(second));
+}
+
+#[test]
+fn a_new_order_of_a_phone_replaces_only_its_own() {
+    let other = Ipv4Addr::new(10, 0, 0, 2);
+    let mut new = order(PHONE);
+    new.schedule.push = Push::new(burst(1, 60), Duration::from_secs(8)).unwrap();
+    let orders = [order(PHONE), order(other), new];
+    let log = after_all(
+        orders.map(|order| (second(1), UPF, order.encode())),
+        second(13),
+    );
+    let mut expected = pushed(other, burst(2, 100), true);
+    expected.extend(pushed(PHONE, burst(1, 60), true));
+    expected.extend(pushed(other, burst(2, 100), true));
+    assert_eq!(log.sent, expected);
+    assert_eq!(log.times, [6, 6, 9, 11, 11].map(second));
+}
+
 #[test]
 fn everything_else_is_dropped() {
     let to_nobody = Echo {
@@ -162,11 +261,16 @@ fn everything_else_is_dropped() {
         ..LOAD
     };
     let elsewhere = load(elsewhere, true);
+    let order_elsewhere = PushOrder {
+        destination,
+        ..order(PHONE)
+    };
     for (from, octets, report) in [
         (UPF, to_nobody.encode().unwrap(), Event::Dropped),
         // An answer to an answer would never end.
         (UPF, to_itself.encode().unwrap(), Event::Dropped),
         (UPF, elsewhere.octets, Event::Dropped),
+        (UPF, order_elsewhere.encode().octets, Event::Dropped),
         (UPF, vec![0x45; 28], Event::Dropped),
         (UPF, vec![], Event::Dropped),
         (

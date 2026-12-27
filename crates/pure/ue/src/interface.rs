@@ -10,6 +10,7 @@ use rusty_core_codec::{
         sm::{self, FlowDescription, PduAddress, SmCause},
     },
     ngap::{ChainingCount, NasPdu, RrcEstablishmentCause},
+    push::Schedule,
     rrc::HandoverCommand,
     session::{Ambr, SessionType},
     traffic::{Amount, IpPacket},
@@ -52,6 +53,11 @@ impl HideKeys for Message {
                     to: _,
                     traffic: _,
                     until: _,
+                }
+                | Command::OrderPush {
+                    session: _,
+                    to: _,
+                    schedule: _,
                 }
                 | Command::Misbehave {
                     how: _,
@@ -143,6 +149,17 @@ pub enum Command {
         traffic: Traffic,
         /// From when on the phone sends nothing. It still takes what it asked for before.
         until: Time,
+    },
+    /// Order [traffic](rusty_core_codec::push) that a host sends on its own from time to time, in
+    /// place of any earlier order. If the data session is not open yet, the phone does so once it is.
+    OrderPush {
+        /// The data session to use.
+        session: PduSessionId,
+        /// The host.
+        to: Ipv4Addr,
+        /// What it should send. It counts from when the phone sends the order, whatever this
+        /// says.
+        schedule: Schedule,
     },
     /// Do what no honest phone does, in place of any earlier misbehavior. It ends early if
     /// the phone is told to register, to leave or to switch off. If it sent something at
@@ -502,6 +519,13 @@ pub enum Event {
         /// The session that it was sent in.
         session: PduSessionId,
         /// How much it was, whether as real packets or as an example.
+        amount: Amount,
+    },
+    /// The phone ordered traffic that a host sends on its own.
+    PushOrdered {
+        /// The session that it wants it in.
+        session: PduSessionId,
+        /// How much will come in all.
         amount: Amount,
     },
     /// It was time for a burst, and the phone could not send it. It tries again when the

@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_codec::load::{Burst, InvalidBurst};
+use rusty_core_codec::{
+    load::{Burst, InvalidBurst},
+    push::Push,
+};
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -14,7 +17,7 @@ use super::{
     File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
     present, requested_slices, without_default, word,
 };
-use crate::{Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing};
+use crate::{Authentication, Device, Group, GroupPush, GroupTraffic, Name, Subscription, Timing};
 
 /// The most phones that all groups can have together. This is our choice: so many can have
 /// a data session at once, whatever slices they use.
@@ -73,6 +76,11 @@ pub(super) struct GroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "TrafficFile", transform = without_default)]
     traffic: Option<Spanned<TrafficFile>>,
+    /// What a host in the data network sends to each phone on its own, from when the phone opened
+    /// its data session until one second before the end of the run. If absent, nothing.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "PushFile", transform = without_default)]
+    push: Option<Spanned<PushFile>>,
     /// Which share of the phones sends and gets every packet of its traffic, such as "10%".
     /// For the others, one message stands for many packets, which is much faster. It is the
     /// chance of each phone, so the share of a small group can differ. All of them if absent.
@@ -107,6 +115,54 @@ struct TrafficFile {
     downlink: Option<Spanned<BurstFile>>,
 }
 
+/// Bursts of packets that a host in the data network sends to a phone without being asked for
+/// each.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PushFile {
+    /// Time from one burst to the next, at least 1 ms. An average if `timing` is `random`.
+    #[schemars(with = "Time")]
+    every: Spanned<Time>,
+    /// How regular the bursts are.
+    #[serde(default, deserialize_with = "word")]
+    timing: Timing,
+    /// How many packets each burst has.
+    #[schemars(with = "u16", range(min = 1, max = Push::MAX_PACKETS))]
+    packets: Spanned<u16>,
+    /// Length of each IP packet.
+    #[schemars(with = "u16", range(min = Burst::MIN_OCTETS, max = Burst::MAX_OCTETS))]
+    octets: Spanned<u16>,
+}
+
+impl PushFile {
+    fn push(&self) -> Option<Push> {
+        let burst = Burst::new(self.packets.value, self.octets.value).ok()?;
+        Push::new(burst, self.every.value.0).ok()
+    }
+
+    fn check(&self, problems: &mut Problems) {
+        if self.every.value.0 < Push::MIN_EVERY {
+            let least = Push::MIN_EVERY.as_millis();
+            let message = format!("the time between bursts has to be at least {least} ms");
+            problems.add(self.every.referenced, message);
+        }
+        for (number, range, what) in [
+            (&self.packets, 1..=Push::MAX_PACKETS, "packets"),
+            (
+                &self.octets,
+                Burst::MIN_OCTETS..=Burst::MAX_OCTETS,
+                "octets in each packet",
+            ),
+        ] {
+            if !range.contains(&number.value) {
+                let (least, most) = range.into_inner();
+                let message = format!("a burst from the host has {least} to {most} {what}");
+                problems.add(number.referenced, message);
+            }
+        }
+    }
+}
+
 /// Packets that are sent at once.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -126,9 +182,9 @@ impl BurstFile {
 }
 
 impl GroupFile {
-    /// Whether its phones send traffic.
+    /// Whether its phones have traffic.
     pub(super) const fn sends(&self) -> bool {
-        self.device.is_some() || self.traffic.is_some()
+        self.device.is_some() || self.traffic.is_some() || self.push.is_some()
     }
 
     fn last_supi(&self) -> Option<Supi> {
@@ -159,6 +215,17 @@ impl GroupFile {
         })
     }
 
+    /// What a host sends on its own. Nothing if the file says something impossible.
+    fn push(&self) -> Option<GroupPush> {
+        let written = &self.push.as_ref()?.value;
+        let share = self.real_packets.as_ref();
+        Some(GroupPush {
+            push: written.push()?,
+            timing: written.timing,
+            real_percent: share.map_or(100, |share| share.value.0),
+        })
+    }
+
     /// Reports what cannot be about data sessions and traffic.
     fn check_traffic(&self, problems: &mut Problems) {
         match &self.open_session_after {
@@ -172,7 +239,8 @@ impl GroupFile {
             None => {
                 let device = self.device.as_ref().map(|device| device.referenced);
                 let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
-                for (key, at) in [("device", device), ("traffic", traffic)] {
+                let push = self.push.as_ref().map(|push| push.referenced);
+                for (key, at) in [("device", device), ("traffic", traffic), ("push", push)] {
                     if let Some(at) = at {
                         let message = format!("`{key}` needs the key `open_session_after`");
                         problems.add(at, message);
@@ -183,9 +251,13 @@ impl GroupFile {
         if let Some(share) = &self.real_packets
             && self.device.is_none()
             && self.traffic.is_none()
+            && self.push.is_none()
         {
-            let message = "`real_packets` needs the key `device` or `traffic`".to_owned();
+            let message = "`real_packets` needs the key `device`, `traffic` or `push`".to_owned();
             problems.add(share.referenced, message);
+        }
+        if let Some(push) = &self.push {
+            push.value.check(problems);
         }
         let Some(traffic) = &self.traffic else { return };
         let TrafficFile {
@@ -207,6 +279,7 @@ impl GroupFile {
 
     pub(super) fn into_group(self) -> Group {
         let traffic = self.traffic();
+        let push = self.push();
         Group {
             count: self.count.value,
             first_supi: self.first_supi.value,
@@ -218,6 +291,7 @@ impl GroupFile {
             open_session_after: self.open_session_after.map(|wait| wait.value.0),
             device: self.device.map(|device| device.value.0),
             traffic,
+            push,
             mobility: (self.mobility).and_then(|mobility| mobility.value.mobility()),
         }
     }
