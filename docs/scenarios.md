@@ -24,7 +24,8 @@ A run fails if, at the end:
   makes it open and does not close, or a phone has any other data session;
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
-- a phone in a group did not get all the [traffic](#traffic) that it asked for.
+- a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
+  were lost while it went to another gNB. The last line says how many these were.
 
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
@@ -369,7 +370,7 @@ that usually only one of the two asks. It asks again after 5 seconds without an 
 turns the other down, they have no connection until one asks again. That is after as long as the refusal says,
 or 60 seconds. Meanwhile, phones are handed over through the AMF.
 
-Packets that are still at the old gNB when the phone has left are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
+Packets that reach the old gNB when the phone has just left are lost ([#433](https://github.com/aruizrab/rusty-core/issues/433)).
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row
 for each phone and measurement, so choose a longer `measure_every` for many phones.

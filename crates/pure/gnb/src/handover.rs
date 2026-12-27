@@ -532,6 +532,7 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let amf_ue_id = request.amf_ue_id;
+        self.stop_waiting_over_xn(amf_ue_id, ctx);
         let refusal = if self.setup != Setup::Complete {
             Some(WRONG_STATE)
         } else if self.connections.of_amf_id(amf_ue_id).is_some() {

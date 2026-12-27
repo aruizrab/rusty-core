@@ -44,6 +44,8 @@ says how a new section is made.
 - gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
   `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- The last line of a run says how many packets were lost because a phone had just left for another
+  gNB. A run does not fail because of them.
 
 ## [0.2.0] - 2026-12-26
 

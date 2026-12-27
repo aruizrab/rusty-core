@@ -734,6 +734,35 @@ fn a_gnb_that_starts_anew_does_not_send_its_phones() {
     assert!(is_accepted, "{done:?}");
 }
 
+/// The answer and the cancellation got lost, so this gNB still waits for the first try.
+#[test]
+fn a_new_request_for_a_phone_replaces_the_one_before() {
+    let mut bench = connected();
+    let old = accept(&mut bench);
+    let again = HandoverRequest {
+        source_id: UeXnapId(10),
+        ..handover_request()
+    };
+    let done = xn(&mut bench, OTHER_GNB, again.clone());
+    let Did::ToGnb(_, xnap::Message::HandoverRequestAcknowledge(answer)) = &done[0] else {
+        panic!("{done:?}");
+    };
+    assert_eq!(answer.source_id, UeXnapId(10));
+    assert_eq!(bench.gnb().known_phones(), 1);
+    let command = answer.container.as_ref().unwrap();
+    let new = rrc::HandoverCommand::decode(&command.0).unwrap().identity;
+    assert_ne!(new, old);
+    assert_eq!(bench.phone(PHONE, Uplink::Arrive(new)).len(), 4);
+    // Now it is here.
+    let another = HandoverRequest {
+        source_id: UeXnapId(11),
+        ..again
+    };
+    let done = xn(&mut bench, OTHER_GNB, another);
+    let cause = HandoverCause::Xn(radio(CauseRadioNetwork::Unspecified));
+    assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
+}
+
 /// The gNB does not take the phone, and says why.
 fn refused(bench: &mut Bench, request: HandoverRequest) -> Cause {
     let done = xn(bench, OTHER_GNB, request);

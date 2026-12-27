@@ -249,6 +249,8 @@ fn a_phone_that_hears_another_gnb_better_goes_there() {
         bench.send(UPF, packet(1)),
         [Did::Reported(Event::PacketDropped(DropReason::BetweenGnbs))]
     );
+    let lost: Vec<_> = bench.gnb().lost_between_gnbs().collect();
+    assert_eq!(lost, [(PHONE, 1)]);
     // The phone hears nothing more.
     let reason = ReleaseReason::Command(Some(DONE));
     assert_eq!(

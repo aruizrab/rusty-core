@@ -225,6 +225,8 @@ pub struct Gnb {
     listeners: Listeners,
     handovers: Handovers,
     links: Links,
+    /// How many packets for each phone were lost because it was on its way.
+    lost_between_gnbs: BTreeMap<NodeId, u64>,
 }
 
 impl Gnb {
@@ -237,6 +239,7 @@ impl Gnb {
         ngap::Message::from(config.setup_request()).encode()?;
         Ok(Self {
             config,
+            lost_between_gnbs: BTreeMap::new(),
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
@@ -268,6 +271,14 @@ impl Gnb {
     #[must_use]
     pub fn known_phones(&self) -> usize {
         self.connections.len()
+    }
+
+    /// The phones that did not get all packets because they had just left for another gNB, with how
+    /// many each one missed.
+    pub fn lost_between_gnbs(&self) -> impl Iterator<Item = (NodeId, u64)> {
+        self.lost_between_gnbs
+            .iter()
+            .map(|(phone, packets)| (*phone, *packets))
     }
 
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {

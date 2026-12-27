@@ -11,7 +11,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
-        self, CauseTransport, CellIdentity, CriticalityDiagnostics, GlobalCell,
+        self, AmfUeNgapId, CauseTransport, CellIdentity, CriticalityDiagnostics, GlobalCell,
         PathNotSwitchedTransfer, PathSwitchRequest, PathSwitchRequestAcknowledge,
         PathSwitchRequestFailure, PathSwitchTransfer, PathSwitchedTransfer, RanUeNgapId,
         SessionItem, SetupRequestTransfer, Transfer, Tunnel, TunnelAddress,
@@ -284,6 +284,7 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
+        self.stop_waiting_over_xn(request.context.amf_ue_id, ctx);
         if let Err(cause) = self.can_take(&request) {
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
@@ -441,6 +442,17 @@ impl Gnb {
             if self.handovers.stop_expecting(id) {
                 self.forget_unknown(id, ctx);
             }
+        }
+    }
+
+    /// Somebody wants to send this phone here, so an earlier try over Xn to do that is over. The
+    /// cancellation of that got lost, or came before the request.
+    pub(crate) fn stop_waiting_over_xn(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
+        if let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id)
+            && self.handovers.is_from_xn(ran_id)
+            && self.handovers.stop_expecting(ran_id)
+        {
+            self.forget_unknown(ran_id, ctx);
         }
     }
 
