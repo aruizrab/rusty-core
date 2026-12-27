@@ -23,14 +23,15 @@ done
 mkdir -p target/isolated
 
 # Of Cargo's directory only what builds need, because its access tokens are there too.
-exec bwrap --unshare-all --unshare-user --disable-userns --die-with-parent --new-session \
+# Without --cap-drop and --remount-ro, root could change settings of the kernel, which is shared.
+exec bwrap --cap-drop ALL --unshare-all --unshare-user --disable-userns --die-with-parent --new-session \
   --clearenv \
   --setenv PATH "$cargo/bin:$PATH" --setenv HOME /tmp/home --setenv TERM "${TERM:-dumb}" \
   --setenv CARGO_HOME "$cargo" --setenv RUSTUP_HOME "$rustup" \
   --setenv CARGO_NET_OFFLINE true --setenv CARGO_TARGET_DIR "$root/target" \
   --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind-try /opt /opt \
   --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-  --proc /proc --dev /dev --tmpfs /tmp --dir /tmp/home \
+  --proc /proc --remount-ro /proc --dev /dev --tmpfs /tmp --dir /tmp/home \
   --ro-bind "$rustup" "$rustup" --ro-bind "$cargo/bin" "$cargo/bin" \
   --ro-bind-try "$cargo/registry" "$cargo/registry" --ro-bind-try "$cargo/git" "$cargo/git" \
   --ro-bind "$git" "$git" --ro-bind "$root" "$root" --bind "$root/target/isolated" "$root/target" \

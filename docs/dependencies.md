@@ -9,7 +9,7 @@ programs, all with the rights of whoever starts it. For an AI agent, that includ
 `Cargo.lock`, `fuzz/Cargo.lock` or `console/package-lock.json`, and there are two ways:
 
 - **In CI:** push the branch and wait until the checks pass, before you build it yourself. Jobs that build a pull request
-  get a token that can only read, and no secrets.
+  get no secrets, and a token that can at most read, or write the findings of code scanning.
 - **On your computer**, with [`scripts/isolated.sh`](../scripts/isolated.sh) in front of the command:
 
   ```sh
@@ -48,6 +48,7 @@ It uses [bubblewrap](https://github.com/containers/bubblewrap), which works only
 - with an environment of its own, so without access tokens;
 - without seeing other processes, their sockets, or files in your home directory other than the Rust tools, the downloaded
   dependencies and the repository;
+- without the special rights of root, also when root starts the script;
 - unable to write anywhere but in a temporary directory and `target`, which is `target/isolated` outside.
 
 [`scripts/isolated-tests.sh`](../scripts/isolated-tests.sh) checks this in CI.
@@ -56,7 +57,8 @@ It uses [bubblewrap](https://github.com/containers/bubblewrap), which works only
 - It does not work for scripts that need the network, Docker or files outside `target`. Leave those to CI,
   and the console too, because it writes to `console`. `npm ci` alone [runs no code of
   packages](../console/README.md#packages).
-- It shares the kernel, so a hole there could let the code out.
+- It shares the kernel, so a hole there could let the code out. On a virtual machine, it does not block the sockets that
+  lead to the host (`AF_VSOCK`).
 
 ## What remains
 

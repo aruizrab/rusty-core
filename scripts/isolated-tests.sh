@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tests for isolated.sh: what a command in it can and cannot reach. Needs bubblewrap and Python.
+# Run it as root too: only root can find some of the holes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -45,6 +46,10 @@ expect "it reads no other file" no "cat '$outside/file'"
 expect "it reaches no socket file" no "$(connect AF_UNIX "\"$outside/socket\"")"
 expect "it reaches no port of this computer" no "$(connect AF_INET "(\"127.0.0.1\", $port)")"
 expect "it has no way to other computers" no "grep -qv '^ *lo:' <(tail -n +3 /proc/net/dev)"
+expect "it has no rights of root" yes "grep -q '^CapEff:[[:space:]]*0*$' /proc/self/status"
+expect "it does not change settings of the kernel" no ": >>/proc/sys/kernel/core_pattern"
+expect "it finds nothing else to write to in /proc" no \
+  "find /proc -path '/proc/[0-9]*' -prune -o -type f -writable -print | grep -q ."
 expect "it can use its own loopback" yes "python3 -c '
 import socket
 server = socket.create_server((\"127.0.0.1\", 0))

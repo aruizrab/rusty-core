@@ -71,7 +71,7 @@ cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
-scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Needs bubblewrap and Python.
+scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-browser.sh      # The same, and Chrome or Chromium.
 scripts/check-site.sh         # After changing the landing page. Needs the same.
