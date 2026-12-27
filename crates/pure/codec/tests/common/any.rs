@@ -1313,6 +1313,7 @@ fn flow_change() -> impl Strategy<Value = sm::FlowChange> {
     prop_oneof![
         flow_description().prop_map(sm::FlowChange::Create),
         flow_description().prop_map(sm::FlowChange::Modify),
+        flow(1).prop_map(sm::FlowChange::Keep),
         flow(1).prop_map(sm::FlowChange::Delete),
     ]
 }

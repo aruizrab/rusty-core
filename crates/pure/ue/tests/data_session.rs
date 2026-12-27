@@ -903,8 +903,13 @@ fn follows_a_change_of_a_session() {
     };
     let did = bench.smf(1, 0, only_flow);
     assert_eq!(did, [changed(first, &[described(1, 8)]), done()]);
-    let nothing = ModificationCommand::default();
-    assert_eq!(bench.smf(1, 0, nothing), [done()]);
+    for flows in [vec![], vec![FlowChange::Keep(described(1, 8).flow)]] {
+        let nothing = ModificationCommand {
+            flows,
+            ..ModificationCommand::default()
+        };
+        assert_eq!(bench.smf(1, 0, nothing), [done()]);
+    }
     assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 

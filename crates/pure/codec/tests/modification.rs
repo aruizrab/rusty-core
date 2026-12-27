@@ -51,7 +51,7 @@ fn flows(changes: &[FlowChange]) -> ModificationCommand {
 /// TS 24.501 §9.11.4.12.
 #[test]
 fn what_a_command_says_about_flows() {
-    use FlowChange::{Create, Delete, Modify};
+    use FlowChange::{Create, Delete, Keep, Modify};
     for (change, expected) in [
         // With and without a 5QI. Without one, the number of the flow is the 5QI.
         ("0005 05 20 41 010108", vec![Create(description(5, 8))]),
@@ -60,7 +60,7 @@ fn what_a_command_says_about_flows() {
         ("0007 05 60 41 06020001", vec![Modify(description(5, 5))]),
         // Added to what the phone knows. Nothing else than the 5QI matters.
         ("0006 05 60 01 010108", vec![Modify(description(5, 8))]),
-        ("0007 05 60 01 06020001", vec![]),
+        ("0007 05 60 01 06020001", vec![Keep(flow(5))]),
         ("0003 05 40 00", vec![Delete(flow(5))]),
         // In the order of the message, and also twice.
         (
@@ -177,7 +177,7 @@ fn a_command_that_cannot_be_said() {
 /// TS 24.501 §6.3.2.4 a and b.
 #[test]
 fn a_phone_works_out_the_new_flows() {
-    use FlowChange::{Create, Delete, Modify};
+    use FlowChange::{Create, Delete, Keep, Modify};
     // The default rule is for this flow.
     let rules = |flow| {
         let accept = samples::sm()
@@ -211,6 +211,7 @@ fn a_phone_works_out_the_new_flows() {
             vec![Create(description(3, 8))],
             vec![first, second, description(3, 8)],
         ),
+        (vec![Keep(flow(2))], vec![first, second]),
         (vec![Delete(flow(2))], vec![first]),
         // Case 14: it is gone already.
         (vec![Delete(flow(4))], vec![first, second]),
@@ -228,6 +229,7 @@ fn a_phone_works_out_the_new_flows() {
     // Case 13.
     let semantic = Err(SmCause::SemanticQosError);
     assert_eq!(change(1, &before, &[Modify(description(3, 8))]), semantic);
+    assert_eq!(change(1, &before, &[Keep(flow(3))]), semantic);
     assert_eq!(
         change(1, &before, &[Delete(flow(1)), Modify(first)]),
         semantic
@@ -239,7 +241,7 @@ fn a_phone_works_out_the_new_flows() {
         change(5, &[description(5, 9)], &[Delete(flow(5))]),
         Ok(vec![])
     );
-    // Case 16: a session of unstructured data has one flow.
+    // A deviation from case 16 (issue #158): a session of unstructured data has one flow.
     let unstructured = |new| {
         let changes = flows(&[Create(new)]);
         changes.change(&rules(flow(1)), &[first], SessionType::Unstructured)

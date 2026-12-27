@@ -436,7 +436,7 @@ fn a_change_of_the_sessions_stops_the_preparation() {
     assert_eq!(bench.amf(release(&[5]))[..2], [cancel(cause), stays(cause)]);
     assert_eq!(bench.run_until(after(60)), []);
 
-    // TS 38.413 §8.2.3.2 says the same for a change of a session.
+    // A change of a session does the same.
     let mut bench = with_session();
     bench.phone(PHONE, BETTER);
     let did = bench.amf(faster(5));
@@ -464,7 +464,7 @@ fn faster(number: u8) -> PduSessionResourceModifyRequest {
     }
 }
 
-/// The core has to change it at the other gNB (TS 38.413 §8.2.3.4).
+/// The core has to change it at the other gNB (TS 38.413 §8.2.3.2, on interactions).
 #[test]
 fn a_session_does_not_change_while_its_phone_moves() {
     let mut bench = sent_away();

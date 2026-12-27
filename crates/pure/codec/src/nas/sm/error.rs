@@ -56,7 +56,16 @@ impl Fault {
             Self::PacketFilter => SmCause::SyntacticalPacketFilterError,
             // As from a phone that already has as many rules as it can have.
             Self::RuleChange => SmCause::InsufficientResources,
-            _ => SmCause::SyntacticalQosError,
+            // The others are not about the QoS, and do not get here.
+            Self::Qos
+            | Self::TooLong
+            | Self::TooShort
+            | Self::WrongProtocol
+            | Self::ReservedTransaction
+            | Self::ReservedSession
+            | Self::UnknownType(_)
+            | Self::InvalidMandatory
+            | Self::Malformed => SmCause::SyntacticalQosError,
         }
     }
 }

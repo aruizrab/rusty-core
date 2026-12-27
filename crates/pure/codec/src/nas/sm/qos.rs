@@ -348,12 +348,14 @@ pub enum FlowChange {
     Create(FlowDescription),
     /// The description of the flow is replaced. The flow must have one.
     Modify(FlowDescription),
+    /// Something about the flow changes that is not implemented, such as the number of a 4G
+    /// bearer. The flow must have a description, which stays as it is.
+    Keep(Qfi),
     /// The flow has no description any more, so that its number is its 5QI.
     Delete(Qfi),
 }
 
-/// Reads what a command changes. A change that only says something that is not implemented,
-/// such as the number of a 4G bearer, is dropped.
+/// Reads what a command changes.
 pub(super) fn changes_from_wire(
     flows: &wire::QosFlowDescriptions,
 ) -> Result<Vec<FlowChange>, Fault> {
@@ -365,7 +367,9 @@ pub(super) fn changes_from_wire(
         changes.push(match description.op_code {
             wire::QosFlowOpCode::Create => FlowChange::Create(describe(flow, number)?),
             // The parameters are added to the earlier ones, which keep the 5QI.
-            wire::QosFlowOpCode::Modify if number.is_none() && !description.e_flag => continue,
+            wire::QosFlowOpCode::Modify if number.is_none() && !description.e_flag => {
+                FlowChange::Keep(flow)
+            }
             wire::QosFlowOpCode::Modify => FlowChange::Modify(describe(flow, number)?),
             wire::QosFlowOpCode::Delete => FlowChange::Delete(flow),
             _ => return Err(Fault::Qos),
@@ -386,6 +390,13 @@ pub(super) fn changes_to_wire(
         .map(|change| match *change {
             FlowChange::Create(new) => to_operation(wire::QosFlowOpCode::Create, new),
             FlowChange::Modify(new) => to_operation(wire::QosFlowOpCode::Modify, new),
+            FlowChange::Keep(flow) => {
+                // Without any parameter it would be wrong. This one only counts for guaranteed
+                // rates, and two seconds are the default (§6.2.5.1.1.4).
+                let operation = wire::QosFlowOpCode::Modify;
+                let window = wire::QosFlowParameter::AveragingWindow(2000);
+                wire::QosFlowDescription::new(flow.get(), operation, false, [window].to_vec())
+            }
             FlowChange::Delete(flow) => {
                 let operation = wire::QosFlowOpCode::Delete;
                 wire::QosFlowDescription::new(flow.get(), operation, false, Vec::new())
@@ -401,6 +412,10 @@ pub(super) fn changes_to_wire(
 }
 
 /// Changes descriptions as a phone does (§6.3.2.4). The error is why it refuses that.
+///
+/// In case 16, a session of unstructured data with a flow besides the default one, the phone
+/// should accept the change and ask to delete that flow. It cannot ask for a change yet (issue
+/// #158), so it refuses.
 pub(super) fn change_flows(
     changes: &[FlowChange],
     rules: &[QosRule],
@@ -419,6 +434,9 @@ pub(super) fn change_flows(
             FlowChange::Modify(new) => {
                 let place = place(new.flow).ok_or(SmCause::SemanticQosError)?;
                 replace(&mut flows, place, new);
+            }
+            FlowChange::Keep(flow) => {
+                place(flow).ok_or(SmCause::SemanticQosError)?;
             }
             // Case 14 says that it is no error if there is none.
             FlowChange::Delete(flow) => flows.retain(|earlier| earlier.flow != flow),

@@ -391,7 +391,8 @@ impl Convert for EstablishmentReject {
 /// The network changes a session (TS 24.501 §8.3.9).
 ///
 /// Changes of the rules that sort packets into flows are not implemented. A command with
-/// some is refused with a cause for phones that cannot have more rules (§6.3.2.4).
+/// some is refused with a cause for phones that cannot have more rules (§6.3.2.4). See
+/// [`change`](Self::change) for another deviation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModificationCommand {
     /// Why, if there is something to say.
@@ -406,6 +407,10 @@ pub struct ModificationCommand {
 impl ModificationCommand {
     /// The descriptions that a session has after the change, if it had these rules and
     /// `flows` before.
+    ///
+    /// A phone that has a session of unstructured data refuses a flow besides the default one.
+    /// By §6.3.2.4 a, case 16, it should accept it and then ask to delete it, but it cannot
+    /// ask for a change yet (issue #158).
     ///
     /// # Errors
     ///
