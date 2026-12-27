@@ -81,8 +81,8 @@ Real radio hardware and phones have an open issue ([#289](https://github.com/aru
 `run` is real time, all in one, on the wall clock with real N2 (SCTP 38412) and N3 (GTP-U UDP 2152).
 
 - `run`, with real N2 and N3: [#191](https://github.com/aruizrab/rusty-core/issues/191), [#85](https://github.com/aruizrab/rusty-core/issues/85), [#86](https://github.com/aruizrab/rusty-core/issues/86)
-- UERANSIM: [#24](https://github.com/aruizrab/rusty-core/issues/24), [#33](https://github.com/aruizrab/rusty-core/issues/33)
-- PacketRusher: [#33](https://github.com/aruizrab/rusty-core/issues/33)
+- UERANSIM: [#24](https://github.com/aruizrab/rusty-core/issues/24), [#33](https://github.com/aruizrab/rusty-core/issues/33), [#544](https://github.com/aruizrab/rusty-core/issues/544), [#545](https://github.com/aruizrab/rusty-core/issues/545)
+- PacketRusher: [#33](https://github.com/aruizrab/rusty-core/issues/33), [#544](https://github.com/aruizrab/rusty-core/issues/544), [#545](https://github.com/aruizrab/rusty-core/issues/545)
 - srsRAN, through its successor OCUDU: [#192](https://github.com/aruizrab/rusty-core/issues/192)
 - Phones reach real networks without privileges: [#29](https://github.com/aruizrab/rusty-core/issues/29)
 - Distroless image of at most 60 MB, and Compose profiles: [#181](https://github.com/aruizrab/rusty-core/issues/181), [#460](https://github.com/aruizrab/rusty-core/issues/460)
@@ -98,7 +98,7 @@ A usable and aesthetic web console monitors runs, interacts with a live core and
 
 This milestone is the first part: monitoring and visualizing runs that are finished.
 
-- Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#299](https://github.com/aruizrab/rusty-core/issues/299)
+- Open, read and visualize a saved run, also one from a stranger: [#57](https://github.com/aruizrab/rusty-core/issues/57), [#58](https://github.com/aruizrab/rusty-core/issues/58), [#59](https://github.com/aruizrab/rusty-core/issues/59), [#60](https://github.com/aruizrab/rusty-core/issues/60), [#572](https://github.com/aruizrab/rusty-core/issues/572), [#299](https://github.com/aruizrab/rusty-core/issues/299)
 
 ### A live core runs in the browser
 
@@ -113,11 +113,11 @@ The web console interacts with a live core, on the user's machine or in the brow
 - The core packaged for a browser. CI already runs it as wasm: [#50](https://github.com/aruizrab/rusty-core/issues/50)
 - Landing page with a live core: [#53](https://github.com/aruizrab/rusty-core/issues/53)
 - Pause, step, snapshot, fork and restore. A saved run continues with the same bytes: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#464](https://github.com/aruizrab/rusty-core/issues/464)
-- Play our own phones and gNBs in real time, then pause and step message by message: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)
+- Play our own phones and gNBs in real time, then pause and step message by message: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64), [#558](https://github.com/aruizrab/rusty-core/issues/558)
 - Compare a fork with its parent: [#66](https://github.com/aruizrab/rusty-core/issues/66)
 - gRPC and REST, and reading state: [#52](https://github.com/aruizrab/rusty-core/issues/52)
 - Scenario actions: inject fault, spawn UEs: [#182](https://github.com/aruizrab/rusty-core/issues/182)
-- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67)
+- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557), [#559](https://github.com/aruizrab/rusty-core/issues/559)
 - A live session exports as a scenario: [#65](https://github.com/aruizrab/rusty-core/issues/65)
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)

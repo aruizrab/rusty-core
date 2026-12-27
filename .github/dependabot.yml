@@ -25,7 +25,7 @@ updates:
       actions:
         patterns: ["*"]
   - package-ecosystem: docker
-    directories: [/, /deploy/ueransim]
+    directories: [/, /deploy/packetrusher, /deploy/server, /deploy/ueransim]
     schedule:
       interval: weekly
     cooldown:

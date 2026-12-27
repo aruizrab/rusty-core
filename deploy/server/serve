@@ -1,0 +1,10 @@
+#!/bin/sh
+# A host for phones: a page of 1 MB, one that answers with the checksum of what it is sent, and
+# on UDP port 9000 a stream that begins with the first packet and never ends.
+set -eu
+mkdir -p /tmp/www/cgi-bin
+head -c 1000000 /dev/urandom >/tmp/www/data
+printf '#!/bin/sh\nprintf "\\r\\n"\nsha256sum\n' >/tmp/www/cgi-bin/sum
+chmod +x /tmp/www/cgi-bin/sum
+busybox httpd -h /tmp/www
+exec socat UDP4-LISTEN:9000,fork SYSTEM:'while echo stream; do sleep 0.1; done'

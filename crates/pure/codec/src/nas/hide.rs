@@ -20,7 +20,8 @@ const MAX_DEPTH: u8 = 4;
 /// - The numbers of devices (IMEI, IMEISV, MAC address and EUI-64), and identities that are not
 ///   an IMSI.
 /// - What the message carries for others than the SMF, such as short messages, and for 4G.
-/// - What cannot be read.
+/// - What cannot be read, and EAP packets with anything but the attributes of EAP-AKA' that name
+///   nobody.
 ///
 /// What a phone tells the SMF stays, although it can name a user or a device in the data network.
 /// An identity that a phone concealed with profile A or B stays, and so does what is encrypted.

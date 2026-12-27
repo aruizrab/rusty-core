@@ -72,6 +72,7 @@ scripts/check-layers-tests.sh # After changing a rule.
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
+scripts/check-browser.sh      # The same, and Chrome or Chromium.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
@@ -81,7 +82,8 @@ scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
 scripts/fuzz.sh               # After changing the codec or SCTP. Needs cargo-fuzz.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
 scripts/check-image.sh        # After changing the Dockerfile. Needs Docker.
-scripts/check-compose.sh      # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
+scripts/check-compose.sh      # After changing it or compose.yaml. Needs Docker.
+scripts/check-simulators.sh   # After changing it, compose.yaml or deploy. Needs Docker and a kernel with SCTP.
 scripts/measure-scale.sh      # After changing what a phone costs. Needs Linux, jq and valgrind.
 ```
 
