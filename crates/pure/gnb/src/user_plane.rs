@@ -104,6 +104,9 @@ impl Gnb {
                     self.refuse_packet((link, from), &packet, ctx);
                     return;
                 };
+                if sender == Sender::OldGnb {
+                    self.note_forwarded(downlink, ctx);
+                }
                 let is_early = match sender {
                     Sender::Upf => self.forwards.has_to_wait(downlink),
                     Sender::OldGnb => self.is_coming(downlink),

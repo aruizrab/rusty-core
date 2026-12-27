@@ -36,6 +36,10 @@ const LONGEST_WAIT: Duration = Duration::from_secs(1);
 /// The same after a handover through the AMF, from the arrival of the phone to the first packet of
 /// the UPF. Our choice: it leaves time for the AMF and the SMF, which tell the UPF.
 const LONGEST_WAIT_ON_N2: Duration = Duration::from_secs(3);
+/// The same after a handover through the AMF, while nothing has come from the old gNB. That one may
+/// have been told to forward nothing, for example because the UPF was too slow to make a tunnel, and
+/// nobody says so here. Our choice: longer than two more ways over N3 take.
+const LONGEST_WAIT_FOR_FIRST: Duration = Duration::from_millis(100);
 /// How many packets wait for one session on each of the two ways. Our choice. Before the phone is
 /// here, more are dropped. Then, those of the UPF do not wait any longer for their turn.
 const MAX_WAITING: usize = 1024;
@@ -75,12 +79,25 @@ struct Here {
     lost: Amount,
     /// What came from the UPF, which has to wait for the end marker of the other gNB.
     from_upf: VecDeque<Waiting>,
+    /// Whether the end marker is to be expected.
+    use_of_tunnel: Use,
     /// Whether both ways go straight to the phone, because too many packets waited or for too long.
     is_out_of_order: bool,
     /// Whether the end marker did not come in time.
     is_late: bool,
     /// Once the UPF sends the packets here.
     timer: Option<TimerId>,
+}
+
+/// What the new gNB knows about a tunnel from the old one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Use {
+    /// Nothing came yet.
+    Unknown,
+    /// Nor since the UPF sends the packets here, so the timer is a short one.
+    Doubtful,
+    /// Something came, so the end marker comes too.
+    Certain,
 }
 
 /// A datagram, and where it came from.
@@ -160,6 +177,7 @@ impl Gnb {
             from_gnb: VecDeque::new(),
             lost: Amount::default(),
             from_upf: VecDeque::new(),
+            use_of_tunnel: Use::Unknown,
             is_out_of_order: false,
             is_late: false,
             timer: None,
@@ -253,7 +271,13 @@ impl Gnb {
         if is_on_n2 && sender == Sender::Upf && here.from_upf.is_empty() && here.timer.is_some() {
             // Now it is known that the UPF sends here.
             cancel(here.timer, ctx);
-            here.timer = Some(ctx.set_timer(LONGEST_WAIT, Timer::Forwarding(here.tunnel)));
+            let longest = if here.use_of_tunnel == Use::Certain {
+                LONGEST_WAIT
+            } else {
+                here.use_of_tunnel = Use::Doubtful;
+                LONGEST_WAIT_FOR_FIRST
+            };
+            here.timer = Some(ctx.set_timer(longest, Timer::Forwarding(here.tunnel)));
         }
         let queue = match sender {
             Sender::Upf => &mut here.from_upf,
@@ -267,6 +291,28 @@ impl Gnb {
         } else {
             here.from_upf.push_back(waiting);
             self.wait_no_longer(downlink, ctx);
+        }
+    }
+
+    /// Something came from the other gNB of a session, so it is worth to wait for the end marker.
+    pub(crate) fn note_forwarded(&mut self, downlink: Teid, ctx: &mut Ctx<'_>) {
+        let Some(here) = self.forwards.here.get_mut(&downlink) else {
+            return;
+        };
+        let before = core::mem::replace(&mut here.use_of_tunnel, Use::Certain);
+        if before == Use::Doubtful && !here.is_late {
+            cancel(here.timer, ctx);
+            here.timer = Some(ctx.set_timer(LONGEST_WAIT, Timer::Forwarding(here.tunnel)));
+        }
+    }
+
+    /// The phone is about to go on to another gNB, so it gets what waits now, unless that can
+    /// follow it.
+    pub(crate) fn deliver_before_leaving(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        for downlink in self.downlinks(id) {
+            if !self.forwards.is_away(downlink) {
+                self.wait_no_longer(downlink, ctx);
+            }
         }
     }
 

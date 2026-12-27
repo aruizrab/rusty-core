@@ -3055,6 +3055,29 @@ fn a_slow_upf_does_not_stop_a_handover() {
     assert_eq!(relay_of_upf(&core), None);
 }
 
+/// It has one tunnel for each session, and one request about it at a time.
+#[test]
+fn a_handover_does_not_wait_while_the_upf_works_on_the_last_tunnel() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let _caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.network.run(Duration::from_millis(700));
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    core.prepare(context, wants_all());
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.prepare(context, wants_all());
+    core.updated().0.unwrap();
+    let _caught = core.catch(common::MODIFICATION);
+    core.hand_over(context, HandoverState::Cancelled, None)
+        .unwrap();
+    core.prepare(context, wants_all());
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+}
+
 /// TS 29.244 §6.4: the UPF can get several requests at once.
 #[test]
 fn nothing_else_waits_for_the_tunnel() {

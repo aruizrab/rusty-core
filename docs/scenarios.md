@@ -474,7 +474,8 @@ through the UPF (TS 23.502 §4.9.1.3.3).
 
 An end marker from the UPF says that no more come to the old gNB. If it is lost, the old gNB stops after 5 seconds.
 The new one keeps the packets of the UPF for at most one second. That begins when the phone arrives, or with the first of
-these packets if there is no connection over Xn. It keeps at most 1,024 of them for a session, and as many from the old
+these packets if there is no connection over Xn. Without one, it is only 0.1 seconds if nothing has come from the old
+gNB, which may have been told to send nothing. It keeps at most 1,024 of them for a session, and as many from the old
 gNB until the phone is there. When it stops waiting, it gives the phone what it has, although that may be in the wrong
 order, and for 5 more seconds what still comes from the old gNB.
 More packets for a phone that is not there yet are lost.

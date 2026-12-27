@@ -436,6 +436,18 @@ fn packets_follow_a_phone_that_goes_on_at_once() {
     assert_eq!(quick.run_until(after(60)), []);
 }
 
+/// The third one wants none of its packets.
+#[test]
+fn a_phone_that_goes_on_gets_what_waits_first() {
+    let mut bench = arrived();
+    assert_eq!(bench.amf(switched()), is_switched());
+    assert_eq!(bench.upf(packet(FROM_UPF, 1)), []);
+    bench.phone(PHONE, Uplink::HearsBetter(THIRD_GNB));
+    let done = xn(&mut bench, THIRD_GNB, ready(1));
+    assert_eq!(done[0], to_phone(1));
+    assert_eq!(bench.lost(), []);
+}
+
 #[test]
 fn a_gnb_only_takes_what_the_other_one_offers() {
     let offers = [vec![], vec![flow(2)]];

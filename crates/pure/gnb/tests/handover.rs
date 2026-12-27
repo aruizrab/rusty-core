@@ -999,12 +999,58 @@ fn a_phone_does_not_wait_long_for_what_the_old_gnb_has() {
     without.phone(PHONE, Uplink::Arrive(1));
     assert_eq!(received(&without.run_until(after(2))), NONE);
     assert!(without.run_until(after(3)).contains(&ended));
+    // Without a packet from the old gNB, it may have been told to send none.
     assert_eq!(bench.run_until(after(1)), []);
     bench.send(UPF, data(NEW, 1));
-    let half = Duration::from_millis(500);
-    assert_eq!(received(&bench.run_until(after(1).after(half))), NONE);
+    let millis = |count| after(1).after(Duration::from_millis(count));
+    assert_eq!(received(&bench.run_until(millis(99))), NONE);
     bench.send(UPF, data(NEW, 2));
-    let done = bench.run_until(after(2));
+    let done = bench.run_until(millis(100));
     assert!(done.contains(&ended));
     assert_eq!(received(&done), [1, 2]);
+    // One that is late gets through, and changes nothing else.
+    assert_eq!(received(&bench.send(UPF, data(FORWARDED, 3))), [3]);
+    assert_eq!(received(&bench.send(UPF, data(NEW, 4))), [4]);
+    assert_eq!(received(&bench.run_until(after(5))), NONE);
+    assert_eq!(received(&bench.send(UPF, data(FORWARDED, 5))), [5]);
+    bench.run_until(after(7));
+    assert_eq!(received(&bench.send(UPF, data(FORWARDED, 6))), NONE);
+
+    // With one, the wait is a second, no matter which of the two comes first.
+    for is_before in [true, false] {
+        let (mut bench, _) = offered(flows());
+        bench.phone(PHONE, Uplink::Arrive(1));
+        bench.run_until(after(1));
+        if is_before {
+            bench.send(UPF, data(FORWARDED, 1));
+        }
+        bench.send(UPF, data(NEW, 2));
+        if !is_before {
+            bench.send(UPF, data(FORWARDED, 1));
+        }
+        bench.save_and_load();
+        assert_eq!(received(&bench.run_until(millis(500))), NONE);
+        // More of them do not make it longer.
+        bench.send(UPF, data(FORWARDED, 3));
+        assert_eq!(received(&bench.run_until(millis(999))), NONE);
+        assert_eq!(received(&bench.run_until(after(2))), [2]);
+    }
+}
+
+/// The phone goes on before the end marker came, to a gNB that wants none of its packets.
+#[test]
+fn a_phone_that_goes_on_gets_what_waits_first() {
+    let (mut bench, _) = offered(flows());
+    bench.phone(PHONE, Uplink::Arrive(1));
+    bench.send(UPF, data(NEW, 1));
+    bench.phone(PHONE, BETTER);
+    let done = bench.amf(HandoverCommand {
+        amf_ue_id: amf_id(70),
+        ..command(target_container(9))
+    });
+    assert_eq!(received(&done), [1]);
+    let left = |did: &Did| matches!(did, Did::ToPhone(_, Downlink::HandOver { .. }));
+    let position = done.iter().position(left);
+    assert!(position > Some(0), "{done:?}");
+    assert_eq!(bench.gnb().lost_between_gnbs().count(), 0);
 }

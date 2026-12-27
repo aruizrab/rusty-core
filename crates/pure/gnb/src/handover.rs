@@ -409,9 +409,10 @@ impl Gnb {
             self.cancel_handover(connection, to, Stop::Unreadable, ctx);
             return;
         };
-        self.handovers.enter(ran_ue_id, Stage::Left, ctx);
         let moving = command.moving.as_deref().unwrap_or_default();
         self.forward_through_upf(phone, ran_ue_id, moving);
+        self.deliver_before_leaving(ran_ue_id, ctx);
+        self.handovers.enter(ran_ue_id, Stage::Left, ctx);
         let downlink = Downlink::HandOver { to, identity };
         ctx.send(phone, Message::Downlink(downlink));
         ctx.emit(|| Event::PhoneSentAway { phone, to });

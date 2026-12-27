@@ -260,9 +260,10 @@ impl Gnb {
             self.cancel_handover(connection, gnb, Stop::Unreadable, ctx);
             return;
         };
-        self.handovers.enter(id, Stage::Left, ctx);
         let admitted = answer.admitted.as_deref().unwrap_or_default();
         self.forward_to(gnb, phone, id, admitted);
+        self.deliver_before_leaving(id, ctx);
+        self.handovers.enter(id, Stage::Left, ctx);
         let downlink = Downlink::HandOver { to: gnb, identity };
         ctx.send(phone, Message::Downlink(downlink));
         ctx.emit(|| Event::PhoneSentAway { phone, to: gnb });
