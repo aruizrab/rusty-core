@@ -448,8 +448,9 @@ impl Gnb {
         (admitted, refused)
     }
 
-    /// The phone does not come (§8.2.3.2). If it is there already, or not known, this changes
-    /// nothing (§8.2.3.4).
+    /// The phone does not come (§8.2.3.2). If it is there already, this changes nothing. If the gNB
+    /// does not know the try, it ignores the message (§8.2.3.4), but also the request if that comes
+    /// later (see [`MEMORY`]).
     pub(crate) fn cancelled_over_xn(
         &mut self,
         gnb: NodeId,
