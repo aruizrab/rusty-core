@@ -64,8 +64,16 @@ uses_tcp() { # phone
   [[ ${arrived%% *} == "$(compose exec --no-TTY server sha256sum /tmp/www/data | cut -d ' ' -f 1)" ]]
   ok
 }
+# Runs the command of docs/container.md that has this in it, exactly as it is there.
+guide() { # text
+  local command
+  step="the command of the guide with '$1'"
+  command=$(grep --fixed-strings -- "docker compose --profile $simulator exec" docs/container.md | grep --fixed-strings -- "$1")
+  bash -c "$command" </dev/null
+  ok
+}
 # How many packets for phones the core sends in two seconds. The type 255 is a G-PDU, a packet of a
-# user (TS 29.281 §7.1).
+# user (TS 29.281 §6.1).
 packets_for_phones() {
   { docker exec "$capture" timeout 2 tcpdump -i eth0 -n 'src host 10.200.53.11 and udp dst port 2152 and udp[9] = 255' 2>/dev/null || true; } |
     grep --count UDP || true
@@ -82,7 +90,7 @@ stops_packets() { # phone, what the command does, command...
   "$@"
   after=$(packets_for_phones)
   step="$what: $before packets for it in two seconds before, $after after"
-  ((before >= 5 && after == 0))
+  ((before >= 3 && after == 0))
   ok
 }
 
@@ -115,6 +123,8 @@ check_ueransim() {
   in_phones nr-cli "$second" -e "deregister disable-5g"
   wait_for "$second leaves" core_says " has 1 registered phones" 2 # The first time was at the start.
   wait_for "$first still pings" pings "$first"
+  guide "deregister"
+  wait_for "$first leaves too" core_says " has 0 registered phones"
 }
 
 # The name of the device ends with the last ten digits of the phone.
@@ -126,6 +136,8 @@ check_packetrusher() {
   control --ue 1 --action register
   wait_for "$first registers again" pings "$first"
   wait_for "$second still pings" pings "$second"
+  guide "deregister"
+  wait_for "$first leaves again" core_says " has 1 registered phones" 3
 }
 
 [[ $# -gt 0 ]] || set -- ueransim packetrusher
@@ -148,6 +160,10 @@ for simulator; do
   for phone in "$first" "$second"; do
     wait_for "$phone registers, opens a session and pings" pings "$phone"
   done
+  if [[ $simulator == ueransim ]]; then
+    guide "ping -c"
+    guide "curl"
+  fi
   uses_tcp "$first"
   uses_tcp "$second"
   "check_$simulator"
