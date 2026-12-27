@@ -46,9 +46,10 @@ impl Privacy {
                 packet.octets.fill(0);
                 Message::N6(packet)
             }
-            // N4 has no identities and no packets. Those of the other messages are text.
+            // N4 and Xn have no identities and no packets. Those of the other messages are text.
             Message::N2Lost
             | Message::N3(_)
+            | Message::Xn(_)
             | Message::N4(_)
             | Message::N6(_)
             | Message::Namf(_)

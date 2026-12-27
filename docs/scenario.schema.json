@@ -376,6 +376,11 @@
           "type": "string"
         },
         {
+          "const": "xn",
+          "description": "Between two gNBs.",
+          "type": "string"
+        },
+        {
           "const": "n4",
           "description": "Between the SMF and the UPF.",
           "type": "string"
@@ -419,6 +424,14 @@
           "description": "Tracking area code of its cell: six hexadecimal digits.",
           "pattern": "^[0-9A-Fa-f]{6}$",
           "type": "string"
+        },
+        "xn": {
+          "description": "The gNBs to which it is connected over Xn, so that they can hand phones over to each other\nwithout the AMF. Both have to want that. If absent, all gNBs that share a group of moving\nphones with it. Needs the section `radio`.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -544,6 +557,11 @@
         {
           "const": "n4",
           "description": "Between SMF and UPF.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "Between two gNBs.",
           "type": "string"
         }
       ]

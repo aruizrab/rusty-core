@@ -16,6 +16,7 @@ use rusty_core_codec::{
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
     traffic::TunnelDatagram,
+    xnap,
 };
 use rusty_core_gnb::{Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -36,6 +37,7 @@ pub(crate) fn neighbor() -> Neighbor {
         plmn: "999-70".parse().expect("a valid network"),
         id: GnbId::new(2, 24).expect("a valid identity"),
         tracking_area: "000002".parse().expect("a valid area"),
+        has_xn: false,
     }
 }
 
@@ -45,6 +47,7 @@ pub(crate) enum Did {
     ToAmf(ngap::Message),
     ToPhone(NodeId, Downlink),
     ToUpf(TunnelDatagram),
+    ToGnb(NodeId, xnap::Message),
     Reported(Event),
 }
 
@@ -67,6 +70,10 @@ impl Observer<Gnb> for Recorder {
                     Did::ToUpf(datagram.clone())
                 }
                 Message::Downlink(downlink) => Did::ToPhone(to, downlink.clone()),
+                Message::Xn(octets) => {
+                    let received = xnap::Message::decode(octets).expect("a valid message");
+                    Did::ToGnb(to, received.message)
+                }
                 Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),

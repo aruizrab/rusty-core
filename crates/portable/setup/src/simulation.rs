@@ -134,16 +134,17 @@ impl Simulation {
             simulation.add(id, name, node)?;
         }
 
-        let neighbor = |gnb: &GnbSection| gnb::Neighbor {
-            plmn: network.plmn,
-            id: gnb.id,
-            tracking_area: gnb.tracking_area,
-        };
-        // Without a radio model, phones never move.
-        let moves = scenario.radio.is_some();
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
-            let others = scenario.gnbs.values().filter(|other| other.id != gnb.id);
-            let others = others.map(|other| (gnb_node(other.id), neighbor(other)));
+            let neighbors = scenario.neighbors(name).filter_map(|(other, has_xn)| {
+                let gnb = scenario.gnbs.get(other)?;
+                let neighbor = gnb::Neighbor {
+                    plmn: network.plmn,
+                    id: gnb.id,
+                    tracking_area: gnb.tracking_area,
+                    has_xn,
+                };
+                Some((gnb_node(gnb.id), neighbor))
+            });
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
                 name: NodeName::try_from(name.as_str())?,
@@ -154,7 +155,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
                 inactivity_timer: gnb.inactivity_timer,
-                neighbors: others.filter(|_| moves).collect(),
+                neighbors: neighbors.collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;

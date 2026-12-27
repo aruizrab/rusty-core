@@ -9,6 +9,7 @@ use rusty_core_codec::{
         self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
     },
     traffic::{IpPacket, TunnelDatagram},
+    xnap,
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
@@ -24,6 +25,8 @@ pub enum Message {
     N2Lost,
     /// One GTP-U packet, to or from a UPF.
     N3(TunnelDatagram),
+    /// The octets of one `XnAP` message, to or from another gNB.
+    Xn(Vec<u8>),
     /// From a phone.
     Uplink(Uplink),
     /// To a phone.
@@ -36,19 +39,21 @@ impl HideKeys for Message {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
         }
     }
 }
 
-/// Leaves out the octets of N2, because some messages there carry a key.
+/// Leaves out the octets of N2 and Xn, because some messages there carry a key.
 impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
             Self::N3(datagram) => datagram.fmt(f),
+            Self::Xn(octets) => write!(f, "Xn({} octets)", octets.len()),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
         }
@@ -199,6 +204,8 @@ pub enum Timer {
     Inactivity(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
+    /// Ask this gNB again for a connection over Xn.
+    XnSetup(NodeId),
 }
 
 /// What a gNB reports about itself.
@@ -271,6 +278,46 @@ pub enum Event {
         phone: NodeId,
         /// The session.
         session: PduSessionId,
+    },
+    /// The gNB is connected to another one over Xn. If it was before, the other one started anew.
+    XnSetUp {
+        /// The other gNB.
+        gnb: NodeId,
+    },
+    /// Another gNB does not want a connection over Xn.
+    XnRefused {
+        /// The other gNB.
+        gnb: NodeId,
+        /// Why. It should say so.
+        cause: Option<xnap::Cause>,
+        /// After what time the gNB asks again.
+        retry_after: Duration,
+    },
+    /// The gNB did not want a connection over Xn with another one, and said why.
+    XnNotSetUp {
+        /// The other gNB.
+        gnb: NodeId,
+        /// Why.
+        cause: xnap::Cause,
+    },
+    /// Another gNB did not answer the request for a connection over Xn, which the gNB sends again.
+    XnNotAnswered {
+        /// The other gNB.
+        gnb: NodeId,
+    },
+    /// Another gNB sent something that is not a valid message.
+    XnUndecodable {
+        /// The other gNB.
+        gnb: NodeId,
+        /// What is wrong.
+        error: xnap::DecodeError,
+    },
+    /// Another gNB reports a fault in what this one sent.
+    ReportedByGnb {
+        /// The other gNB.
+        gnb: NodeId,
+        /// What went wrong, if it said so.
+        cause: Option<xnap::Cause>,
     },
     /// A phone is no longer connected, and has no data session here any more.
     PhoneReleased {

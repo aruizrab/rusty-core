@@ -112,6 +112,12 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     inactivity_timer: Option<Spanned<Time>>,
+    /// The gNBs to which it is connected over Xn, so that they can hand phones over to each other
+    /// without the AMF. Both have to want that. If absent, all gNBs that share a group of moving
+    /// phones with it. Needs the section `radio`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
+    xn: Option<Spanned<Vec<Spanned<Name>>>>,
     /// Where its antenna is. Needed with the section `radio`, and only possible then.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PositionFile", transform = without_default)]
@@ -579,6 +585,42 @@ pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mu
 }
 
 impl File {
+    /// Reports gNBs that cannot be connected as they say.
+    fn check_xn(&self, problems: &mut Problems) {
+        for (name, gnb) in &self.gnbs {
+            let Some(others) = &gnb.xn else { continue };
+            if self.radio.is_none() {
+                let message = "`xn` needs the section `radio`, because only moving phones need it";
+                problems.add(others.referenced, message.to_owned());
+            }
+            let others = others.value.iter();
+            problems.repeats(
+                others
+                    .clone()
+                    .map(|other| (other.referenced, &other.value))
+                    .collect(),
+                |other, line| format!("{other} is already on line {line}"),
+            );
+            for other in others {
+                let message = if other.value == *name {
+                    "a gNB has no connection to itself".to_owned()
+                } else if let Some(peer) = self.gnbs.get(&other.value) {
+                    let wanted = peer.xn.as_ref().map(|xn| &xn.value);
+                    if wanted.is_none_or(|xn| xn.iter().any(|it| it.value == *name)) {
+                        continue;
+                    }
+                    format!(
+                        "both gNBs have to want the connection, but {} does not name {name}",
+                        other.value
+                    )
+                } else {
+                    no_gnb(&other.value)
+                };
+                problems.add(other.referenced, message);
+            }
+        }
+    }
+
     fn check(self) -> Result<Scenario, Vec<Problem>> {
         let mut problems = Problems::default();
 
@@ -610,6 +652,7 @@ impl File {
                 problems.add(timer.referenced, message);
             }
         }
+        self.check_xn(&mut problems);
         let phones = self.phones.values();
         problems.repeats(
             phones
@@ -755,8 +798,17 @@ impl File {
             .collect();
         interfaces.sort();
         let radio = self.radio.as_ref().map(RadioFile::radio);
+        let names: BTreeSet<_> = self.gnbs.keys().cloned().collect();
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
+            let xn = gnb.xn.as_ref().map(|others| {
+                let others = others.value.iter();
+                others
+                    .map(|other| other.value.clone())
+                    .collect::<BTreeSet<_>>()
+            });
             let gnb = Gnb {
+                // The default, if it is spelled out.
+                xn: xn.filter(|others| others.len() + 1 < names.len()),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 id: gnb.id.value,

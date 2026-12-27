@@ -65,7 +65,7 @@ groups:
 timeline: []
 
 capture:
-  interfaces: [n1, n2]
+  interfaces: [n1, n2, xn]
   export_keys: true
 
 stop:
