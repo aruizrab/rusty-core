@@ -10,7 +10,7 @@ The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
 sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 130 MB. Eleven phones never open
+`cargo run --release`, which writes about 24 MB. Eleven phones never open
 a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
@@ -23,7 +23,8 @@ breaks messages.
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
-| `events.jsonl`, `events.parquet` | [Everything that happened](#events), as a table in two formats | Always |
+| `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
+| `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
@@ -67,12 +68,24 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
-| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
+| `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
 
 ## Events
 
-`events.jsonl` and `events.parquet` have the same rows, one for each event, in the order
+A run writes its events as Parquet. `capture` can ask for lines of JSON (JSONL) instead, or for both:
+
+```yaml
+capture:
+  interfaces: []
+  tables: [parquet, jsonl]   # Or only one of them. Without this line, [parquet].
+```
+
+JSONL is easy to read with any text tool. But it writes each octet of a message as two digits, so with much traffic it
+takes many times the space, and most of the time that recording adds ([numbers](performance.md#recording-traffic)). `files` in
+the manifest says which ones a run has. There is no run without any, because every recording has its events.
+
+Both formats have the same rows, one for each event, in the order
 in which things happened. Any tool for tables reads them, and the [web console](console.md) shows them. With
 [DuckDB](https://duckdb.org), this shows what the nodes reported:
 
@@ -219,7 +232,7 @@ At the end of each, the [table](#events) gets a row for each measurement:
 | `cause` | The last event that changed the value. For a maximum, the one that reached it |
 | `data` | `value`, the length of the interval as `interval_ns`, and for some `slice` or `cause` |
 
-The Parquet file is much faster to read for this than the JSONL file. This gives the registered phones
+The Parquet file is much faster to read for this than a JSONL file. This gives the registered phones
 over time:
 
 ```sql

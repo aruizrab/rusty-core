@@ -8,6 +8,10 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
+  took most of the space and time of a recording. To get it back, add
+  [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
+  `run`. `[jsonl]` alone works as well.
 - `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of

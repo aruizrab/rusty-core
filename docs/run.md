@@ -62,6 +62,7 @@ metrics:                     # Prometheus can ask for measurements. Not at all i
   port: 9464
 capture:
   interfaces: [n2, n3, n4]   # What to capture, if the run is recorded. Nothing if absent.
+  tables: [parquet]          # The formats of the events, if the run is recorded: `parquet`, `jsonl` or both.
   measure_every: 1s          # The length of the intervals for measurements, also those for Prometheus.
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.

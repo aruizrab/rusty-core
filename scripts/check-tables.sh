@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Record a ping through the core and have DuckDB read the event tables. Needs Python with
+# Record a ping through the core with both event tables and have DuckDB read them. Needs Python with
 # the package duckdb. PYTHON names another one than python3. The directory of a recorded run
-# can be named instead.
+# that has both tables can be named instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,7 +9,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 run=${1:-$work/run}
-[[ -n ${1:-} ]] || cargo run --quiet --locked -- sim scenarios/one-ping.yaml "$run" >/dev/null
+if [[ -z ${1:-} ]]; then
+  sed 's/^capture:$/&\n  tables: [parquet, jsonl]/' scenarios/one-ping.yaml >"$work/both.yaml"
+  cargo run --quiet --locked -- sim "$work/both.yaml" "$run" >/dev/null
+fi
 
 "${PYTHON:-python3}" - "$run" <<'END'
 import sys

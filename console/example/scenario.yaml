@@ -58,3 +58,4 @@ stop:
 
 capture:
   interfaces: []
+  tables: [parquet, jsonl]

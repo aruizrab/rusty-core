@@ -71,12 +71,13 @@ and use it like smartphones for up to a minute:
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.06 s | 0.3 s |
 | Longest time in which the page could do nothing | 0.02 s | 0.15 s |
-| Recording the same run, about 4 GB | 34 s | 120 s |
+| Recording the same run, 0.6 GB | 11 s | None |
+| The same with [JSONL](datasets.md#events) too, about 4 GB | 34 s | 120 s |
 | 60 seconds of 10,000 phones, as fast as possible | 59 s | None |
 
-So 10,000 phones, the most that the control API accepts, are just about possible in real time. For recordings, 2,000 busy phones are
-a practical limit: 10,000 give 19 GB. WebAssembly can use 4 GB of memory. Files of a dataset leave it while they
+So 10,000 phones, the most that the control API accepts, are just about possible in real time. Recorded for 60 seconds,
+so many busy phones give 3 GB, and 19 GB with JSONL too, for which 2,000 are a practical limit. WebAssembly can use 4 GB of memory. Files of a dataset leave it while they
 grow, and the browser keeps them, on the disk if they are large.
 
-`scripts/check-browser.sh` measures all but the last line, and compares the files of a dataset with those of the command line.
+`scripts/check-browser.sh` measures the lines that have a limit, and compares the files of a dataset with those of the command line.
 The limits are in `crates/portable/browser/tests/limits.json`.
