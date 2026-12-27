@@ -33,7 +33,7 @@ pub(crate) const HTTPS: u16 = 443;
 pub(crate) const AT_GNB: u32 = 0x77;
 
 /// Numbers of rules. A pair of detection and forwarding rule has the same number.
-const UPLINK: u16 = 1;
+pub(crate) const UPLINK: u16 = 1;
 pub(crate) const DOWNLINK: u16 = 2;
 
 fn qfi(number: u8) -> Qfi {
@@ -52,7 +52,7 @@ pub(crate) fn udp(source: (Ipv4Addr, u16), destination: (Ipv4Addr, u16)) -> Vec<
     packet
 }
 
-fn from_phone() -> Vec<u8> {
+pub(crate) fn from_phone() -> Vec<u8> {
     udp((PHONE, 40_000), (SERVER, DNS))
 }
 
@@ -74,7 +74,7 @@ pub(crate) fn in_tunnel(
     packet.encode().unwrap()
 }
 
-fn uplink_flow(flow: u8) -> PduSessionContainer {
+pub(crate) fn uplink_flow(flow: u8) -> PduSessionContainer {
     PduSessionContainer::Uplink(Uplink::new(qfi(flow)))
 }
 
@@ -181,7 +181,7 @@ impl Running {
     }
 
     /// The phone sends a packet in flow 9.
-    fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
+    pub(crate) fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
         let tunnel = self.tunnel;
         self.n3(in_tunnel(
             tunnel,
