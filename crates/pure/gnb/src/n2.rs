@@ -9,7 +9,7 @@ use rusty_core_codec::ngap::{
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
     NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
-    UplinkNasTransport,
+    UplinkNasTransport, UplinkRanStatusTransfer,
 };
 
 use crate::{
@@ -134,6 +134,10 @@ impl Gnb {
             Ngap::HandoverNotify(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
                 self.refuse(HandoverNotify::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::UplinkRanStatusTransfer(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(UplinkRanStatusTransfer::PROCEDURE_CODE, ids, ctx);
             }
             Ngap::HandoverCancel(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));

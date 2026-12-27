@@ -242,6 +242,14 @@ pub(crate) fn source_container() -> ngap::SourceContainer {
     }
 }
 
+/// Of two bearers: see `bearer_status` in `differential.rs`.
+pub(crate) fn bearer_status() -> ngap::BearerStatus {
+    ngap::BearerStatus(vec![
+        2, 0, 32, 15, 255, 0, 1, 0, 15, 160, 1, 0, 0, 7, 0, 0, 31, 65, 0, 3, 255, 255, 63, 255, 64,
+        0, 0, 1,
+    ])
+}
+
 pub(crate) fn target_container() -> ngap::TargetContainer {
     let command = rrc::HandoverCommand {
         identity: 0x1234,
@@ -368,6 +376,18 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             amf_ue_id,
             ran_ue_id,
             location: Some(location()),
+        }
+        .into(),
+        ngap::UplinkRanStatusTransfer {
+            amf_ue_id,
+            ran_ue_id,
+            status: bearer_status(),
+        }
+        .into(),
+        ngap::DownlinkRanStatusTransfer {
+            amf_ue_id,
+            ran_ue_id,
+            status: bearer_status(),
         }
         .into(),
         ngap::HandoverCancel {

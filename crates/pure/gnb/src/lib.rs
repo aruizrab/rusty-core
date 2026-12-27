@@ -41,6 +41,8 @@
 //!   the AMF did.
 //! - It keeps a session whose tunnel the UPF does not know, and only reports it
 //!   (issue #176).
+//! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
+//!   §8.4.6), and ignores what another says about that.
 //! - It does not limit the rate of packets, and treats all flows alike.
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).

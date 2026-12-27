@@ -10,11 +10,11 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
-        AmfUeNgapId, Cause, CauseRadioNetwork, CriticalityDiagnostics, HandoverCancelAcknowledge,
-        HandoverCommand, HandoverFailure, HandoverNotify, HandoverPreparationFailure,
-        HandoverRefusedTransfer, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
-        HandoverTarget, HandoverType, SessionItem, SessionToTakeOver, SetupFailureTransfer,
-        Transfer,
+        AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
+        DownlinkRanStatusTransfer, HandoverCancelAcknowledge, HandoverCommand, HandoverFailure,
+        HandoverNotify, HandoverPreparationFailure, HandoverRefusedTransfer, HandoverRequest,
+        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType, SessionItem,
+        SessionToTakeOver, SetupFailureTransfer, Transfer,
     },
     sbi::{
         RequestId,
@@ -447,6 +447,28 @@ impl Amf {
             diagnostics,
         };
         send_ngap(connection.gnb, &command.into(), ctx)
+    }
+
+    /// Execution, step 2: the new gNB learns how far the old one got with the packets of the phone.
+    pub(crate) fn pass_status_on(
+        &mut self,
+        id: AmfUeNgapId,
+        status: BearerStatus,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let handover = self.phones.handover(id);
+        let commanded = handover.filter(|handover| handover.stage == Stage::Commanded);
+        let new_id = commanded.map(|handover| handover.new_id);
+        let there = new_id.and_then(|new_id| Some((new_id, self.phones.connection(new_id)?)));
+        let Some((new_id, connection)) = there else {
+            return ctx.emit(|| Event::Ignored);
+        };
+        let transfer = DownlinkRanStatusTransfer {
+            amf_ue_id: new_id,
+            ran_ue_id: connection.ran_id,
+            status,
+        };
+        send_ngap(connection.gnb, &transfer.into(), ctx);
     }
 
     /// Execution, steps 5 to 14: the phone is at the new gNB, where it had the number `new_id` so

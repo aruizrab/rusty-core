@@ -697,7 +697,7 @@ fn refuses_requests_that_only_a_gnb_sends() {
 
 /// The requests of a handover, for the phone with these numbers. The first two have an answer
 /// that refuses them.
-fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 3] {
+fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::Message; 4] {
     let tai: Tai = "999-70-000001".parse().expect("an area");
     let transfer = ngap::Transfer(vec![1]);
     let session = PduSessionId::new(1).expect("a session");
@@ -731,7 +731,12 @@ fn handover_requests(amf_ue_id: AmfUeNgapId, ran_ue_id: RanUeNgapId) -> [ngap::M
         ran_ue_id,
         cause,
     };
-    [required.into(), notify.into(), cancel.into()]
+    let status = ngap::UplinkRanStatusTransfer {
+        amf_ue_id,
+        ran_ue_id,
+        status: ngap::BearerStatus(vec![1]),
+    };
+    [required.into(), notify.into(), cancel.into(), status.into()]
 }
 
 /// TS 38.413 §10.4. The AMF must not wait for an answer.
@@ -754,7 +759,7 @@ fn refuses_handovers_that_make_no_sense() {
         });
         refused.into()
     };
-    let answers = [not_prepared.into(), refused(11), refused(10)];
+    let answers = [not_prepared.into(), refused(11), refused(10), refused(49)];
     for (message, answer) in handover_requests(amf, ran).into_iter().zip(answers) {
         assert_eq!(bench.amf(message), [Did::ToAmf(answer), unexpected(AMF)]);
     }
