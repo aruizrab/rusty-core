@@ -5,10 +5,10 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use core::time::Duration;
+use core::{iter, time::Duration};
 
 use rusty_core_node::Time;
-use rusty_core_radio::{A3Event, A3Monitor, Cell, Environment, Level, Position, RadioMap};
+use rusty_core_radio::{A3Event, A3Monitor, Area, Cell, Environment, Level, Position, RadioMap};
 
 const CELL: Cell = Cell {
     id: 1,
@@ -90,6 +90,54 @@ fn a_place_stays_as_it_is() {
     assert_eq!(one.rsrp(1, place), None);
 }
 
+/// Phones hear the same whether or not the map was prepared, also outside the area, at its edges, and
+/// if only a part fits.
+#[test]
+fn a_prepared_map_says_the_same() {
+    let other = Cell {
+        id: 2,
+        position: at(-300, 200),
+        ..CELL
+    };
+    let area = Area {
+        from: at(-400, -150),
+        to: at(400, 250),
+    };
+    let edges = [
+        -60_000, -40_001, -40_000, -5000, -1, 0, 4999, 40_000, 40_001,
+    ];
+    let places = || {
+        let all = edges.iter().flat_map(|x| edges.map(|y| (*x, y)));
+        all.chain((-600..600).map(|i| (i * 97, i * 53)))
+            .map(|(x, y)| Position { x, y })
+    };
+    for environment in [
+        Environment::RuralMacro,
+        Environment::UrbanMacro,
+        Environment::UrbanMicro,
+    ] {
+        let plain = RadioMap::new(3, environment, vec![CELL, other]).unwrap();
+        for limit in [0, 200, 400, 5000, usize::MAX] {
+            let mut prepared = plain.clone();
+            prepared.prepare(area, limit);
+            assert_eq!(prepared, plain);
+            // Also below and above the levels that it knows.
+            for other in [-30_000, -20_001, -20_000, -19_999, -1, 0, 1, 5000] {
+                let heard = [(0, level(-9000)), (1, level(other))];
+                assert_eq!(prepared.sinr(0, &heard), plain.sinr(0, &heard));
+            }
+            for place in places() {
+                let one_by_one: Vec<_> =
+                    (0..2).filter_map(|cell| plain.rsrp(cell, place)).collect();
+                let together: Vec<_> = prepared.all_rsrp(place).collect();
+                assert_eq!(together, one_by_one, "{environment:?}, {limit}, {place:?}");
+                let heard: Vec<_> = together.into_iter().enumerate().collect();
+                assert_eq!(prepared.sinr(0, &heard), plain.sinr(0, &heard));
+            }
+        }
+    }
+}
+
 /// The noise in a resource element is -174 + 10 lg 30000 + 9 = -120.23 dBm.
 #[test]
 fn the_ratio_counts_noise_and_the_cells_of_the_same_channel() {
@@ -132,7 +180,7 @@ fn a_phone_that_goes_to_another_cell_triggers_the_event_near_the_middle() {
             let triggers = |x: &i32| {
                 now = now.after(Duration::from_millis(200));
                 let [serving, neighbor] = [0, 1].map(|number| map.rsrp(number, at(*x, 0)).unwrap());
-                let changes = monitor.measured(&event, now, serving, &[(1, neighbor)]);
+                let changes = monitor.measured(&event, now, serving, iter::once((1, neighbor)));
                 !changes.is_empty()
             };
             (0..=1000).step_by(2).find(triggers).unwrap()

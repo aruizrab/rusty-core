@@ -26,9 +26,7 @@ pub struct Cells {
 impl Cells {
     /// How strong each cell is at a place, with its number.
     fn heard_at(&self, position: Position) -> Vec<(usize, Level)> {
-        (0..self.gnbs.len())
-            .filter_map(|number| Some((number, self.map.rsrp(number, position)?)))
-            .collect()
+        self.map.all_rsrp(position).enumerate().collect()
     }
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
@@ -211,31 +209,35 @@ impl Phone {
             return;
         };
         if radio == Radio::InService {
-            let others = heard.iter().filter(|(other, _)| *other != number);
-            let others = others.filter(|(other, _)| cells.gnb(*other).is_some());
+            let others = heard
+                .iter()
+                .filter(|(other, _)| *other != number && cells.gnb(*other).is_some());
             let others =
                 others.filter_map(|(other, level)| Some((u32::try_from(*other).ok()?, *level)));
-            let others: Vec<_> = others.collect();
             let event = &movement.handover;
-            moving.better.measured(event, ctx.now(), rsrp, &others);
+            moving.better.measured(event, ctx.now(), rsrp, others);
         } else {
             moving.better = A3Monitor::default();
         }
-        let triggered = heard.iter().copied().filter(|(other, _)| {
-            u32::try_from(*other).is_ok_and(|other| moving.better.is_triggered(other))
+        let triggered = moving.better.triggered().filter_map(|other| {
+            let other = usize::try_from(other).ok()?;
+            heard.get(other).copied()
         });
         let triggered: Vec<_> = triggered.collect();
         if let Some(better) = cells.best(&triggered) {
             ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
         }
-        if let Some(sinr) = cells.map.sinr(number, &heard) {
-            ctx.emit(|| Event::Measured {
+        // Only if somebody listens, because this takes long with many cells.
+        ctx.emit(|| {
+            let sinr = cells.map.sinr(number, &heard);
+            Event::Measured {
                 position,
                 gnb,
                 rsrp,
-                sinr,
-            });
-        }
+                // It is there, because the phone hears its own cell.
+                sinr: sinr.unwrap_or_default(),
+            }
+        });
     }
 
     /// A phone that moves takes the gNB that it hears best now, because it is about to connect.

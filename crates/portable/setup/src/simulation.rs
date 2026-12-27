@@ -581,6 +581,26 @@ fn create_phone(
     })?)
 }
 
+/// The cells, prepared for where phones go.
+fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
+    /// How many values the map may keep for each phone that moves. A phone needs hundreds with
+    /// each measurement if there are many cells, so this pays off after a few of them.
+    const FOR_EACH_PHONE: usize = 1000;
+    /// That is 64 MiB.
+    const AT_MOST: usize = 1 << 23;
+
+    let mut map = scenario.radio_map()?;
+    let groups = scenario.groups.values();
+    let moving = groups.filter_map(|group| Some((group.mobility.as_ref()?.area(), group.count)));
+    let all = moving
+        .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
+    if let Some((area, count)) = all {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        map.prepare(area, count.saturating_mul(FOR_EACH_PHONE).min(AT_MOST));
+    }
+    Some(map)
+}
+
 /// Makes the phones of a group share what they need to know about the cells.
 struct Movements<'a> {
     gnbs: &'a BTreeMap<Name, GnbSection>,
@@ -594,7 +614,7 @@ impl<'a> Movements<'a> {
     fn new(scenario: &'a Scenario) -> Self {
         Self {
             gnbs: &scenario.gnbs,
-            radio: scenario.radio_map().zip(scenario.radio.as_ref()),
+            radio: radio_map(scenario).zip(scenario.radio.as_ref()),
             cells: BTreeMap::new(),
         }
     }
