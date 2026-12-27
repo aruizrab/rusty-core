@@ -58,7 +58,9 @@ fn run(yaml: &str) -> Run {
         pages.extend(asking.current.take_changed(names));
         assert_eq!(asking.current.take_changed(names), None);
     }
+    let waiting = asking.recorder.waiting();
     let mut files = asking.recorder.finish().unwrap().files;
+    assert_eq!(files["metrics.txt"].len() as u64, waiting);
     let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
     let rows = jsonl
         .lines()

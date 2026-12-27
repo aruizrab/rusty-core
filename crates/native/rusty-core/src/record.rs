@@ -223,10 +223,11 @@ impl<'a> Recording<'a> {
         self.recorder.problem()
     }
 
-    /// How many octets its files have so far. A little more is still in memory.
+    /// How many octets its files have so far, with the measurements, which are written at the end.
+    /// A little more is still in memory.
     #[cfg(all(feature = "run", target_os = "linux"))]
     pub(crate) fn size(&self) -> u64 {
-        self.size.load(Ordering::Relaxed)
+        self.size.load(Ordering::Relaxed) + self.recorder.waiting()
     }
 
     /// Removes the directory, which has nothing but what was recorded, and those that were made for

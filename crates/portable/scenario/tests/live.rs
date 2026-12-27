@@ -185,6 +185,11 @@ capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us, size_limit_mib: 0}
     let none = SMALL.to_owned() + "n2: {addresses: []}\n";
     let expected = ["6:17: N2 needs at least one address"];
     assert_eq!(problems(Configuration::parse(&none)), expected);
+    for size in ["10GiB", "-1", "1.5", "4294967296"] {
+        let wrong = format!("{SMALL}capture: {{size_limit_mib: {size}}}\n");
+        let expected = ["6:27: a size in MiB has to be a number from 1 to 4294967295"];
+        assert_eq!(problems(Configuration::parse(&wrong)), expected, "{size}");
+    }
 }
 
 #[test]

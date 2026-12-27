@@ -236,8 +236,8 @@ impl<W> Observers<'_, W> {
         let limit = self.size_limit >> 20;
         match recording.finish() {
             Ok(checksum) => warn(format_args!(
-                "the recording in {directory} has reached {limit} MiB and ends here, but the core \
-                 goes on. For a longer one, raise size_limit_mib. sha256:{checksum}"
+                "the recording in {directory}, sha256:{checksum}, has reached {limit} MiB and ends \
+                 here, but the core goes on. For a longer one, raise size_limit_mib"
             )),
             Err(error) => warn(format_args!(
                 "nothing more is recorded in {directory}: {error}"
@@ -567,17 +567,31 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_ends_at_its_limit_and_the_core_goes_on() {
-        let yaml = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n\
-                    capture: {interfaces: [n3], size_limit_mib: 1}\n";
-        let parsed = Configuration::parse(yaml).unwrap();
+    fn a_flood_ends_a_recording_and_the_core_goes_on() {
+        ends_at_its_limit("interfaces: [n3]", 0);
+    }
+
+    /// They are only written at the end, but count from the start.
+    #[test]
+    fn measurements_end_a_recording_and_the_core_goes_on() {
+        ends_at_its_limit("measure_every: 1ms", 10);
+    }
+
+    /// Between two packets of a flood pass so many milliseconds.
+    fn ends_at_its_limit(capture: &str, pause: u64) {
+        let yaml = format!(
+            "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
+             capture: {{{capture}, size_limit_mib: 1}}\n"
+        );
+        let parsed = Configuration::parse(&yaml).unwrap();
         let keys = "format: 1\nsubscribers: [{supi: imsi-999700000000001, \
                     k: 00112233445566778899aabbccddeeff, opc: 63bfa50ee6523365ff14c1f45f88737d}]\n";
         let secrets = KeyFile::parse(keys, &parsed).unwrap();
         let mut core = LiveCore::new(&parsed, &secrets, System::default(), 0).unwrap();
         let (names, addresses) = (core.names.clone(), core.addresses.clone());
-        let directory = std::env::temp_dir().join(format!("rusty-core-limit-{}", process::id()));
-        let new = |create| Recorder::live(&parsed, yaml, [], &names, &addresses, create);
+        let directory =
+            std::env::temp_dir().join(format!("rusty-core-limit-{pause}-{}", process::id()));
+        let new = |create| Recorder::live(&parsed, &yaml, [], &names, &addresses, create);
         let recording = Recording::start(&directory, Readers::OnlyUser, new).unwrap();
         let rights = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(rights & 0o777, 0o700);
@@ -601,7 +615,8 @@ mod tests {
             assert!(sent < 10_000);
             let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
             core.sim.send(peer, UPF, message, &mut observers);
-            core.sim.run_until(core.sim.now(), &mut observers);
+            let next = core.sim.now().after(Duration::from_millis(pause));
+            core.sim.run_until(next, &mut observers);
             observers.flush().unwrap();
         }
         let size = |name| fs::metadata(directory.join(name)).unwrap().len();

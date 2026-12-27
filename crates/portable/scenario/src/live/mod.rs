@@ -132,6 +132,18 @@ pub struct LiveCapture {
     pub size_limit: u64,
 }
 
+/// A size in a configuration.
+#[derive(Clone, Copy)]
+struct Mebibytes(u32);
+
+impl<'de> Deserialize<'de> for Mebibytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let why = "a size in MiB has to be a number from 1 to 4294967295";
+        let size = u32::deserialize(deserializer);
+        size.map(Self).map_err(|_| D::Error::custom(why))
+    }
+}
+
 /// How large a recording gets if the configuration does not say it.
 const SIZE_LIMIT_MIB: u32 = 10 * 1024;
 
@@ -217,7 +229,7 @@ struct CaptureFile {
     #[serde(default)]
     user_packets: bool,
     #[serde(default, deserialize_with = "present")]
-    size_limit_mib: Option<Spanned<u32>>,
+    size_limit_mib: Option<Spanned<Mebibytes>>,
 }
 
 impl Configuration {
@@ -282,7 +294,7 @@ impl Configuration {
             problems.add(every.referenced, message);
         }
         if let Some(limit) = &file.capture.size_limit_mib
-            && limit.value == 0
+            && limit.value.0 == 0
         {
             let message = "`size_limit_mib` has to be at least 1".to_owned();
             problems.add(limit.referenced, message);
@@ -410,7 +422,7 @@ impl File {
                 measure_every: every.map_or(MEASURE_EVERY, |every| every.value.0),
                 real_identities: self.capture.real_identities,
                 user_packets: self.capture.user_packets,
-                size_limit: u64::from(limit.map_or(SIZE_LIMIT_MIB, |limit| limit.value)) << 20,
+                size_limit: u64::from(limit.map_or(SIZE_LIMIT_MIB, |limit| limit.value.0)) << 20,
             },
         }
     }

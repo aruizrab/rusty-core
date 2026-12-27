@@ -228,6 +228,12 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         self.result.as_ref().err()
     }
 
+    /// How many octets of measurements [`Recorder::finish`] will write, because their format wants
+    /// all of a kind together.
+    pub const fn waiting(&self) -> u64 {
+        self.metrics.octets()
+    }
+
     /// Says that the run is a fork of another one. The dataset then names it.
     pub fn forked_from(&mut self, parent: Parent) {
         self.manifest.parent = Some(parent);
@@ -310,7 +316,8 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             message = Some(hidden);
         }
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
-            self.metrics.add(event.time.as_nanos(), measured);
+            let node = node_name(self.names, measured.what.node());
+            self.metrics.add(event.time.as_nanos(), measured, &node)?;
         }
         if let Some(tables) = &mut self.tables {
             tables.add(event, message, self.names, self.privacy.names.as_mut())?;
