@@ -45,6 +45,9 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
+  processors. The released binaries use the memory allocator mimalloc, so that they gain from more
+  processors too.
 - Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
   core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
