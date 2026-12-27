@@ -20,6 +20,8 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- The core can be built for a browser, where it runs in a Web Worker, answers the control API and
+  records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
@@ -52,6 +54,9 @@ says how a new section is made.
 - gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
   `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why
+  others failed, and how long phones were on their way, with the names of
+  [TS 28.552](docs/datasets.md#measurements).
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all

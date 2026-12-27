@@ -106,8 +106,8 @@ release and checksums.
 ## Control API
 
 - [One protobuf definition](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto) is the source
-  for gRPC, REST and MCP. The browser build exposes the same calls over messages to a Web Worker.
-  [ADR 18](adr/0018-control-api.md) says how it is answered. So far, no program offers it.
+  for gRPC, REST and MCP. The [browser build](browser.md) exposes the same calls over messages to a Web Worker.
+  [ADR 18](adr/0018-control-api.md) says how it is answered. The programs do not offer it yet ([#61](https://github.com/aruizrab/rusty-core/issues/61)).
 - Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
 - A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
 - Streams are filtered on the server, resume from a cursor and report what they dropped.
@@ -116,6 +116,12 @@ release and checksums.
 - Even a core on the user's own machine checks the `Host` and `Origin` headers and asks for a token.
   Otherwise any website the user visits could try to drive it.
 - In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
+
+## Console
+
+A page of static files that shows saved and live runs in the same way. It has a place of its own in
+the events, so its view can be paused while a core in real time runs on.
+[ADR 19](adr/0019-web-console.md) says how it is built.
 
 ## Security
 
