@@ -238,10 +238,11 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         self.result.as_ref().err()
     }
 
-    /// How many octets of measurements [`Recorder::finish`] will write, because their format wants
-    /// all of a kind together.
-    pub const fn waiting(&self) -> u64 {
-        self.metrics.octets()
+    /// How many octets [`Recorder::finish`] will write of what grows with the run: the
+    /// measurements, because their format wants all of a kind together, and the end of the event
+    /// table in Parquet. Rows of that table that wait are not counted.
+    pub fn waiting(&self) -> u64 {
+        self.metrics.octets() + self.tables.as_ref().map_or(0, Tables::waiting)
     }
 
     /// Says that the run is a fork of another one. The dataset then names it.
