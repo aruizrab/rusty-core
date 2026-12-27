@@ -41,9 +41,9 @@
 //!   the AMF did.
 //! - It keeps a session whose tunnel the UPF does not know, and only reports it
 //!   (issue #176).
+//! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
+//!   §8.4.6), and ignores what another says about that.
 //! - It does not limit the rate of packets, and treats all flows alike.
-//! - In a handover through the AMF, the packets that still reach the old gNB are dropped, not
-//!   forwarded (issue #433).
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).
 //! - It has no flows with a guaranteed rate, and a change of a session cannot remove a flow.
@@ -238,7 +238,7 @@ pub struct Gnb {
     links: Links,
     /// What was lost of the packets for each phone, because it was on its way.
     lost_between_gnbs: BTreeMap<NodeId, Amount>,
-    /// The same for phones that were not here yet, and did not come.
+    /// The same for phones that are not here yet, or did not come.
     lost_before_arrival: Amount,
     forwards: Forwards,
 }
@@ -297,7 +297,7 @@ impl Gnb {
             .map(|(phone, amount)| (*phone, *amount))
     }
 
-    /// What other gNBs sent here for phones that did not come after all. The gNB does not know which
+    /// What other gNBs sent here for phones that have not come. The gNB does not know which
     /// phones those are.
     #[must_use]
     pub const fn lost_before_arrival(&self) -> Amount {

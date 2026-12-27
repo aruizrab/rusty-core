@@ -371,7 +371,7 @@ fn handover_accepted_transfer() -> Vec<u8> {
             flow(2, false),
         ]),
         qos_flow_failed_to_setup_list: Some(QosFlowListWithCause(vec![failed])),
-        data_forwarding_response_drb_list: None,
+        data_forwarding_response_drb_list: Some(bearer_forwarding()),
         ie_extensions: None,
     })
 }
@@ -382,6 +382,21 @@ fn both_addresses() -> UPTransportLayerInformation<'static> {
     tunnel(&[&v4[..], &v6].concat(), [1, 2, 3, 4])
 }
 
+fn bearer_forwarding() -> DataForwardingResponseDRBList<'static> {
+    let there = || Some(tunnel(&[192, 0, 2, 2], [0xFF; 4]));
+    let bearer = |id, downlink, uplink| DataForwardingResponseDRBItem {
+        drb_id: DRBID(id),
+        dl_forwarding_up_tnl_information: downlink,
+        ul_forwarding_up_tnl_information: uplink,
+        ie_extensions: None,
+    };
+    DataForwardingResponseDRBList(vec![
+        bearer(1, there(), Some(both_addresses())),
+        bearer(2, there(), None),
+        bearer(32, None, there()),
+    ])
+}
+
 fn handover_command_transfer() -> Vec<u8> {
     let flow = |id| QosFlowToBeForwardedItem {
         qos_flow_identifier: QosFlowIdentifier(id),
@@ -390,7 +405,7 @@ fn handover_command_transfer() -> Vec<u8> {
     encoded(&HandoverCommandTransfer {
         dl_forwarding_up_tnl_information: Some(both_addresses()),
         qos_flow_to_be_forwarded_list: Some(QosFlowToBeForwardedList(vec![flow(1), flow(63)])),
-        data_forwarding_response_drb_list: None,
+        data_forwarding_response_drb_list: Some(bearer_forwarding()),
         ie_extensions: None,
     })
 }
@@ -402,10 +417,47 @@ fn source_container(dropped: bool) -> Vec<u8> {
         dl_forwarding: forwarded.then_some(DLForwarding::dl_forwarding_proposed),
         ie_extensions: None,
     };
-    let session = |id, flows| PDUSessionResourceInformationItem {
+    let carried = |id, direction: Option<AssociatedQosFlowItemQosFlowMappingIndication>| {
+        AssociatedQosFlowItem {
+            qos_flow_identifier: QosFlowIdentifier(id),
+            qos_flow_mapping_indication: direction.filter(|_| dropped),
+            ie_extensions: None,
+        }
+    };
+    let bearer = |id, flows| DRBsToQosFlowsMappingItem {
+        drb_id: DRBID(id),
+        associated_qos_flow_list: AssociatedQosFlowList(flows),
+        ie_extensions: None,
+    };
+    let bearers = DRBsToQosFlowsMappingList(vec![
+        bearer(
+            1,
+            vec![
+                carried(1, Some(AssociatedQosFlowItemQosFlowMappingIndication::ul)),
+                carried(2, None),
+            ],
+        ),
+        bearer(
+            32,
+            vec![carried(
+                2,
+                Some(AssociatedQosFlowItemQosFlowMappingIndication::dl),
+            )],
+        ),
+    ]);
+    let from_4g = |id, dl_forwarding| ERABInformationItem {
+        e_rab_id: ERABID(id),
+        dl_forwarding,
+        ie_extensions: None,
+    };
+    let from_4g = ERABInformationList(vec![
+        from_4g(0, None),
+        from_4g(15, Some(DLForwarding::dl_forwarding_proposed)),
+    ]);
+    let session = |id, flows, bearers| PDUSessionResourceInformationItem {
         pdu_session_id: PDUSessionID(id),
         qos_flow_information_list: QosFlowInformationList(flows),
-        drbs_to_qos_flows_mapping_list: None,
+        drbs_to_qos_flows_mapping_list: bearers,
         ie_extensions: None,
     };
     let visited = |cell_size, seconds| LastVisitedCellItem {
@@ -428,10 +480,10 @@ fn source_container(dropped: bool) -> Vec<u8> {
     encoded(&SourceNGRANNodeToTargetNGRANNodeTransparentContainer {
         rrc_container: RRCContainer(vec![0x10, 0, 0x10, 0].into()),
         pdu_session_resource_information_list: Some(PDUSessionResourceInformationList(vec![
-            session(5, vec![flow(1, true), flow(2, false)]),
-            session(15, vec![flow(63, false)]),
+            session(5, vec![flow(1, true), flow(2, false)], Some(bearers)),
+            session(15, vec![flow(63, false)], None),
         ])),
-        e_rab_information_list: None,
+        e_rab_information_list: dropped.then_some(from_4g),
         target_cell_id: moved_cell(),
         index_to_rfsp: dropped.then_some(IndexToRFSP(256)),
         ue_history_information: UEHistoryInformation(vec![
@@ -447,6 +499,52 @@ fn target_container() -> Vec<u8> {
         rrc_container: RRCContainer(vec![0, 144, 25, 0, 80, 64, 128, 36, 105, 64, 192].into()),
         ie_extensions: None,
     })
+}
+
+/// Two bearers, one with short numbers and packets that are missing, and one with long numbers.
+fn bearer_status() -> RANStatusTransferTransparentContainer<'static> {
+    let short = |number, overflows| COUNTValueForPDCPSN12 {
+        pdcp_sn12: number,
+        hfn_pdcp_sn12: overflows,
+        ie_extensions: None,
+    };
+    let long = |number, overflows| COUNTValueForPDCPSN18 {
+        pdcp_sn18: number,
+        hfn_pdcp_sn18: overflows,
+        ie_extensions: None,
+    };
+    let missing = oxirush_ngap::aper::BitString::from([0b1010_0000, 0b0000_0001]);
+    RANStatusTransferTransparentContainer {
+        drbs_subject_to_status_transfer_list: DRBsSubjectToStatusTransferList(vec![
+            DRBsSubjectToStatusTransferItem {
+                drb_id: DRBID(1),
+                drb_status_ul: DRBStatusUL::dRBStatusUL12(DRBStatusUL12 {
+                    ul_count_value: short(4095, 1),
+                    receive_status_of_ul_pdcp_sdus: Some(missing),
+                    ie_extension: None,
+                }),
+                drb_status_dl: DRBStatusDL::dRBStatusDL12(DRBStatusDL12 {
+                    dl_count_value: short(7, 0),
+                    ie_extension: None,
+                }),
+                ie_extension: None,
+            },
+            DRBsSubjectToStatusTransferItem {
+                drb_id: DRBID(32),
+                drb_status_ul: DRBStatusUL::dRBStatusUL18(DRBStatusUL18 {
+                    ul_count_value: long(262_143, 16_383),
+                    receive_status_of_ul_pdcp_sdus: None,
+                    ie_extension: None,
+                }),
+                drb_status_dl: DRBStatusDL::dRBStatusDL18(DRBStatusDL18 {
+                    dl_count_value: long(0, 1),
+                    ie_extension: None,
+                }),
+                ie_extension: None,
+            },
+        ]),
+        ie_extensions: None,
+    }
 }
 
 /// The messages about a handover, for [`theirs`].
@@ -595,6 +693,18 @@ fn handover() -> Vec<NGAPPDU<'static>> {
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
             UserLocationInformation(location()),
+        ),
+        build_ngap!(
+            UplinkRANStatusTransfer,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            RANStatusTransfer_TransparentContainer(bearer_status()),
+        ),
+        build_ngap!(
+            DownlinkRANStatusTransfer,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            RANStatusTransfer_TransparentContainer(bearer_status()),
         ),
         build_ngap!(
             HandoverCancel,
@@ -1197,6 +1307,7 @@ proptest! {
         change in common::any::modify_request_transfer(),
         changed in common::any::modify_response_transfer(),
         accepted in common::any::handover_accepted_transfer(),
+        command in common::any::handover_command_transfer(),
         container in common::any::source_container(),
         cause in common::any::cause(),
     ) {
@@ -1223,6 +1334,7 @@ proptest! {
         check!(changed, PDUSessionResourceModifyResponseTransfer);
         check!(accepted, HandoverRequestAcknowledgeTransfer);
         check!(container, SourceNGRANNodeToTargetNGRANNodeTransparentContainer);
+        check!(command, HandoverCommandTransfer);
         let command = ours::ReleaseCommandTransfer { cause };
         check!(command, PDUSessionResourceReleaseCommandTransfer);
     }

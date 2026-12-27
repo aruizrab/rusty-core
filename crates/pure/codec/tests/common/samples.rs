@@ -194,13 +194,40 @@ pub(crate) fn handover_accepted_transfer() -> ngap::HandoverAcceptedTransfer {
         forwarding: Some(setup_request_transfer().uplink),
         flows: vec![moved(1, true), moved(2, false)],
         failed_flows: setup_response_transfer().failed_flows,
+        bearers: bearer_forwarding(),
     }
+}
+
+fn bearer(id: u8) -> ngap::BearerId {
+    id.try_into().unwrap()
+}
+
+fn bearer_forwarding() -> Vec<ngap::BearerForwarding> {
+    let tunnel = Some(setup_response_transfer().downlink);
+    vec![
+        ngap::BearerForwarding {
+            id: bearer(1),
+            downlink: tunnel,
+            uplink: Some(setup_request_transfer().uplink),
+        },
+        ngap::BearerForwarding {
+            id: bearer(2),
+            downlink: tunnel,
+            uplink: None,
+        },
+        ngap::BearerForwarding {
+            id: bearer(32),
+            downlink: None,
+            uplink: tunnel,
+        },
+    ]
 }
 
 pub(crate) fn handover_command_transfer() -> ngap::HandoverCommandTransfer {
     ngap::HandoverCommandTransfer {
         forwarding: Some(setup_request_transfer().uplink),
         flows: vec![flow(1), flow(63)],
+        bearers: bearer_forwarding(),
     }
 }
 
@@ -241,10 +268,21 @@ pub(crate) fn source_container() -> ngap::SourceContainer {
             ngap::SessionToMove {
                 session: session(5),
                 flows: vec![moved(1, true), moved(2, false)],
+                bearers: vec![
+                    ngap::BearerToMove {
+                        id: bearer(1),
+                        flows: vec![flow(1), flow(2)],
+                    },
+                    ngap::BearerToMove {
+                        id: bearer(32),
+                        flows: vec![flow(2)],
+                    },
+                ],
             },
             ngap::SessionToMove {
                 session: session(15),
                 flows: vec![moved(63, false)],
+                bearers: vec![],
             },
         ],
         target: cell,
@@ -261,6 +299,14 @@ pub(crate) fn source_container() -> ngap::SourceContainer {
             },
         ],
     }
+}
+
+/// Of two bearers: see `bearer_status` in `differential.rs`.
+pub(crate) fn bearer_status() -> ngap::BearerStatus {
+    ngap::BearerStatus(vec![
+        2, 0, 32, 15, 255, 0, 1, 0, 15, 160, 1, 0, 0, 7, 0, 0, 31, 65, 0, 3, 255, 255, 63, 255, 64,
+        0, 0, 1,
+    ])
 }
 
 pub(crate) fn target_container() -> ngap::TargetContainer {
@@ -389,6 +435,18 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             amf_ue_id,
             ran_ue_id,
             location: Some(location()),
+        }
+        .into(),
+        ngap::UplinkRanStatusTransfer {
+            amf_ue_id,
+            ran_ue_id,
+            status: bearer_status(),
+        }
+        .into(),
+        ngap::DownlinkRanStatusTransfer {
+            amf_ue_id,
+            ran_ue_id,
+            status: bearer_status(),
         }
         .into(),
         ngap::HandoverCancel {

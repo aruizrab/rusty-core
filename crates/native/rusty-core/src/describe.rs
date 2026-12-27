@@ -634,6 +634,18 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::NothingToRelease { session, .. } => {
             format!("could not end session {session} of a phone, because it does not have it")
         }
+        smf::Event::NotForwarded {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NotForwarded::Busy => "could not be asked for a tunnel",
+                smf::NotForwarded::TooSlow => "was too slow to make a tunnel",
+                smf::NotForwarded::Refused => "refused to make a tunnel",
+            };
+            format!(
+                "moves session {session} of a phone without the packets on their way, because the UPF {reason}"
+            )
+        }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
         smf::Event::SessionEstablished { session, .. } => {
             format!("has the tunnels of session {:#x} in the UPF", session.0)
@@ -1240,6 +1252,15 @@ mod tests {
             (
                 smf::Event::NothingToRelease { supi, session },
                 "could not end session 1 of a phone, because it does not have it",
+            ),
+            (
+                smf::Event::NotForwarded {
+                    supi,
+                    session,
+                    reason: smf::NotForwarded::TooSlow,
+                },
+                "moves session 1 of a phone without the packets on their way, because the UPF was too slow \
+                 to make a tunnel",
             ),
         ] {
             assert_eq!(smf_event(&event, &BTreeMap::new()), text);
