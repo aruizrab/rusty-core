@@ -4,6 +4,7 @@
 //! what clients send into the octets of its calls. Both gRPC and REST are made from the
 //! definition of the API, so a new call needs no change here.
 
+mod budget;
 mod core;
 mod grpc;
 mod guard;

@@ -20,6 +20,7 @@ use tokio::time::{sleep, timeout};
 use tonic::Status;
 use tonic::body::Body;
 
+use crate::budget::{Budget, Counted, Kept, Unread};
 use crate::core::Core;
 use crate::rest::{self, Routes};
 use crate::{Settings, grpc, guard};
@@ -30,15 +31,22 @@ pub(crate) const MAX_REQUEST: usize = 4 << 20;
 const KEEPALIVE: Duration = Duration::from_secs(60);
 /// The calls at the same time on one connection.
 const MAX_CALLS: u32 = 100;
+/// The most octets of HTTP/1.1 that wait to be read, so also of the headers of a request.
+const MAX_WAITING: usize = 64 << 10;
 
 /// What clients may take up.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     connections: u16,
+    /// The octets that all calls together can hold, roughly: requests until they are answered, and
+    /// answers until the clients have them. Streams count until they start, and have a limit of
+    /// their own.
+    octets: usize,
     /// How long a client can take to show the token on a new connection. Otherwise, strangers could
     /// hold all of them.
     time_to_prove: Duration,
-    /// How long a client can take to send a request, and the core to begin its answer.
+    /// How long a client can take to send a request, and the core to begin its answer. Also how
+    /// long the client can then take to read it, or else it would hold the memory for all others.
     time_to_answer: Duration,
 }
 
@@ -46,6 +54,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 512,
+            octets: 64 << 20,
             time_to_prove: Duration::from_secs(10),
             time_to_answer: Duration::from_secs(60),
         }
@@ -57,6 +66,7 @@ struct Server {
     limits: Limits,
     core: Core,
     routes: Routes,
+    budget: Arc<Budget>,
 }
 
 /// Accepts clients until the sender of `ended` is gone. Then it returns once each client has got
@@ -74,6 +84,7 @@ pub(crate) async fn listen(
         limits,
         core,
         routes: Routes::new(),
+        budget: Budget::new(limits.octets),
     });
     let connections = Arc::new(Semaphore::new(limits.connections.into()));
     loop {
@@ -150,17 +161,31 @@ async fn serve(
     is_trusted: Arc<AtomicBool>,
     mut ended: watch::Receiver<()>,
 ) {
+    let limit = server.limits.time_to_answer;
+    let unread = Arc::new(Unread::default());
+    let answers = Arc::clone(&unread);
     let service = service_fn(move |request| {
         let (server, is_trusted) = (Arc::clone(&server), Arc::clone(&is_trusted));
-        async move { Ok::<_, Infallible>(answer(request, &server, &is_trusted).await) }
+        let unread = Arc::clone(&answers);
+        async move { Ok::<_, Infallible>(answer(request, &server, &is_trusted, &unread).await) }
     });
+    let stalled = async {
+        while !unread.has_waited(limit) {
+            sleep(limit / 4).await;
+        }
+    };
     let mut http = auto::Builder::new(TokioExecutor::new());
-    http.http1().timer(TokioTimer::new());
+    http.http1()
+        .timer(TokioTimer::new())
+        .max_buf_size(MAX_WAITING);
     http.http2()
         .timer(TokioTimer::new())
         .max_concurrent_streams(MAX_CALLS);
     let connection = pin!(http.serve_connection(TokioIo::new(connection), service));
-    let Either::Right((_, mut connection)) = select(connection, pin!(ended.changed())).await else {
+    let (stalled, ended) = (pin!(stalled), pin!(ended.changed()));
+    let stop = select(stalled, ended);
+    let Either::Right((Either::Right(_), mut connection)) = select(connection, stop).await else {
+        // It is over, or its client does not read.
         return;
     };
     // It finishes the answers that it has begun.
@@ -176,6 +201,7 @@ async fn answer(
     request: Request<Incoming>,
     server: &Server,
     is_trusted: &AtomicBool,
+    unread: &Unread,
 ) -> Response<Body> {
     let (parts, body) = request.into_parts();
     let is_grpc = grpc::is_grpc(&parts);
@@ -190,17 +216,30 @@ async fn answer(
         return fail(status);
     }
     is_trusted.store(true, Ordering::Relaxed);
+    let headers = parts.headers.iter();
+    let headers = headers.map(|(name, value)| name.as_str().len() + value.len());
+    let octets =
+        headers.sum::<usize>() + parts.uri.path_and_query().map_or(0, |it| it.as_str().len());
+    let held = match server.budget.start(octets) {
+        Ok(held) => held,
+        Err(status) => return fail(status),
+    };
+    let body = Counted {
+        body,
+        held: Arc::clone(&held),
+    };
     let core = server.core.clone();
     let answer = async {
         if is_grpc {
-            let request = Request::from_parts(parts, body);
-            grpc::answer(request, server.routes.service(), core).await
+            grpc::answer(parts, body, server.routes.service(), core).await
         } else {
             rest::answer(&parts, body, &server.routes, core).await
         }
     };
     let answer = timeout(server.limits.time_to_answer, answer).await;
-    answer.unwrap_or_else(|_| fail(Status::deadline_exceeded("this took too long")))
+    let answer = answer.unwrap_or_else(|_| fail(Status::deadline_exceeded("this took too long")));
+    unread.add(&held);
+    answer.map(|body| Body::new(Kept::new(body, held)))
 }
 
 #[cfg(test)]
@@ -216,6 +255,7 @@ mod tests {
     const TOKEN: &str = "a-token-of-32-characters-or-more";
     const LIMITS: Limits = Limits {
         connections: 2,
+        octets: 100_000,
         time_to_prove: Duration::from_millis(300),
         time_to_answer: Duration::from_millis(300),
     };
@@ -223,7 +263,7 @@ mod tests {
     const LONG: Duration = Duration::from_secs(20);
 
     /// Runs as long as the test, whose runtime ends the tasks.
-    async fn start() -> std::net::SocketAddr {
+    async fn start(limits: Limits) -> std::net::SocketAddr {
         let settings = Settings {
             listen: "127.0.0.1:0".parse().unwrap(),
             names: Vec::new(),
@@ -242,7 +282,7 @@ mod tests {
         // Nothing is sent, and it is never dropped, so the server goes on.
         let (running, ended) = watch::channel(());
         std::mem::forget(running);
-        let server = listen(listener, Arc::new(settings), LIMITS, core, ended);
+        let server = listen(listener, Arc::new(settings), limits, core, ended);
         let _: JoinHandle<()> = tokio::spawn(server);
         address
     }
@@ -264,7 +304,7 @@ mod tests {
 
     #[tokio::test]
     async fn strangers_cannot_hold_the_connections() {
-        let address = start().await;
+        let address = start(LIMITS).await;
         let mut silent = TcpStream::connect(address).await.unwrap();
         let mut wrong = TcpStream::connect(address).await.unwrap();
         let hello = head("GET /v1alpha1/hello", 0, "wrong");
@@ -293,7 +333,7 @@ mod tests {
 
     #[tokio::test]
     async fn there_is_a_limit_of_connections() {
-        let address = start().await;
+        let address = start(LIMITS).await;
         let hello = head("GET /v1alpha1/hello", 0, TOKEN);
         let mut clients = Vec::new();
         for _ in 0..LIMITS.connections {
@@ -312,10 +352,123 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_does_not_take_forever() {
-        let address = start().await;
+        let address = start(LIMITS).await;
         let mut client = TcpStream::connect(address).await.unwrap();
         let head = head("POST /v1alpha1/runs", 100, TOKEN);
         client.write_all(head.as_bytes()).await.unwrap();
         assert_eq!(status(&mut client).await.unwrap(), "HTTP/1.1 504");
+    }
+    #[tokio::test]
+    async fn all_calls_together_have_a_limit() {
+        let limits = Limits {
+            connections: 10,
+            octets: 50_000,
+            time_to_answer: LONG,
+            ..LIMITS
+        };
+        let address = start(limits).await;
+        let mut waiting = Vec::new();
+        for _ in 0..4 {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let head = head("POST /v1alpha1/runs", 100, TOKEN);
+            client.write_all(head.as_bytes()).await.unwrap();
+            waiting.push(client);
+        }
+        let until = async |wanted: &str| {
+            let hello = head("GET /v1alpha1/hello", 0, TOKEN);
+            let mut found = String::new();
+            while found != wanted {
+                let mut client = TcpStream::connect(address).await.unwrap();
+                client.write_all(hello.as_bytes()).await.unwrap();
+                found = status(&mut client).await.unwrap();
+            }
+        };
+        let refused = timeout(LONG, until("HTTP/1.1 429")).await;
+        refused.expect("there is a limit");
+        drop(waiting);
+        let answered = timeout(LONG, until("HTTP/1.1 200")).await;
+        answered.expect("it goes on");
+    }
+
+    #[tokio::test]
+    async fn requests_count_while_they_arrive() {
+        let address = start(LIMITS).await;
+        let grpc = "POST /rusty_core.control.v1alpha1.ControlService/CreateRun";
+        for (line, content, refused) in [
+            ("POST /v1alpha1/runs", "application/json", "HTTP/1.1 429"),
+            (grpc, "application/grpc", "grpc-status: 8"),
+        ] {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let head = head(line, 1 << 20, TOKEN).replace("application/json", content);
+            client.write_all(head.as_bytes()).await.unwrap();
+            // The start of a message of gRPC. It is no JSON either way.
+            client.write_all(&[0, 0, 15, 0, 0]).await.unwrap();
+            client.write_all(&vec![0; 84_000]).await.unwrap();
+            // Alone, so that the server leaves nothing unread, which would reset the connection.
+            sleep(Duration::from_millis(50)).await;
+            client.write_all(&[0]).await.unwrap();
+            let mut answer = vec![0; 1024];
+            let read = timeout(LONG, client.read(&mut answer)).await.unwrap();
+            let answer = String::from_utf8_lossy(&answer[..read.unwrap()]);
+            assert!(answer.contains(refused), "{answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn headers_have_a_limit() {
+        let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
+        let long = format!("\r\nX-Long: {}\r\n\r\n", "x".repeat(2 * MAX_WAITING));
+        let hello = head("GET /v1alpha1/hello", 0, TOKEN).replace("\r\n\r\n", &long);
+        client.write_all(hello.as_bytes()).await.unwrap();
+        assert_eq!(status(&mut client).await.unwrap(), "HTTP/1.1 431");
+    }
+
+    /// The server says so at the start, and hyper refuses what goes beyond it.
+    #[tokio::test]
+    async fn a_connection_has_a_limit_of_calls() {
+        let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
+        let settings = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+        let hello = [&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"[..], &settings].concat();
+        client.write_all(&hello).await.unwrap();
+        // The length of three octets, the type, flags, and the stream of four octets.
+        let mut frame = [0; 9];
+        client.read_exact(&mut frame).await.unwrap();
+        assert_eq!(frame[3], 4, "it starts with its settings");
+        let length = u32::from_be_bytes([0, frame[0], frame[1], frame[2]]);
+        let mut settings = vec![0; length as usize];
+        client.read_exact(&mut settings).await.unwrap();
+        // SETTINGS_MAX_CONCURRENT_STREAMS (RFC 9113 section 6.5.2).
+        let mut limits = settings.chunks(6).filter(|it| it[..2] == [0, 3]);
+        assert_eq!(limits.next().unwrap()[2..], 100_u32.to_be_bytes());
+    }
+
+    #[tokio::test]
+    async fn an_answer_does_not_wait_forever_for_its_client() {
+        let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
+        // SETTINGS_INITIAL_WINDOW_SIZE is 0, so the server may not send a body.
+        let settings = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+        let mut hello = [&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"[..], &settings].concat();
+        // GET and http, from the table of RFC 7541 appendix A, and then fields as text.
+        let mut fields = vec![0x82, 0x86];
+        for (name, value) in [
+            (":path", "/v1alpha1/hello"),
+            (":authority", "localhost"),
+            ("authorization", &format!("Bearer {TOKEN}")),
+        ] {
+            fields.push(0);
+            for text in [name, value] {
+                fields.push(u8::try_from(text.len()).unwrap());
+                fields.extend(text.as_bytes());
+            }
+        }
+        // HEADERS on the stream 1, which end the request.
+        hello.extend([0, 0, u8::try_from(fields.len()).unwrap(), 1, 5, 0, 0, 0, 1]);
+        hello.extend(fields);
+        client.write_all(&hello).await.unwrap();
+        let mut frames = Vec::new();
+        let read = timeout(LONG, client.read_to_end(&mut frames)).await;
+        read.expect("it hangs up").unwrap();
+        let headers = frames.windows(9).any(|it| it[3..] == [1, 4, 0, 0, 0, 1]);
+        assert!(headers, "{frames:?}");
     }
 }

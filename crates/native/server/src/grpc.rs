@@ -1,34 +1,37 @@
 //! gRPC, for every call in the definition.
 
 use std::pin::Pin;
+use std::sync::Arc;
 
 use bytes::{Buf as _, BufMut as _, Bytes};
 use futures_util::Stream;
-use hyper::body::Incoming;
+use http::request::Parts;
 use prost_reflect::ServiceDescriptor;
 use tonic::body::Body;
 use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 use tonic::server::{Grpc, ServerStreamingService, UnaryService};
 use tonic::{Request, Response, Status};
 
-use crate::core::Core;
+use crate::budget::{Counted, Held};
+use crate::core::{self, Core};
 use crate::listen::MAX_REQUEST;
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<Response<T>, Status>> + Send>>;
 
 /// Whether a request is one of gRPC, or wants to be.
-pub(crate) fn is_grpc(request: &http::request::Parts) -> bool {
+pub(crate) fn is_grpc(request: &Parts) -> bool {
     let content = request.headers.get(http::header::CONTENT_TYPE);
     content.is_some_and(|content| content.as_bytes().starts_with(b"application/grpc"))
 }
 
 /// Answers a request whose sender may call.
 pub(crate) async fn answer(
-    request: http::Request<Incoming>,
+    parts: Parts,
+    body: Counted,
     service: &ServiceDescriptor,
     core: Core,
 ) -> http::Response<Body> {
-    let content = request.headers().get(http::header::CONTENT_TYPE);
+    let content = parts.headers.get(http::header::CONTENT_TYPE);
     let content = content.map(http::HeaderValue::as_bytes);
     if !matches!(
         content,
@@ -36,7 +39,7 @@ pub(crate) async fn answer(
     ) {
         return Status::unimplemented("only application/grpc+proto works here").into_http();
     }
-    let path = request.uri().path().strip_prefix('/');
+    let path = parts.uri.path().strip_prefix('/');
     let named = path.and_then(|path| path.split_once('/'));
     let method = named.filter(|(name, _)| *name == service.full_name());
     let method = method.and_then(|(_, name)| service.methods().find(|it| it.name() == name));
@@ -48,7 +51,9 @@ pub(crate) async fn answer(
     let call = Call {
         core,
         method: method.name().to_owned(),
+        held: Arc::clone(&body.held),
     };
+    let request = http::Request::from_parts(parts, body);
     let mut grpc = Grpc::new(Octets).max_decoding_message_size(MAX_REQUEST);
     if method.is_server_streaming() {
         grpc.server_streaming(call, request).await
@@ -60,6 +65,18 @@ pub(crate) async fn answer(
 struct Call {
     core: Core,
     method: String,
+    held: Arc<Held>,
+}
+
+impl Call {
+    /// What to ask, and whom.
+    fn prepare(&self, request: Request<Bytes>) -> (Core, String, core::Request) {
+        let request = core::Request {
+            message: request.into_inner(),
+            held: Arc::clone(&self.held),
+        };
+        (self.core.clone(), self.method.clone(), request)
+    }
 }
 
 impl UnaryService<Bytes> for Call {
@@ -67,9 +84,9 @@ impl UnaryService<Bytes> for Call {
     type Future = BoxFuture<Vec<u8>>;
 
     fn call(&mut self, request: Request<Bytes>) -> Self::Future {
-        let (core, method) = (self.core.clone(), self.method.clone());
+        let (core, method, request) = self.prepare(request);
         Box::pin(async move {
-            let answer = core.call(&method, request.into_inner()).await?;
+            let answer = core.call(&method, request).await?;
             Ok(Response::new(answer))
         })
     }
@@ -81,9 +98,9 @@ impl ServerStreamingService<Bytes> for Call {
     type Future = BoxFuture<Self::ResponseStream>;
 
     fn call(&mut self, request: Request<Bytes>) -> Self::Future {
-        let (core, method) = (self.core.clone(), self.method.clone());
+        let (core, method, request) = self.prepare(request);
         Box::pin(async move {
-            let answers = core.stream(&method, request.into_inner()).await?;
+            let answers = core.stream(&method, request).await?;
             Ok(Response::new(Box::pin(answers) as Self::ResponseStream))
         })
     }

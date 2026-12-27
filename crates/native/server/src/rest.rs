@@ -4,6 +4,7 @@
 //! has the names of fields as they are in the definition, which are also those of datasets.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -12,7 +13,6 @@ use http::request::Parts;
 use http::{HeaderValue, Method, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt as _, LengthLimitError, Limited, StreamBody};
-use hyper::body::Incoming;
 use percent_encoding::percent_decode_str;
 use prost_reflect::prost::Message as _;
 use prost_reflect::{
@@ -24,7 +24,8 @@ use serde_json::{Map, Value, json};
 use tonic::body::Body;
 use tonic::{Code, Status};
 
-use crate::core::Core;
+use crate::budget::Counted;
+use crate::core::{Core, Request};
 use crate::listen::MAX_REQUEST;
 
 const SERVICE: &str = "rusty_core.control.v1alpha1.ControlService";
@@ -186,7 +187,7 @@ impl From<Status> for Failure {
 /// Answers a request whose sender may call.
 pub(crate) async fn answer(
     request: &Parts,
-    body: Incoming,
+    body: Counted,
     routes: &Routes,
     core: Core,
 ) -> Response<Body> {
@@ -211,10 +212,11 @@ pub(crate) async fn answer(
 
 async fn try_answer(
     request: &Parts,
-    body: Incoming,
+    body: Counted,
     routes: &Routes,
     core: Core,
 ) -> Result<Response<Body>, Failure> {
+    let held = Arc::clone(&body.held);
     let (route, fields) = routes.find(&request.method, request.uri.path())?;
     let mut message = if route.has_body {
         read(request, body).await?
@@ -246,12 +248,17 @@ async fn try_answer(
     let message = DynamicMessage::deserialize_with_options(input, Value::Object(message), &options)
         .map_err(|error| Status::invalid_argument(format!("cannot read the request: {error}")))?;
     let message = Bytes::from(message.encode_to_vec());
+    let message = Request {
+        message,
+        held: Arc::clone(&held),
+    };
 
     let (name, output) = (route.method.name(), route.method.output());
     if !route.method.is_server_streaming() {
         let answer = core.call(name, message).await?;
         let mut answer = to_json(&output, &answer)?;
         answer.push(b'\n');
+        held.add(answer.len());
         return Ok(respond(StatusCode::OK, JSON, answer.into()));
     }
     let answers = core.stream(name, message).await?;
@@ -276,7 +283,7 @@ fn is_well_encoded(query: &str) -> bool {
 }
 
 /// Reads the fields in the body.
-async fn read(request: &Parts, body: Incoming) -> Result<Map<String, Value>, Status> {
+async fn read(request: &Parts, body: Counted) -> Result<Map<String, Value>, Status> {
     let body = Limited::new(body, MAX_REQUEST).collect().await;
     let body = body.map_err(|error| {
         if error.is::<LengthLimitError>() {
@@ -284,7 +291,7 @@ async fn read(request: &Parts, body: Incoming) -> Result<Map<String, Value>, Sta
             // As gRPC says it.
             Status::out_of_range(message)
         } else {
-            Status::invalid_argument("the request broke off")
+            Status::from_error(error)
         }
     })?;
     let body = body.to_bytes();
@@ -396,7 +403,14 @@ const fn kind(code: Code) -> (StatusCode, &'static str) {
         Code::Unimplemented => (StatusCode::NOT_IMPLEMENTED, "UNIMPLEMENTED"),
         Code::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE"),
         Code::DeadlineExceeded => (StatusCode::GATEWAY_TIMEOUT, "DEADLINE_EXCEEDED"),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Code::AlreadyExists => (StatusCode::CONFLICT, "ALREADY_EXISTS"),
+        Code::Aborted => (StatusCode::CONFLICT, "ABORTED"),
+        // There, it has the status 499, which HTTP does not know.
+        Code::Cancelled => (StatusCode::BAD_REQUEST, "CANCELLED"),
+        Code::DataLoss => (StatusCode::INTERNAL_SERVER_ERROR, "DATA_LOSS"),
+        Code::Unknown => (StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN"),
+        // No failure has the code `Ok`.
+        Code::Internal | Code::Ok => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 

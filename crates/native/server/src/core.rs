@@ -11,6 +11,8 @@ use rusty_core_control::{Control, Error, Next, Subscription};
 use tokio::sync::{Semaphore, oneshot};
 use tonic::Status;
 
+use crate::budget::Held;
+
 /// How long the runs may go on before calls are answered.
 const SLICE: Duration = Duration::from_millis(10);
 /// How many events the nodes of a run may handle before somebody looks at the clock. That takes
@@ -23,10 +25,16 @@ const STREAMS: usize = 256;
 
 type Answer<T> = oneshot::Sender<T>;
 
+/// A message, which counts for as long as it waits here.
+pub(crate) struct Request {
+    pub(crate) message: Bytes,
+    pub(crate) held: Arc<Held>,
+}
+
 /// What the threads of the network ask for.
 enum Command {
-    Call(String, Bytes, Answer<Result<Vec<u8>, Error>>),
-    Subscribe(String, Bytes, Answer<Result<Subscription, Error>>),
+    Call(String, Request, Answer<Result<Vec<u8>, Status>>),
+    Subscribe(String, Request, Answer<Result<Subscription, Error>>),
     Next(Waiting),
     Stop,
 }
@@ -75,24 +83,26 @@ pub(crate) struct Commands(Receiver<Command>);
 
 impl Core {
     /// Answers a call that is not a stream.
-    pub(crate) async fn call(&self, method: &str, request: Bytes) -> Result<Vec<u8>, Status> {
+    pub(crate) async fn call(&self, method: &str, request: Request) -> Result<Vec<u8>, Status> {
         let method = method.to_owned();
         let answer = self.ask(|answer| Command::Call(method, request, answer));
-        answer.await?.map_err(status)
+        answer.await?
     }
 
     /// Starts a stream of answers.
     pub(crate) async fn stream(
         &self,
         method: &str,
-        request: Bytes,
+        request: Request,
     ) -> Result<impl Stream<Item = Result<Vec<u8>, Status>> + Send + 'static, Status> {
         let permit = Arc::clone(&self.streams).try_acquire_owned().map_err(|_| {
             Status::resource_exhausted(format!("there are {STREAMS} streams, which is the limit"))
         })?;
-        let method = method.to_owned();
+        let (method, held) = (method.to_owned(), Arc::clone(&request.held));
         let stream = self.ask(|answer| Command::Subscribe(method, request, answer));
         let stream = stream.await?.map_err(status)?;
+        // The request is gone, and streams have a limit of their own.
+        held.release();
         let start = (self.clone(), stream, permit);
         Ok(try_unfold(start, |(core, stream, permit)| async move {
             let next = core.ask(|answer| Command::Next(Waiting { stream, answer }));
@@ -150,19 +160,21 @@ pub(crate) fn run(mut control: Control, Commands(commands): &Commands) {
         };
         for command in first.into_iter().chain(commands.try_iter()).take(CALLS) {
             match command {
+                // Its client has gone, or does not wait any longer.
+                Command::Call(_, _, answer) if answer.is_closed() => (),
                 Command::Call(method, request, answer) => {
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "it fails if the client has gone, and the call counts anyway"
                     )]
-                    let _ = answer.send(control.call(&method, &request));
+                    let _ = answer.send(call(&mut control, &method, &request));
                 }
                 Command::Subscribe(method, request, answer) => {
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "it fails if the client has gone, who misses nothing"
                     )]
-                    let _ = answer.send(control.subscribe(&method, &request));
+                    let _ = answer.send(control.subscribe(&method, &request.message));
                 }
                 Command::Next(next) => waiting.extend(next.check(&control)),
                 Command::Stop => return,
@@ -171,6 +183,84 @@ pub(crate) fn run(mut control: Control, Commands(commands): &Commands) {
     }
 }
 
+fn call(control: &mut Control, method: &str, request: &Request) -> Result<Vec<u8>, Status> {
+    // One after the other, so only one answer can go beyond the limit.
+    request.held.check()?;
+    let answer = control.call(method, &request.message).map_err(status)?;
+    request.held.add(answer.len());
+    Ok(answer)
+}
+
 fn status(error: Error) -> Status {
     Status::new((error.code as i32).into(), error.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_control::Limits;
+    use tonic::Code;
+
+    use super::*;
+    use crate::budget::Budget;
+
+    /// A run, as octets.
+    fn create(held: Arc<Held>) -> Request {
+        let scenario = include_str!("../../../../scenarios/one-gnb.yaml");
+        let run = rusty_core_control::v1alpha1::CreateRunRequest {
+            scenario: scenario.to_owned(),
+        };
+        let message = prost::Message::encode_to_vec(&run).into();
+        Request { message, held }
+    }
+
+    #[tokio::test]
+    async fn it_does_nothing_for_clients_who_left_or_beyond_the_limit() {
+        let (core, commands) = connect();
+        let (small, large) = (Budget::new(1), Budget::new(1 << 20));
+        let (answer, left) = oneshot::channel();
+        drop(left);
+        let request = create(large.start(0).unwrap());
+        let gone = Command::Call("CreateRun".to_owned(), request, answer);
+        core.commands.send(gone).unwrap();
+        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), &commands));
+
+        let refused = core.call("CreateRun", create(small.start(0).unwrap()));
+        assert_eq!(refused.await.unwrap_err().code(), Code::ResourceExhausted);
+        let held = large.start(0).unwrap();
+        let message = Bytes::new();
+        let runs = core.call("ListRuns", Request { message, held });
+        assert_eq!(runs.await.unwrap(), b"");
+
+        // What it answers counts, too.
+        let held = large.start(0).unwrap();
+        let answer = core.call("CreateRun", create(Arc::clone(&held)));
+        let answer = answer.await.unwrap().len();
+        assert_eq!(held.octets(), large.start(0).unwrap().octets() + answer);
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stream_gives_back_what_its_request_took() {
+        let (core, commands) = connect();
+        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), &commands));
+        let budget = Budget::new(1 << 20);
+        let run = core.call("CreateRun", create(budget.start(0).unwrap()));
+        run.await.unwrap();
+        let request = rusty_core_control::v1alpha1::StreamEventsRequest {
+            run: "run-1".to_owned(),
+            ..Default::default()
+        };
+        let message = prost::Message::encode_to_vec(&request).into();
+        let held = budget.start(1000).unwrap();
+        let request = Request {
+            message,
+            held: Arc::clone(&held),
+        };
+        let stream = core.stream("StreamEvents", request).await;
+        assert!(stream.is_ok());
+        assert_eq!(held.octets(), 0);
+        core.stop();
+        thread.join().unwrap();
+    }
 }

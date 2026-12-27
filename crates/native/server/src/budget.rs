@@ -1,0 +1,235 @@
+//! What all calls together may take of the memory.
+
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::{Context, Poll, ready};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http_body::{Body, Frame, SizeHint};
+use hyper::body::Incoming;
+use tonic::Status;
+
+/// Roughly what a call takes besides its headers, its request and its answer.
+const CALL: usize = 16 << 10;
+/// How much of an answer a connection takes at once.
+const PIECE: usize = 16 << 10;
+
+/// The octets that calls hold, and how many they may.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    held: AtomicUsize,
+    limit: usize,
+}
+
+impl Budget {
+    pub(crate) fn new(limit: usize) -> Arc<Self> {
+        let held = AtomicUsize::new(0);
+        Arc::new(Self { held, limit })
+    }
+
+    /// Starts a call whose headers have this many octets.
+    pub(crate) fn start(self: &Arc<Self>, headers: usize) -> Result<Arc<Held>, Status> {
+        let held = Held {
+            budget: Arc::clone(self),
+            octets: AtomicUsize::new(0),
+        };
+        held.check()?;
+        held.add(CALL + headers);
+        Ok(Arc::new(held))
+    }
+}
+
+/// What one call holds. Its budget gets it back at the end.
+#[derive(Debug)]
+pub(crate) struct Held {
+    budget: Arc<Budget>,
+    octets: AtomicUsize,
+}
+
+impl Held {
+    /// Fails if nothing more fits. What is added after that can go beyond the limit, but only
+    /// once.
+    pub(crate) fn check(&self) -> Result<(), Status> {
+        let Budget { held, limit } = &*self.budget;
+        if held.load(Ordering::Relaxed) < *limit {
+            return Ok(());
+        }
+        Err(Status::resource_exhausted(format!(
+            "all calls together hold {limit} octets, which is the limit. Try again later"
+        )))
+    }
+
+    pub(crate) fn add(&self, octets: usize) {
+        self.octets.fetch_add(octets, Ordering::Relaxed);
+        self.budget.held.fetch_add(octets, Ordering::Relaxed);
+    }
+
+    pub(crate) fn octets(&self) -> usize {
+        self.octets.load(Ordering::Relaxed)
+    }
+
+    /// Gives back all that it holds.
+    pub(crate) fn release(&self) {
+        let octets = self.octets.swap(0, Ordering::Relaxed);
+        self.budget.held.fetch_sub(octets, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// The body of a request, which counts while it arrives.
+pub(crate) struct Counted {
+    pub(crate) body: Incoming,
+    pub(crate) held: Arc<Held>,
+}
+
+impl Body for Counted {
+    type Data = Bytes;
+    type Error = Status;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
+        let Self { body, held } = self.get_mut();
+        let frame = ready!(Pin::new(body).poll_frame(context));
+        Poll::Ready(frame.map(|frame| {
+            let frame = frame.map_err(|_| Status::invalid_argument("the request broke off"))?;
+            held.check()?;
+            held.add(frame.data_ref().map_or(0, Bytes::len));
+            Ok(frame)
+        }))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// The body of an answer, which counts until the client has it.
+pub(crate) struct Kept {
+    body: tonic::body::Body,
+    /// What is left of a piece of the body.
+    rest: Bytes,
+    #[expect(dead_code, reason = "it counts for as long as it is here")]
+    held: Arc<Held>,
+}
+
+impl Kept {
+    pub(crate) const fn new(body: tonic::body::Body, held: Arc<Held>) -> Self {
+        let rest = Bytes::new();
+        Self { body, rest, held }
+    }
+}
+
+impl Body for Kept {
+    type Data = Bytes;
+    type Error = Status;
+
+    /// In small pieces. Otherwise, the connection would take all of it at once, and keep it for a
+    /// client that does not read.
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
+        let Self { body, rest, .. } = self.get_mut();
+        if rest.is_empty() {
+            match ready!(Pin::new(body).poll_frame(context)) {
+                Some(Ok(frame)) => match frame.into_data() {
+                    Ok(data) => *rest = data,
+                    Err(frame) => return Poll::Ready(Some(Ok(frame))),
+                },
+                end => return Poll::Ready(end),
+            }
+        }
+        let piece = rest.split_to(rest.len().min(PIECE));
+        Poll::Ready(Some(Ok(Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.rest.is_empty() && self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let left = self.body.size_hint().exact();
+        left.map_or_else(SizeHint::default, |left| {
+            SizeHint::with_exact(left + self.rest.len() as u64)
+        })
+    }
+}
+
+/// The answers that a client has not read yet, on one connection.
+#[derive(Debug, Default)]
+pub(crate) struct Unread(Mutex<Vec<(Instant, Weak<Held>)>>);
+
+impl Unread {
+    /// Streams hold nothing, so they can take as long as they want.
+    pub(crate) fn add(&self, held: &Arc<Held>) {
+        if held.octets() > 0 {
+            let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            answers.push((Instant::now(), Arc::downgrade(held)));
+        }
+    }
+
+    /// Whether one has waited for longer than this.
+    pub(crate) fn has_waited(&self, limit: Duration) -> bool {
+        let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.retain(|(_, held)| held.strong_count() > 0);
+        answers.iter().any(|(since, _)| since.elapsed() > limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::{BodyExt as _, Full};
+    use tonic::Code;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_answer_counts_until_the_client_has_it() {
+        let budget = Budget::new(2 * PIECE + CALL);
+        let held = budget.start(0).unwrap();
+        held.add(2 * PIECE);
+        let body = tonic::body::Body::new(Full::new(Bytes::from(vec![7; 2 * PIECE])));
+        let mut body = Kept::new(body, held);
+        assert_eq!(body.size_hint().exact(), Some(2 * PIECE as u64));
+        for left in [PIECE, 0] {
+            let refused = budget.start(0).unwrap_err();
+            assert_eq!(refused.code(), Code::ResourceExhausted);
+            let piece = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(piece, vec![7; PIECE]);
+            assert_eq!(body.size_hint().exact(), Some(left as u64));
+        }
+        assert!(body.is_end_stream());
+        drop(body);
+        assert!(budget.start(0).is_ok());
+    }
+
+    #[test]
+    fn only_what_holds_memory_has_to_be_read_in_time() {
+        let budget = Budget::new(1 << 20);
+        let unread = Unread::default();
+        let [read, stream, slow] = [(); 3].map(|()| budget.start(0).unwrap());
+        stream.release();
+        unread.add(&read);
+        unread.add(&stream);
+        drop(read);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(!unread.has_waited(Duration::ZERO));
+        unread.add(&slow);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(!unread.has_waited(Duration::from_mins(1)));
+        assert!(unread.has_waited(Duration::ZERO));
+    }
+}

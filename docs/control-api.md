@@ -131,5 +131,9 @@ phones, 200 gNBs or 50 faults. A run in which more than 200,000 messages and tim
 All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
 them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.
+Besides that, calls together can hold about 64 MiB: their requests until they are answered, and the answers until the
+clients have them. Beyond it, calls fail with `RESOURCE_EXHAUSTED` until others are done. A request can have 4 MiB, and a
+connection 100 calls at once. A client has 60 seconds to send a request, and 60 to read the answer, or else its
+connection ends. Only streams can take as long as they want.
 A client that has not shown the token 10 seconds after it connected is disconnected. Others on the network can still keep
 new clients out by opening connections all the time, so let only those reach the port who should.
