@@ -826,21 +826,19 @@ fn nodes_show_their_state_page_by_page() {
 }
 
 #[test]
-fn an_nssf_is_a_node_of_its_own_kind() {
-    let scenario = PING.replace("network:\n", "network:\n  nssf: {}\n");
-    let mut control = ended(&scenario, Limits::default());
-    let request = ListNodesRequest {
-        run: "run-1".to_owned(),
-        kinds: vec![NodeKind::Nssf.into()],
-        ..ListNodesRequest::default()
-    };
-    let answer: ListNodesResponse = call(&mut control, "ListNodes", &request).unwrap();
-    let nodes: Vec<_> = answer
-        .nodes
-        .iter()
-        .map(|it| (&*it.name, &it.state))
-        .collect();
-    assert_eq!(nodes, [("nssf", &None)]);
+fn optional_functions_are_nodes_of_their_own_kind() {
+    let with = "network:\n  nssf: {}\n  pcf: {}\n";
+    let mut control = ended(&PING.replace("network:\n", with), Limits::default());
+    for (kind, name) in [(NodeKind::Nssf, "nssf"), (NodeKind::Pcf, "pcf")] {
+        let request = ListNodesRequest {
+            run: "run-1".to_owned(),
+            kinds: vec![kind.into()],
+            ..ListNodesRequest::default()
+        };
+        let answer: ListNodesResponse = call(&mut control, "ListNodes", &request).unwrap();
+        let nodes = answer.nodes.iter().map(|it| (&*it.name, &it.state));
+        assert_eq!(nodes.collect::<Vec<_>>(), [(name, &None)]);
+    }
 }
 
 /// Every key in a part of `keys.json`. RAND is not one, and messages carry it.

@@ -242,7 +242,7 @@ fn messages(count: NonZeroU32) -> Result<Value> {
     let phones = f64::from(count.get());
     let per_phone = |number: u32| rounded(f64::from(number) / phones);
     let total: u32 = counts.messages.values().sum();
-    let between_functions: u32 = ["Namf", "Nausf", "Nnssf", "Nsmf", "Nudm"]
+    let between_functions: u32 = ["Namf", "Nausf", "Nnssf", "Npcf", "Nsmf", "Nudm"]
         .iter()
         .filter_map(|service| counts.messages.get(service))
         .sum();
@@ -297,6 +297,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Namf(_) => "Namf",
         Message::Nausf(_) => "Nausf",
         Message::Nnssf(_) => "Nnssf",
+        Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",
         Message::Nudm(_) => "Nudm",
         Message::N4(_) => "N4",
@@ -309,7 +310,8 @@ const fn kind(message: &Message) -> Option<&'static str> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
-        | Message::NssfCommand(_) => {
+        | Message::NssfCommand(_)
+        | Message::PcfCommand(_) => {
             return None;
         }
     })

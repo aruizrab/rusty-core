@@ -3,9 +3,9 @@
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer, RequestType, UlNasTransport},
     ngap::{
-        AmfUeNgapId, Cause, CauseNas, PduSessionResourceReleaseCommand,
-        PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
-        SessionItem,
+        AmfUeNgapId, Cause, CauseNas, PduSessionResourceModifyResponse,
+        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem,
     },
     sbi::{
         Request, RequestId,
@@ -132,6 +132,21 @@ impl Amf {
         }
     }
 
+    /// The same for sessions that it had to change (TS 38.413 §8.2.3.2).
+    pub(crate) fn sessions_modified(
+        &mut self,
+        id: AmfUeNgapId,
+        response: PduSessionResourceModifyResponse,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        for SessionItem { session, transfer } in response.modified.into_iter().flatten() {
+            self.gnb_answered(id, session, FromGnb::Modified(transfer), ctx);
+        }
+        for SessionItem { session, transfer } in response.failed.into_iter().flatten() {
+            self.gnb_answered(id, session, FromGnb::NotModified(transfer), ctx);
+        }
+    }
+
     /// The same for sessions that it had to release (TS 38.413 §8.2.2.2).
     pub(crate) fn sessions_released(
         &mut self,
@@ -155,6 +170,7 @@ impl Amf {
         let (task, succeeded) = match answer {
             FromGnb::SetUp(_) => (Task::SetUp, true),
             FromGnb::NotSetUp(_) => (Task::SetUp, false),
+            FromGnb::Modified(_) | FromGnb::NotModified(_) => (Task::Modify, true),
             FromGnb::Released(_) => (Task::Release, true),
             // They do not answer a task.
             FromGnb::HandoverRequired(_)
