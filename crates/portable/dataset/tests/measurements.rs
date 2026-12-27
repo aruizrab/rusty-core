@@ -6,11 +6,12 @@
 )]
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use rusty_core_dataset::Recorder;
-use rusty_core_node::Time;
+use rusty_core_dataset::{CurrentMetrics, Recorder};
+use rusty_core_node::{Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::Simulation;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -18,7 +19,22 @@ const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
 
+/// What Prometheus gets that asks after each second.
+struct Asking<R> {
+    recorder: R,
+    current: CurrentMetrics,
+}
+
+impl<R: Observer<AnyNode>> Observer<AnyNode> for Asking<R> {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.recorder.event(event);
+        self.current.event(event);
+    }
+}
+
 struct Run {
+    /// By the second.
+    pages: Vec<String>,
     /// What happened, without the measurements.
     events: Vec<Value>,
     measured: Vec<Value>,
@@ -30,10 +46,19 @@ fn run(yaml: &str) -> Run {
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let (names, addresses) = (&simulation.names, &simulation.addresses);
     let create = |_: &str| Ok(Vec::new());
-    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
+    let mut asking = Asking {
+        recorder: Recorder::new(&scenario, yaml, names, addresses, create).unwrap(),
+        current: CurrentMetrics::default(),
+    };
     let end = Time::ZERO.after(scenario.stop.at);
-    simulation.sim.run_until(end, &mut recorder);
-    let mut files = recorder.finish().unwrap().files;
+    let mut pages = Vec::new();
+    while simulation.sim.now() < end {
+        let next = simulation.sim.now().after(Duration::from_secs(1)).min(end);
+        simulation.sim.run_until(next, &mut asking);
+        pages.extend(asking.current.take_changed(names));
+        assert_eq!(asking.current.take_changed(names), None);
+    }
+    let mut files = asking.recorder.finish().unwrap().files;
     let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
     let rows = jsonl
         .lines()
@@ -43,6 +68,7 @@ fn run(yaml: &str) -> Run {
     assert!(times.is_sorted(), "the rows are not in the order of time");
     let (measured, events) = (rows.into_iter()).partition(|row| row["kind"] == "measured");
     Run {
+        pages,
         events,
         measured,
         metrics: String::from_utf8(files.remove("metrics.txt").unwrap()).unwrap(),
@@ -120,6 +146,32 @@ fn a_ping_is_measured() {
         json!({ "id": first["id"], "time_ns": SECOND, "node": "smf", "kind": "measured", "name": "SM.SessionNbrMean",
             "data": { "value": 0, "interval_ns": SECOND, "slice": "1" } })
     );
+}
+
+/// A core in real time shows what the file of its recording will have.
+#[test]
+fn prometheus_gets_the_values_of_the_last_interval() {
+    for yaml in [PING, TRAFFIC, FAULTS] {
+        let run = run(yaml);
+        assert!(run.pages.len() > 3);
+        for (page, second) in run.pages.iter().zip(1..) {
+            let time = format!(" {second}.000000000");
+            let recorded = run
+                .metrics
+                .lines()
+                .filter_map(|line| line.strip_suffix(&time));
+            let recorded: Vec<_> = recorded.collect();
+            assert!(recorded.len() > 10);
+            let shown = page.lines().filter(|line| !line.starts_with('#'));
+            assert_eq!(shown.collect::<Vec<_>>(), recorded);
+            assert!(page.ends_with("\n# EOF\n"));
+        }
+    }
+    // Nothing was timed any more, and what was counted stays.
+    let last = run(PING).pages.pop().unwrap();
+    assert!(!last.contains("rm_regtimemean"));
+    let line = "\nfivegs_amffunction_rm_reginitreq_total{node=\"amf\"} 1\n";
+    assert!(last.contains(line), "{last}");
 }
 
 #[test]

@@ -38,6 +38,7 @@ use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
 pub use manifest::{Moment, Parent};
+pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
 use sctp::Protocol;
