@@ -352,6 +352,20 @@
   fill: var(--ink-soft);
 }
 
+.away {
+  pointer-events: none;
+}
+
+.away line {
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 4;
+}
+
+.away circle {
+  fill: var(--ink-soft);
+}
+
 .crowd path {
   fill: none;
   stroke-linecap: round;

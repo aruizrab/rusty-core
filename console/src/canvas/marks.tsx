@@ -52,7 +52,11 @@ export function MarkOf(props: {
   const isOnMap = mark.isPlaced && role === "phone";
   const isInside = isCore && !isGroup && name.length < 7;
   const short = name.length > 14 ? `${name.slice(0, 13)}…` : name;
-  const label = isGroup ? `${name}, ${count(nodes.length, "node")}` : name;
+  const label = isGroup
+    ? `${name}, ${count(nodes.length, "node")}`
+    : mark.site
+      ? `${name}, drawn beside its place`
+      : name;
   return (
     // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
     <g

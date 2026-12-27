@@ -29,8 +29,8 @@ says how a new section is made.
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
 - A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
-  phone and why, in the browser and without a server. gNBs with a position and moving phones are on a map, with the average signal and
-  each handover. For that, the `started` row of such a gNB now has [its `antenna`](docs/datasets.md#where-phones-are).
+  phone and why, in the browser and without a server. gNBs with a position and moving phones are on a map, with the average signal
+  around each gNB and the handovers of the phone that is followed. For that, the `started` row of such a gNB now has [its `antenna`](docs/datasets.md#where-phones-are).
   It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).

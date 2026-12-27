@@ -21,6 +21,8 @@ export interface Mark {
   isGroup: boolean;
   /** If the run says where it is, so that nobody can move it. */
   isPlaced: boolean;
+  /** Where it really is, if others are too close to draw it there. */
+  site?: Place;
   x: number;
   y: number;
 }
@@ -141,8 +143,11 @@ export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: 
     const [first] = bundle.nodes;
     const isPhone = bundle.role === "phone" && !isGroup && first !== undefined;
     const isPlaced = plot !== undefined && (bundle.role === "gnb" || (isPhone && where.has(first)));
-    marks.push({ ...bundle, isGroup, isPlaced, x, y });
+    const site = isPlaced && bundle.role === "gnb" && first !== undefined ? sites.get(first) : undefined;
+    const isAway = site !== undefined && (site[0] !== x || site[1] !== y);
+    marks.push({ ...bundle, isGroup, isPlaced, x, y, ...(isAway ? { site } : {}) });
   };
+  const sites = new Map(plot?.sites.map((site) => [site.node, plot.at(site)]));
   const places = placesOf(bundles, plot);
   const ownColumn =
     Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
@@ -190,7 +195,7 @@ export function linkKey(a: number, b: number): string {
   return a < b ? `${a} ${b}` : `${b} ${a}`;
 }
 
-type Place = [x: number, y: number];
+export type Place = [x: number, y: number];
 
 const MIDDLE = 215;
 const GNBS = 260;
@@ -222,21 +227,16 @@ function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
   const ofGnbs = columns(gnbs.length, GNBS, 110);
-  const left = plot ? plot.left - 210 : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
+  const sites = plot && apart(plot);
+  const left = plot
+    ? Math.min(plot.left, ...Array.from(sites?.values() ?? [], ([x]) => x)) - 210
+    : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
   const ofPhones = columns(phones.length, left, 150);
   const taken = new Set<string>();
   let extra = 0;
-  const shown: Place[] = [];
   return bundles.map(({ role, name, nodes }) => {
-    const site = plot && role === "gnb" ? plot.sites.find(({ node }) => node === nodes[0]) : undefined;
-    if (plot && site) {
-      const [x, y] = plot.at(site);
-      // Those at the same place stand next to each other, because one mark would hide the others.
-      const isSame = ([otherX, otherY]: Place) => Math.hypot(otherX - x, otherY - y) < 20;
-      const before = shown.filter(isSame).length;
-      shown.push([x, y]);
-      return [x - before * 100, y];
-    }
+    const site = role === "gnb" ? sites?.get(nodes[0] as number) : undefined;
+    if (site) return site;
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
     const home = (plot ? HOME_BY_MAP : HOME).get(name);
@@ -247,6 +247,62 @@ function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
     extra += 1;
     return [1050 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];
   });
+}
+
+/** Marks of gNBs do not touch at this distance. */
+const TOUCH = 54;
+/** So much room do a mark and its name need. */
+const ROOM: Place = [100, 92];
+
+/** Where each gNB is drawn: at its place, or at the nearest free one if its mark would touch another. */
+function apart(plot: Plot): Map<number, Place> {
+  const shown = new Map<number, Place>();
+  const crowded: Plot["sites"] = [];
+  for (const site of plot.sites) {
+    const [x, y] = plot.at(site);
+    if ([...shown.values()].some(([otherX, otherY]) => Math.hypot(otherX - x, otherY - y) < TOUCH)) crowded.push(site);
+    else shown.set(site.node, [x, y]);
+  }
+  if (crowded.length === 0) return shown;
+  const steps = Array.from({ length: 21 }, (_, at) => at - 10);
+  const offsets = steps
+    .flatMap((across) => steps.map((down): Place => [across * ROOM[0], down * ROOM[1]]))
+    .sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+  for (const site of crowded) {
+    const [x, y] = plot.at(site);
+    const taken = [...shown.values()];
+    const isFree = ([right, down]: Place) =>
+      // The core functions are to the right of the map.
+      x + right < plot.right + ROOM[0] / 2 &&
+      taken.every(
+        ([otherX, otherY]) =>
+          Math.abs(otherX - x - right) > ROOM[0] * 0.95 || Math.abs(otherY - y - down) > ROOM[1] * 0.95,
+      );
+    const [right, down] = offsets.find(isFree) ?? [0, 0];
+    shown.set(site.node, [x + right, y + down]);
+  }
+  return shown;
+}
+
+export interface Box {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** Around the phones and groups without a place, which stand next to the map. `words` is the size of the text in it. */
+export function besideOf(marks: Mark[], words: number): Box | undefined {
+  const all = marks.filter(({ role, isPlaced }) => role === "phone" && !isPlaced);
+  if (all.length === 0) return undefined;
+  const half = Math.max(62, words * 4.2);
+  const [across, down] = [all.map(({ x }) => x), all.map(({ y }) => y)];
+  return {
+    left: Math.min(...across) - half,
+    right: Math.max(...across) + half,
+    top: Math.min(...down) - 50 - words * 1.4,
+    bottom: Math.max(...down) + Math.max(78, 40 + words * 1.4),
+  };
 }
 
 /** Up to five below each other around the middle, and more in columns to the left. */

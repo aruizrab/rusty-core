@@ -49,7 +49,35 @@ describe("the map", () => {
     const same = other({ sites: radio.sites.map(({ node: one }) => ({ ...site, node: one })) });
     const [a, b] = network(same, plan(same), new Set()).marks.filter(({ role }) => role === "gnb");
     assert.ok(a && b);
-    assert.ok(Math.abs(a.x - b.x) > 54, "they do not touch");
+    assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 54, "they do not touch");
+  });
+
+  test("draws a gNB beside its place only if it would touch another, and says so", () => {
+    const [site] = radio.sites as [Radio["sites"][0]];
+    const none = new Int32Array();
+    const measured = { row: none, node: none, x: none, y: none, gnb: none, rsrp: none, sinr: none };
+    const drawn = (across: number[]) => {
+      const many = {
+        ...other({ sites: across.map((x, at) => ({ ...site, node: at, x: x * 100, y: 0 })), measured }),
+        nodes: across.map((_, at) => `gnb-${at}`),
+        roles: across.map(() => "gnb" as const),
+        phones: [],
+      };
+      const plot = plotOf(many);
+      const { marks } = network({ ...many, count: 0 }, plan({ ...many, count: 0 }), new Set());
+      for (const [at, one] of marks.entries()) {
+        const place = plot?.at({ x: (across[at] as number) * 100, y: 0 });
+        assert.deepEqual(one.site ?? [one.x, one.y], place, "its place is there in any case");
+        for (const two of marks.slice(at + 1)) {
+          assert.ok(Math.hypot(one.x - two.x, one.y - two.y) >= 54, `${one.name} and ${two.name} touch`);
+        }
+      }
+      return marks.map((mark) => mark.site !== undefined);
+    };
+    assert.deepEqual(drawn([0, 30, 60, 1200]), [false, true, true, false]);
+    assert.deepEqual(drawn([0, 600, 1200]), [false, false, false]);
+    assert.equal(drawn(Array.from({ length: 40 }, () => 0)).filter((isAway) => !isAway).length, 1);
+    drawn(Array.from({ length: 40 }, (_, at) => at * 30));
   });
 
   test("has nobody on it whose place is not known", () => {
