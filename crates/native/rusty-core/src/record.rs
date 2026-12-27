@@ -43,24 +43,30 @@ const ATTEMPTS: u32 = 10;
 pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 
 /// Creates a directory, which must not exist yet, and those above it that are missing. Returns
-/// these, from the outside to the inside.
-fn create(directory: &Path) -> io::Result<Vec<PathBuf>> {
+/// these, from the outside to the inside. `make` creates one directory.
+fn create(
+    directory: &Path,
+    mut make: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<Vec<PathBuf>> {
     let mut attempts = 0;
     loop {
         let mut above = Vec::new();
         let mut result = Ok(());
         for parent in parents(directory) {
             // Only what this program made itself may ever be removed.
-            match fs::create_dir(parent) {
-                Ok(()) => above.push(parent.to_owned()),
-                Err(_) if parent.is_dir() => {}
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            }
+            let Err(error) = make(parent) else {
+                above.push(parent.to_owned());
+                continue;
+            };
+            result = match fs::metadata(parent) {
+                Ok(found) if found.is_dir() => continue,
+                // It was there a moment ago.
+                Err(gone) if error.kind() == io::ErrorKind::AlreadyExists => Err(gone),
+                _ => Err(error),
+            };
+            break;
         }
-        let Err(error) = result.and_then(|()| fs::create_dir(directory)) else {
+        let Err(error) = result.and_then(|()| make(directory)) else {
             return Ok(above);
         };
         remove_empty(&above);
@@ -115,7 +121,7 @@ impl<'a> Recording<'a> {
         directory: &Path,
         new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<File>, Create>>,
     ) -> io::Result<Self> {
-        let above = create(directory)?;
+        let above = create(directory, |it| fs::create_dir(it))?;
         let directory = directory.to_owned();
         let files = directory.clone();
         let create: Create = Box::new(move |name| {
@@ -183,5 +189,45 @@ impl<'a> Recording<'a> {
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
         Ok(self.recorder.finish()?.checksum)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Creates a directory below one of another run, which removes that one right after it was
+    /// found here, or, with `is_late`, once it was looked at.
+    fn create_below_a_removed_one(name: &str, is_late: bool) {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let parent = root.join("parent");
+        fs::create_dir_all(&parent).unwrap();
+        let directory = parent.join("run");
+        let mut removes = true;
+
+        let above = create(&directory, |it| {
+            if is_late && it == directory && std::mem::take(&mut removes) {
+                fs::remove_dir(&parent).unwrap();
+            }
+            let result = fs::create_dir(it);
+            if !is_late && it == parent && std::mem::take(&mut removes) {
+                fs::remove_dir(&parent).unwrap();
+            }
+            result
+        });
+
+        assert_eq!(above.unwrap(), [parent]);
+        assert!(directory.is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_parent_that_goes_away_once_it_was_found_is_made_again() {
+        create_below_a_removed_one("removed-early", false);
+    }
+
+    #[test]
+    fn a_parent_that_goes_away_before_it_is_used_is_made_again() {
+        create_below_a_removed_one("removed-late", true);
     }
 }
