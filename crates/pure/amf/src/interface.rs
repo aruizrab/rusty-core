@@ -216,6 +216,8 @@ pub enum Event {
         /// The new gNB.
         gnb: NodeId,
     },
+    /// A gNB asked again for the handover of this phone that is under way. That goes on.
+    HandoverUnderWay(AmfUeNgapId),
     /// A phone is at its new gNB.
     HandedOver {
         /// The phone, by its number at the old gNB. That connection ends now.
