@@ -179,6 +179,8 @@ pub(crate) struct Totals {
     /// Packets of traffic.
     sent: u64,
     received: u64,
+    /// Packets that phones got more than once.
+    repeated: u64,
     /// Packets for phones that had just left for another gNB.
     lost: u64,
     bursts_not_sent: u64,
@@ -188,6 +190,7 @@ impl Totals {
     const fn add_traffic(&mut self, traffic: &TrafficCounts) {
         self.sent = self.sent.saturating_add(traffic.sent.packets);
         self.received = self.received.saturating_add(traffic.received.packets);
+        self.repeated = self.repeated.saturating_add(traffic.repeated.packets);
         self.bursts_not_sent = self.bursts_not_sent.saturating_add(traffic.bursts_not_sent);
     }
 }
@@ -203,6 +206,7 @@ impl fmt::Display for Totals {
             answers,
             sent,
             received,
+            repeated,
             lost,
             bursts_not_sent,
         } = self;
@@ -221,6 +225,9 @@ impl fmt::Display for Totals {
                 f,
                 ", {sent} packets of traffic sent and {received} received"
             )?;
+        }
+        if *repeated > 0 {
+            write!(f, ", {repeated} packets received again")?;
         }
         if *lost > 0 {
             write!(f, ", {lost} packets lost in handovers")?;
@@ -522,6 +529,22 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         let last = text.lines().last().unwrap();
         assert!(last.contains(" packets lost in handovers"), "{last}");
+    }
+
+    #[test]
+    fn packets_that_come_twice_are_counted_once() {
+        let yaml = include_str!("../../../../scenarios/push.yaml");
+        let fault = "timeline:\n  twice: {at: 0s, who: {interface: n3, from: upf}, do: duplicate}";
+        let scenario = Scenario::parse(&yaml.replacen("timeline:", fault, 1)).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::ZERO.after(scenario.stop.at);
+        run(&mut simulation, end, Vec::new(), ()).unwrap();
+
+        let (totals, _) = outcome(&simulation);
+        assert!(totals.received > 0);
+        assert_eq!(totals.repeated, totals.received);
+        let text = format!(" received, {} packets received again", totals.repeated);
+        assert!(totals.to_string().contains(&text), "{totals}");
     }
 
     /// The SMF only has IPv4.

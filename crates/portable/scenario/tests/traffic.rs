@@ -226,7 +226,7 @@ fn the_defaults_in_the_schema_are_real() {
 
 #[test]
 fn rejects_traffic_that_cannot_be() {
-    const LIMITS: &str = "a burst has 1 to 10000 packets of 32 to 1358 octets";
+    const LIMITS: &str = "a burst has 1 to 10000 packets of 40 to 1358 octets";
     for (from, to, line, message) in [
         (
             "device: camera",
@@ -250,7 +250,7 @@ fn rejects_traffic_that_cannot_be() {
         ("every: 5s", "every: 0s", "every: 0s", "more than zero"),
         ("packets: 2", "packets: 0", "uplink:", LIMITS),
         ("packets: 2", "packets: 10001", "uplink:", LIMITS),
-        ("octets: 200", "octets: 31", "uplink:", LIMITS),
+        ("octets: 200", "octets: 39", "uplink:", LIMITS),
         ("octets: 200", "octets: 1359", "uplink:", LIMITS),
         (
             UPLINK,
@@ -409,12 +409,12 @@ fn hash_covers_what_the_host_sends() {
 #[test]
 fn rejects_what_a_host_cannot_send() {
     let packets = "a burst from the host has 1 to 32 packets";
-    let octets = "a burst from the host has 32 to 1358 octets in each packet";
+    let octets = "a burst from the host has 40 to 1358 octets in each packet";
     let every = "at least 1 ms";
     for (from, to, line, message) in [
         ("packets: 3", "packets: 0", "packets: 0", packets),
         ("packets: 3", "packets: 33", "packets: 33", packets),
-        ("octets: 500", "octets: 31", "octets: 31", octets),
+        ("octets: 500", "octets: 39", "octets: 39", octets),
         ("octets: 500", "octets: 1359", "octets: 1359", octets),
         ("every: 20s", "every: 0s", "every: 0s", every),
         ("every: 20s", "every: 999us", "every: 999us", every),
@@ -436,7 +436,7 @@ fn rejects_what_a_host_cannot_send() {
     }
     for (from, to) in [
         ("packets: 3", "packets: 32"),
-        ("octets: 500", "octets: 32"),
+        ("octets: 500", "octets: 40"),
         ("every: 20s", "every: 1ms"),
     ] {
         parse(&push_edited(from, to));

@@ -104,6 +104,7 @@ const LOAD: LoadPacket = LoadPacket {
     source: PHONE,
     destination: HOST,
     wanted: None,
+    number: 70,
 };
 
 fn burst(packets: u16, octets: u16) -> Burst {
@@ -125,6 +126,7 @@ fn traffic_is_answered_with_what_it_asks_for() {
         source: HOST,
         destination: PHONE,
         wanted: None,
+        number: 70,
     };
     for (real, received, messages) in [(true, (1, 100), 3), (false, (5, 500), 1)] {
         let log = after(UPF, load(asking, real));
@@ -173,16 +175,18 @@ fn order(phone: Ipv4Addr) -> PushOrder {
             until: Duration::from_secs(21),
             random: None,
             real: true,
+            first: 100,
         },
     }
 }
 
-/// The packets of a burst to a phone.
-fn pushed(phone: Ipv4Addr, burst: Burst, real: bool) -> Vec<(NodeId, IpPacket)> {
+/// The packets of a burst to a phone, from this number on.
+fn pushed(phone: Ipv4Addr, burst: Burst, number: u64, real: bool) -> Vec<(NodeId, IpPacket)> {
     let packet = LoadPacket {
         source: HOST,
         destination: phone,
         wanted: None,
+        number,
     };
     burst
         .send(packet, real)
@@ -198,8 +202,8 @@ fn an_order_brings_traffic_until_its_end() {
     assert_eq!(log.times, expected);
     assert_eq!(
         log.sent,
-        [(); 3]
-            .map(|()| pushed(PHONE, burst(2, 100), true))
+        [100, 102, 104]
+            .map(|number| pushed(PHONE, burst(2, 100), number, true))
             .concat()
     );
     let sent = Event::TrafficSent {
@@ -216,7 +220,7 @@ fn an_order_can_ask_for_examples() {
     let mut order = order(PHONE);
     order.schedule.real = false;
     let log = after_all([(second(1), UPF, order.encode())], second(6));
-    assert_eq!(log.sent, pushed(PHONE, burst(2, 100), false));
+    assert_eq!(log.sent, pushed(PHONE, burst(2, 100), 100, false));
 }
 
 /// It is late when the bursts at 6 s and 11 s are due.
@@ -236,9 +240,9 @@ fn a_new_order_of_a_phone_replaces_only_its_own() {
         orders.map(|order| (second(1), UPF, order.encode())),
         second(13),
     );
-    let mut expected = pushed(other, burst(2, 100), true);
-    expected.extend(pushed(PHONE, burst(1, 60), true));
-    expected.extend(pushed(other, burst(2, 100), true));
+    let mut expected = pushed(other, burst(2, 100), 100, true);
+    expected.extend(pushed(PHONE, burst(1, 60), 100, true));
+    expected.extend(pushed(other, burst(2, 100), 102, true));
     assert_eq!(log.sent, expected);
     assert_eq!(log.times, [6, 6, 9, 11, 11].map(second));
 }

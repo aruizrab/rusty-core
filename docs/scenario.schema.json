@@ -152,7 +152,7 @@
           "description": "Length of each IP packet.",
           "format": "uint16",
           "maximum": 1358,
-          "minimum": 32,
+          "minimum": 40,
           "type": "integer"
         },
         "packets": {
@@ -769,7 +769,7 @@
           "description": "Length of each IP packet.",
           "format": "uint16",
           "maximum": 1358,
-          "minimum": 32,
+          "minimum": 40,
           "type": "integer"
         },
         "packets": {

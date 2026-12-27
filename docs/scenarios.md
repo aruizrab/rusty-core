@@ -644,7 +644,7 @@ groups:
 |---|---|---|
 | `every` | Time from one burst to the next, and before the first | Required |
 | `timing` | `steady`: always this time. `random`: a random time from zero up to twice as long | `random` |
-| `uplink` | What the phone sends: 1 to 10,000 `packets` of 32 to 1358 `octets` each, with the IP header | Required |
+| `uplink` | What the phone sends: 1 to 10,000 `packets` of 40 to 1358 `octets` each, with the IP header | Required |
 | `downlink` | What the host sends back, in the same form | Nothing |
 
 Instead, a group can say what `device` its phones are:
@@ -670,6 +670,11 @@ so that everything arrives. A phone that cannot send a burst, for example becaus
 session is not open yet, reports that and drops it. That is not a failure of the run, but
 its last line says how many there were.
 
+Each packet has a number, with which phones notice the ones that come twice, for example because of a
+[fault](#faults). These do not count as received. The last line says how many there were, for example
+`, 53 packets received again`, and also how many were [lost in handovers](#movement). A phone keeps track of
+at most 31 gaps where packets are missing. With more, a late packet can count as repeated.
+
 #### What a host sends on its own
 
 With `traffic` or a `device`, the host only answers. With `push`, it also sends without being asked for each burst, as a
@@ -693,7 +698,7 @@ groups:
 | `every` | Time from one burst to the next, at least 1 ms | Required |
 | `timing` | `steady`: always this time, also before the first one. `random`: one burst in each stretch of this length, at a random time | `random` |
 | `packets` | How many packets each burst has, from 1 to 32. The core keeps as many for a phone that sleeps | Required |
-| `octets` | The length of each packet with the IP header, from 32 to 1358 | Required |
+| `octets` | The length of each packet with the IP header, from 40 to 1358 | Required |
 
 A group can have `push` together with `traffic` or a `device`, or alone. `real_packets` holds for both.
 

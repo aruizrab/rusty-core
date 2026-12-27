@@ -1215,6 +1215,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::TrafficReceived { session, amount } => {
             format!("got {} of traffic in data session {session}", size(*amount))
         }
+        ue::Event::TrafficRepeated { session, amount } => {
+            let size = size(*amount);
+            format!("got {size} of traffic in data session {session} again")
+        }
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),

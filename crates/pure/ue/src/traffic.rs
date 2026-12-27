@@ -12,6 +12,7 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi};
 use serde::{Deserialize, Serialize};
 
+use crate::arrivals::Arrivals;
 use crate::{Ctx, Event, Message, Phone, SendFailure, Timer, Timing, Traffic, Uplink};
 
 /// How much traffic a phone had since it was created.
@@ -21,8 +22,10 @@ pub struct TrafficCounts {
     pub sent: Amount,
     /// What it asked hosts to send, also what they will send later.
     pub wanted: Amount,
-    /// What came.
+    /// What came, without copies.
     pub received: Amount,
+    /// What came again.
+    pub repeated: Amount,
     /// How many bursts it could not send.
     pub bursts_not_sent: u64,
 }
@@ -34,6 +37,7 @@ pub(crate) struct OwnTraffic {
     /// Few phones have one.
     order: Option<Box<Order>>,
     counts: TrafficCounts,
+    arrivals: Arrivals,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -155,6 +159,7 @@ impl Phone {
             source: from,
             destination: host,
             wanted: traffic.downlink,
+            number: self.traffic.counts.wanted.packets,
         };
         for packet in traffic.uplink.send(first, traffic.real) {
             let uplink = Uplink::Data {
@@ -187,6 +192,7 @@ impl Phone {
         }
         let schedule = Schedule {
             start: ctx.now().since(Time::ZERO),
+            first: self.traffic.counts.wanted.packets,
             ..schedule
         };
         let amount = schedule.amount();
@@ -211,7 +217,8 @@ impl Phone {
         ctx.emit(|| Event::PushOrdered { session, amount });
     }
 
-    /// Takes a packet if it is traffic that the phone asked for and still waits for.
+    /// Takes a packet if it is traffic that the phone asked for. If it came before, it only counts
+    /// as repeated.
     pub(crate) fn receive_traffic(
         &mut self,
         session: PduSessionId,
@@ -225,15 +232,24 @@ impl Phone {
         };
         let amount = packet.amount();
         let is_ours = load.destination == address && self.traffic.is_with(session, load.source);
-        let counts = &mut self.traffic.counts;
+        let OwnTraffic {
+            counts, arrivals, ..
+        } = &mut self.traffic;
+        let end = load.number.checked_add(amount.packets);
+        let Some(end) = end.filter(|&end| is_ours && end <= counts.wanted.packets) else {
+            return false;
+        };
         let received = counts.received.plus(amount);
-        let fits = is_ours
-            && received.packets <= counts.wanted.packets
-            && received.octets <= counts.wanted.octets;
-        if fits {
+        if arrivals.has_any(load.number..end) {
+            counts.repeated = counts.repeated.plus(amount);
+            ctx.emit(|| Event::TrafficRepeated { session, amount });
+        } else if received.octets <= counts.wanted.octets {
             counts.received = received;
+            arrivals.add(load.number..end);
             ctx.emit(|| Event::TrafficReceived { session, amount });
+        } else {
+            return false;
         }
-        fits
+        true
     }
 }

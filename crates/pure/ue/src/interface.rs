@@ -543,6 +543,13 @@ pub enum Event {
         /// How much it was.
         amount: Amount,
     },
+    /// Traffic arrived that the phone already had.
+    TrafficRepeated {
+        /// The session that it came in.
+        session: PduSessionId,
+        /// How much it was.
+        amount: Amount,
+    },
     /// The phone measured the cells around it.
     Measured {
         /// Where it is.

@@ -3,7 +3,8 @@
 //!
 //! The first packet of a burst from a phone can ask the host for a burst in return. How it
 //! says so is our own format: the first four octets of the data are the number of packets
-//! and their length, or zeros. All other data is zeros.
+//! and their length, or zeros. The next eight are the [number](LoadPacket::number) of the
+//! packet. All other data is zeros.
 
 use alloc::vec::Vec;
 use core::{fmt, net::Ipv4Addr};
@@ -47,8 +48,8 @@ impl Burst {
     /// The most packets. This is our choice, so that nobody can make a host send without
     /// end.
     pub const MAX_PACKETS: u16 = 10_000;
-    /// The shortest packet, which has just enough data to ask for a burst.
-    pub const MIN_OCTETS: u16 = 32;
+    /// The shortest packet, which has just enough data to ask for a burst and for a number.
+    pub const MIN_OCTETS: u16 = 40;
     /// The longest packet that fits through a tunnel on usual networks
     /// (TS 23.501 §5.6.10.4 and Annex J).
     pub const MAX_OCTETS: u16 = 1358;
@@ -101,6 +102,7 @@ impl Burst {
         (0..count).map(move |_| {
             let octets = first.encode(self.octets);
             first.wanted = None;
+            first.number = first.number.wrapping_add(1);
             IpPacket { octets, stands_for }
         })
     }
@@ -115,6 +117,11 @@ pub struct LoadPacket {
     pub destination: Ipv4Addr,
     /// What the receiver should send back.
     pub wanted: Option<Burst>,
+    /// Where this packet is among all that the phone gets, so that the phone notices when one
+    /// comes twice. A host does not know what it sent before. So a phone that asks says here
+    /// where the first packet belongs, and the host counts on from there. In other packets
+    /// from phones, nobody reads it.
+    pub number: u64,
 }
 
 impl LoadPacket {
@@ -129,7 +136,8 @@ impl LoadPacket {
         if [source.port(), destination.port()] != [PORT; 2] {
             return None;
         }
-        let ([p1, p2, o1, o2], _) = data.split_first_chunk::<4>()?;
+        let ([p1, p2, o1, o2], data) = data.split_first_chunk::<4>()?;
+        let (number, _) = data.split_first_chunk()?;
         let wanted = match (
             u16::from_be_bytes([*p1, *p2]),
             u16::from_be_bytes([*o1, *o2]),
@@ -141,6 +149,7 @@ impl LoadPacket {
             source: *source.ip(),
             destination: *destination.ip(),
             wanted,
+            number: u64::from_be_bytes(*number),
         })
     }
 
@@ -163,7 +172,12 @@ impl LoadPacket {
             .wanted
             .map_or((0, 0), |wanted| (wanted.packets, wanted.octets));
         let ([n1, n2], [o1, o2]) = (packets.to_be_bytes(), size.to_be_bytes());
-        let start = |[c1, c2]: [u8; 2]| [p1, p2, p1, p2, u1, u2, c1, c2, n1, n2, o1, o2];
+        let [i1, i2, i3, i4, i5, i6, i7, i8] = self.number.to_be_bytes();
+        let start = |[c1, c2]: [u8; 2]| {
+            [
+                p1, p2, p1, p2, u1, u2, c1, c2, n1, n2, o1, o2, i1, i2, i3, i4, i5, i6, i7, i8,
+            ]
+        };
         // The zeros that follow do not change a checksum, which is computed with zeros in
         // its own place.
         let sum = sent_sum(udp_sum(
@@ -194,6 +208,7 @@ mod tests {
             source: PHONE,
             destination: HOST,
             wanted: Some(Burst::new(3, 100).unwrap()),
+            number: 0x0102_0304_0506_0708,
         }
     }
 
@@ -201,11 +216,12 @@ mod tests {
     #[test]
     fn a_packet_has_every_field_in_its_place() {
         let expected = [
-            0x45, 0, 0, 33, 0, 0, 0x40, 0, 64, 17, 0x06, 0x97, 10, 0, 0, 1, 198, 51, 100,
+            0x45, 0, 0, 41, 0, 0, 0x40, 0, 64, 17, 0x06, 0x8F, 10, 0, 0, 1, 198, 51, 100,
             1, //
-            0xC3, 0x50, 0xC3, 0x50, 0, 13, 0x44, 0x96, 0, 3, 0, 100, 0,
+            0xC3, 0x50, 0xC3, 0x50, 0, 21, 0x34, 0x72, 0, 3, 0, 100, //
+            1, 2, 3, 4, 5, 6, 7, 8, 0,
         ];
-        assert_eq!(asking().encode(33), expected);
+        assert_eq!(asking().encode(41), expected);
         assert_eq!(LoadPacket::decode(&expected), Some(asking()));
     }
 
@@ -224,7 +240,11 @@ mod tests {
             assert_eq!(packet.stands_for, None);
             // Only the first one asks.
             let wanted = asking().wanted.filter(|_| number == 0);
-            let expected = LoadPacket { wanted, ..asking() };
+            let expected = LoadPacket {
+                wanted,
+                number: asking().number + number as u64,
+                ..asking()
+            };
             assert_eq!(LoadPacket::decode(&packet.octets), Some(expected));
         }
         let example: Vec<_> = burst.send(asking(), false).collect();
@@ -238,11 +258,11 @@ mod tests {
     #[test]
     fn a_burst_has_limits() {
         for (packets, octets, valid) in [
-            (1, 32, true),
+            (1, 40, true),
             (10_000, 1358, true),
             (0, 100, false),
             (10_001, 100, false),
-            (1, 31, false),
+            (1, 39, false),
             (1, 1359, false),
         ] {
             assert_eq!(Burst::new(packets, octets).is_ok(), valid);

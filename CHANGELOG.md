@@ -31,6 +31,9 @@ says how a new section is made.
 - A host in the data network can send to the phones of a group on its own, with the new key
   [`push`](docs/scenarios.md#what-a-host-sends-on-its-own). New in the events of a run are `PushOrdered` of a
   phone, `Ordered` of the data network and its timer `Push`.
+- **Breaking:** packets of `traffic` have a number, so that a phone notices those that come twice. It reports them as
+  `TrafficRepeated`, and the last line of a run says how many there were. The number needs room, so `octets` of
+  `uplink` and `downlink` is at least 40 and no longer 32.
 
 ## [0.3.0] - 2026-12-28
 

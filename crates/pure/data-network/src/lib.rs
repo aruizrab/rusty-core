@@ -135,11 +135,19 @@ impl DataNetwork {
         });
         if let Some(wanted) = load.wanted {
             // The answer to an example is an example.
-            self.send(from, wanted, packet.stands_for.is_none(), ctx);
+            let is_real = packet.stands_for.is_none();
+            self.send(from, wanted, load.number, is_real, ctx);
         }
     }
 
-    fn send(&self, to: Ipv4Addr, burst: Burst, is_real: bool, ctx: &mut Ctx<'_, Self>) {
+    fn send(
+        &self,
+        to: Ipv4Addr,
+        burst: Burst,
+        number: u64,
+        is_real: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         ctx.emit(|| Event::TrafficSent {
             to,
             amount: burst.amount(),
@@ -148,6 +156,7 @@ impl DataNetwork {
             source: self.config.host,
             destination: to,
             wanted: None,
+            number,
         };
         for packet in burst.send(first, is_real) {
             ctx.send(self.config.upf, packet);
@@ -191,7 +200,8 @@ impl DataNetwork {
         else {
             return;
         };
-        self.send(to, schedule.push.burst(), schedule.real, ctx);
+        let number = schedule.number(burst);
+        self.send(to, schedule.push.burst(), number, schedule.real, ctx);
         self.plan(to, schedule, burst.saturating_add(1), ctx);
     }
 }

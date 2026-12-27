@@ -527,8 +527,9 @@ fn order_push(order: &scenario::PushOrder) -> Command {
         to: HOST,
         schedule: Schedule {
             push: order.push,
-            // The phone puts the time here at which it sends the order.
+            // The phone puts in when it sends the order, and what it asked for before.
             start: Duration::ZERO,
+            first: 0,
             until: order.until,
             random: order.random,
             real: order.real,

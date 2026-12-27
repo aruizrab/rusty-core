@@ -12,6 +12,7 @@
 //! | 8 | The virtual time from which this counts, in nanoseconds |
 //! | 8 | The virtual time from which nothing is sent |
 //! | 8 | The number that decides random times |
+//! | 8 | The [number](crate::load::LoadPacket::number) of the first packet |
 //! | 1 | Bit 0: the times are random. Bit 1: every packet is sent |
 //!
 //! The packet decides all times, so the phone knows how much will come.
@@ -35,7 +36,7 @@ use crate::{
 /// Where the host waits for orders, one of the ports that nobody can reserve
 /// (IETF RFC 6335 §6). The phones use it too.
 const PORT: u16 = 50_001;
-const LENGTH: usize = 37;
+const LENGTH: usize = 45;
 /// The bits of the last octet.
 const RANDOM: u8 = 1;
 const REAL: u8 = 1 << 1;
@@ -111,9 +112,18 @@ pub struct Schedule {
     pub random: Option<u64>,
     /// Whether every packet is sent. Otherwise one message stands for each burst.
     pub real: bool,
+    /// The [number](crate::load::LoadPacket::number) of its first packet.
+    pub first: u64,
 }
 
 impl Schedule {
+    /// The number of the first packet of a burst, counted from 0.
+    #[must_use]
+    pub fn number(&self, burst: u64) -> u64 {
+        let before = burst.saturating_mul(self.push.burst.packets().into());
+        self.first.saturating_add(before)
+    }
+
     /// The virtual time of a burst, counted from 0. `None` if there are not so many.
     ///
     /// Random times are one in each stretch of the length [`Push::every`], so two bursts are
@@ -197,6 +207,7 @@ impl PushOrder {
                 until: nanos(20)?,
                 random: (flags & RANDOM != 0).then_some(number(28)?),
                 real: flags & REAL != 0,
+                first: number(36)?,
             },
         })
     }
@@ -214,6 +225,7 @@ impl PushOrder {
             until,
             random,
             real,
+            first,
         } = self.schedule;
         let mut data = Vec::with_capacity(LENGTH);
         data.extend(push.burst.packets().to_be_bytes());
@@ -223,6 +235,7 @@ impl PushOrder {
             data.extend(nanos.to_be_bytes());
         }
         data.extend(random.unwrap_or_default().to_be_bytes());
+        data.extend(first.to_be_bytes());
         data.push(u8::from(random.is_some()) | (u8::from(real) << 1));
         let packet = Datagram {
             source: SocketAddrV4::new(self.source, PORT),
@@ -249,6 +262,7 @@ mod tests {
             until: 60 * SECOND,
             random,
             real: true,
+            first: 0x1112_1314_1516_1718,
         }
     }
 
@@ -282,7 +296,8 @@ mod tests {
             0, 0, 0, 1, 0x2a, 0x05, 0xf2, 0x00, //
             0, 0, 0, 2, 0x54, 0x0b, 0xe4, 0x00, //
             0, 0, 0, 0x0d, 0xf8, 0x47, 0x58, 0x00, //
-            1, 2, 3, 4, 5, 6, 7, 8, 3,
+            1, 2, 3, 4, 5, 6, 7, 8, //
+            0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 3,
         ];
         assert_eq!(datagram.data, expected);
         assert_eq!(PushOrder::decode(&packet.octets), Some(order()));
@@ -306,9 +321,9 @@ mod tests {
         for changes in [
             &[(1, 0)][..],                               // No packets.
             &[(1, 33)],                                  // Too many.
-            &[(3, 31)],                                  // Too short.
+            &[(3, 39)],                                  // Too short.
             &[(7, 0), (8, 0), (9, 0), (10, 0), (11, 9)], // Too often.
-            &[(36, 4)],                                  // An unknown flag.
+            &[(44, 4)],                                  // An unknown flag.
         ] {
             assert_eq!(PushOrder::decode(&changed(changes)), None, "{changes:?}");
         }
@@ -384,6 +399,15 @@ mod tests {
                 assert_eq!(schedule.amount(), expected, "{random:?}, {until}");
             }
         }
+    }
+
+    #[test]
+    fn each_burst_goes_on_with_the_numbers_of_the_one_before() {
+        let first = schedule(None).first;
+        for (burst, expected) in [(0, first), (1, first + 3), (7, first + 21)] {
+            assert_eq!(schedule(None).number(burst), expected);
+        }
+        assert_eq!(schedule(None).number(u64::MAX), u64::MAX);
     }
 
     #[test]

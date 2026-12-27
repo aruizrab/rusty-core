@@ -54,12 +54,18 @@ fn answer() -> LoadPacket {
         source: HOST,
         destination: PHONE_ADDRESS,
         wanted: None,
+        number: 0,
     }
 }
 
 fn dropped(session: u8) -> Did {
     let session = id(session);
     Did::Reported(Event::PacketDropped { session })
+}
+
+fn again(amount: Amount) -> Did {
+    let session = id(1);
+    Did::Reported(Event::TrafficRepeated { session, amount })
 }
 
 fn received(amount: Amount) -> Did {
@@ -143,6 +149,7 @@ fn a_phone_sends_bursts_and_counts_what_comes_back() {
         sent: amount(2, 200),
         wanted: amount(3, 600),
         received: amount(3, 600),
+        repeated: amount(0, 0),
         bursts_not_sent: 0,
     };
     assert_eq!(bench.counts(), expected);
@@ -218,7 +225,42 @@ fn a_phone_takes_only_what_it_asked_for() {
     // All of it, and no more.
     bench.load(1, burst(3, 200), answer(), true);
     assert_eq!(bench.counts().received, amount(3, 600));
-    assert_eq!(bench.load(1, burst(1, 200), answer(), true), [dropped(1)]);
+    for number in [3, u64::MAX] {
+        let packet = LoadPacket { number, ..answer() };
+        assert_eq!(bench.load(1, burst(1, 200), packet, true), [dropped(1)]);
+    }
+}
+
+#[test]
+fn a_packet_that_comes_again_counts_only_as_repeated() {
+    let numbered = |number| LoadPacket { number, ..answer() };
+    let one = || amount(1, 200);
+    let mut bench = Bench::busy(traffic());
+    bench.wait(SECOND);
+    // The second one is late, and the third comes twice.
+    for (number, expected) in [
+        (0, received(one())),
+        (2, received(one())),
+        (2, again(one())),
+        (1, received(one())),
+        (1, again(one())),
+    ] {
+        let did = bench.load(1, burst(1, 200), numbered(number), true);
+        assert_eq!(did, [expected], "{number}");
+    }
+    // The next request says where its answer goes on, so that this is not taken for a copy.
+    let did = bench.wait(SECOND);
+    let (packets, _) = sent(&did);
+    let asking = LoadPacket::decode(&packets[0].octets).unwrap();
+    assert_eq!(asking.number, 3);
+    let did = bench.load(1, burst(3, 200), numbered(3), false);
+    assert_eq!(did, [received(amount(3, 600))]);
+    let did = bench.load(1, burst(3, 200), numbered(3), false);
+    assert_eq!(did, [again(amount(3, 600))]);
+
+    let counts = bench.counts();
+    assert_eq!(counts.received, counts.wanted);
+    assert_eq!(counts.repeated, amount(5, 1000));
 }
 
 /// The average is every second. Of 1,000 waits, the sum differs by 18 seconds (one standard
@@ -294,6 +336,7 @@ fn a_phone_that_cannot_send_goes_on_trying() {
         sent: amount(2, 200),
         wanted: amount(3, 600),
         received: amount(0, 0),
+        repeated: amount(0, 0),
         bursts_not_sent: 3,
     };
     assert_eq!(bench.counts(), expected);
@@ -361,6 +404,7 @@ fn schedule() -> Schedule {
         until: 100 * SECOND,
         random: Some(5),
         real: true,
+        first: 0,
     }
 }
 
@@ -452,14 +496,23 @@ fn an_order_for_no_time_is_not_sent() {
 #[test]
 fn an_order_and_bursts_do_not_replace_each_other() {
     let mut bench = Bench::online();
-    ordered(&bench.tell(order_push(schedule())));
+    let (_, all, _) = ordered(&bench.tell(order_push(schedule())));
     assert_eq!(bench.start(traffic(), Time::MAX), NOTHING);
-    let did = bench.load(1, burst(1, 200), answer(), true);
-    assert_eq!(did, [received(amount(1, 200))]);
-    sent(&bench.wait(SECOND));
+    let load = |bench: &mut Bench, number| {
+        let packet = LoadPacket { number, ..answer() };
+        let did = bench.load(1, burst(1, 200), packet, true);
+        assert_eq!(did, [received(amount(1, 200))], "{number}");
+    };
+    load(&mut bench, 0);
+    let did = bench.wait(SECOND);
+    // Each has its own numbers.
+    let asking = LoadPacket::decode(&sent(&did).0[0].octets).unwrap();
+    assert_eq!(asking.number, all.packets);
+    load(&mut bench, all.packets);
     assert_eq!(bench.start(traffic(), Time::MAX), NOTHING);
-    let did = bench.load(1, burst(1, 200), answer(), true);
-    assert_eq!(did, [received(amount(1, 200))]);
+    load(&mut bench, 1);
+    let (order, ..) = ordered(&bench.tell(order_push(schedule())));
+    assert_eq!(order.schedule.first, all.packets + 3);
 }
 
 #[test]

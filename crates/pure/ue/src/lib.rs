@@ -111,6 +111,7 @@
 
 extern crate alloc;
 
+mod arrivals;
 mod authentication;
 mod data_session;
 mod deregistration;
