@@ -139,6 +139,16 @@ fn slices_stay_away_when_the_nssf_restarts() {
     assert_eq!(log.registered, undisturbed.registered);
 }
 
+/// The NSSF still chooses slices for an AMF whose reports got lost, but cannot say which there are.
+#[test]
+fn a_lost_report_ends_no_registration() {
+    let lost =
+        "faults:\n  lost: {at: 0s, do: drop, interface: sbi, from: amf, to: nssf, count: 3}\n";
+    let (log, ..) = run(&format!("{OUTAGES}{lost}"));
+    assert_eq!((log.registered, log.rejected), (10, 0));
+    assert_eq!((log.changes, log.lost_sessions), Default::default());
+}
+
 /// Those that register while their only slice is away stay outside. Those that have it register
 /// again, and are rejected. Nobody expected more.
 #[test]

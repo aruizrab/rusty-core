@@ -56,7 +56,7 @@ pub(crate) fn selected(allowed: &[&str]) -> SelectedSlices {
 }
 
 impl Network {
-    fn nssf_says(&mut self, message: nnssf::Message) -> Log {
+    pub(crate) fn nssf_says(&mut self, message: nnssf::Message) -> Log {
         self.send(NSSF, Sent::Nnssf(message))
     }
 
@@ -100,7 +100,7 @@ fn question(asked: &Log) -> &Request<SelectSlices> {
 }
 
 /// What the AMF says about itself once a gNB is there.
-fn reported(log: &Log) -> (&Request<UpdateAvailability>, &Request<Subscribe>) {
+pub(crate) fn reported(log: &Log) -> (&Request<UpdateAvailability>, &Request<Subscribe>) {
     match &log.nssf[..] {
         [
             nnssf::Message::UpdateAvailability(update),

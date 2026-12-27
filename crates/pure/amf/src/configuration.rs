@@ -26,6 +26,8 @@ pub(crate) struct Entitlement {
     pub subscribed: SubscribedSlices,
     /// Its registration area, as far as it knows.
     pub area: Tai,
+    /// Whether the phone may have taken over other slices, because its answer never came.
+    pub is_in_doubt: bool,
 }
 
 /// Other slices for a phone.
@@ -34,7 +36,7 @@ struct NewSlices {
     /// Where the phone is. A handover can have taken it out of its registration area.
     area: Tai,
     moved: bool,
-    /// None if the AMF has none for the phone, which has to register again then.
+    /// Empty if the AMF has none for the phone, which has to register again then.
     allowed: Vec<Snssai>,
     refused: Vec<RefusedSlice>,
 }
@@ -115,6 +117,10 @@ impl Amf {
     /// the ones that it has.
     fn new_slices(&mut self, id: AmfUeNgapId) -> Option<NewSlices> {
         let area = self.phones.connection(id)?.tracking_area;
+        if !self.availability.is_known(area.tac) {
+            // The NSSF can have chosen others for the phone than those that the AMF would.
+            return None;
+        }
         let available = self.slices_at(id);
         let in_network = &self.config.slices;
         let entitlement = self.phones.entitlement(id)?;
@@ -122,8 +128,10 @@ impl Amf {
             requested,
             subscribed,
             area: known_area,
+            is_in_doubt,
         } = entitlement;
         let moved = *known_area != area;
+        let is_in_doubt = *is_in_doubt;
         let allowed = subscribed.select(requested, &available);
         let refused = slices::refused(
             requested,
@@ -135,7 +143,7 @@ impl Amf {
             .copied()
             .collect();
         let is_same = allowed.iter().copied().collect::<BTreeSet<_>>() == has;
-        (!is_same).then_some(NewSlices {
+        (!is_same || is_in_doubt).then_some(NewSlices {
             area,
             moved,
             allowed,
@@ -154,7 +162,11 @@ impl Amf {
         };
         change.expiries += 1;
         if change.expiries >= LAST_EXPIRY {
-            // The phone keeps its slices until the next change, or until it comes back.
+            // What the phone has now is not certain. It is told again after the next change, or once
+            // it comes back.
+            if let Some(entitlement) = self.phones.entitlement(id) {
+                entitlement.is_in_doubt = true;
+            }
             return ctx.emit(|| Event::SlicesNotConfirmed(id));
         }
         change.timer = start_timer(id, ctx);
@@ -196,6 +208,7 @@ impl Amf {
         });
         let subscribed = self.phones.entitlement(id).map(|it| {
             it.area = change.slices.area;
+            it.is_in_doubt = false;
             it.subscribed.clone()
         });
         let default = subscribed.and_then(|it| slices::for_sessions(&allowed, &it));

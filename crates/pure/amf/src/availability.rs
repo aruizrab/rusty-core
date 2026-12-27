@@ -27,8 +27,13 @@ use crate::{
 /// The slices that may be used at the moment, if an NSSF decides that.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Availability {
-    /// What the NSSF said last. Until then, all slices may be used.
-    authorized: Option<BTreeMap<Tac, BTreeSet<Snssai>>>,
+    /// What the NSSF said last. It does not name areas without slices.
+    authorized: BTreeMap<Tac, BTreeSet<Snssai>>,
+    /// Those of the areas that the AMF reported last of which the NSSF knows. It says nothing about
+    /// others, if the report was lost for example, so all slices may be used there.
+    known: BTreeSet<Tac>,
+    /// The areas in the last report.
+    reported: BTreeSet<Tac>,
     /// The last questions about that. An answer to an earlier one is out of date.
     update: Option<RequestId>,
     subscription: Option<RequestId>,
@@ -37,8 +42,33 @@ pub(crate) struct Availability {
 impl Availability {
     /// Whether the slice may be used in the area.
     pub(crate) fn allows(&self, slice: Snssai, area: Tac) -> bool {
-        (self.authorized.as_ref())
-            .is_none_or(|areas| areas.get(&area).is_some_and(|there| there.contains(&slice)))
+        let there = self.authorized.get(&area);
+        !self.is_known(area) || there.is_some_and(|there| there.contains(&slice))
+    }
+
+    /// Whether the NSSF said which slices may be used in the area.
+    pub(crate) fn is_known(&self, area: Tac) -> bool {
+        self.known.contains(&area)
+    }
+
+    fn report(&mut self, areas: BTreeSet<Tac>) {
+        self.known.retain(|area| areas.contains(area));
+        self.reported = areas;
+    }
+
+    /// Takes over what the NSSF says about all areas that it knows. Returns whether that is new.
+    fn take(&mut self, authorized: &[AreaSlices], answers_report: bool) -> bool {
+        let areas = authorized.iter();
+        let areas = areas.map(|area| (area.area.tac, area.slices.iter().copied().collect()));
+        let authorized: BTreeMap<_, _> = areas.collect();
+        let mut known = self.known.clone();
+        if answers_report {
+            known.clone_from(&self.reported);
+        }
+        known.extend(authorized.keys());
+        let is_new = (&self.authorized, &self.known) != (&authorized, &known);
+        (self.authorized, self.known) = (authorized, known);
+        is_new
     }
 }
 
@@ -57,6 +87,8 @@ impl Amf {
             supported.entry(*area).or_default().extend(slices);
         }
         supported.retain(|_, slices| !slices.is_empty());
+        self.availability
+            .report(supported.keys().copied().collect());
         if supported.is_empty() {
             // The list cannot be empty (TS 29.531 §6.2.6.2.2), and there is no phone that it would matter to.
             return;
@@ -106,16 +138,16 @@ impl Amf {
             }
             nnssf::Message::UpdateAvailabilityResponse(response) => {
                 let is_latest = self.availability.update == Some(response.id);
-                self.take_availability(is_latest, response.result, ctx);
+                self.take_availability((is_latest, true), response.result, ctx);
             }
             nnssf::Message::SubscribeResponse(response) => {
                 let is_latest = self.availability.subscription == Some(response.id);
-                self.take_availability(is_latest, response.result, ctx);
+                self.take_availability((is_latest, false), response.result, ctx);
             }
             nnssf::Message::Notify(request) => {
                 let answer = nnssf::Message::NotifyResponse(request.respond(Ok(())));
                 ctx.send(nssf, Message::Nnssf(answer));
-                self.take_availability(true, Ok(request.operation.authorized), ctx);
+                self.take_availability((true, false), Ok(request.operation.authorized), ctx);
             }
             nnssf::Message::SelectSlices(_)
             | nnssf::Message::UpdateAvailability(_)
@@ -128,7 +160,7 @@ impl Amf {
     /// some answers are out of date when they arrive, and the last one follows.
     fn take_availability(
         &mut self,
-        is_latest: bool,
+        (is_latest, answers_report): (bool, bool),
         authorized: Result<Vec<AreaSlices>, nnssf::Error>,
         ctx: &mut Ctx<'_, Self>,
     ) {
@@ -139,11 +171,7 @@ impl Amf {
             ctx.emit(|| Event::Ignored);
             return;
         };
-        let areas = authorized.iter();
-        let areas = areas.map(|area| (area.area.tac, area.slices.iter().copied().collect()));
-        let areas = Some(areas.collect());
-        if self.availability.authorized != areas {
-            self.availability.authorized = areas;
+        if self.availability.take(&authorized, answers_report) {
             ctx.emit(|| Event::SlicesAvailable(authorized));
             self.update_slices_of_all(ctx);
         }

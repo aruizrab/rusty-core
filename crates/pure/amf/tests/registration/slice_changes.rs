@@ -9,7 +9,10 @@ use rusty_core_codec::{
         SliceRefusal, UlNasTransport,
     },
     ngap::{self, Cause, CauseNas},
-    sbi::nsmf::{ReleaseCause, SmContextRef},
+    sbi::{
+        nnssf,
+        nsmf::{ReleaseCause, SmContextRef},
+    },
 };
 
 use crate::{
@@ -23,7 +26,7 @@ use crate::{
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
     service,
-    slice_selection::{network, refused, selected, there},
+    slice_selection::{network, refused, reported, selected, there},
     update::changed,
 };
 
@@ -400,6 +403,40 @@ fn a_phone_that_needs_new_keys_gets_them_first() {
     let (mut network, mut phone) = registered(&["1", "2"]);
     age(&mut network, &mut phone, (1 << 24) - 500);
     only(&mut network, &["1"]).assert_silent();
+}
+
+/// Its answers can be lost as well as the commands. So it may have what the AMF believes, or not.
+#[test]
+fn a_phone_in_doubt_is_told_again() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    only(&mut network, &["1"]);
+    network.wait(PHONE_TIMEOUT * 5);
+    // For the AMF, the phone has both already.
+    let next = told_there(&only(&mut network, &["1", "2"]), &mut phone);
+    assert_eq!(next.allowed_slices, Some(slices(&["1", "2"])));
+    let log = confirm(&mut network, &mut phone);
+    assert_eq!(log.reported, [changed_to(&network, &["1", "2"])]);
+    assert_eq!(log.n2, []);
+    let elsewhere = there(&[(1, &["1", "2"]), (2, &["2"])]);
+    network.notify(elsewhere).assert_silent();
+}
+
+/// The NSSF says nothing about an area of which it does not know.
+#[test]
+fn a_lost_report_takes_no_slice_from_a_phone() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let log = network.n2_from(OTHER_GNB, setup(2, "999-70"));
+    let (update, subscribe) = reported(&log);
+    let answer = nnssf::Message::SubscribeResponse(subscribe.respond(Ok(vec![])));
+    let log = network.nssf_says(answer);
+    assert_eq!((&log.n2[..], &log.reported[..]), (&[][..], &[][..]));
+    let elsewhere = there(&[(2, &["2"])]);
+    assert_eq!(network.notify(elsewhere.clone()).n2, []);
+
+    // If it knows the area, there really is no slice.
+    let answer = nnssf::Message::UpdateAvailabilityResponse(update.respond(Ok(elsewhere)));
+    let log = network.nssf_says(answer);
+    assert!(command(&mut phone, &log).register);
 }
 
 /// A phone that can move, with two sessions in slice 1.

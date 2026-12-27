@@ -682,6 +682,7 @@ impl Amf {
                 requested: request.slices.clone(),
                 subscribed: subscribed.clone(),
                 area: connection.tracking_area,
+                is_in_doubt: false,
             };
             self.phones.set_entitlement(id, entitlement);
         }

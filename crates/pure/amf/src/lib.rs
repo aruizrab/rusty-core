@@ -189,6 +189,7 @@
 //! - If a message between the AMF and the NSSF about which slices there are in the areas is lost, the
 //!   AMF does not ask again. Registered phones then learn nothing, and a slice can be refused for
 //!   another reason than the right one. The slices of a phone that registers still come from the NSSF.
+//! - A phone that never confirms that it lost a slice keeps its sessions there.
 //! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
 //!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
 //! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
