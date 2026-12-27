@@ -93,7 +93,10 @@ function phoneBundles(run: Run, single: (node: number) => Bundle): Bundle[] {
     return [{ key: "all phones", role: "phone", name: "phones", nodes: run.phones.map(({ node }) => node) }];
   }
   if (groups.length + alone.length <= MOST_PHONES) return [...alone.map(single), ...groups];
-  return [...groups, { key: "other phones", role: "phone", name: "other phones", nodes: alone }];
+  return [
+    ...groups,
+    { key: "other phones", role: "phone", name: groups.length > 0 ? "other phones" : "phones", nodes: alone },
+  ];
 }
 
 /** Which nodes other than phones sent messages to each other. */

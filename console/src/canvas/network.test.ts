@@ -88,6 +88,18 @@ describe("the network", () => {
     );
   });
 
+  test("calls phones other phones only next to a group", () => {
+    const names = (more: string[]) => {
+      const table = new TableBuilder();
+      const alone = Array.from({ length: 30 }, (_, at) => `phone-${String.fromCharCode(97 + at)}`);
+      for (const [id, node] of [...alone, ...more].entries())
+        table.add({ id, time: 0, node, kind: "started", place: 0 });
+      return plan(derive(table.finish())).bundles.map(({ name }) => name);
+    };
+    assert.deepEqual(names([]), ["phones"]);
+    assert.deepEqual(names(["bus-1", "bus-2"]), ["bus", "other phones"]);
+  });
+
   test("never has more marks and lines than can be drawn one by one", () => {
     const names = Array.from({ length: 40 }, (_, at) => named(`family${String.fromCharCode(97 + (at % 26))}${at}x`, 3));
     for (const gnbs of [1, 24, 25, 60]) {
