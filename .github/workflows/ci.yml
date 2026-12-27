@@ -34,8 +34,6 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: scripts/check-layers.sh
-      - run: scripts/check-layers-tests.sh
       - run: scripts/version-tests.sh
       - run: cargo test --workspace --all-features --locked
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
@@ -179,9 +177,9 @@ jobs:
           overwrite: true # If someone runs the job again.
 
   unused:
-    name: Unused dependencies and files
+    name: Architecture rules, unused dependencies and files
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -189,6 +187,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install # Reads rust-toolchain.toml.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/check-layers.sh
+      - run: scripts/check-layers-tests.sh
       - run: cargo install cargo-shear --version 1.14.1 --locked
       - run: cargo shear --deny-warnings --locked
       - run: cargo shear --deny-warnings --locked
