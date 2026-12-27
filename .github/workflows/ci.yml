@@ -191,6 +191,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Building UERANSIM takes over two minutes and gives the same each time, because its Dockerfile
+      # names a commit. So its layers are kept, and Docker finds them in check-compose.sh. Only this
+      # image store, the default of new installations of Docker, can write them to a directory.
+      - run: |
+          sudo touch /etc/docker/daemon.json
+          settings=$(jq --slurp '(.[0] // {}) * {features: {"containerd-snapshotter": true}}' /etc/docker/daemon.json)
+          sudo tee /etc/docker/daemon.json <<<"$settings"
+          sudo systemctl restart docker
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ueransim
+        with:
+          path: target/ueransim
+          key: ueransim-${{ hashFiles('deploy/ueransim/Dockerfile') }}
+      - run: docker build --cache-from type=local,src=target/ueransim deploy/ueransim
+        if: ${{ steps.ueransim.outputs.cache-hit == 'true' }}
+      - run: docker build --cache-to type=local,dest=target/ueransim deploy/ueransim
+        if: ${{ steps.ueransim.outputs.cache-hit != 'true' }}
       - run: scripts/check-image.sh
       - run: scripts/check-compose.sh
 
