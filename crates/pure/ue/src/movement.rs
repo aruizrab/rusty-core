@@ -342,13 +342,19 @@ impl Phone {
     }
 
     /// The same for a phone that is about to connect. Its last measurement can be long ago.
-    /// Returns whether it has to update its registration before it asks for anything else.
+    /// Returns whether it has to update its registration before it asks for anything else, also if
+    /// it has to wait for the next attempt (TS 24.501 §5.2.3.2.3 a). If the network calls it, it does not
+    /// wait, and the update is the answer (TS 24.501 §5.2.3.2.3 g).
     pub(crate) fn updates_first(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) -> bool {
         if registered.has_radio() {
             return false;
         }
         self.choose_gnb(ctx.now());
-        self.enters_area(registered, ctx) && registered.is_update_due()
+        let has_left = self.enters_area(registered, ctx);
+        if has_left && registered.answers_call() {
+            registered.end_pause(ctx);
+        }
+        has_left
     }
 
     /// Whether the phone has a connection, or is about to.

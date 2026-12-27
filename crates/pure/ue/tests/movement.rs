@@ -167,6 +167,42 @@ fn a_phone_in_another_area_updates_before_it_asks_for_a_service() {
     );
 }
 
+/// TS 24.501 §5.2.3.2.3 a, b and g: nor while it waits to try the update again, unless the network
+/// calls it.
+#[test]
+fn a_phone_in_another_area_waits_for_the_update() {
+    let mut bench = two_areas(10);
+    bench.radio(Downlink::Release);
+    until_it_connects(&mut bench);
+    let fails = |bench: &mut Bench| {
+        let did = bench.send(EAST, Message::Downlink(Downlink::Reject));
+        let connects = |did: &Did| matches!(did, Did::Connected(..));
+        assert!(!did.iter().any(connects), "{did:?}");
+    };
+    fails(&mut bench);
+    let open = Command::OpenSession {
+        session: id(1),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    };
+    assert_eq!(bench.send(USER, Message::Command(open)), []);
+
+    let page = Downlink::Page(common::guti().s_tmsi());
+    let did = bench.send(EAST, Message::Downlink(page));
+    assert_updates(&mut bench, &did, &[]);
+    // It has answered the call with that, also if it fails.
+    fails(&mut bench);
+    let (seconds, did) = until_it_connects(&mut bench);
+    assert_eq!(seconds, 10);
+    assert_updates(&mut bench, &did, &[]);
+    let did = from_east(&mut bench, accept_in(2, accept_update()));
+    let last = did.last();
+    assert!(
+        matches!(last, Some(Did::Said(Nas::UlNasTransport(_)))),
+        "{did:?}"
+    );
+}
+
 /// TS 24.501 §5.5.1.3.2 i: the network may have a slice there that it refused in the other area.
 #[test]
 fn a_phone_asks_for_a_refused_slice_in_another_area() {

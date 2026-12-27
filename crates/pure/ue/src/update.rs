@@ -122,11 +122,6 @@ impl Registered {
         )
     }
 
-    /// Whether the phone has to update its registration, and may do so now.
-    pub(crate) fn is_update_due(&self) -> bool {
-        matches!(self.update.as_deref(), Some(Update::Needed))
-    }
-
     /// Whether the phone waits after an attempt that failed.
     pub(crate) fn is_pausing(&self) -> bool {
         matches!(self.update.as_deref(), Some(Update::Pausing(_)))

@@ -370,7 +370,8 @@ a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/iss
 `inactivity_timer`, a phone stays connected until it leaves.
 
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
-and updates its registration, so that the core knows where to call it.
+and updates its registration, so that the core knows where to call it. Until the core has accepted that, it sends
+nothing else, also if it takes several attempts.
 
 If none of its slices is in the area, the core rejects it. It then looks for a gNB in another tracking area and
 registers there at once. Data sessions that it lost by that stay closed. It does not come back to the area for 12

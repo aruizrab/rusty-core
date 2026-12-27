@@ -224,6 +224,13 @@ impl Registered {
         }
     }
 
+    /// The phone answers the call of the network in another way than with a service request.
+    /// Returns whether there was one.
+    pub(crate) fn answers_call(&mut self) -> bool {
+        let service = self.service.as_mut();
+        service.is_some_and(|it| core::mem::take(&mut it.is_called))
+    }
+
     fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {

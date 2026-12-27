@@ -88,9 +88,9 @@
 //! - It updates its registration only in another tracking area, to say that it is still there, to
 //!   tell about a session that it dropped, after it was refused a service in a restricted area
 //!   (TS 24.501 §5.5.1.3.2, cases a, b, m and t), or because the network wants it. After five
-//!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
-//!   told to leave during an update, it does not wait for the answer (§5.5.1.3.7 l). Both are
-//!   issue #401.
+//!   attempts that failed in its own area, it still asks for services and sends user data
+//!   (§5.2.3.2.3). If it is told to leave during an update or in another area, it does not wait for
+//!   the update (§5.5.1.3.7 l). Both are issue #401.
 //! - It asks only for new sessions, not for changes, but follows those of the network. If the
 //!   network refuses a type of session or asks the phone to open one again, it waits for the
 //!   next command. It refuses a flow besides the default one in a session of unstructured data,
