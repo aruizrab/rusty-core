@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use lksctp::{
     AssocChange, AssocChangeState, AssocId, AssocInfo, EventType, Family, InitParams, Notification,
-    PeerAddrChangeState, PeerAddrParams, Ppid, RcvInfo, RecvMsg, RtoInfo, SackInfo, SctpSocket,
-    SendFlags, SendInfo, SppFlags, Style,
+    PeerAddrChangeState, PeerAddrParams, PeerAddrState, Ppid, RcvInfo, RecvMsg, RtoInfo, SackInfo,
+    SctpSocket, SendFlags, SendInfo, SppFlags, Style,
 };
 use rustix::io::Errno;
 use rusty_core_sctp::{AssociationId, CloseReason, Config, Event, Message, SendError};
@@ -252,6 +252,12 @@ fn add(shared: &Arc<Shared>, state: &mut State, generation: u32, socket: SctpSoc
     let Some(peer) = status.primary.address else {
         return false;
     };
+    // The peer connected from an address that it has. But where `addip_enable` is on, it can make
+    // the kernel prefer another one (RFC 5061 §4.2.4), which counts only once it has answered there.
+    if status.primary.state == PeerAddrState::Unconfirmed {
+        abort(&socket);
+        return false;
+    }
     if kernel.links.len() >= shared.settings.config.max_associations {
         abort(&socket);
         return false;
