@@ -185,6 +185,82 @@ Even ranges do not give even results. So after a batch, the results show what re
 - A forecast of time, memory and disk: [#702](https://github.com/aruizrab/rusty-core/issues/702)
 - A guide for servers and Kubernetes jobs, which CI tries: [#703](https://github.com/aruizrab/rusty-core/issues/703)
 
+### Phones behave like real devices
+
+**Achieved when:** One group mixes everyday phones, traffic cameras and smart meters in exactly the shares that the scenario says. Each phone follows its own habits, until a step of the timeline makes them all stream. Then their server stops answering, and patient, stubborn and broken devices react differently. The dataset says which profile each phone has and what it was doing at any time, and labels only the broken devices as a fault.
+
+A profile says what a phone is: its type, slice, traffic, movement, misbehavior, and how it reacts when something fails. The timeline says what happens to it. A step wins over the habits while it lasts, and then the phone goes back to them.
+
+Rusty Core comes with presets, such as a traffic camera or a streaming phone. A scenario names one and changes only the values that it wants. Each preset has a fixed version, so old scenarios stay the same. The documentation says for each value whether it was measured, comes from a specification, or is our own choice. A preset is a typical device, never a certain product.
+
+A phone can have several habits, such as mostly idle, some browsing and a little streaming. It switches between them by itself, at random or by the time of day.
+
+- The form of profiles, presets and habits: [#715](https://github.com/aruizrab/rusty-core/issues/715)
+- Mixed groups, and the profile of each phone in the dataset: [#716](https://github.com/aruizrab/rusty-core/issues/716)
+- Presets with versions: [#717](https://github.com/aruizrab/rusty-core/issues/717)
+- Traffic that varies like that of real apps: [#718](https://github.com/aruizrab/rusty-core/issues/718), [#416](https://github.com/aruizrab/rusty-core/issues/416)
+- Habits: [#719](https://github.com/aruizrab/rusty-core/issues/719)
+- Reactions to failures: [#720](https://github.com/aruizrab/rusty-core/issues/720), [#376](https://github.com/aruizrab/rusty-core/issues/376)
+- The first ten presets: [#722](https://github.com/aruizrab/rusty-core/issues/722)
+- Sleep modes: [#721](https://github.com/aruizrab/rusty-core/issues/721)
+- Simple 5G devices: [#723](https://github.com/aruizrab/rusty-core/issues/723)
+- Priority users: [#724](https://github.com/aruizrab/rusty-core/issues/724)
+- Several data networks: [#725](https://github.com/aruizrab/rusty-core/issues/725)
+
+Antennas and frequency bands are not part of a profile, because they would change nothing in this simulation.
+
+### Networks get congested
+
+**Achieved when:** The concert runs twice, without limits and with the ready-made limits of a crowded place. Without them, everything works as before. With them, cells fill up, packets wait and get lost, and some phones are refused and come back later. The dataset says where it was full, from when to when, and which limit caused each delay, loss and refusal.
+
+Cells, links and core functions can get a limit. When too much arrives, it waits, is slowed down, dropped or refused, as the scenario says. Without limits, nothing changes: a scenario that does not ask for congestion has none, and its dataset stays the same.
+
+Ready-made settings mimic real life, such as a normal day, a crowded place and a core that is too small. Each names the measurements that it comes from. Every number in them can be changed. They are a model, not a measurement of a certain network.
+
+Phones and their apps react: they send less, try again, or give up. The core defends itself as 3GPP describes: it tells gNBs and phones to stay away for a while.
+
+- Where limits are and what happens at them: [#726](https://github.com/aruizrab/rusty-core/issues/726)
+- Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727)
+- Links: [#728](https://github.com/aruizrab/rusty-core/issues/728)
+- Core functions: [#729](https://github.com/aruizrab/rusty-core/issues/729)
+- The core defends itself: [#730](https://github.com/aruizrab/rusty-core/issues/730)
+- Phones and apps react: [#731](https://github.com/aruizrab/rusty-core/issues/731)
+- The dataset shows it: [#732](https://github.com/aruizrab/rusty-core/issues/732)
+- Ready-made settings with sources: [#733](https://github.com/aruizrab/rusty-core/issues/733)
+
+### Traffic takes paths through several UPFs
+
+**Achieved when:** A phone moves away from its first UPF and keeps its data session, because a second UPF joins the way. One session sends its traffic to a nearby server through a short way and the rest to a central UPF, and the phone does not notice. Then one UPF fails, and the sessions on the others go on.
+
+A scenario can have as many UPFs as it wants, and says which gNBs and data networks each one reaches. The SMF chooses one for each data session, by the place of the phone, the slice or a rule of the scenario. UPFs can be chained: they pass packets to each other over N9, with a capture of its own.
+
+With an uplink classifier (ULCL), a UPF splits the traffic of one session by where it goes, and joins what comes back. The core adds and removes it during the session: when a step says so, or when the phone gets to a place or leaves it. The dataset shows the way of every packet.
+
+- UPFs, and what they reach, in a scenario: [#734](https://github.com/aruizrab/rusty-core/issues/734)
+- The SMF chooses a UPF for each session: [#735](https://github.com/aruizrab/rusty-core/issues/735)
+- UPFs pass packets on over N9, with a capture: [#736](https://github.com/aruizrab/rusty-core/issues/736)
+- A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
+- ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
+- One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
+
+### Phones use two gNBs at once
+
+**Achieved when:** A phone with a data session adds a second gNB, and its traffic moves there or is split between both. Then it loses the second gNB in the middle of the traffic, and the session goes on through the first. The dataset shows each step, and labels a loss that the scenario asked for.
+
+A phone uses two 5G gNBs at the same time (NR-NR dual connectivity). The first one adds, changes, swaps and releases the second over Xn, with real messages. The core sends the traffic of a session to either gNB, or some of its flows to one and the rest to the other.
+
+A scenario says which share of a group can do it. The radio model decides when a second gNB is worth it and when it is lost, or a step of the timeline forces it. Adding the second gNB can fail, or it can be lost during traffic.
+
+- A second gNB over Xn, added, changed, swapped and released: [#740](https://github.com/aruizrab/rusty-core/issues/740)
+- The phone with two gNBs, with keys for the second: [#741](https://github.com/aruizrab/rusty-core/issues/741)
+- Traffic through either gNB, or split by flow: [#742](https://github.com/aruizrab/rusty-core/issues/742)
+- A share of a group, and the radio model or a step decides: [#743](https://github.com/aruizrab/rusty-core/issues/743)
+- Handovers of a phone that uses two gNBs: [#744](https://github.com/aruizrab/rusty-core/issues/744)
+- Failures, with labels: [#745](https://github.com/aruizrab/rusty-core/issues/745)
+- The dataset shows it: [#746](https://github.com/aruizrab/rusty-core/issues/746)
+
+4G together with 5G (EN-DC) comes after "Phones move between 5G and 4G".
+
 ### AI agents operate the core
 
 **Achieved when:** An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log.
@@ -201,6 +277,23 @@ LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wra
 - Corpus exporter with the four tasks: [#198](https://github.com/aruizrab/rusty-core/issues/198)
 - A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
 - `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
+
+### Datasets come on request, with a description
+
+**Achieved when:** Somebody asks an agent for a stadium concert with a gNB failure. The agent shows a plan, and after a yes, Rusty Core makes the group of datasets. Each one keeps the request, its scenario, and a text that says under which conditions it ran and what happened. Every sentence of that text agrees with the recording.
+
+Every dataset has a description in plain English. Rusty Core writes it by rules from the scenario and the recorded truth, never with an AI model, so it repeats exactly and says nothing that did not happen. It tells apart what was asked for and what really happened.
+
+An agent of the user's choice turns a wish into a scenario with ranges. It uses MCP tools that explain the format, check the file and forecast the cost. Nothing runs before the user has seen the plan and agreed. Rusty Core contains no AI model itself.
+
+Request, scenario and description belong together in each dataset, so others can pair a description with a behavior, in either direction. Training models on them is not part of Rusty Core.
+
+- What a description says, and how: [#747](https://github.com/aruizrab/rusty-core/issues/747)
+- A description in every dataset: [#748](https://github.com/aruizrab/rusty-core/issues/748)
+- A description of a group of datasets: [#749](https://github.com/aruizrab/rusty-core/issues/749)
+- Tools with which an agent plans datasets: [#750](https://github.com/aruizrab/rusty-core/issues/750)
+- The request stays with its datasets: [#751](https://github.com/aruizrab/rusty-core/issues/751)
+- A tried example, from the wish to the datasets: [#752](https://github.com/aruizrab/rusty-core/issues/752)
 
 ### One scenario mixes 3GPP releases
 
@@ -236,6 +329,37 @@ A single binary (`sim`, `run`, `nf`, `serve`, `validate`), a multi-stage distrol
 
 - NWDAF subset: [#187](https://github.com/aruizrab/rusty-core/issues/187)
 
+### Labs can rely on speed and formats
+
+**Achieved when:** Scale results are published, and the scenario, dataset and API formats have compatibility guarantees.
+
+Design targets, not yet measured: 100k UEs and 50 gNBs register and set up a PDU session in at most 60 s on one core, with at most 1 GiB of resident memory, at least 50k messages per second per core and at least 2M scheduler events per second.
+
+- Publish the results against each target: [#213](https://github.com/aruizrab/rusty-core/issues/213)
+- Every target is met. A miss stays open here until the maintainer accepts it: [#213](https://github.com/aruizrab/rusty-core/issues/213)
+- The formats have room for roaming and 4G, checked on paper: [#760](https://github.com/aruizrab/rusty-core/issues/760)
+- The formats have a compatibility promise, and 1.x gets fixes while 2.0 is built: [#214](https://github.com/aruizrab/rusty-core/issues/214), [#282](https://github.com/aruizrab/rusty-core/issues/282)
+- Reference datasets for others: [#216](https://github.com/aruizrab/rusty-core/issues/216)
+- The public 3GPP security tests run: [#215](https://github.com/aruizrab/rusty-core/issues/215)
+
+### Recordings are checked against the 3GPP rules
+
+**Achieved when:** Rusty Core reads a recording made by another core and an outside phone simulator, and says for each phone whether its signaling follows the rules. In a recording with a mistake put in on purpose, it names the first wrong message and the clause that it breaks. In recordings without mistakes, it finds none.
+
+The checker takes a recording of 5G signaling from anywhere: Rusty Core, another core, a real phone, or a file that some program wrote. It needs no running network. For each message it asks whether it can be read, whether it is allowed at that point, and whether it fits the messages before it.
+
+It tells apart what is wrong, what is allowed but unusual, and what it can't judge. It never calls something wrong because it doesn't know it.
+
+It has limits: messages must be readable, so not encrypted, and it knows only the procedures that Rusty Core has. It says for each recording what it did not check.
+
+- How rules are written and what a verdict is: [#753](https://github.com/aruizrab/rusty-core/issues/753)
+- Recordings from anywhere: [#754](https://github.com/aruizrab/rusty-core/issues/754)
+- Single messages: [#755](https://github.com/aruizrab/rusty-core/issues/755)
+- Registration and connections: [#756](https://github.com/aruizrab/rusty-core/issues/756)
+- Data sessions: [#757](https://github.com/aruizrab/rusty-core/issues/757)
+- Handovers: [#758](https://github.com/aruizrab/rusty-core/issues/758)
+- Tried on other cores, and on itself: [#759](https://github.com/aruizrab/rusty-core/issues/759)
+
 ### Phones roam into other networks
 
 **Achieved when:** A phone of one simulated network registers and uses data in another.
@@ -253,18 +377,6 @@ A single binary (`sim`, `run`, `nf`, `serve`, `validate`), a multi-stage distrol
 **Achieved when:** Two simulated phones call each other through the core.
 
 - Voice calls: [#287](https://github.com/aruizrab/rusty-core/issues/287)
-
-### Labs can rely on speed and formats
-
-**Achieved when:** Scale results are published, and the scenario, dataset and API formats have compatibility guarantees.
-
-Design targets, not yet measured: 100k UEs and 50 gNBs register and set up a PDU session in at most 60 s on one core, with at most 1 GiB of resident memory, at least 50k messages per second per core and at least 2M scheduler events per second.
-
-- Publish the results against each target: [#213](https://github.com/aruizrab/rusty-core/issues/213)
-- Every target is met. A miss stays open here until the maintainer accepts it: [#213](https://github.com/aruizrab/rusty-core/issues/213)
-- The formats have a compatibility promise, and 1.x gets fixes while 2.0 is built: [#214](https://github.com/aruizrab/rusty-core/issues/214), [#282](https://github.com/aruizrab/rusty-core/issues/282)
-- Reference datasets for others: [#216](https://github.com/aruizrab/rusty-core/issues/216)
-- The public 3GPP security tests run: [#215](https://github.com/aruizrab/rusty-core/issues/215)
 
 ## Standing rules
 
@@ -352,7 +464,7 @@ it.
 |---|---|
 | Core functions | PCF and NSSF come with the milestone "Slices and policies change during a run". Until then policy and slices come from the scenario. The NRF comes with "The core runs on a Kubernetes cluster", when functions first have to find each other |
 | Core functions, Packaging | The NWDAF subset ([#187](https://github.com/aruizrab/rusty-core/issues/187)) and the Kubernetes operator ([#188](https://github.com/aruizrab/rusty-core/issues/188)) come after all other functions. The operator is the last part of the milestone "The core runs on a Kubernetes cluster", and the NWDAF subset has a milestone of its own |
-| Core functions | Roaming ([#286](https://github.com/aruizrab/rusty-core/issues/286)), 4G ([#288](https://github.com/aruizrab/rusty-core/issues/288)) and voice ([#287](https://github.com/aruizrab/rusty-core/issues/287)) come after that, each as a milestone of its own |
+| Core functions | Roaming ([#286](https://github.com/aruizrab/rusty-core/issues/286)), 4G ([#288](https://github.com/aruizrab/rusty-core/issues/288)) and voice ([#287](https://github.com/aruizrab/rusty-core/issues/287)) come after 1.0, each as a milestone of its own |
 | Outside simulators | Real radio hardware ([#289](https://github.com/aruizrab/rusty-core/issues/289)) has an open issue but no milestone, because it needs equipment and perhaps a license to transmit |
 | Real bytes, Datasets | The capture of calls between functions comes with the milestone "The core runs on a Kubernetes cluster" ([#185](https://github.com/aruizrab/rusty-core/issues/185)). Before that they are typed messages, recorded as events |
 | 3GPP releases | Everything follows Release 17 until the milestone "One scenario mixes 3GPP releases" |

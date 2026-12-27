@@ -45,7 +45,7 @@ milestones() { # text below the heading
 expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestones 'Intro\n\n### One\n\nText\n\n### Two\n\nMore\n')"
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
-expect "the milestones in the goals can be copied" 17 "$(scripts/sync-milestones.sh --print | wc -l)"
+expect "the milestones in the goals can be copied" 23 "$(scripts/sync-milestones.sh --print | wc -l)"
 # shellcheck disable=SC2317,SC2329 # The script under test calls it.
 gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
   if [[ $* == *per_page* ]]; then
@@ -60,7 +60,7 @@ export calls
 export -f gh
 synced=$(GH_REPO=a/b scripts/sync-milestones.sh)
 unset -f gh
-expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,16 -X POST repos/a/b/milestones" \
+expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,22 -X POST repos/a/b/milestones" \
   "$(sort "$calls" | uniq -c | sed 's/^ *//' | paste -sd ,)"
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
