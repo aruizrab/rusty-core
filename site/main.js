@@ -19,7 +19,7 @@ const nodes = {
 };
 
 /** The scenario without faults, or nothing if it did not load yet. */
-let source = await loadText("./network.yaml").catch(() => undefined);
+let source;
 const network = new Network(get("network"), () => show());
 const player = new Player(network, show);
 
@@ -68,10 +68,9 @@ async function load() {
 
 /** Resolves once the visitor gives up waiting for the core. */
 function givenUp() {
-  const { promise, resolve } = Promise.withResolvers();
   const button = get("give-up");
   const timer = setTimeout(() => (button.hidden = false), PATIENCE);
-  button.onclick = () => resolve();
+  const promise = new Promise((resolve) => (button.onclick = () => resolve()));
   return { promise, end: () => { clearTimeout(timer); button.hidden = true; } };
 }
 
@@ -369,3 +368,10 @@ network.select({ line: ["gnb-1", "amf"] });
 network.select({ node: "amf" });
 layOut();
 show();
+loadText("./network.yaml").then(
+  (text) => {
+    source ??= text;
+    show();
+  },
+  () => {}, // It is tried again when the core starts.
+);
