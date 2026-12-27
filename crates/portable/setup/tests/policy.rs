@@ -192,14 +192,15 @@ fn a_change_can_overtake_the_answer_to_a_new_session() {
 /// the PCF is asked about the first.
 #[test]
 fn a_late_request_does_not_replace_a_newer_session() {
-    let (before, after) = EXAMPLE.split_once("phones: {}").unwrap();
+    let example = EXAMPLE.replacen("{slice: \"2\"", "{slice: \"1\"", 1);
+    let (before, after) = example.split_once("phones: {}").unwrap();
     let after = after.replacen(
         "timeline: []",
         "timeline:
   - {at: 1s, phone: p1, do: register}
-  - {at: 1100ms, phone: p1, do: open_session, slice: \"2\"}
+  - {at: 1100ms, phone: p1, do: open_session}
   - {at: 1300ms, phone: p1, do: register}
-  - {at: 1400ms, phone: p1, do: open_session, slice: \"2\"}
+  - {at: 1400ms, phone: p1, do: open_session}
 faults:
   late: {at: 1050ms, do: delay, by: 400ms, interface: sbi, from: smf, to: pcf, count: 1}",
         1,

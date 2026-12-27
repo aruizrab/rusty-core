@@ -24,7 +24,7 @@ pub(crate) struct Recording<'a> {
     started: Instant,
     /// How many octets its files have so far.
     #[cfg_attr(
-        not(all(feature = "run", target_os = "linux")),
+        not(target_os = "linux"),
         expect(dead_code, reason = "only a run in real time can have any length")
     )]
     size: Arc<AtomicU64>,
@@ -137,7 +137,7 @@ pub(crate) enum Readers {
     /// Those that the system of the user lets read new files.
     Usual,
     /// Only the user, because it is about people.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     OnlyUser,
 }
 
@@ -145,7 +145,7 @@ pub(crate) enum Readers {
 fn create_for(readers: Readers, directory: &Path) -> io::Result<()> {
     match readers {
         Readers::Usual => fs::create_dir(directory),
-        #[cfg(all(feature = "run", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         Readers::OnlyUser => {
             use std::os::unix::fs::DirBuilderExt as _;
             fs::DirBuilder::new().mode(0o700).create(directory)
@@ -225,7 +225,7 @@ impl<'a> Recording<'a> {
 
     /// How many octets its files have so far, with what is written at the end and grows with the
     /// run. Up to 16 MiB of rows for the event table in Parquet, and little else, are not counted.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn size(&self) -> u64 {
         self.size.load(Ordering::Relaxed) + self.recorder.waiting()
     }

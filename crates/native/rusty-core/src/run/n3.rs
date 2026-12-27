@@ -49,8 +49,7 @@ impl Tunnels {
 
     /// How much room there is for bursts, if that is so little that they get lost.
     pub(super) fn little_room(&self) -> Option<usize> {
-        let room = socket_recv_buffer_size(&self.socket).ok()?;
-        (room < ENOUGH).then_some(room)
+        too_little(socket_recv_buffer_size(&self.socket).ok()?)
     }
 
     /// Another handle of the socket, for [`read`].
@@ -110,6 +109,12 @@ pub(super) fn read(socket: &UdpSocket, allowed: Option<&BTreeSet<IpAddr>>, inbox
     }
 }
 
+/// The room that was asked for, if it is too little. Linux doubles it, for what it keeps about each
+/// packet (socket(7)).
+fn too_little(doubled: usize) -> Option<usize> {
+    (doubled < ENOUGH).then_some(doubled / 2)
+}
+
 /// The number of a packet, if it is this message. A request without one is a mistake
 /// (TS 29.281 §5.1), which the UPF answers with 0.
 fn echo(octets: &[u8], message: &Message<'_>) -> Option<u16> {
@@ -138,11 +143,11 @@ mod tests {
     #[test]
     fn little_room_for_bursts_is_noticed() {
         let tunnels = Tunnels::open(Ipv4Addr::new(127, 0, 0, 37)).unwrap();
-        // Linux doubles it, for what it keeps about each packet (socket(7)).
-        set_socket_recv_buffer_size(&tunnels.socket, ENOUGH / 2).unwrap();
-        assert_eq!(tunnels.little_room(), None);
-        set_socket_recv_buffer_size(&tunnels.socket, ENOUGH / 2 - 1).unwrap();
-        assert_eq!(tunnels.little_room(), Some(ENOUGH - 2));
+        // Any machine allows this little.
+        set_socket_recv_buffer_size(&tunnels.socket, 4096).unwrap();
+        assert_eq!(tunnels.little_room(), Some(4096));
+        assert_eq!(too_little(ENOUGH), None);
+        assert_eq!(too_little(ENOUGH - 2), Some(ENOUGH / 2 - 1));
     }
 
     #[test]

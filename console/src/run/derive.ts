@@ -68,6 +68,9 @@ export function derive(table: Table, earlier = new Glimpses(), goesOn = false): 
   };
 }
 
+/** The functions of the core, and what stands for the data network. Some do nothing in a small run. */
+const FUNCTIONS = new Set(["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf", "internet"]);
+
 // What a node does, as bits.
 const ON_RADIO = 1;
 const IN_NETWORK = 2;
@@ -117,13 +120,17 @@ function rolesOf(table: Table, earlier: Glimpses): Role[] {
     seen[node] = (seen[node] as number) | mark[0] | (table.name[row] === setup && setup !== NONE ? IS_GNB : 0);
     if (peer !== NONE) seen[peer] = (seen[peer] as number) | mark[1];
   }
-  return Array.from(seen, (what) => {
+  return Array.from(seen, (what, node) => {
     if (what & IS_GNB) return "gnb";
     if (what & ON_RADIO) return what & IN_NETWORK ? "gnb" : "phone";
     if (what & IN_NETWORK) return "function";
     if (what & COMMANDS) return "timeline";
     // It was told to do something and never did.
-    return what & OBEYS ? "phone" : "function";
+    if (what & OBEYS) return "phone";
+    const name = table.nodes[node] as string;
+    if (name === "timeline") return "timeline";
+    // Nothing but its start is known. All gNBs connect to the core, so without the name of a function it is a phone.
+    return FUNCTIONS.has(name) ? "function" : "phone";
   });
 }
 
