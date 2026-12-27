@@ -835,6 +835,10 @@ fn plays_pauses_saves_and_restores_the_run_of_sim() {
         assert!(answers.contains(answer), "{answer} is not in {answers}");
     }
 
+    let (_, _, answers) = enter("to 0.9\nstep\n", &["play", RUNNABLE]);
+    assert!(answers.contains("steps. No step is left until the end at 1.000000000, "));
+    assert!(answers.contains("ended at 1.000000000"));
+
     let (code, printed, answers) = enter("end\n", &["restore", &snapshot, &path("restored")]);
     assert_eq!(code, Some(0), "{answers}");
     assert_eq!(checksum(&printed), checksum(&sim));
@@ -924,6 +928,11 @@ fn refuses_what_is_not_a_snapshot() {
     let (code, _, answers) = enter("end\n", &["restore", &edited, &recording]);
     assert_eq!(code, Some(1));
     assert!(answers.contains("its checksum does not fit"), "{answers}");
+    assert!(!std::path::Path::new(&path("new")).exists());
+
+    // Nor if the recording cannot even start.
+    let (code, _, _) = enter("end\n", &["restore", &saved, &path("new/directory/..")]);
+    assert_eq!(code, Some(1));
     assert!(!std::path::Path::new(&path("new")).exists());
 
     // What was there before stays, however the path gets there.
