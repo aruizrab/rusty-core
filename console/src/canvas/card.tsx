@@ -1,10 +1,12 @@
 import { useSignal } from "@preact/signals";
 import { useEffect, useMemo, useRef } from "preact/hooks";
-import type { Run } from "../run/run.ts";
-import { count } from "../text.ts";
+import type { Handover } from "../run/radio.ts";
+import { NONE, type Run } from "../run/run.ts";
+import { count, decibels, seconds } from "../text.ts";
 import type { Mark } from "./network.ts";
-import { type Past, type Status, statusOfNode } from "./past.ts";
+import { byWay, type Past, type Status, statusOfNode } from "./past.ts";
 import type { Play } from "./play.ts";
+import { beginOf } from "./where.ts";
 
 /** More than this nobody reads, so the search has to find the rest. */
 const MOST = 100;
@@ -18,9 +20,11 @@ export function Card(props: {
   followed: number | undefined;
   play: Play;
   onPick: (node: number) => void;
+  /** Goes to an event, and shows the others of its procedure if the page can do that. */
+  onShow: ((row: number) => void) | undefined;
   onClose: () => void;
 }) {
-  const { run, mark, past, status, followed, play, onPick, onClose } = props;
+  const { run, mark, past, status, followed, play, onPick, onShow, onClose } = props;
   const { nodes, role, isGroup } = mark;
   const search = useSignal("");
   const all = useMemo(() => ({ nodes: new Set(nodes) }), [nodes]);
@@ -29,7 +33,10 @@ export function Card(props: {
   const own = nodes[0];
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
-  const gnb = role === "phone" && !isGroup && own !== undefined ? run.nodes[past.cell[own] as number] : undefined;
+  const phone = role === "phone" && !isGroup ? own : undefined;
+  const gnb = phone === undefined ? undefined : run.nodes[past.cell[phone] as number];
+  const signal = phone === undefined ? undefined : past.where.signal(phone, past.row);
+  const last = phone === undefined ? undefined : past.where.handover(phone, past.row);
   return (
     <section
       ref={card}
@@ -49,8 +56,15 @@ export function Card(props: {
         </button>
       </header>
       {isGroup && <p>{count(nodes.length, { phone: "phone", gnb: "gNB" }[role as string] ?? "function")}</p>}
-      {status.words && <p class={`status ${status.is}`}>{status.words}</p>}
-      {gnb && <p>Uses {gnb}</p>}
+      {status.words && !last?.goesOn && <p class={`status ${status.is}`}>{status.words}</p>}
+      {gnb && (
+        <p title={signal && "RSRP: how strong this gNB is. SINR: how much stronger than the noise and all other gNBs."}>
+          Uses {gnb}
+          {signal && run.nodes[signal.gnb] !== gnb && `, before that ${run.nodes[signal.gnb] ?? "another"}`}
+          {signal && `: RSRP ${decibels(signal.rsrp)} dBm, SINR ${decibels(signal.sinr)} dB`}
+        </p>
+      )}
+      {last && <Handed run={run} {...last} onShow={onShow} />}
       <div class="acts">
         {!isGroup && role === "phone" && own !== undefined && own !== followed && (
           <button type="button" onClick={() => onPick(own)}>
@@ -95,5 +109,23 @@ export function Card(props: {
         <p class="soft">And {(found.length - MOST).toLocaleString("en")} more. Search for one.</p>
       )}
     </section>
+  );
+}
+
+/** The last handover of a phone: from where to where, on which way, and why. */
+function Handed(props: { run: Run; handover: Handover; goesOn: boolean; onShow: ((row: number) => void) | undefined }) {
+  const { run, handover, goesOn, onShow } = props;
+  const [from, to] = [handover.from, handover.to].map((node) => run.nodes[node]);
+  const begin = beginOf(handover);
+  return (
+    <p>
+      {goesOn ? "Goes" : handover.isDone ? "Went" : "Did not get"} from {from} to {to} {byWay(handover)}
+      {handover.reason !== NONE && `, because it heard ${to} clearly better`} ({seconds(run.time[begin] as number)} s){" "}
+      {onShow && (
+        <button type="button" onClick={() => onShow(begin)}>
+          Show how
+        </button>
+      )}
+    </p>
   );
 }

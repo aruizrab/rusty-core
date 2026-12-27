@@ -7,11 +7,13 @@ import type { Past, Strike } from "./past.ts";
 export const MOST_STRIKES = 64;
 
 /** The lines from phones to the gNBs that they use now, first those of the most phones. */
-export function linksOfPhones({ marks, markOf }: Network, cells: Past["cell"]): Link[] {
+export function linksOfPhones({ marks, markOf, plot, where }: Network, cells: Past["cell"]): Link[] {
   const found = new Map<string, { link: Link; phones: number }>();
-  for (const [a, { role, nodes }] of marks.entries()) {
+  for (const [a, { role, nodes, isGroup }] of marks.entries()) {
     if (role !== "phone") continue;
     for (const node of nodes) {
+      // It is a dot on the map, with a line of its own.
+      if (plot && isGroup && where.has(node)) continue;
       const cell = cells[node] as number;
       const b = cell === NONE ? NONE : (markOf[cell] as number);
       if (b === NONE) continue;

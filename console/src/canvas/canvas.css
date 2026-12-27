@@ -288,12 +288,93 @@
 }
 
 .left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: calc(100% - 60px);
+  pointer-events: none;
   position: absolute;
   bottom: 8px;
   left: 12px;
   margin: 0;
   color: var(--ink-soft);
   font-size: 13px;
+}
+
+.left.aside {
+  max-width: calc(100% - 350px);
+}
+
+.left p,
+.legend p {
+  margin: 0;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+}
+
+.legend span {
+  display: inline-block;
+  margin-right: 8px;
+}
+
+.scale {
+  height: 6px;
+  border: solid var(--ink-soft);
+  border-width: 0 1.5px 1.5px;
+}
+
+.fade {
+  width: 48px;
+  height: 10px;
+  background: linear-gradient(to right, var(--n1), transparent);
+  opacity: 0.6;
+}
+
+.coverage {
+  pointer-events: none;
+}
+
+.coverage stop {
+  stop-color: var(--n1);
+}
+
+.crowd path {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.crowd .reach {
+  stroke: color-mix(in srgb, var(--n1), var(--ink) 40%);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.crowd .rim {
+  stroke: var(--ink-soft);
+  stroke-width: var(--dot);
+  pointer-events: none;
+}
+
+.crowd .dots {
+  stroke: var(--plate);
+  stroke-width: calc(var(--dot) - 3.5px);
+  pointer-events: none;
+}
+
+.crowd .grab {
+  stroke: transparent;
+  stroke-width: 26px;
+  cursor: pointer;
+}
+
+.next {
+  stroke: var(--n1);
+  stroke-width: 2.5;
+  stroke-dasharray: 7 6;
 }
 
 .quiet {

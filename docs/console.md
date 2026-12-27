@@ -25,11 +25,21 @@ the two all the room.
   The slider next to it sets the speed, from a tenth to 20 times.
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
-- **Run until** goes straight to what is chosen next to it, such as a fault or a lost message, and plays only that. Choose
+- **Run until** goes straight to what is chosen next to it, such as a fault, a lost message or a handover, and plays only that. Choose
   a mark on the canvas to run until its next message.
 - **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
+- **On a map** are all gNBs if the scenario has the section [`radio`](scenarios.md#movement), with a scale, and also the phones that report
+  where they are. Those of a group are small circles, and one that you follow, or that does something now, has its name. Choose one to follow it.
+  While nothing happens in the run, they go on their way. What is on the map cannot be dragged. Runs that a version without
+  this recorded, and those with more than 40 gNBs, have no map.
+- **The color around a gNB** is how strong it is on average: from -70 dBm, where it is strongest, to -120 dBm. It comes from a [statistical
+  model](scenarios.md#movement) and not from the obstacles of this run, so a phone can hear a gNB much better or worse than its place suggests. Choose the
+  phone to see what it reported.
+- **A handover** is a dashed line to the new gNB, from when the phone says that it hears that one better. The full line stays at
+  the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why. *Show how*
+  goes to its first message and lists only the messages of handovers.
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
   If they struck at more than 64 places, those on lines are counted at the gNB.
 - **A large network** can have more lines than anybody can read. Then those of the core stay, those of the most phones come next,

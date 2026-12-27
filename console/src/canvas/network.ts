@@ -1,6 +1,7 @@
 // What of a run is on the canvas, and where: the marks of nodes and groups of them, and the lines between them.
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { type Group, groupOf } from "../run/view.ts";
+import { MOST_SITES, type Plot, plotOf, Where } from "./where.ts";
 
 /** At most this many elements are drawn one by one, because more are neither quick nor readable (#58). */
 export const MOST = 300;
@@ -18,6 +19,8 @@ export interface Mark {
   /** The nodes that it stands for. */
   nodes: number[];
   isGroup: boolean;
+  /** If the run says where it is, so that nobody can move it. */
+  isPlaced: boolean;
   x: number;
   y: number;
 }
@@ -36,6 +39,9 @@ export interface Network {
   markOf: Int32Array;
   /** The lines that are always there. Those of phones depend on where they are. */
   links: Link[];
+  /** If the run says where the gNBs are. Then phones that say it too are not at the mark of their group. */
+  plot: Plot | undefined;
+  where: Where;
 }
 
 interface Bundle {
@@ -49,6 +55,8 @@ interface Bundle {
 export interface Plan {
   bundles: Bundle[];
   pairs: { node: number; peer: number; on: Group[] }[];
+  plot: Plot | undefined;
+  where: Where;
 }
 
 export function plan(run: Run): Plan {
@@ -63,10 +71,13 @@ export function plan(run: Run): Plan {
   };
   const { compare } = new Intl.Collator("en", { numeric: true });
   const gnbs = of("gnb").sort((a, b) => compare(run.nodes[a] as string, run.nodes[b] as string));
+  const plot = plotOf(run);
   return {
+    plot,
+    where: new Where(run),
     bundles: [
       ...phoneBundles(run, single),
-      ...all(gnbs, MOST_GNBS, "gNBs"),
+      ...all(gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
       ...all(of("function"), MOST_FUNCTIONS, "core"),
     ],
     pairs: pairsOf(run),
@@ -122,14 +133,17 @@ function pairsOf(run: Run): Plan["pairs"] {
 }
 
 /** The nodes in `apart`, such as the phone that is followed, get a mark of their own next to their group. */
-export function network(run: Run, { bundles, pairs }: Plan, apart: ReadonlySet<number>): Network {
+export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
   const marks: Mark[] = [];
   const markOf = new Int32Array(run.nodes.length).fill(NONE);
   const add = (bundle: Bundle, isGroup: boolean, [x, y]: Place) => {
     for (const node of bundle.nodes) markOf[node] = marks.length;
-    marks.push({ ...bundle, isGroup, x, y });
+    const [first] = bundle.nodes;
+    const isPhone = bundle.role === "phone" && !isGroup && first !== undefined;
+    const isPlaced = plot !== undefined && (bundle.role === "gnb" || (isPhone && where.has(first)));
+    marks.push({ ...bundle, isGroup, isPlaced, x, y });
   };
-  const places = placesOf(bundles);
+  const places = placesOf(bundles, plot);
   const ownColumn =
     Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
   for (const [at, bundle] of bundles.entries()) {
@@ -151,7 +165,7 @@ export function network(run: Run, { bundles, pairs }: Plan, apart: ReadonlySet<n
       ]);
     }
   }
-  return { marks, markOf, links: linksOf(marks, markOf, pairs) };
+  return { marks, markOf, links: linksOf(marks, markOf, pairs), plot, where };
 }
 
 function linksOf(marks: Mark[], markOf: Int32Array, pairs: Plan["pairs"]): Link[] {
@@ -191,18 +205,32 @@ const HOME = new Map<string, Place>([
   ["internet", [670, 365]],
 ]);
 
-function placesOf(bundles: Bundle[]): Place[] {
+/** Next to a map, the lines of gNBs come from all heights, so the AMF and the UPF have room above and below the others. */
+const HOME_BY_MAP = new Map<string, Place>([
+  ["ausf", [620, -30]],
+  ["udm", [830, -30]],
+  ["amf", [480, 90]],
+  ["nssf", [860, 110]],
+  ["smf", [670, MIDDLE]],
+  ["pcf", [860, 250]],
+  ["upf", [480, 340]],
+  ["internet", [670, 340]],
+]);
+
+function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
   const ofGnbs = columns(gnbs.length, GNBS, 110);
-  const left = Math.min(GNBS, ...ofGnbs.map(([x]) => x));
-  const ofPhones = columns(phones.length, left - 265, 150);
+  const left = plot ? plot.left - 140 : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
+  const ofPhones = columns(phones.length, left, 150);
   const taken = new Set<string>();
   let extra = 0;
-  return bundles.map(({ role, name }) => {
+  return bundles.map(({ role, name, nodes }) => {
+    const site = plot && role === "gnb" ? plot.sites.find(({ node }) => node === nodes[0]) : undefined;
+    if (plot && site) return plot.at(site);
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
-    const home = HOME.get(name);
+    const home = (plot ? HOME_BY_MAP : HOME).get(name);
     if (home && !taken.has(name)) {
       taken.add(name);
       return home;
