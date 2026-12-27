@@ -6,6 +6,9 @@ import init, { Core, Failure, recordScenario, recordSnapshot, tarHeader } from "
 /** The core, once it has started. */
 let core;
 
+/** The memory of wasm, once it has started. */
+let memory;
+
 /** The streams from which the page waits for an answer, by number. */
 const waiting = new Set();
 
@@ -54,7 +57,8 @@ const actions = {
   },
 };
 
-const started = init().then(() => {
+const started = init().then((wasm) => {
+  memory = wasm.memory;
   core = new Core();
 });
 
@@ -80,8 +84,11 @@ function failed(id, error) {
     // From a recording. 3 is INVALID_ARGUMENT.
     reply(id, { error: { code: 3, message: error } });
   } else {
-    // Wasm cannot go on after a panic, or when its memory is full. 13 is INTERNAL.
-    postMessage({ stopped: { code: 13, message: `the core has stopped: ${error}` } });
+    // Wasm cannot go on after a panic, or when its memory is full, and does not say which it was.
+    // 13 is INTERNAL.
+    const used = ((memory?.buffer.byteLength ?? 0) / 2 ** 30).toFixed(1);
+    const message = `the core has stopped: ${error}. It used ${used} of at most 4 GiB of memory`;
+    postMessage({ stopped: { code: 13, message } });
     close();
   }
 }

@@ -145,6 +145,22 @@ const tests = {
     core.close();
   },
 
+  async "a wrong argument is an error, and the core goes on"() {
+    const core = new Core();
+    const run = await create(core, await load("/scenario.yaml"));
+    for (const method of [undefined, 5, ["Hello"], () => 1]) await fails(core.call(method), 3, "string");
+    for (const request of [null, "run-1", { length: 4e9 }]) {
+      await fails(core.call("Hello", request), 3, "Uint8Array");
+      await fails(core.stream("StreamEvents", request).next(), 3, "Uint8Array");
+    }
+    await fails(core.stream("StreamEvents").next(), 5, "");
+    const { signal } = new AbortController();
+    const sources = [undefined, {}, { scenaro: "" }, { scenario: 5 }, { scenario: "", snapshot: "" }, { scenario: "", signal }];
+    for (const source of sources) await fails(Core.record(source), 3, "either");
+    await core.call("GetRun", message({ 1: run }));
+    core.close();
+  },
+
   async "a stream has every event, and ends with the run"() {
     const core = new Core();
     const run = await create(core, await load("/scenario.yaml"));

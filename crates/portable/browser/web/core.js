@@ -22,6 +22,17 @@ export class CoreError extends Error {
   }
 }
 
+/** An error of the page, which does not reach the core. 3 is INVALID_ARGUMENT. */
+function wrong(message) {
+  return new CoreError({ code: 3, message });
+}
+
+// The core cannot go on after a value of another type, so it never gets one.
+function checkCall(method, request) {
+  if (typeof method !== "string") throw wrong("the method has to be a string");
+  if (!(request instanceof Uint8Array)) throw wrong("the request has to be a Uint8Array");
+}
+
 /** A live core in a worker of its own, so the page stays responsive, whatever the core does. */
 export class Core {
   #worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -42,7 +53,7 @@ export class Core {
     };
     // The program of the worker could not be loaded. 14 is UNAVAILABLE.
     this.#worker.onerror = ({ message }) => {
-      this.#stop({ code: 14, message: `the core cannot start: ${message ?? "worker.js is missing"}` });
+      this.#stop({ code: 14, message: `the core cannot start: ${message ?? "one of its files is missing or wrong"}` });
     };
   }
 
@@ -54,10 +65,14 @@ export class Core {
    * @param {{ signal?: AbortSignal }} [options]
    * @returns {Promise<{ checksum: string, file: Blob }>} The dataset as a tar archive.
    */
-  static async record({ scenario, snapshot }, { signal } = {}) {
+  static async record(source, { signal } = {}) {
+    const [[kind, text] = [], ...others] = Object.entries(source ?? {});
+    if (!["scenario", "snapshot"].includes(kind) || typeof text !== "string" || others.length > 0) {
+      throw wrong("record needs either { scenario } or { snapshot }, with the text of the file");
+    }
     const core = new Core();
     try {
-      const { answer } = await core.#ask({ action: "record", id: core.#nextId(), scenario, snapshot }, signal);
+      const { answer } = await core.#ask({ action: "record", id: core.#nextId(), [kind]: text }, signal);
       return answer;
     } finally {
       core.close();
@@ -72,6 +87,7 @@ export class Core {
    * @returns {Promise<Uint8Array>} The octets of the answer.
    */
   async call(method, request = new Uint8Array()) {
+    checkCall(method, request);
     const { answer } = await this.#ask({ action: "call", id: this.#nextId(), method, request });
     return answer;
   }
@@ -81,11 +97,12 @@ export class Core {
    * when the page asks for it, so a slow page costs nothing.
    *
    * @param {string} method
-   * @param {Uint8Array} request A message of control.proto.
+   * @param {Uint8Array} [request] A message of control.proto.
    * @param {{ signal?: AbortSignal }} [options] Ends the stream, also while it waits for something new.
    * @returns {AsyncGenerator<Uint8Array>} The octets of each answer.
    */
-  async *stream(method, request, { signal } = {}) {
+  async *stream(method, request = new Uint8Array(), { signal } = {}) {
+    checkCall(method, request);
     const id = this.#nextId();
     try {
       await this.#ask({ action: "subscribe", id, method, request }, signal);
@@ -115,8 +132,8 @@ export class Core {
     const abort = () => reject(signal.reason);
     signal?.addEventListener("abort", abort);
     this.#pending.set(message.id, { resolve, reject });
-    this.#worker.postMessage(message);
     try {
+      this.#worker.postMessage(message);
       return await promise;
     } finally {
       this.#pending.delete(message.id);

@@ -34,7 +34,8 @@ for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encod
   make from the definition.
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
-  memory is full or it has a bug, every call fails from then on. Then make a new one.
+  memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
+  Then make a new one.
 - **A stream** gets its next answer when the page asks for it. Leave the loop to end it, or give `stream` an
   [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) as `{ signal }`, which also ends one that waits.
 - **`core.close()`** ends the core with all its runs.
@@ -43,13 +44,13 @@ A dataset is recorded separately, by running the scenario again in another worke
 are [reproducible](architecture.md), so a live core does not have to record anything in advance:
 
 ```js
-const { checksum, file } = await Core.record({ scenario }); // Or { snapshot }, up to its place.
+const { checksum, file } = await Core.record({ scenario }, { signal }); // Or { snapshot }, up to its place.
 link.href = URL.createObjectURL(file);
 link.download = "dataset.tar";
 ```
 
 `file` is a tar archive with the files that [Datasets](datasets.md) describes, except `host.json`. `checksum` is the one
-that `rusty-core sim` prints. `Core.record` takes a `{ signal }` too.
+that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
 
 If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
 control API never returns them.
