@@ -181,6 +181,21 @@ fn the_gnb_gets_the_limit_with_the_first_session() {
     assert_eq!(set_up(&mut network, 6), None);
 }
 
+/// A limit does not outlive the registration, and another subscription can have none.
+#[test]
+fn keeps_no_limit_of_a_phone_that_is_gone() {
+    let (mut network, mut phone, _) = register(Network::new(), Some(limit(100)));
+    let kept = |network: &Network| {
+        let state = serde_json::to_value(network.amf()).unwrap();
+        let policies = &state["policies"];
+        [&policies["subscribed"], &policies["by_supi"]].map(|it| it.as_object().unwrap().len())
+    };
+    assert_eq!(kept(&network), [1, 0]);
+    let wish = deregistration::wish(&network, true);
+    assert_eq!(network.uplink(protected(&mut phone, wish)).pcf, []);
+    assert_eq!(kept(&network), [0, 0]);
+}
+
 #[test]
 fn the_subscription_counts_without_a_pcf_and_until_it_answers() {
     for network in [Network::new(), Network::with_pcf()] {

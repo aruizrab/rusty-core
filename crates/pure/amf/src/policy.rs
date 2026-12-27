@@ -26,9 +26,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event, Message, n2::send_ngap};
 
-/// What the AMF knows about it. Phones without any limit are not here, unless there is a PCF.
+/// What the AMF knows about it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Policies {
+    /// The limits in the subscriptions, if there is no PCF. That needs much less memory for each
+    /// phone.
+    subscribed: BTreeMap<Supi, Ambr>,
+    /// Every registered phone, if there is one.
     by_supi: BTreeMap<Supi, Policy>,
     questions: BTreeMap<RequestId, Supi>,
 }
@@ -99,17 +103,26 @@ impl Policy {
 
 impl Policies {
     fn limit(&self, supi: Supi) -> Option<Ambr> {
-        self.by_supi.get(&supi)?.limit()
+        match self.by_supi.get(&supi) {
+            Some(policy) => policy.limit(),
+            None => self.subscribed.get(&supi).copied(),
+        }
     }
 }
 
 impl Amf {
     /// The UDM said what the subscription allows. What the PCF decided earlier still counts.
     pub(crate) fn keep_subscribed_limit(&mut self, id: AmfUeNgapId, limit: Option<Ambr>) {
-        let is_needed = limit.is_some() || self.config.pcf.is_some();
-        let Some(supi) = self.phones.supi(id).filter(|_| is_needed) else {
+        let Some(supi) = self.phones.supi(id) else {
             return;
         };
+        if self.config.pcf.is_none() {
+            match limit {
+                Some(limit) => self.policies.subscribed.insert(supi, limit),
+                None => self.policies.subscribed.remove(&supi),
+            };
+            return;
+        }
         let policy = self.policies.by_supi.entry(supi).or_default();
         if policy.reference.is_none() {
             policy.limit = limit;
@@ -231,6 +244,7 @@ impl Amf {
     /// Forgets a phone that is not registered any more, and so does the PCF (TS 23.502
     /// §4.16.3.2).
     pub(crate) fn end_policy(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        self.policies.subscribed.remove(&supi);
         let Some(policy) = self.policies.by_supi.remove(&supi) else {
             return;
         };
