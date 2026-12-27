@@ -2,7 +2,7 @@
 
 <h1><img src="docs/style/banner.webp" width="1000" alt="Rusty Core"></h1>
 
-**The 5G core built for experiments, not for operators. Write a scenario, get a labeled dataset, and repeat it byte for byte.**
+**A 3GPP 5G core, built in Rust for R&D and machine learning. Write a scenario, get a labeled dataset, and repeat it byte for byte.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/ci.yml?branch=main&style=flat-square&label=CI&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/ci.yml?query=branch%3Amain)
 [![Security checks](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/security.yml?branch=main&style=flat-square&label=security&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/security.yml?query=branch%3Amain)
@@ -27,7 +27,8 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 - **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
   through it message by message, and save it](docs/playing.md) to go on later.
 - **Large experiments on small machines.** 100,000 phones register and open a data session in
-  [19 to 31 seconds](docs/performance.md), on one processor core and in less than 1 GiB of memory. `batch` runs
+  [19 to 31 seconds](docs/performance.md), on one processor core and in less than 1 GiB of memory. That is without
+  traffic, and recording everything takes about twice as long. `batch` runs
   [many scenarios and seeds](docs/scenarios.md#many-at-once) side by side.
 - **Real protocols.** The bytes are those that 3GPP specifies. [UERANSIM and PacketRusher](docs/run.md), two simulators
   that others wrote, connect to the core in tests of every change.
