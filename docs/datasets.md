@@ -10,7 +10,7 @@ The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
 sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 130 MB. Eleven phones never open
+`cargo run --release`, which writes about 24 MB. Eleven phones never open
 a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
