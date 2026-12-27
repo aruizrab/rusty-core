@@ -176,7 +176,7 @@ impl Batch {
         let part = part.unwrap_or_default();
         let before = match before {
             0 => String::new(),
-            _ => format!(", {before} were finished before"),
+            _ => format!(", {before} finished before"),
         };
         writeln!(
             out,

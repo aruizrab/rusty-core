@@ -784,7 +784,7 @@ fn a_batch_goes_on_where_it_was() {
     assert_eq!(lines[0].0, format!("{}, finished before", lines[0].1));
     assert_eq!(lines[1].0, lines[1].1);
     assert_eq!(lines[2].0, format!("{}, finished before", lines[2].1));
-    assert!(text.contains("\n4 of 4 runs succeeded, 2 were finished before, "));
+    assert!(text.contains("\n4 of 4 runs succeeded, 2 finished before, "));
     assert!(!file("one-ping-seed-1").exists());
     let after = recorded(&runs);
     for (name, content) in &before {
@@ -818,7 +818,10 @@ fn a_batch_goes_on_where_it_was() {
     ]) {
         assert!(line.ends_with(expected), "{line}");
     }
-    assert!(text.contains("\n2 of 6 runs succeeded, 1 were"), "{text}");
+    assert!(
+        text.contains("\n2 of 6 runs succeeded, 1 finished before"),
+        "{text}"
+    );
     assert!(!file("one-ping-seed-7").exists());
 }
 
