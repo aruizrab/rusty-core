@@ -37,6 +37,10 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
+  scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
+  which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
+  `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.
 
 ## [0.2.0] - 2026-12-26
 

@@ -113,7 +113,8 @@ pub enum SctpChoice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LiveCapture {
-    /// Interfaces to capture, sorted. Never N1, which only exists inside N2 here.
+    /// Interfaces to capture, sorted. Never N1, which only exists inside N2 here, or Xn, which
+    /// the core does not see.
     pub interfaces: Vec<Interface>,
     /// The length of the intervals for which measurements are computed.
     pub measure_every: Duration,
@@ -232,6 +233,10 @@ impl Configuration {
         for interface in interfaces {
             if interface.value.0 == Interface::N1 {
                 let message = "phones outside send N1 inside N2, so capture `n2`".to_owned();
+                problems.add(interface.referenced, message);
+            }
+            if interface.value.0 == Interface::Xn {
+                let message = "gNBs outside do not send Xn to the core".to_owned();
                 problems.add(interface.referenced, message);
             }
         }
