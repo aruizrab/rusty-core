@@ -348,7 +348,8 @@ fn the_choice_can_be_forced() {
     lab.wait_for_line("the message is too long");
 }
 
-/// The test of the same name for `rusty-core run` shows that the user hears of it.
+/// In the tests of `rusty-core run`, `over_the_sctp_of_the_kernel_nobody_pretends_to_be_on_the_list`
+/// shows that the user hears of it.
 #[test]
 #[ignore = "needs a virtual machine"]
 fn a_peer_cannot_pretend_to_have_an_address() {
