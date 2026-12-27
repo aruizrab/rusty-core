@@ -19,7 +19,7 @@ docker run --rm rusty-core sim scenarios/one-ping.yaml
 ```
 
 To keep the [recording](datasets.md), give the container a directory of yours as `/runs`, and run as yourself so that
-the files are yours. A scenario of your own comes in the same way:
+the files are yours. The name of a recording has to begin with `runs/`. A scenario of your own comes in the same way:
 
 ```sh
 mkdir -p runs
@@ -42,10 +42,13 @@ A phone of UERANSIM is a network device in its container. This one pings the sim
 docker compose --profile ueransim exec phones ping -I uesimtun0 198.51.100.1
 ```
 
+The device `uesimtun0` is there once the log says that a phone has its data session.
+
 - UERANSIM uses the SCTP of the kernel, so this profile needs a kernel that has it. Ubuntu's loads it when a program
   asks. Otherwise `sudo modprobe sctp` does. The core alone needs none.
 - The configurations are in [deploy](../deploy), and [run.md](run.md#configuration) describes that of the core. The keys
-  there are known to everybody, so the core warns that others can read them. Use them only on your own machine.
+  there are known to everybody, so use them only on your own machine. Ignore the advice of the core to run `chmod 600`,
+  because its user in the container could not read them any more.
 - The addresses are in the network `10.200.53.0/24`. If you use that already, change it in all of these files.
 - A container that you start yourself in the network `rusty-core_radio` can attach too.
 

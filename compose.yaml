@@ -37,6 +37,7 @@ services:
     profiles: [ueransim]
     command: [nr-gnb, -c, /etc/ueransim/gnb.yaml]
     depends_on: [core-for-ueransim]
+    restart: on-failure # It ends when it loses the core.
     networks: {radio: {ipv4_address: 10.200.53.20}}
 
   phones:

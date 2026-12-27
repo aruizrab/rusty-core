@@ -10,6 +10,7 @@ image=${1:-rusty-core}
 most=60000000 # docs/goals.md
 
 work=$(mktemp -d)
+chmod 755 "$work" # The user of the image reads it too.
 container=rusty-core-check-$$
 trap 'docker rm --force "$container" "$container-files" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 fail() { echo "error: $1" >&2; exit 1; }
@@ -33,6 +34,15 @@ printed=$(docker run --rm --cap-drop ALL --security-opt no-new-privileges --read
 [[ $printed == *"1 of 1 phones registered, 1 data sessions open, 2 pings answered"*"recorded in runs/first"* ]] ||
   fail "the scenario ended with: $(tail -n 2 <<<"$printed")"
 
+# As the only process of a container, it has to react to signals by itself.
+sed 's/at: 60s/at: 86400s/' scenarios/first-dataset.yaml >"$work/long.yaml"
+chmod 644 "$work/long.yaml"
+docker run --detach --name "$container" --volume "$work/long.yaml:/long.yaml:ro" "$image" sim /long.yaml >/dev/null
+docker stop "$container" >/dev/null
+status=$(docker inspect --format '{{.State.ExitCode}}' "$container")
+[[ $status == 143 ]] || fail "docker stop ends a simulation with status $status"
+docker rm "$container" >/dev/null
+
 cat >"$work/core.yaml" <<'END'
 format: 1
 network: {plmn: 999-70, slices: [1]}
@@ -42,7 +52,6 @@ format: 1
 subscribers:
   - {supi: imsi-999700000000001, k: $(openssl rand -hex 16), opc: $(openssl rand -hex 16)}
 END
-chmod 755 "$work"
 chmod 644 "$work"/*.yaml
 
 # Starts the core with these options for Docker, and waits until its log has the pattern.
