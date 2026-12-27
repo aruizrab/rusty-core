@@ -90,6 +90,11 @@ impl Policy {
         }
     }
 
+    /// Whether the phone and the gNB are being told about a change.
+    pub(super) const fn is_changing(&self) -> bool {
+        self.modification.is_some()
+    }
+
     /// Whatever goes on with the session now comes first. The change starts again after that.
     pub(super) const fn abort(&mut self) {
         self.modification = None;
@@ -460,7 +465,7 @@ impl Smf {
             }
         }
         // The PCF may have decided something else since.
-        self.apply_policy(id, ctx);
+        self.goes_on(id, ctx);
     }
 
     /// Ends the procedure, whatever became of it. If there is none, the timer is for something else.
@@ -509,7 +514,7 @@ impl Smf {
             policy.is_unsure = is_unsure && modification.terms != policy.terms;
             policy.wanted = policy.terms;
         }
-        self.apply_policy(id, ctx);
+        self.goes_on(id, ctx);
     }
 
     /// T3591 expired (TS 24.501 §6.3.2.5 a).
@@ -531,6 +536,7 @@ impl Smf {
                 reason: ChangeFailure::Silence,
             });
         }
+        self.rest_if_quiet(id, ctx);
     }
 }
 

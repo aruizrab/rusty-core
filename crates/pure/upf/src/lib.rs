@@ -26,6 +26,17 @@
 //! buffering action rule (BAR) can only be empty, because the UPF announces none of the
 //! features that its parameters need.
 //!
+//! # What it measures
+//!
+//! Usage reporting rules count the traffic that passes, or the time from the first packet on (TS 29.244
+//! §5.2.2). The UPF reports that regularly, at a threshold, when a quota is used up, when the SMF asks,
+//! and at the end. After a quota, nothing passes until the SMF gives more. A threshold of 0 counts as
+//! none, because it would be reached all the time. A message that goes beyond a limit still passes as a
+//! whole and is counted in full.
+//!
+//! If the SMF says how long a session may be without packets, the UPF reports once when that time is
+//! over (TS 29.244 §5.11.2), and again only after another packet or when the SMF sets a new time.
+//!
 //! # When a phone moved
 //!
 //! If the SMF asks for it with the new tunnel, the UPF tells the old gNB with an end marker that
@@ -39,8 +50,9 @@
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
-//! part, because without that part the rule would mean something else. It has no usage
-//! reports, predefined rules, detection of applications or of inactivity, no
+//! part, because without that part the rule would mean something else. It has no
+//! predefined rules, no detection of applications, no usage reports about events, with monitoring
+//! times, for linked rules, or that stop when nothing comes, no
 //! addresses for phones to choose from, no tunnels to other UPFs (N9), no rules that buffer
 //! packets from phones, no marking of packets to data networks, no rules for packets that
 //! belong to no session, and only IPv4 sessions.

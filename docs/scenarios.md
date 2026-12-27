@@ -806,6 +806,18 @@ tracking area, and the UPF keeps the packet meanwhile. The hosts in the data net
 a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
 `inactivity_timer`, a phone stays connected until it leaves.
 
+The core can do something similar for a single data session, while the phone stays connected. In the section `network`,
+`session_inactivity_timer` says after how many seconds without a packet a session gives its radio back (TS 23.502
+§4.3.7). It comes back when the phone or somebody else sends something in it. If the key is absent, a session keeps its
+radio as long as the phone is connected.
+
+```yaml
+network:
+  plmn: "999-70"
+  slices: ["1"]
+  session_inactivity_timer: 5s
+```
+
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it. Until the core has accepted that, a
 phone without a connection sends nothing else, also if it takes several attempts or the phone goes back.
@@ -822,8 +834,8 @@ fails at once, and pings and traffic are not sent. The phone still registers or 
 answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
-What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
-a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
+What a phone sends at the very moment when the gNB lets it go, or one of its sessions, is lost. It repeats a request
+to open or close a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
 takes it for registered until it comes back or was silent for too long.
 
 A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
