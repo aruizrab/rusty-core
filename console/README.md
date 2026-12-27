@@ -34,4 +34,5 @@ npm run build     # Write the page to dist/.
 - Its license is on the list in [`deny.toml`](../deny.toml). For another one, the maintainer decides.
 
 No package may run code while it is installed, which `.npmrc` sees to. To add one, use `npm install`, and say in the pull request
-why it is worth it. For an update that closes a security hole and cannot wait, see `urgent` in `check-packages.mjs`.
+why it is worth it. Before you install a lock file that somebody else changed, delete `node_modules` and run the check,
+because an installed package could answer for it. For an update that closes a security hole and cannot wait, see `urgent` in `check-packages.mjs`.
