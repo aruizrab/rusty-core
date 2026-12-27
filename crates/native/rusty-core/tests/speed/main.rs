@@ -1,6 +1,6 @@
 //! How fast one phone gets data through `rusty-core run` by TCP. docs/performance.md says how to
 //! run it. The radio, the phone and its host are in this process, on the same machine.
-#![cfg(all(feature = "run", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 #![expect(
     clippy::unwrap_used,
     clippy::print_stdout,

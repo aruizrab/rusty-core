@@ -248,7 +248,7 @@ sudo sysctl net.core.rmem_max=4194304
 To repeat it, on a machine whose kernel has no SCTP loaded:
 
 ```sh
-cargo test --release -p rusty-core --features run --test speed --no-run     # Prints the name of the program.
+cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.
 sudo target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
 
 # Also with a recording, and phones that register:
@@ -272,16 +272,19 @@ The same connection with ordinary sockets, on another machine than above:
 | Recorded | From the phone | To the phone | Events that are missing |
 |---|---|---|---|
 | Nothing | 1.7 to 1.8 Gbit/s | 1.5 to 1.7 Gbit/s | |
-| The events | 1.4 to 1.6 Gbit/s | 1.2 to 1.4 Gbit/s | None, or less than 1% |
-| The events, N2, N3 and N4 | 1.5 to 1.7 Gbit/s | 1.3 to 1.4 Gbit/s | About a fifth |
+| The events | 1.5 to 1.6 Gbit/s | 1.3 to 1.4 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.3 to 1.6 Gbit/s | 1.1 to 1.4 Gbit/s | None to 13% |
+| The events, N2, N3 and N4 | 1.3 Gbit/s | 1.1 to 1.3 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.4 to 1.7 Gbit/s | 1.3 to 1.4 Gbit/s | 10 to 30% |
 | The events on the thread of the core, as with one processor | 0.7 to 0.8 Gbit/s | 0.6 to 0.7 Gbit/s | None |
-| The same with N2, N3 and N4 | 0.5 to 0.7 Gbit/s | 0.5 to 0.6 Gbit/s | None |
+| The same on that thread with N2, N3 and N4 | 0.5 to 0.7 Gbit/s | 0.5 to 0.6 Gbit/s | None |
 
-So at the highest speed, writing the recording takes longer than what the core does, and [events are missing](run.md). With the
-allocator of [a release](#per-phone) the core is faster, up to 2.7 Gbit/s, but the recording is not by as much: up to 7% of the events were missing, and
-about 30% with the captures. Slower traffic has no gaps. More than half of the time of the second thread goes to the Parquet file.
+So at the highest speed, writing the recording takes longer than what the core does. The core then waits, or [events are
+missing](run.md) with `allow_gaps: true`. That gains little with the events alone, and up to a third with the captures. With the
+allocator of [a release](#per-phone) the core is faster, up to 2.7 Gbit/s, but the recording is not by as much: with `allow_gaps: true`, up to 7% of the
+events were missing, and about 30% with the captures. More than half of the time of the second thread goes to the Parquet file.
 
-When the disk stopped for three seconds, the connection went on with 1.6 Gbit/s, and what happened then was missing. Without the second thread, it
+When the disk stopped for three seconds, with `allow_gaps: true`, the connection went on with 1.6 Gbit/s, and what happened then was missing. Without the second thread, it
 fell to 0.4 Gbit/s.
 
 ### Phones that register

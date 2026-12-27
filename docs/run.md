@@ -4,13 +4,13 @@
 outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
 [PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-**It is not in released programs yet** ([#369](https://github.com/aruizrab/rusty-core/issues/369)), because its
-security has to be read through once more as a whole. Until then, build it yourself, on Linux, and keep it on your own machine or in a network that only you use:
+It needs Linux, and [a released program](../README.md#download-and-verify) after v0.2.0 or one that you built. **It is made for
+experiments, not for a production network.** Nothing on the way to the radios is encrypted, so keep it on your own
+machine or in a network that only you use, or read [who may attach](#who-may-attach) first.
 
 ```sh
-cargo build --release --features run
-sudo setcap cap_net_raw+p target/release/rusty-core    # Not needed as root, or if the kernel has SCTP.
-target/release/rusty-core run core.yaml keys.yaml runs/first
+sudo setcap cap_net_raw+p rusty-core    # Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
+./rusty-core run core.yaml keys.yaml runs/first
 ```
 
 It also runs [in a container](container.md), where one command starts it with either of the two.
@@ -23,9 +23,14 @@ A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the
 20 MiB larger because some of it is written only at the end, and the core goes on and says so.
 
 If the machine has more than one processor, a thread of its own writes the recording, so the core hardly gets slower.
-Up to about 60 MiB of events can wait for it, for example while the disk is busy. If more come, the core does not wait:
-events are missing in the recording, the program says so once, and [`missing`](datasets.md#repeat-a-run) in the manifest
-says which. Measurements are never missing. With one processor, the core records by itself and gets slower instead.
+Up to about 60 MiB of events can wait for it, for example while the disk is busy. If more come, `allow_gaps` in the
+configuration decides:
+
+- `false`: the core waits, so the recording is complete, but phones notice the wait.
+- `true`: the core goes on, and events are missing in the recording. The program says so once, and
+  [`missing`](datasets.md#repeat-a-run) in the manifest says which. Measurements are never missing.
+
+With one processor, or if the system allows no more threads, the core records by itself. Then it always waits.
 
 The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
 interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
@@ -81,6 +86,7 @@ capture:
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
   size_limit_mib: 10240      # The recording ends when its files have this size.
+  allow_gaps: false          # If recording is too slow, leave out events, and do not let the core wait.
 ```
 
 The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached

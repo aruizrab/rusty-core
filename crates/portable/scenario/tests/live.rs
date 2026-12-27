@@ -61,6 +61,7 @@ fn a_small_configuration_serves_only_this_machine() {
     assert!(!found.capture.real_identities);
     assert!(!found.capture.user_packets);
     assert_eq!(found.capture.size_limit, 10 << 30);
+    assert!(!found.capture.allow_gaps);
 }
 
 #[test]
@@ -74,7 +75,7 @@ n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
-capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true, size_limit_mib: 3}
+capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true, size_limit_mib: 3, allow_gaps: true}
 ";
     let found = Configuration::parse(yaml).unwrap();
     assert_eq!(found.ciphering, Ciphering::Nea0);
@@ -95,6 +96,7 @@ capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_
     assert_eq!(found.capture.tables, [TableFormat::Parquet]);
     assert_eq!(found.capture.measure_every, Duration::from_secs(10));
     assert_eq!(found.capture.size_limit, 3 << 20);
+    assert!(found.capture.allow_gaps);
     assert!(found.capture.real_identities);
     assert!(!found.capture.user_packets);
     let packets = yaml.replace("real_identities", "user_packets");

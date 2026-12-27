@@ -27,7 +27,7 @@ use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Report, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::record::{self, Behind, Options, Readers, Recording};
+use crate::record::{self, Options, Queue, Readers, Recording};
 use randomness::System;
 
 mod brevity;
@@ -121,7 +121,7 @@ pub(crate) fn run(
         let options = Options {
             readers: Readers::OnlyUser,
             limit: Some(parsed.capture.size_limit),
-            beside: (record::processors() > 1).then_some(Behind::Skip),
+            beside: (record::processors() > 1).then_some(Queue::live(parsed.capture.allow_gaps)),
         };
         let recording = Recording::start(directory, &options, new);
         let recording = recording.map_err(|error| cannot_record(directory, &error))?;
@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn a_flood_ends_a_recording_and_the_core_goes_on() {
-        for beside in [None, Some(Behind::Skip)] {
+        for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
             ends_at_its_limit(FLOOD, 0, true, beside);
         }
     }
@@ -702,7 +702,7 @@ mod tests {
     /// As on a disk that is full at the end. The core goes on, and the program says it when it ends.
     #[test]
     fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
-        for beside in [None, Some(Behind::Skip)] {
+        for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
             ends_at_its_limit(FLOOD, 1, false, beside);
         }
     }
@@ -710,14 +710,14 @@ mod tests {
     /// They are only written at the end, but count from the start.
     #[test]
     fn measurements_end_a_recording_and_the_core_goes_on() {
-        for beside in [None, Some(Behind::Skip)] {
+        for beside in [None, Some(Queue::live(false)), Some(Queue::live(true))] {
             ends_at_its_limit("measure_every: 1ms", 10, true, beside);
         }
     }
 
     /// Between two packets of a flood pass so many milliseconds. It cannot be completed if its
     /// directory is gone.
-    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool, beside: Option<Behind>) {
+    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool, beside: Option<Queue>) {
         let yaml = format!(
             "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
              capture: {{{capture}, size_limit_mib: 1}}\n"

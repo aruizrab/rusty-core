@@ -7,6 +7,9 @@ export const page = {
     { in: "src/main.tsx", out: "main" },
     { in: "src/run/worker.ts", out: "worker" },
     { in: "src/main.css", out: "main" },
+    // For other pages that show only the network of a run.
+    { in: "src/network.tsx", out: "network" },
+    { in: "src/canvas/canvas.css", out: "network" },
     { in: "../docs/style/mark.svg", out: "mark" },
     { in: "example/events.parquet", out: "example/events" },
     { in: "example/manifest.json", out: "example/manifest" },

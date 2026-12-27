@@ -18,8 +18,10 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde::Serialize;
 
-pub(crate) use beside::Behind;
+use crate::STACK;
+
 use beside::Beside;
+pub(crate) use beside::Queue;
 
 /// A run that is being recorded.
 pub(crate) struct Recording {
@@ -60,8 +62,8 @@ pub(crate) struct Options {
     pub(crate) readers: Readers,
     /// How many octets the files may have before the recording ends.
     pub(crate) limit: Option<u64>,
-    /// To record on another thread, and what to do if that is too slow.
-    pub(crate) beside: Option<Behind>,
+    /// To record on another thread, if the system lets this program start one.
+    pub(crate) beside: Option<Queue>,
 }
 
 impl Options {
@@ -72,7 +74,7 @@ impl Options {
         Self {
             readers: Readers::Usual,
             limit: None,
-            beside: is_idle.then_some(Behind::Wait),
+            beside: is_idle.then_some(Queue::SIMULATION),
         }
     }
 }
@@ -192,7 +194,7 @@ pub(crate) enum Readers {
     /// Those that the system of the user lets read new files.
     Usual,
     /// Only the user, because it is about people.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     OnlyUser,
 }
 
@@ -200,7 +202,7 @@ pub(crate) enum Readers {
 fn create_for(readers: Readers, directory: &Path) -> io::Result<()> {
     match readers {
         Readers::Usual => fs::create_dir(directory),
-        #[cfg(all(feature = "run", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         Readers::OnlyUser => {
             use std::os::unix::fs::DirBuilderExt as _;
             fs::DirBuilder::new().mode(0o700).create(directory)
@@ -248,7 +250,7 @@ impl Recording {
             let size = Arc::clone(&sum);
             Ok(BufWriter::with_capacity(BUFFER, Counted { file, size }))
         });
-        let place = new(create).and_then(|recorder| {
+        let place = new(create).map(|recorder| {
             let keeper = Keeper {
                 recorder: Some(recorder),
                 directory: directory.clone(),
@@ -259,8 +261,8 @@ impl Recording {
                 full: None,
             };
             match beside {
-                None => Ok(Place::Here(keeper)),
-                Some(behind) => Beside::start(keeper, behind).map(Place::Beside),
+                None => Place::Here(keeper),
+                Some(queue) => Beside::start(keeper, queue, STACK),
             }
         });
         let place = match place {
@@ -296,9 +298,9 @@ impl Recording {
     /// Waits until everything is recorded that was seen so far. The rest is then recorded on this
     /// thread.
     fn keeper(&mut self) -> Option<&mut Keeper> {
-        self.place = self.place.take().map(|place| match place {
-            Place::Beside(beside) => Place::Here(beside.into_keeper()),
-            Place::Here(keeper) => Place::Here(keeper),
+        self.place = self.place.take().and_then(|place| match place {
+            Place::Beside(beside) => beside.into_keeper().map(Place::Here),
+            Place::Here(keeper) => Some(Place::Here(keeper)),
         });
         match &mut self.place {
             Some(Place::Here(keeper)) => Some(keeper),
@@ -326,13 +328,13 @@ impl Recording {
     }
 
     /// Whether the files were as large as they may get, and what completing them gave then.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn take_full(&mut self) -> Option<io::Result<String>> {
         self.ended_keeper()?.full.take()
     }
 
     /// Whether events are missing, because they came too fast.
-    #[cfg(all(feature = "run", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) const fn has_gaps(&self) -> bool {
         self.has_gaps
     }

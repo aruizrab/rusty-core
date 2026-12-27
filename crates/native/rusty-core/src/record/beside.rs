@@ -1,6 +1,5 @@
 //! Records a run on a thread of its own, so that the run does not have to wait for it.
 
-use std::io;
 use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,8 +11,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, OwnedEvent, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
 
-use super::Keeper;
-use crate::STACK;
+use super::{Keeper, Place};
 
 /// Events are handed over so many at a time, because each time costs both threads something,
 const EVENTS: usize = 4096;
@@ -22,21 +20,42 @@ const OCTETS: usize = 1 << 20;
 
 /// What a run does if its events come faster than they are recorded, once no more of them can wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Behind {
+enum Behind {
     /// It waits, so that the recording has everything.
     Wait,
     /// It goes on, because its clock does too, and events are missing.
     Skip,
 }
 
-impl Behind {
-    /// How many batches can wait. Each has up to about 2 MiB. The thread takes no more while it
-    /// writes a group of rows to the event table, which has as many events as eight batches.
-    const fn room(self) -> usize {
-        match self {
-            Self::Wait => 8,
-            Self::Skip => 32,
-        }
+/// What can wait to be recorded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Queue {
+    /// How many batches. Each has up to about 2 MiB. The thread takes no more while it writes a
+    /// group of rows to the event table, which has as many events as eight batches.
+    room: usize,
+    behind: Behind,
+}
+
+impl Queue {
+    /// Takes little memory, because a simulation can wait for a slow disk.
+    pub(crate) const SIMULATION: Self = Self {
+        room: 8,
+        behind: Behind::Wait,
+    };
+
+    /// Of a core in real time, which should not notice a short pause of the disk. After a longer
+    /// one, events are missing if gaps are allowed, and otherwise the core waits.
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        expect(dead_code, reason = "only Linux has a core in real time")
+    )]
+    pub(crate) const fn live(allow_gaps: bool) -> Self {
+        let behind = if allow_gaps {
+            Behind::Skip
+        } else {
+            Behind::Wait
+        };
+        Self { room: 32, behind }
     }
 }
 
@@ -55,7 +74,7 @@ pub(super) struct Beside {
     /// Batches that are recorded, to be emptied here. If the other thread did it, both would wait
     /// for each other in most memory allocators, which made a run take twice as long.
     done: Receiver<Vec<Item>>,
-    thread: JoinHandle<Keeper>,
+    thread: JoinHandle<Option<Keeper>>,
     /// What is not handed over yet.
     batch: Vec<Item>,
     /// How many octets its messages have.
@@ -68,17 +87,25 @@ pub(super) struct Beside {
 }
 
 impl Beside {
-    pub(super) fn start(keeper: Keeper, behind: Behind) -> io::Result<Self> {
-        let room = behind.room();
+    /// Records on this thread if the system does not let the program start another one, for example
+    /// in a container that limits them.
+    pub(super) fn start(keeper: Keeper, queue: Queue, stack: usize) -> Place {
+        let Queue { room, behind } = queue;
+        // It would be lost if the thread took it before anybody knows that there is one.
+        let (give, given) = channel();
         let (batches, receiver) = sync_channel(room);
         let (give_back, done) = channel();
         let waiting = Arc::<AtomicUsize>::default();
         let left = Arc::clone(&waiting);
         let builder = thread::Builder::new().name("recording".to_owned());
         let thread = builder
-            .stack_size(STACK)
-            .spawn(move || record(keeper, &receiver, &give_back, &left))?;
-        Ok(Self {
+            .stack_size(stack)
+            .spawn(move || Some(record(given.recv().ok()?, &receiver, &give_back, &left)));
+        let Ok(thread) = thread else {
+            return Place::Here(keeper);
+        };
+        drop(give.send(keeper)); // The thread waits for it.
+        Place::Beside(Self {
             behind,
             room,
             batches,
@@ -170,7 +197,7 @@ impl Beside {
     }
 
     /// Waits until everything is recorded.
-    pub(super) fn into_keeper(mut self) -> Keeper {
+    pub(super) fn into_keeper(mut self) -> Option<Keeper> {
         self.batch.extend(self.gap.take().map(Item::Missing));
         // If the thread has ended already, the keeper knows why.
         drop(self.batches.send(self.batch));
@@ -239,7 +266,7 @@ mod tests {
     }
 
     /// A simulation, and a recording of it.
-    fn start(directory: &Path, beside: Option<Behind>) -> (Simulation, Recording) {
+    fn start(directory: &Path, beside: Option<Queue>) -> (Simulation, Recording) {
         let scenario = Scenario::parse(TRAFFIC).unwrap();
         let simulation = Simulation::new(&scenario).unwrap();
         let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
@@ -273,8 +300,9 @@ mod tests {
             checksum
         };
         let here = checksum("here", None);
-        assert_eq!(checksum("beside", Some(Behind::Wait)), here);
-        assert_eq!(checksum("beside-skip", Some(Behind::Skip)), here);
+        assert_eq!(checksum("beside", Some(Queue::SIMULATION)), here);
+        assert_eq!(checksum("beside-wait", Some(Queue::live(false))), here);
+        assert_eq!(checksum("beside-skip", Some(Queue::live(true))), here);
     }
 
     /// Counts the events that should be in the recording.
@@ -304,7 +332,7 @@ mod tests {
         recording.finish().unwrap();
 
         let gap = directory("gap");
-        let (mut simulation, mut recording) = start(&gap, Some(Behind::Skip));
+        let (mut simulation, mut recording) = start(&gap, Some(Queue::live(true)));
         simulation
             .sim
             .run_until(seconds(4), &mut recording.observer());
@@ -314,14 +342,15 @@ mod tests {
         };
         beside.hand_over();
         let waiting = Arc::clone(&beside.waiting);
-        waiting.fetch_add(Behind::Skip.room(), Ordering::Relaxed);
+        let room = beside.room;
+        waiting.fetch_add(room, Ordering::Relaxed);
         assert!(!recording.has_gaps);
         let mut count = Count::default();
         simulation
             .sim
             .run_until(seconds(7), &mut (&mut count, recording.observer()));
         assert!(recording.has_gaps);
-        waiting.fetch_sub(Behind::Skip.room(), Ordering::Relaxed);
+        waiting.fetch_sub(room, Ordering::Relaxed);
         simulation
             .sim
             .run_until(seconds(10), &mut recording.observer());
@@ -340,11 +369,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_run_waits_if_gaps_are_not_allowed() {
+        let whole = directory("complete");
+        let (mut simulation, mut recording) = start(&whole, Some(Queue::live(false)));
+        let Some(Place::Beside(beside)) = &mut recording.place else {
+            panic!("it records on this thread");
+        };
+        beside.waiting.fetch_add(beside.room, Ordering::Relaxed);
+        simulation
+            .sim
+            .run_until(seconds(10), &mut recording.observer());
+        assert!(!recording.has_gaps);
+        recording.finish().unwrap();
+        let manifest = fs::read(whole.join("manifest.json")).unwrap();
+        let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest.get("missing"), None);
+        fs::remove_dir_all(whole).unwrap();
+    }
+
+    /// As in a container that has no more of them.
+    #[test]
+    fn it_records_on_this_thread_if_there_cannot_be_another() {
+        let directory = directory("no-thread");
+        let (mut simulation, mut recording) = start(&directory, None);
+        let Some(Place::Here(keeper)) = recording.place.take() else {
+            panic!("it records on another thread");
+        };
+        let place = Beside::start(keeper, Queue::SIMULATION, 1 << 60);
+        assert!(matches!(place, Place::Here(_)));
+        recording.place = Some(place);
+        simulation
+            .sim
+            .run_until(seconds(1), &mut recording.observer());
+        recording.finish().unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     /// As if the disk was full.
     #[test]
     fn a_failure_reaches_the_run() {
         let directory = directory("failure");
-        let (mut simulation, mut recording) = start(&directory, Some(Behind::Wait));
+        let (mut simulation, mut recording) = start(&directory, Some(Queue::SIMULATION));
         fs::remove_dir_all(&directory).unwrap();
         simulation
             .sim

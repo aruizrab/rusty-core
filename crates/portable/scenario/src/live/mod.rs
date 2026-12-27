@@ -133,6 +133,9 @@ pub struct LiveCapture {
     pub user_packets: bool,
     /// How many octets the files of a recording may have. It ends there.
     pub size_limit: u64,
+    /// Whether events may be missing if they come faster than they are recorded. Otherwise the core
+    /// waits.
+    pub allow_gaps: bool,
 }
 
 /// A size in a configuration.
@@ -235,6 +238,8 @@ struct CaptureFile {
     user_packets: bool,
     #[serde(default, deserialize_with = "present")]
     size_limit_mib: Option<Spanned<Mebibytes>>,
+    #[serde(default)]
+    allow_gaps: bool,
 }
 
 impl Configuration {
@@ -430,6 +435,7 @@ impl File {
                 real_identities: self.capture.real_identities,
                 user_packets: self.capture.user_packets,
                 size_limit: u64::from(limit.map_or(SIZE_LIMIT_MIB, |limit| limit.value.0)) << 20,
+                allow_gaps: self.capture.allow_gaps,
             },
         }
     }
