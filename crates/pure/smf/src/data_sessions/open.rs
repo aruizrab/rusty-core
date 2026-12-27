@@ -435,8 +435,8 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
+        let gnb = session.path_switched().filter(|_| is_switch);
         if session.is_registered {
-            let gnb = session.path_switched().filter(|_| is_switch);
             self.enter(id, Stage::Active, None, ctx);
             return answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
@@ -453,7 +453,7 @@ impl Smf {
         self.enter(id, Stage::Active, None, ctx);
         let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
         self.ask(id, self.config.udm, request, ctx);
-        answer_update(update, Ok(Updated::default()), ctx);
+        answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         let plane = seid.and_then(|seid| self.data_sessions.user_planes.get(&seid));
         if let Some(&UserPlane { address, .. }) = plane {
             ctx.emit(|| Event::DataSessionOpened {

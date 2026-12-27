@@ -36,6 +36,6 @@ pub use keys::SimKeys;
 pub use live::{LiveCore, outside_address, outside_name};
 pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
-pub use simulation::{SetupError, Simulation};
+pub use simulation::{SetupError, Simulation, signaling_address};
 pub use subscribers::subscribers;
 pub use timeline::{NoEvent, StepDue, Timeline};
