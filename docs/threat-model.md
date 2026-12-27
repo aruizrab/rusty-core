@@ -19,7 +19,7 @@ this had [another review](https://github.com/aruizrab/rusty-core/issues/396) and
 | What | Where it is | If it gets out or is changed |
 |---|---|---|
 | Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
-| Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way, later also between gNBs, and saved state | Someone can read and forge the messages of a phone |
+| Keys that follow from them, from K_AUSF to K_gNB | AUSF, AMF, phone, gNB, messages under way, also between gNBs, and saved state | Someone can read and forge the messages of a phone |
 | Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones, which `run` [leaves out in part](run.md#what-a-recording-says-about-people) |
 | The truth of a recording | The run directory | Research and models rest on false data |
 | The computer or cluster that runs the core | | Someone else controls it or makes it useless |

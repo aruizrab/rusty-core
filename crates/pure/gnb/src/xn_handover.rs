@@ -24,7 +24,7 @@ use rusty_core_codec::{
         RefusedSession, SessionToSetUp, UeContext, UeContextRelease, UeXnapId,
     },
 };
-use rusty_core_node::{NodeId, TimerId};
+use rusty_core_node::{NodeId, Time, TimerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -40,8 +40,12 @@ use crate::{
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often it asks. Our choice.
 const SWITCH_TRIES: u8 = 3;
-/// How many cancellations of unknown tries the gNB remembers for each other gNB. Our choice.
-const MAX_CANCELLED: usize = 16;
+/// How long the gNB remembers the numbers of the tries of other gNBs. A message with one of them that
+/// comes twice or late changes nothing. The specification has no such rule, because SCTP does neither.
+/// It is longer than a try takes with everything that is repeated.
+const MEMORY: Duration = Duration::from_secs(30);
+/// How many of them it remembers at most for each gNB. Our choice.
+const MAX_REMEMBERED: usize = 1024;
 
 /// A phone goes to another gNB that was asked over Xn.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -103,29 +107,29 @@ impl Handovers {
         Some((id, xn))
     }
 
-    /// The phone that another gNB sends or has sent with this number.
+    /// The phone that another gNB sends or has sent with this number. The AMF has not switched its
+    /// path yet.
     fn named_by(&self, gnb: NodeId, source_id: UeXnapId) -> Option<RanUeNgapId> {
-        self.named_by_others.get(&gnb)?.get(&source_id).copied()
+        let mut all = self.from_xn.iter();
+        let (id, _) = all.find(|(_, from)| (from.gnb, from.source_id) == (gnb, source_id))?;
+        Some(*id)
     }
 
-    /// Notes that the other gNB cancelled a try of which this one does not know yet.
-    fn note_cancelled(&mut self, gnb: NodeId, source_id: UeXnapId) {
-        let cancelled = self.cancelled_by_others.entry(gnb).or_default();
-        if cancelled.len() >= MAX_CANCELLED {
-            cancelled.remove(0);
+    /// Notes that the gNB heard of a try of another one, by its request or its cancellation. Returns
+    /// whether that was the first time.
+    fn is_new(&mut self, gnb: NodeId, source_id: UeXnapId, now: Time) -> bool {
+        let tries = self.tries_of_others.entry(gnb).or_default();
+        while (tries.front()).is_some_and(|(_, since)| now.since(*since) >= MEMORY) {
+            tries.pop_front();
         }
-        cancelled.push(source_id);
-    }
-
-    /// Whether the other gNB cancelled this try before it asked. It counts only once, because the
-    /// other gNB may use the number again.
-    fn was_cancelled(&mut self, gnb: NodeId, source_id: UeXnapId) -> bool {
-        let Some(cancelled) = self.cancelled_by_others.get_mut(&gnb) else {
+        if tries.iter().any(|(id, _)| *id == source_id) {
             return false;
-        };
-        let before = cancelled.len();
-        cancelled.retain(|other| *other != source_id);
-        cancelled.len() < before
+        }
+        if tries.len() >= MAX_REMEMBERED {
+            tries.pop_front();
+        }
+        tries.push_back((source_id, now));
+        true
     }
 
     /// Whether the phone came over Xn or is on its way, and the AMF has not switched the path.
@@ -136,9 +140,6 @@ impl Handovers {
     /// The AMF or nobody has to be told any more where the phone came from.
     pub(crate) fn end_switch(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> Option<FromXn> {
         let from = self.from_xn.remove(&id)?;
-        if let Some(names) = self.named_by_others.get_mut(&from.gnb) {
-            names.remove(&from.source_id);
-        }
         if let Some(Switch { timer, .. }) = from.switch {
             ctx.cancel_timer(timer);
         }
@@ -237,6 +238,15 @@ impl Gnb {
         let connection = asked.and_then(|(id, _)| self.connections.of_ran_id(id));
         let Some((connection, phone)) = connection.and_then(|it| Some((it, it.phone?))) else {
             ctx.emit(|| Event::Unexpected { from: gnb });
+            if self.handovers.asked_for(gnb, answer.source_id).is_none() {
+                // The other gNB waits for nothing.
+                let nobody = OnXn {
+                    to: gnb,
+                    source_id: answer.source_id,
+                    target_id: Some(answer.target_id),
+                };
+                nobody.cancel(CauseRadioNetwork::ProcedureCancelled, ctx);
+            }
             return;
         };
         let id = connection.ran_id;
@@ -300,13 +310,8 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let source_id = request.source_id;
-        if self.handovers.named_by(gnb, source_id).is_some() {
-            // It came twice, and was answered.
-            ctx.emit(|| Event::Unexpected { from: gnb });
-            return;
-        }
-        if self.handovers.was_cancelled(gnb, source_id) {
-            // The cancellation was faster.
+        if !self.handovers.is_new(gnb, source_id, ctx.now()) {
+            // It came twice, or later than its cancellation.
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
@@ -349,8 +354,6 @@ impl Gnb {
             switch: None,
         };
         self.handovers.from_xn.insert(ran_ue_id, from);
-        let names = self.handovers.named_by_others.entry(gnb).or_default();
-        names.insert(source_id, ran_ue_id);
         let answer = HandoverRequestAcknowledge {
             source_id,
             target_id: target_id(ran_ue_id),
@@ -374,7 +377,7 @@ impl Gnb {
             CauseRadioNetwork::CellNotAvailable
         } else if self.handovers.is_full() {
             CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell
-        } else if !self.may_expect(request.context.amf_ue_id, Some(gnb)) {
+        } else if !self.may_expect(request.context.amf_ue_id, gnb) {
             // No two phones have the same number there. The gNB may still wait for the AMF to end
             // an older connection of this one, or for this one to come from another gNB.
             CauseRadioNetwork::Unspecified
@@ -458,8 +461,9 @@ impl Gnb {
             && self.handovers.stop_expecting(id)
         {
             self.forget_unknown(id, ctx);
-        } else if named.is_none() && self.links.is_up(gnb) {
-            self.handovers.note_cancelled(gnb, cancel.source_id);
+        } else if self.links.is_up(gnb) {
+            // The request may be late. The gNB ignores it then.
+            self.handovers.is_new(gnb, cancel.source_id, ctx.now());
         }
     }
 
@@ -468,8 +472,7 @@ impl Gnb {
     pub(crate) fn forget_those_from(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
         let ids = (self.handovers.from_xn.iter()).filter(|(_, from)| from.gnb == gnb);
         let ids: Vec<_> = ids.map(|(id, _)| *id).collect();
-        self.handovers.named_by_others.remove(&gnb);
-        self.handovers.cancelled_by_others.remove(&gnb);
+        self.handovers.tries_of_others.remove(&gnb);
         for id in ids {
             if self.handovers.stop_expecting(id) {
                 self.forget_unknown(id, ctx);
@@ -477,26 +480,25 @@ impl Gnb {
         }
     }
 
-    /// Whether the gNB can wait for a phone that the AMF knows by this number, and which `from` sends
-    /// here, or the AMF if that is `None`. It cannot if the phone is here, or another gNB is about
-    /// to send it. The AMF knows better where the phone is, so it can end such a try.
-    pub(crate) fn may_expect(&self, amf_ue_id: AmfUeNgapId, from: Option<NodeId>) -> bool {
+    /// Whether the gNB can wait for a phone that the AMF knows by this number, and which `gnb` sends
+    /// here. It cannot if the phone is here, or somebody else is about to send it. When in doubt it
+    /// refuses, because then the phone keeps its connection and is sent again soon.
+    fn may_expect(&self, amf_ue_id: AmfUeNgapId, gnb: NodeId) -> bool {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
             return true;
         };
         if let Some(before) = self.handovers.from_xn.get(&ran_id) {
-            // Whoever sends the phone here tries it anew. The cancellation got lost.
-            let is_same = from.is_none_or(|gnb| gnb == before.gnb);
-            return is_same && self.handovers.is_coming(ran_id);
+            // The other gNB tries it anew. The cancellation got lost.
+            return gnb == before.gnb && self.handovers.is_coming(ran_id);
         }
         // If this gNB sent the phone to the one that sends it here now, it got there. The message
         // that says so was lost.
         let xn = self.handovers.on_xn(ran_id);
-        self.handovers.has_left(ran_id) && xn.is_some_and(|xn| Some(xn.to) == from)
+        self.handovers.has_left(ran_id) && xn.is_some_and(|xn| xn.to == gnb)
     }
 
     /// Ends what [`Self::may_expect`] allows to end.
-    pub(crate) fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
+    fn end_earlier_try(&mut self, amf_ue_id: AmfUeNgapId, ctx: &mut Ctx<'_>) {
         let Some(Connection { ran_id, .. }) = self.connections.of_amf_id(amf_ue_id) else {
             return;
         };

@@ -4,7 +4,11 @@
 //! The phone says which gNB it hears better. Its gNB asks the AMF to have that one take it over,
 //! and tells the phone to go once it may.
 
-use alloc::{collections::BTreeMap, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec,
+    vec::Vec,
+};
 use core::time::Duration;
 
 use rusty_core_codec::{
@@ -66,10 +70,8 @@ pub(crate) struct Handovers {
     pub(crate) last_source_id: u32,
     /// The phones that come over Xn, until the AMF has switched the path.
     pub(crate) from_xn: BTreeMap<RanUeNgapId, FromXn>,
-    /// The same, by the gNB that they come from and their numbers there.
-    pub(crate) named_by_others: BTreeMap<NodeId, BTreeMap<UeXnapId, RanUeNgapId>>,
-    /// The tries that other gNBs cancelled before their requests arrived, the latest last.
-    pub(crate) cancelled_by_others: BTreeMap<NodeId, Vec<UeXnapId>>,
+    /// The tries of other gNBs of which this one heard lately, and when, the latest last.
+    pub(crate) tries_of_others: BTreeMap<NodeId, VecDeque<(UeXnapId, Time)>>,
     /// What other gNBs have to know about each phone, if there are any on Xn.
     pub(crate) contexts: BTreeMap<RanUeNgapId, Context>,
     /// Where phones were that came from another gNB or are on their way, the latest cell first.
@@ -544,7 +546,7 @@ impl Gnb {
         } else if self.handovers.is_full() {
             let cause = CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell;
             Some(Cause::RadioNetwork(cause))
-        } else if !self.may_expect(amf_ue_id, None) {
+        } else if self.connections.of_amf_id(amf_ue_id).is_some() {
             // No two phones have the same number there (§10.6).
             let cause = CauseRadioNetwork::InconsistentRemoteUeNgapId;
             Some(Cause::RadioNetwork(cause))
@@ -562,7 +564,6 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
             return;
         }
-        self.end_earlier_try(amf_ue_id, ctx);
         self.connections.expect(ran_ue_id, amf_ue_id, ctx.now());
         let identity = self.await_phone(ran_ue_id, ctx);
         let command = rrc::HandoverCommand {

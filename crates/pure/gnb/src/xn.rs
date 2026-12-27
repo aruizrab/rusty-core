@@ -340,9 +340,7 @@ impl Gnb {
                 ctx.cancel_timer(timer);
             }
         }
-        if !is_awaited {
-            self.forget_those_from(gnb, ctx);
-        }
+        self.forget_those_from(gnb, ctx);
         if is_new {
             ctx.emit(|| Event::XnSetUp { gnb });
         }
