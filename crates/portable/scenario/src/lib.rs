@@ -400,6 +400,23 @@ pub enum Interface {
     Xn,
 }
 
+/// How much there is in a scenario. See [`Scenario::size`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    /// All phones, with those of the groups.
+    pub phones: u64,
+    /// The gNBs.
+    pub gnbs: usize,
+    /// The faults.
+    pub faults: usize,
+    /// All entries in the lists of gNBs that groups and gNBs have.
+    pub listed_gnbs: usize,
+    /// The most points that a phone passes on its way.
+    pub points: usize,
+    /// Roughly how often a phone turns until the scenario ends, at most.
+    pub turns: u64,
+}
+
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
@@ -482,6 +499,16 @@ impl Scenario {
     /// between parts of the file, ordered by line.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
         file::parse(yaml)
+    }
+
+    /// How much there is of what costs time and memory, before anybody looks whether it makes
+    /// sense. That can take long for a scenario that is beyond all bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first syntax or type error.
+    pub fn size(yaml: &str) -> Result<Size, Problem> {
+        file::size(yaml)
     }
 
     /// Like [`Scenario::parse`], but with this seed instead of the one in the file. Also returns
