@@ -155,9 +155,13 @@ Lightweight gNB and UE state machines with UE profiles (device class, slice, mob
 
 ### A scenario describes whatever happens in a network
 
-**Achieved when:** One run mixes phones and gNBs that come and go by an average with a concert from the timeline: a crowd arrives, uses the network in different ways, streams at the same moment and trickles out, while a group of gNBs fails and comes back.
+**Achieved when:** One run mixes phones and gNBs that come and go by an average with a concert from the timeline: a crowd arrives, uses the network in different ways, streams at the same moment and trickles out, while a group of gNBs fails and comes back. The dataset says that it is valid.
 
-Phones and gNBs, single or in groups, follow an average or a timeline of steps, and both can be mixed in one run. An average can change during the run, for example from 30% of the phones online at night to 85% from 8:00. The timeline says when, at a fixed time or a random one in a window, and the new average is a fixed number or a random one within a range. There is one timeline for everything: phones, gNBs, core functions, links and settings all get steps there. Faults are ordinary steps, and the dataset still labels them as faults. A step starts at a set time, at a random time in a window, or when something happens, such as a crash of the AMF during the first handover. If that never happens, the results say so. A step also says who does it, which is a whole group, a share of it or the phones at one gNB, and how it spreads: all at once, over some time, in stages, or repeated.
+Phones and gNBs, single or in groups, follow an average or a timeline of steps, and both can be mixed in one run. An average can change during the run, for example from 30% of the phones online at night to 85% from 8:00. The timeline says when, at a fixed time or a random one in a window, and the new average is a fixed number or a random one within a range.
+
+There is one timeline for everything: phones, gNBs, core functions, links and settings all get steps there. Faults are ordinary steps, and the dataset still labels them as faults. A step starts at a set time, at a random time in a window, or when something happens, such as a crash of the AMF during the first handover. If that never happens, the results say so. A step also says who does it, which is a whole group, a share of it or the phones at one gNB, and how it spreads: all at once, over some time, in stages, or repeated.
+
+A scenario can say what must be true, for example that a phone is still registered at the end. Every dataset carries a report that says whether it is valid, and why not: whether it is complete, whether each step ran and each fault struck something, and whether the scenario's own conditions held. Invalid datasets are kept. Checks that depend on a study, such as enough handovers, are up to those who use the dataset.
 
 - One timeline for phones, gNBs, core functions, links and settings, with faults as steps that are labelled: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#672](https://github.com/aruizrab/rusty-core/issues/672), [#184](https://github.com/aruizrab/rusty-core/issues/184)
 - Steps that start at a set time, at a random time in a window, or when something happens: [#664](https://github.com/aruizrab/rusty-core/issues/664), [#681](https://github.com/aruizrab/rusty-core/issues/681)
@@ -166,6 +170,8 @@ Phones and gNBs, single or in groups, follow an average or a timeline of steps, 
 - Phones that left or vanished join again, also while the network still counts them as registered: [#682](https://github.com/aruizrab/rusty-core/issues/682), [#404](https://github.com/aruizrab/rusty-core/issues/404)
 - gNBs, single or in groups, switch off and on, fail and restart, lose range and recover, or lose their link to the core: [#669](https://github.com/aruizrab/rusty-core/issues/669), [#670](https://github.com/aruizrab/rusty-core/issues/670), [#671](https://github.com/aruizrab/rusty-core/issues/671)
 - Phones and gNBs that come and go by an average, which can change during the run: [#668](https://github.com/aruizrab/rusty-core/issues/668), [#669](https://github.com/aruizrab/rusty-core/issues/669)
+- Conditions in a scenario that must be true: [#694](https://github.com/aruizrab/rusty-core/issues/694)
+- A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695)
 
 ### Slices and policies change during a run
 
