@@ -214,7 +214,8 @@ impl Phone {
                 ControlFlow::Break(state) => {
                     if matches!(state, State::Registered(_)) {
                         self.reset_attempts(ctx);
-                    } else if cause != GmmCause::NoNetworkSlicesAvailable {
+                    } else {
+                        // Never after cause 62, with which the phone stays registered.
                         self.slices.not_registered();
                     }
                     return state;

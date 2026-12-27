@@ -21,6 +21,7 @@ mod recovery;
 mod reset;
 mod service;
 mod sessions;
+mod slice_selection;
 mod update;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};
@@ -41,7 +42,7 @@ use rusty_core_codec::{
     sbi::{
         RequestId, Response, SupiOrSuci,
         nausf::{self, Answer, Confirmation},
-        nudm::{self, AuthData, HomeVector, Vector},
+        nudm::{self, AccessData, AuthData, HomeVector, SubscribedSlices, Vector},
     },
 };
 use rusty_core_crypto::{
@@ -504,6 +505,23 @@ fn a_phone_only_gets_slices_that_the_area_has() {
             }
         }
     }
+}
+
+/// A subscription can have slices that this AMF does not have at all.
+#[test]
+fn a_slice_that_the_amf_does_not_have_is_not_in_the_network() {
+    let (mut network, mut phone) = Network::secured();
+    let complete = whole_request(slices(&["1", "7"]));
+    let asked = network.uplink(phone.protect(&complete.into()).unwrap());
+    let asked = network.answer_registration(&asked, Ok(()));
+    let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["7"])).unwrap();
+    let data = AccessData { slices: subscribed };
+    let log = network.answer_access_data_with(&asked, Ok(data));
+    let refused = RefusedSlice {
+        slice: "7".parse().unwrap(),
+        reason: SliceRefusal::NotInNetwork,
+    };
+    assert_eq!(open_accept(&mut phone, &log).refused_slices, [refused]);
 }
 
 #[test]

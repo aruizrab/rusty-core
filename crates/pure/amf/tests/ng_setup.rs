@@ -33,6 +33,7 @@ fn config() -> Config {
         ciphering: NasAlgorithm::Aes,
         ausf: NodeId::new(3, 0),
         udm: NodeId::new(4, 0),
+        nssf: None,
         smfs: [].into(),
     }
 }

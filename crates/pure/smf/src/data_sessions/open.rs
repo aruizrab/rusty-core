@@ -38,7 +38,7 @@ pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
 const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
-const GNB_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const GNB_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Smf {
     /// Steps 3 and 4.
@@ -413,15 +413,27 @@ impl Smf {
                 answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 self.close(id, End::Refused(cause), ctx);
             }
-            // TS 29.502 §5.2.2.3.2.2, step 3. The session stays without a tunnel, and what waits
-            // for the phone is lost. Another try at once would most likely end the same.
+            // TS 29.502 §5.2.2.3.2.2, step 3.
             Stage::Activating => {
-                session.data_waits = false;
-                self.take_down(id, (Some(update), None), rules::give_up_waiting(), ctx);
+                self.give_up_activating(id, Some(update), ctx);
             }
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
         }
+    }
+
+    /// The session stays without a tunnel, and what waits for the phone is lost. Another try at once
+    /// would most likely end the same.
+    pub(super) fn give_up_activating(
+        &mut self,
+        id: SmContextRef,
+        update: Option<Asker>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            session.data_waits = false;
+        }
+        self.take_down(id, (update, None), rules::give_up_waiting(), ctx);
     }
 
     /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved

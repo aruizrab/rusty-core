@@ -10,6 +10,7 @@ use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_node::NodeId;
+use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_types::{AmfId, GnbId, Guami, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::{Gnbs, Upf};
@@ -29,16 +30,22 @@ pub const UPF: NodeId = NodeId::new(5, 0);
 /// The only data network. Phones that reach real networks do it here.
 pub const INTERNET: NodeId = NodeId::new(6, 0);
 
+/// Not every core has it.
+pub(crate) const NSSF: NodeId = NodeId::new(7, 0);
+
 pub(crate) const AMF_NAME: &str = "amf";
 pub(crate) const AUSF_NAME: &str = "ausf";
 pub(crate) const UDM_NAME: &str = "udm";
 pub(crate) const SMF_NAME: &str = "smf";
 pub(crate) const UPF_NAME: &str = "upf";
+pub(crate) const NSSF_NAME: &str = "nssf";
 
 /// What differs between the cores of two runs.
 pub(crate) struct Core<'a> {
     pub(crate) plmn: Plmn,
     pub(crate) slices: &'a [Snssai],
+    /// Whether an NSSF decides which slices a phone gets.
+    pub(crate) has_nssf: bool,
     pub(crate) ciphering: NasAlgorithm,
     pub(crate) subscribers: BTreeMap<Supi, Subscriber>,
     pub(crate) home_network_keys: BTreeMap<NonZeroU8, HomeNetworkKey>,
@@ -58,10 +65,11 @@ pub(crate) struct Core<'a> {
 
 impl Core<'_> {
     /// The functions with their names, in the order in which they start.
-    pub(crate) fn nodes(self) -> Result<[(NodeId, &'static str, AnyNode); 6], SetupError> {
+    pub(crate) fn nodes(self) -> Result<Vec<(NodeId, &'static str, AnyNode)>, SetupError> {
         let Self {
             plmn,
             slices,
+            has_nssf,
             ciphering,
             subscribers,
             home_network_keys,
@@ -83,6 +91,7 @@ impl Core<'_> {
             ciphering,
             ausf: AUSF,
             udm: UDM,
+            nssf: has_nssf.then_some(NSSF),
             smfs: user_plane::smf_choices(slices, SMF),
             limits,
         })?;
@@ -110,7 +119,7 @@ impl Core<'_> {
             upf: UPF,
             host: HOST,
         });
-        Ok([
+        let mut nodes = vec![
             (AMF, AMF_NAME, AnyNode::Amf(Box::new(amf))),
             (AUSF, AUSF_NAME, AnyNode::Ausf(Box::new(ausf))),
             (UDM, UDM_NAME, AnyNode::Udm(Box::new(udm))),
@@ -121,6 +130,14 @@ impl Core<'_> {
                 user_plane::INTERNET,
                 AnyNode::DataNetwork(internet),
             ),
-        ])
+        ];
+        if has_nssf {
+            let nssf = Nssf::new(nssf::Config {
+                plmn,
+                slices: slices.iter().copied().collect(),
+            });
+            nodes.push((NSSF, NSSF_NAME, AnyNode::Nssf(Box::new(nssf))));
+        }
+        Ok(nodes)
     }
 }

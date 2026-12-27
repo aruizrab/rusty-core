@@ -8,7 +8,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{Asker, Stage, answer_update, handover::not_switched, update_error};
+use super::{Asker, Stage, answer_update, handover::not_switched, open::GNB_TIMEOUT, update_error};
 use crate::{Smf, rules};
 
 impl Smf {
@@ -100,7 +100,7 @@ impl Smf {
                     nas: None,
                     gnb: Some(ToGnb::SetUp(transfer.clone())),
                 };
-                self.enter(id, Stage::Activating, None, ctx);
+                self.enter(id, Stage::Activating, Some(GNB_TIMEOUT), ctx);
                 answer_update(update, Ok(updated), ctx);
             }
             // The old tunnel goes first.

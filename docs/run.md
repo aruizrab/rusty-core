@@ -237,7 +237,7 @@ scrape_configs:
 **Whoever reaches the port can read the measurements**, without a password or encryption. They say how many phones and
 sessions there are, by slice, and how much traffic, but not who the phones are. By default only the same machine reaches
 it. To open it to others, name an address of the machine that they reach, or `0.0.0.0` for all, and let a firewall or a
-[tunnel](#who-may-attach) decide who gets there. At most 16 can ask at the same time.
+[tunnel](#who-may-attach) decide who gets there. The core then warns when it starts. At most 16 can ask at the same time.
 
 ## What a recording says about people
 

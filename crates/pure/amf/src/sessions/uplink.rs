@@ -163,13 +163,22 @@ impl Amf {
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
+        if task == Task::Release && client.is_some() {
+            let next = self.phones.radio(id);
+            if let Some(next) = next.and_then(|radio| radio.take_next(session)) {
+                self.deliver(next, ctx);
+            }
+        }
         match (client, self.phones.supi(id)) {
             (Some(Client::Smf(owner)), Some(supi)) => {
                 if self.sessions.is_current(supi, session, owner) {
+                    if task == Task::SetUp {
+                        self.set_up_settled(id, session);
+                    }
                     self.update(owner, supi, session, None, Some(answer), ctx);
                 }
             }
-            // The AMF had the session released on its own.
+            // The AMF had the session released on its own, or set up again since.
             (Some(Client::Amf), _) => {}
             _ => ctx.emit(|| Event::Ignored),
         }
@@ -365,9 +374,14 @@ impl Amf {
         ctx.send(owner.smf, Message::Nsmf(message));
     }
 
-    /// Without this, the gNB would refuse another session with the same number
-    /// (TS 38.413 §8.2.1.4).
-    fn release_at_gnb(&mut self, id: AmfUeNgapId, session: PduSessionId, ctx: &mut Ctx<'_, Self>) {
+    /// Has the gNB let go of a session that it has, or may have. Without this, it would refuse
+    /// another one with the same number (TS 38.413 §8.2.1.4).
+    pub(super) fn release_at_gnb(
+        &mut self,
+        id: AmfUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let connection = self.phones.connection(id);
         let radio = self.phones.radio(id);
         let radio = radio.filter(|radio| radio.is_set_up(session));
@@ -379,7 +393,7 @@ impl Amf {
             Ok(transfer) => transfer,
             Err(error) => return ctx.emit(|| Event::NotSent(error)),
         };
-        radio.told(session, Task::Release, Client::Amf);
+        radio.told(session, Task::Release, Client::Amf, ctx.now());
         let command = PduSessionResourceReleaseCommand {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
