@@ -9,7 +9,10 @@ files. The version and the changelog come from the titles of the merged pull req
 | Release candidate, such as `v0.3.0-rc.1` | The maintainer, or an agent when something is worth testing | Starts a workflow |
 
 Everything after that runs by itself: tag, build, signatures and publishing. Every step
-works in a browser, also on a phone.
+works in a browser, also on a phone. At the end, new machines of both architectures download, verify and use
+the release as its documentation says. If only that fails, the release is out but something in it or in its
+documentation is wrong. Another run of
+[Published release](https://github.com/aruizrab/rusty-core/actions/workflows/check-published.yml) repeats it.
 
 The tag alone starts nothing. The workflow that creates it starts
 [`release.yml`](../.github/workflows/release.yml) on `main`, which first checks that the tagged commit
