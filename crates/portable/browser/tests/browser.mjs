@@ -1,10 +1,25 @@
 // Opens a page in a headless browser and waits for its report, without packages from npm.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 const TYPES = { "": "text/html", ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".svg": "image/svg+xml", ".wasm": "application/wasm" };
+
+/**
+ * Reads the browser once, so that it is in memory. The first read of a file can take long on a
+ * new machine, and the page stands still while the browser waits for a part of itself.
+ */
+async function readBrowser(chrome) {
+  const directory = dirname(realpathSync(chrome));
+  // Otherwise the program is only a script that starts a browser from elsewhere.
+  if (!existsSync(join(directory, "resources.pak"))) return;
+  for (const name of await readdir(directory)) {
+    const path = join(directory, name);
+    if ((await stat(path)).isFile()) await readFile(path);
+  }
+}
 
 /**
  * Opens `/` and returns what the page posts to `/report` as JSON, or `{ error }`.
@@ -17,6 +32,7 @@ const TYPES = { "": "text/html", ".css": "text/css", ".html": "text/html", ".js"
 export async function openPage({ file, keep, profile }) {
   const chrome = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/opt/pw-browsers/chromium"].find(existsSync);
   if (!chrome) throw new Error("found no browser, so say in CHROME where it is");
+  await readBrowser(chrome);
 
   let report;
   const reported = new Promise((resolve) => (report = resolve));
