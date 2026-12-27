@@ -224,7 +224,7 @@ impl<'a> Recording<'a> {
     }
 
     /// How many octets its files have so far, with the measurements, which are written at the end.
-    /// A little more is still in memory.
+    /// Up to 16 MiB for the event table in Parquet, and little else, are still in memory.
     #[cfg(all(feature = "run", target_os = "linux"))]
     pub(crate) fn size(&self) -> u64 {
         self.size.load(Ordering::Relaxed) + self.recorder.waiting()

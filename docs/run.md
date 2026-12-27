@@ -19,8 +19,8 @@ It reads a [configuration](#configuration) and a file with [keys](#keys), prints
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
-A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, a few MiB
-larger at most, and the core goes on and says so. What the program prints has no limit. With many phones that is a lot, so if you keep it in a file or a journal,
+A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
+20 MiB larger because some of it is written only at the end, and the core goes on and says so. What the program prints has no limit. With many phones that is a lot, so if you keep it in a file or a journal,
 limit that there.
 
 - A line that begins with `n2`, `n3` or `n6` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
