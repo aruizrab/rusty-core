@@ -205,8 +205,12 @@ impl Amf {
         }
         // Without another AMF, the phone gets what this one and the gNB have.
         let supported = self.supported_at(id);
-        let (allowed, missing): (Vec<_>, Vec<_>) =
+        let (mut allowed, missing): (Vec<_>, Vec<_>) =
             (selected.allowed.into_iter()).partition(|slice| supported.contains(slice));
+        if allowed.is_empty() {
+            // The NSSF did not know that this gNB has none of them.
+            allowed = subscribed.select(&[], &self.slices_at(id));
+        }
         let missing = missing.into_iter().filter(|it| request.slices.contains(it));
         let not_in_area = selected.not_in_area.into_iter().chain(missing);
         let refused = |reason| move |slice| RefusedSlice { slice, reason };

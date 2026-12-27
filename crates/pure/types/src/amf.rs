@@ -77,7 +77,7 @@ impl fmt::Display for AmfId {
 }
 
 /// A set of AMFs that serve the same areas and slices, in its network and region
-/// (TS 23.501 §5.21.2.2.1).
+/// (TS 23.501 §3.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AmfSet {
     plmn: Plmn,

@@ -26,6 +26,8 @@ A run fails if, at the end:
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for.
 
+[`play`](playing.md) runs a scenario step by step or in real time instead.
+
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
 
@@ -157,14 +159,15 @@ network:
 | `until` | When it comes back | It stays away |
 | `tracking_areas` | Where it goes away | Everywhere |
 
-The outages of one slice may not overlap. `nssf: {}` is an NSSF without outages. Phones then get the same slices as
-without one.
+Outages of one slice may overlap only if they are in different tracking areas. `nssf: {}` is an NSSF without outages.
+Phones then get the same slices as without one.
 
 An outage counts for phones that register or update their registration while it lasts. The core says that the slice is
 not available in their area, so they may ask again in another one. A phone that finds none of its slices is not
 registered, and does not try again by itself. **Phones that are registered already keep their slices for now**, with
-their data sessions, and can open new ones ([#205](https://github.com/aruizrab/rusty-core/issues/205)). A run does not fail because a phone is not
-registered, or has no data session, if the slices that it asks for and its default all have an outage.
+their data sessions, and can open new ones ([#205](https://github.com/aruizrab/rusty-core/issues/205)). A run does not
+fail because a phone is not registered, or has no data session, if the slices that it asks for and its default all have
+an outage.
 [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before, during and after an outage.
 
 ## Steps

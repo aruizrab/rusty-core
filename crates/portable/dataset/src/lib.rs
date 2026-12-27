@@ -37,6 +37,7 @@ use capture::{N1Capture, SctpCapture, UdpCapture};
 use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
+pub use manifest::{Moment, Parent};
 pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
@@ -224,6 +225,17 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// What went wrong, if anything did. Nothing is recorded after that.
     pub fn problem(&self) -> Option<&io::Error> {
         self.result.as_ref().err()
+    }
+
+    /// Says that the run is a fork of another one. The dataset then names it.
+    pub fn forked_from(&mut self, parent: Parent) {
+        self.manifest.parent = Some(parent);
+    }
+
+    /// Says that the run does not go on until the end of its scenario. The dataset then says so,
+    /// because a whole run of the scenario gives another one.
+    pub fn stopped_at(&mut self, moment: Moment) {
+        self.manifest.stopped = Some(moment);
     }
 
     /// Completes the dataset. The manifest comes last, so a dataset without a whole

@@ -208,6 +208,31 @@ fn a_phone_gets_no_slice_that_the_gnb_does_not_have() {
     assert_eq!(accept.refused_slices, expected);
 }
 
+/// The gNB has nothing of what the NSSF chose, so the phone gets its default slice, unless that
+/// went away.
+#[test]
+fn a_phone_gets_its_default_slice_if_the_gnb_has_no_other() {
+    for is_there in [true, false] {
+        let (mut network, mut phone) = network().secure();
+        let available = if is_there { &["1", "2"][..] } else { &["2"] };
+        network.notify(there(&[(1, available)]));
+        let asked = network.ask_for(&mut phone, &["4"]);
+        let log = network.select(&asked, Ok(selected(&["4"])));
+        let refused_slices = vec![refused("4", SliceRefusal::NotInArea)];
+        if is_there {
+            let accept = open_accept(&mut phone, &log);
+            assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
+            assert_eq!(accept.refused_slices, refused_slices);
+        } else {
+            let reject = RegistrationReject {
+                cause: GmmCause::NoNetworkSlicesAvailable,
+                refused_slices,
+            };
+            assert_eq!(phone.open(log.nas()), Ok(reject.into()));
+        }
+    }
+}
+
 /// The phone did not ask for the slice 4, so nobody tells it that it does not get it.
 #[test]
 fn only_what_the_phone_asked_for_is_refused() {
