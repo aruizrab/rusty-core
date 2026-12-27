@@ -1,6 +1,6 @@
 //! The handovers of each gNB to and from others, over Xn or through the AMF.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
 use rusty_core_gnb::{self as gnb, HandoverCause, ReleaseReason};
@@ -30,6 +30,9 @@ struct OfGnb {
     preparations: Counter,
     #[serde(with = "pairs")]
     preparation_failures: BTreeMap<Option<HandoverCause>, Counter>,
+    /// The connection of the phone ended before the other gNB agreed.
+    #[serde(with = "pairs")]
+    preparations_ended: BTreeMap<ReleaseReason, Counter>,
     /// Another one wants to send a phone here.
     allocation_requests: Counter,
     allocations: Counter,
@@ -41,6 +44,8 @@ struct OfGnb {
     #[serde(with = "pairs")]
     execution_failures: BTreeMap<ReleaseReason, Counter>,
     times: Times,
+    /// The phones that it wants to send away.
+    preparing: BTreeSet<NodeId>,
     /// When it told the phones to go of which it does not know yet whether they arrived.
     #[serde(with = "pairs")]
     away: BTreeMap<NodeId, u64>,
@@ -49,17 +54,22 @@ struct OfGnb {
 impl Handovers {
     pub(super) fn reported(&mut self, gnb: NodeId, report: &gnb::Event, now: Now) {
         match report {
-            gnb::Event::HandoverRequested { .. } => {
-                self.of(gnb).preparation_requests.add(1, now);
+            gnb::Event::HandoverRequested { phone, .. } => {
+                let of = self.of(gnb);
+                of.preparation_requests.add(1, now);
+                of.preparing.insert(*phone);
             }
-            gnb::Event::HandoverFailed { cause, .. } => {
-                let failures = &mut self.of(gnb).preparation_failures;
-                failures.entry(*cause).or_default().add(1, now);
+            gnb::Event::HandoverFailed { phone, cause } => {
+                let of = self.of(gnb);
+                let failures = of.preparation_failures.entry(*cause);
+                failures.or_default().add(1, now);
+                of.preparing.remove(phone);
             }
             gnb::Event::PhoneSentAway { phone, .. } => {
                 let of = self.of(gnb);
                 of.preparations.add(1, now);
                 of.execution_requests.add(1, now);
+                of.preparing.remove(phone);
                 of.away.insert(*phone, now.time);
             }
             gnb::Event::PhoneExpected { .. } => {
@@ -77,10 +87,14 @@ impl Handovers {
             }
             gnb::Event::PhoneReleased { phone, reason, .. } => {
                 // Most phones do not leave because of a handover, and most gNBs may have none.
-                let of = self.gnbs.get_mut(&gnb);
-                if let Some((of, since)) =
-                    of.and_then(|of| of.away.remove(phone).map(|it| (of, it)))
-                {
+                let Some(of) = self.gnbs.get_mut(&gnb) else {
+                    return;
+                };
+                if of.preparing.remove(phone) {
+                    let failures = of.preparations_ended.entry(*reason);
+                    failures.or_default().add(1, now);
+                }
+                if let Some(since) = of.away.remove(phone) {
                     of.ended(*reason, since, now);
                 }
             }
@@ -94,6 +108,7 @@ impl Handovers {
 
     pub(super) fn restarted(&mut self, gnb: NodeId) {
         if let Some(of) = self.gnbs.get_mut(&gnb) {
+            of.preparing.clear();
             of.away.clear();
         }
     }
@@ -144,12 +159,16 @@ impl OfGnb {
             let part = Part::NotPrepared(*cause);
             add(Measurement::PreparationFailures, part, failures.close());
         }
+        for (reason, failures) in &mut self.preparations_ended {
+            let part = Part::Ended(*reason);
+            add(Measurement::PreparationFailures, part, failures.close());
+        }
         for (cause, failures) in &mut self.allocation_failures {
             let part = Part::NotPrepared(Some(*cause));
             add(Measurement::AllocationFailures, part, failures.close());
         }
         for (reason, failures) in &mut self.execution_failures {
-            let part = Part::NotExecuted(*reason);
+            let part = Part::Ended(*reason);
             add(Measurement::ExecutionFailures, part, failures.close());
         }
         if let Some((mean, max)) = self.times.close() {
@@ -300,11 +319,41 @@ mod tests {
                     (GNB, Measurement::ExecutionTimeMax, Part::Whole, 1),
                 ]
             } else {
-                let part = Part::NotExecuted(reason);
+                let part = Part::Ended(reason);
                 vec![(GNB, Measurement::ExecutionFailures, part, 1)]
             };
             assert_eq!(ends, expected, "{reason:?}");
         }
+    }
+
+    /// A preparation has one end, whatever comes later.
+    #[test]
+    fn a_connection_that_ends_during_the_preparation_is_a_failure() {
+        let (phone, to, path) = (PHONE, OTHER, HandoverPath::Xn);
+        let asked = gnb::Event::HandoverRequested { phone, to, path };
+        let failed = gnb::Event::HandoverFailed { phone, cause: None };
+        let end = released(ReleaseReason::AmfLost);
+        for (between, expected) in [(None, 1), (Some(failed), 0), (Some(LEFT), 0)] {
+            let mut handovers = Handovers::default();
+            let mut events = vec![(1, GNB, asked.clone())];
+            events.extend(between.map(|event| (2, GNB, event)));
+            events.extend([(3, GNB, end.clone()), (4, GNB, end.clone())]);
+            report(&mut handovers, &events);
+            let ended = Part::Ended(ReleaseReason::AmfLost);
+            let found = closed(&mut handovers)
+                .into_iter()
+                .filter(|(_, what, part, _)| {
+                    (*what, part) == (Measurement::PreparationFailures, &ended)
+                })
+                .count();
+            assert_eq!(found, expected, "{events:?}");
+        }
+        let mut handovers = Handovers::default();
+        report(&mut handovers, &[(1, GNB, asked)]);
+        handovers.restarted(GNB);
+        report(&mut handovers, &[(2, GNB, end)]);
+        let requested = (GNB, Measurement::PreparationRequests, Part::Whole, 1);
+        assert_eq!(closed(&mut handovers), [requested]);
     }
 
     #[test]

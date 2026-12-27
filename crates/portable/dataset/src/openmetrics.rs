@@ -151,7 +151,7 @@ impl<W: Write> Text<W> {
             Part::Cause(cause) => write!(out, ",cause=\"{cause:?}\"")?,
             Part::NotPrepared(Some(cause)) => write!(out, ",cause=\"{cause:?}\"")?,
             Part::NotPrepared(None) => out.write_all(b",cause=\"\"")?,
-            Part::NotExecuted(reason) => write!(out, ",cause=\"{reason:?}\"")?,
+            Part::Ended(reason) => write!(out, ",cause=\"{reason:?}\"")?,
         }
         write!(out, "}} {value}")?;
         if let Some(time) = time {

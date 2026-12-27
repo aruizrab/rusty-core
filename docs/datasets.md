@@ -264,20 +264,38 @@ What differs from TS 28.552, or is easy to misread:
   as it stood, and then the mean is rounded.
 - **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults)
   delays them, so times are often 0.
-- **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, and requests for
-  sessions are not split by their type, because all of them are initial ones. A slice is in `data`
-  and not at the end of the name.
+- **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, handovers are
+  not split by the other gNB, and requests for sessions are not split by their type, because all of
+  them are initial ones. A slice is in `data` and not at the end of the name.
 - **A session can fail after it was created.** The SMF agrees before the UPF and the gNB are
   ready. If they fail, no measurement counts that as a failure, but the session is never open.
 - **Every failed handover counts.** The document only counts a failed preparation when a message says
   so, and a failed execution in four cases. Here they also count if a gNB gives up by itself, or the
-  phone connects to it anew. If nobody said why, `cause` is absent. A gNB that restarts
-  forgets the phones that are on their way.
-- **A request that arrives twice counts twice**, for example because of a fault.
+  connection of the phone ends meanwhile. If nobody said why, `cause` is absent. A gNB that restarts
+  forgets the phones that it was sending away.
+- **All reasons of a failed handover are in `cause`.** For an execution, the document has names
+  instead, such as `MM.HoExeInterFail.HoExeSupTimer`. The next table compares them.
+- **A copy of a request can count too.** If a fault repeats a request for a handover, the new gNB
+  counts it twice if it came through the AMF. Over Xn, the gNB drops the copy without an answer, and
+  it counts once.
 - **All user packets on N3 count**, also those that the UPF then drops. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
 - **A function that restarts** has nothing registered or open any more. What it counted in the
   interval so far stays.
+
+The `cause` of a handover that failed is one of these:
+
+| `cause` | Means | Name for an execution in §5.1.1.6.1.9 |
+| --- | --- | --- |
+| `{"N2": …}`, `{"Xn": …}` | What the message said that refused it or gave it up. A gNB that gives up by itself has a cause of this kind too | |
+| `{"Command": …}` | The AMF ended the connection, and said why | `UeCtxtRelCmd.cause` |
+| `"HandoverExpired"` | Nobody said in time that the phone arrived | `HoExeSupTimer` |
+| `"Reconnected"` | The phone connected to the old gNB again | `RrcReestabReq` is the closest one |
+| `"AmfLost"`, `"Reset"`, `"Mismatch"`, `"PhoneLost"` | The connection ended for a reason that has nothing to do with the handover | None |
+
+In `metrics.txt` the same cause is text, such as `Xn(RadioNetwork(TxnRelocPrepExpiry))` for
+`{"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}`. There is no `RetrUeCtxtReq`, because a
+simulated phone that connects anew to another gNB does not ask for its old connection.
 
 ### Prometheus
 

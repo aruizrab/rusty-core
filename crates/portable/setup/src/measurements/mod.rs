@@ -57,9 +57,9 @@ pub enum Part {
     Cause(nsmf::Error),
     /// Only handovers that were not prepared for this reason, if anybody said one.
     NotPrepared(Option<HandoverCause>),
-    /// Only handovers of phones that had left, and whose connection to the old gNB ended for this
-    /// reason.
-    NotExecuted(ReleaseReason),
+    /// Only handovers of phones whose connection to the old gNB ended for this reason, before the
+    /// phone was told to go or before it arrived.
+    Ended(ReleaseReason),
 }
 
 /// What is measured. The clauses are those of TS 28.552.
