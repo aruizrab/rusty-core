@@ -35,6 +35,10 @@ timeline:
   browse: {after: walk, wait: 6m, who: anna, do: change_traffic, device: smartphone}
   leave:  {after: browse, wait: 2m, who: anna, do: switch_off}
 
+expect:
+  moves: {after: walk, within: 6m, event: {kind: reported, node: anna, name: HandedOver}}
+  leaves: {who: anna, is: away}
+
 capture:
   interfaces: [n1, n2, n3, xn]
   export_keys: true

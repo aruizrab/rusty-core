@@ -52,7 +52,10 @@ three.
 - **It sees all events, also those that `capture` leaves out**, so what is recorded never changes a run.
 - **A step begins once.** So steps can't run in circles, and a circle of steps that wait for each other is refused.
 - **A step that never begins says so**, in the event tables and in the last lines of the output, with what it waited
-  for. The steps that wait for it don't begin either. The run does not fail because of that.
+  for. The steps that wait for it don't begin either.
+- **`optional: true` says that this is fine**, for a step that is only there in case something happens, such as a way
+  back. It also covers a fault that finds nothing to strike, and the steps that wait for it. For all other steps, the
+  results count it as something that the file asked for and did not get.
 - **At the same moment**, a step comes after the one that it names in `after` or `with`. Others go in the order of
   their names, as faults do today. The order in the file means nothing, as everywhere in a scenario.
 
@@ -193,9 +196,39 @@ It refuses what the file alone shows to be wrong. What depends on the run is rep
   the gNB. The average would quietly bring back what the step changed. With `for` it is fine: the average waits so
   long, as in a power cut
 - the order of steps for one phone, as today, as far as set times decide it
+- a condition in `expect` with both `who` and `event`, or neither, and more than there are, such as `at_least: 3` of
+  two phones
 
 At the end, a run still checks what the file promises, but only of phones for which neither chance nor a condition
 decides whether they are there.
+
+### What must be true
+
+The section `expect` maps names to conditions. It can be absent. A run says of each whether it passed.
+
+```yaml
+expect:
+  still-in:  {who: phone-1, is: registered}                                          # At the end of the run.
+  all-back:  {after: crash, within: 1m, who: walkers, is: registered, at_least: "95%"}  # At some moment in this minute.
+  moved:     {event: {kind: reported, node: walkers, name: HandedOver}, at_least: 10}
+  no-answer: {after: replay, within: 10s, event: {kind: sent, node: amf, peer: gnb-1}, at_most: 0}
+```
+
+- **A condition is about a state or about events.** `who` and `is` ask how somebody is: `registered`, `connected`,
+  `in_session`, `running` or `away`, and more words later. `event` counts the events that fit, in the form of `when`.
+- **`at`, `after`, `with`, `wait` and `within` say when**, as for a step. Without them, a state is checked at the end,
+  and events count from the start to the end. A state with `within` has to be true at one moment in that time, and
+  without it at the moment itself. Events count from that moment on, until `within` has passed or the run ends.
+- **`at_least` and `at_most` say how many**, as a number, or for `who` also as a share. If both are absent, a state
+  must hold for all, and an event must happen at least once.
+- **A condition whose moment never comes has failed**, because nobody can say that it is true. If the step that it
+  names is `optional`, it is only reported as not checked.
+- **A failed condition makes the run fail**, also with faults. The dataset is complete and stays.
+- **Conditions only watch.** They change nothing that happens, and no step can wait for them. Each result is a row of
+  the event tables with the condition's name, and names the event that decided it if there was one.
+
+Every dataset also gets a report on whether it is valid. That is separate work, which reads these results and the
+`step` rows.
 
 ### Files of format 1
 
@@ -233,6 +266,8 @@ timeline:
   join:  {at: 1s, who: walkers, do: register, over: 10s}
   crash: {when: {kind: sent, interface: xn, name: HandoverRequest}, within: 5m, who: amf, do: fail, for: 3s}
   again: {after: crash, who: amf, do: restart}
+expect:
+  recovers: {after: again, within: 2m, who: walkers, is: registered, at_least: "95%"}
 ```
 
 ```yaml
@@ -257,7 +292,7 @@ timeline:
 timeline:
   start:    {at: 1s, who: devices, do: register, over: 1m}
   roll-out: {after: start, wait: 5m, who: devices, do: change_traffic, device: camera, stages: [{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]}
-  go-back:  {with: roll-out, when: {kind: reported, node: amf, name: GnbLost}, do: undo, step: roll-out}
+  go-back:  {with: roll-out, when: {kind: reported, node: amf, name: GnbLost}, do: undo, step: roll-out, optional: true}
 ```
 
 ```yaml
@@ -300,11 +335,10 @@ timeline:
 
 - **Loops, variables and if-else.** The file would be a program that nobody can check before it runs. A step that
   waits for something to go wrong, and an `undo`, cover a way back. For more, there is the control API.
-- **Conditions on a state**, such as "while 500 phones are registered". `when` with `nth` counts events, not who is
-  there now.
-- **What must be true at the end**, and **many different runs from one file.** The maintainer has not decided on them.
-  Both would be new sections that can use the names of steps and the form of `when`, so nothing here has to change for
-  them.
+- **Steps that wait for a state**, such as 500 phones that are registered. `when` with `nth` counts events, not who is
+  there now. Only `expect` looks at states.
+- **Many different runs from one file.** The maintainer has not decided on that. It would be a new section that can
+  use the names of steps, so nothing here has to change for it.
 - **Shapes of `over`** other than an even chance, such as a wave with a peak. A later key can add them.
 
 ## Alternatives

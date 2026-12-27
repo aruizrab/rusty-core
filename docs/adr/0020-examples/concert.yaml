@@ -62,6 +62,10 @@ timeline:
   masts-die:  {after: show, wait: {from: 1m, to: 4m}, who: {of: stadium, count: 2}, do: fail}
   masts-back: {after: masts-die, wait: 3m, who: {step: masts-die}, do: switch_on, gap: 30s}
 
+expect:
+  streams-survive: {after: masts-back, wait: 1m, who: {step: show}, is: in_session, at_least: "95%"}
+  masts-return:    {who: stadium, is: running}
+
 capture:
   interfaces: [n1, n2, xn]
 
