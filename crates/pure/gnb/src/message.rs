@@ -279,7 +279,8 @@ pub enum Event {
         /// The session.
         session: PduSessionId,
     },
-    /// The gNB is connected to another one over Xn. If it was before, the other one started anew.
+    /// The gNB is connected to another one over Xn. If it was before, the other one asked again,
+    /// usually because it started anew.
     XnSetUp {
         /// The other gNB.
         gnb: NodeId,

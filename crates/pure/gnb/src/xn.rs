@@ -90,10 +90,11 @@ impl Links {
         link.is_none_or(|link| !link.is_up && link.timer.is_none())
     }
 
-    /// Whether an answer of the other gNB was awaited, which has come now. If both have asked, this
-    /// one decides whether they are connected (§8.4.1.4).
+    /// Whether the answer of the other gNB changes something. If both have asked, this one decides
+    /// whether they are connected (§8.4.1.4). A refusal does so also after the time for it is over.
     fn answered(&mut self, gnb: NodeId, is_up: bool, ctx: &mut Ctx<'_>) -> bool {
-        let Some(link) = self.by_gnb.get_mut(&gnb).filter(|link| link.is_asked) else {
+        let counts = |link: &&mut Link| link.is_asked || (link.is_up && !is_up);
+        let Some(link) = self.by_gnb.get_mut(&gnb).filter(counts) else {
             return false;
         };
         if let Some(timer) = link.timer.take() {

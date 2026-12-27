@@ -296,6 +296,16 @@ fn one_refusal_is_enough_if_both_ask() {
     assert_eq!(bench.run_until(after(59_999)), []);
     assert_eq!(bench.run_until(after(60_000)), [asked()]);
 
+    // Late, when the gNB does not wait for an answer any more.
+    let mut bench = started(1);
+    bench.amf(setup_response());
+    send(&mut bench, OTHER_GNB, &request(2, "000002"));
+    assert_eq!(bench.run_until(after(7_000)), []);
+    send(&mut bench, OTHER_GNB, &failure(None));
+    assert!(!bench.gnb().has_xn_with(OTHER_GNB));
+    assert_eq!(bench.run_until(after(66_999)), []);
+    assert_eq!(bench.run_until(after(67_000)), [asked()]);
+
     // Without its tracking areas, element 75.
     let mut incomplete = request(2, "000002").encode().unwrap();
     let at = incomplete.windows(3).position(|part| part == [0, 75, 0]);
