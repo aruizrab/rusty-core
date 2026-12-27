@@ -39,6 +39,10 @@ test("other ways and spellings are found", async () => {
     "document.body.outerHTML = 'a'",
     "new DOMParser().parseFromString('a', 'text/html')",
     "document.write('a')",
+    "document.body.setHTMLUnsafe('a')",
+    "Document.parseHTMLUnsafe('a')",
+    "document.createRange().createContextualFragment('a')",
+    "h('p', { dangerouslySetInnerHTML: { __html: 'a' } })",
   ]) {
     assert.equal((await check({ "a.ts": code })).length, 1, code);
   }

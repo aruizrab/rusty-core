@@ -1,6 +1,7 @@
 // What the page is made of, for esbuild. Everything that a browser loads is an entry point here,
 // so that check-html.mjs sees it too.
 export const page = {
+  absWorkingDir: import.meta.dirname,
   entryPoints: [
     { in: "src/index.html", out: "index" },
     { in: "src/main.tsx", out: "main" },
