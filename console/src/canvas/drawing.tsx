@@ -174,7 +174,6 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
         ref={box}
         class={lit ? "sheet lit" : "sheet"}
         style={{ "--words": `${words}px` }}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: With the focus here, the arrow keys move the view.
         tabindex={0}
         role="group"
         aria-label="The network. Shift and the arrow keys move the view, or the mark that has the focus."
