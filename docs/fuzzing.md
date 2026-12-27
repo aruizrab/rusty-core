@@ -2,7 +2,8 @@
 
 A fuzz target feeds one part of the core with octets that a program makes up and changes, and fails if the part
 panics, takes too much memory or time, or breaks a rule that the target checks. The targets are in
-[`fuzz/fuzz_targets`](../fuzz/fuzz_targets).
+[`fuzz/fuzz_targets`](../fuzz/fuzz_targets). Most take a decoder. `amf` and `upf` run a whole core with a few phones,
+and lose, repeat, change or flood the messages to one function while the run goes on.
 
 | When | How long | Where |
 |---|---|---|

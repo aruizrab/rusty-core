@@ -141,7 +141,7 @@ not permit.
 | Unit | State machines with controlled time, published cryptographic test vectors |
 | Reproducibility | Each reference scenario twice natively and once as wasm, comparing checksums |
 | Independent decoding | `tshark` reports no malformed packets; decode and re-encode gives equal bytes |
-| Fuzzing | Every decoder, briefly on each pull request and longer on a schedule |
+| Fuzzing | Every decoder, and the AMF and the UPF within a run, briefly on each pull request and longer on a schedule |
 | Interoperability | [UERANSIM](https://github.com/aligungr/UERANSIM), [PacketRusher](https://github.com/HewlettPackard/PacketRusher) and [OCUDU](https://docs.ocudu.org/pdf/ocudu-tutorials.pdf), the successor of srsRAN, as separate unmodified programs |
 | Performance | A fixed scenario tracked over time |
 

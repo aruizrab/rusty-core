@@ -12,7 +12,7 @@ when a release opens its first network port**, with the command [`run`](run.md).
 follow from a seed, a list says who may attach, what strangers make the core remember has a limit, and recordings leave out permanent
 identities and packets by default. Phones reach real networks only
 if the configuration says so, and then only public addresses. Released programs still leave out the command `run`, until
-what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fuzzing of the functions behind the decoders is missing too ([#302](https://github.com/aruizrab/rusty-core/issues/302)). Whoever builds it reads that first.
+what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Whoever builds it reads that first.
 
 **It is not made for a production network**, now or with these fixed.
 
@@ -106,7 +106,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. Scenarios can send damaged and random messages | **[#302](https://github.com/aruizrab/rusty-core/issues/302)** |
+| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. So are the AMF on N2 and the UPF on N3 and N4, in the middle of a run with phones, which also shows whether they remember too much after a flood. Scenarios can send damaged and random messages | |
 | A phone claims to be another one | Medium | **High** | 5G-AKA or EAP-AKA'. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time. After a handover, the simulated gNB does not check who arrives, and no simulated phone abuses that | **[#494](https://github.com/aruizrab/rusty-core/issues/494)** |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: **[#41](https://github.com/aruizrab/rusty-core/issues/41)** |
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
