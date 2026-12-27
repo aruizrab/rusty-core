@@ -117,6 +117,12 @@ release and checksums.
   Otherwise any website the user visits could try to drive it.
 - In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
 
+## Console
+
+A page of static files that shows saved and live runs in the same way. Its main screen is a canvas of the network. It has a
+place of its own in the events, so its view can be paused while a core in real time runs on.
+[ADR 19](adr/0019-web-console.md) says how it is built.
+
 ## Security
 
 [threat-model.md](threat-model.md) lists everyone who can influence the system, every interface, and what protects
