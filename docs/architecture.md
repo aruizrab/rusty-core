@@ -54,7 +54,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 |---|---|
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
 | SMF, UPF | Built |
-| NSSF | Built. It chooses the slices of phones that register, if the scenario has one. Without it, the AMF does |
+| NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
 | Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
 | PCF | Milestone "Slices and policies change during a run". Until then policy comes from the scenario |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |

@@ -3,7 +3,9 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
-use rusty_core_codec::nas::{RefusedSlice, RegistrationAccept, SliceRefusal};
+use rusty_core_codec::nas::{
+    ConfigurationUpdateCommand, RefusedSlice, RegistrationAccept, SliceRefusal,
+};
 use rusty_core_types::{Snssai, Tai};
 use serde::{Deserialize, Serialize};
 
@@ -62,11 +64,29 @@ impl Slices {
                 known.forget(SliceRefusal::NotInArea);
             }
             if let Some(allowed) = &accept.allowed_slices {
-                known.allowed.clone_from(allowed);
-                (known.refused).retain(|refused| !allowed.contains(&refused.slice));
+                known.allow(allowed);
             }
         }
         self.refused(&accept.refused_slices, ctx);
+    }
+
+    /// The network changed the slices of a registered phone (§5.4.4.3).
+    pub(crate) fn changed(&mut self, command: &ConfigurationUpdateCommand, ctx: &mut Ctx<'_>) {
+        let allowed = command.allowed_slices.as_deref().unwrap_or_default();
+        if command.register || command.allowed_slices.is_some() {
+            ctx.emit(|| Event::SlicesChanged(allowed.to_vec()));
+        }
+        if let Some(known) = &mut self.0 {
+            if command.register {
+                // TS 23.501 §5.15.5.2.2.
+                known.allowed.clear();
+                known.refused.clear();
+            }
+            if command.allowed_slices.is_some() {
+                known.allow(allowed);
+            }
+        }
+        self.refused(&command.refused_slices, ctx);
     }
 
     /// The network refused some slices, whatever else it said.
@@ -110,6 +130,11 @@ impl Slices {
 }
 
 impl Known {
+    fn allow(&mut self, allowed: &[Snssai]) {
+        self.allowed = allowed.to_vec();
+        (self.refused).retain(|refused| !allowed.contains(&refused.slice));
+    }
+
     fn forget(&mut self, reason: SliceRefusal) {
         self.refused.retain(|refused| refused.reason != reason);
     }

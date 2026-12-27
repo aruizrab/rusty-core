@@ -1,0 +1,241 @@
+//! Tells registered phones that they get other slices from now on (TS 24.501 §5.4.4, TS 23.501
+//! §5.15.5.2.2), and ends their sessions in the slices that they lose.
+//!
+//! A phone without a connection learns it when it comes back.
+
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+
+use rusty_core_codec::{
+    nas::{ConfigurationUpdateCommand, RefusedSlice},
+    ngap::{AmfUeNgapId, Cause, CauseNas},
+    sbi::{SubscribedSlices, nsmf},
+};
+use rusty_core_node::{Ctx, TimerId};
+use rusty_core_types::{PduSessionId, Snssai, Supi, Tai};
+use serde::{Deserialize, Serialize};
+
+use crate::{Amf, Event, Timer, phones::Reach, slices, waiting::LAST_EXPIRY};
+
+/// What decides the slices of a registered phone, besides which slices there are. It is kept only
+/// if there is an NSSF, because only that changes them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Entitlement {
+    /// Those that the phone asked for last.
+    pub requested: Vec<Snssai>,
+    /// Those that it may use.
+    pub subscribed: SubscribedSlices,
+    /// Where that was. In another area it asks again by itself.
+    pub area: Tai,
+}
+
+/// Other slices for a phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct NewSlices {
+    /// None if the AMF has none for the phone, which has to register again then.
+    allowed: Vec<Snssai>,
+    refused: Vec<RefusedSlice>,
+}
+
+/// A change that the phone has not confirmed yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SliceChange {
+    slices: NewSlices,
+    /// T3555.
+    timer: TimerId,
+    expiries: u8,
+}
+
+impl NewSlices {
+    fn command(&self) -> ConfigurationUpdateCommand {
+        if self.allowed.is_empty() {
+            // Without any other content (§5.4.4.2).
+            return ConfigurationUpdateCommand {
+                acknowledge: true,
+                register: true,
+                ..ConfigurationUpdateCommand::default()
+            };
+        }
+        ConfigurationUpdateCommand {
+            acknowledge: true,
+            register: false,
+            allowed_slices: Some(self.allowed.clone()),
+            refused_slices: self.refused.clone(),
+        }
+    }
+}
+
+impl Amf {
+    /// Tells all connected phones what changed for them.
+    pub(crate) fn update_slices_of_all(&mut self, ctx: &mut Ctx<'_, Self>) {
+        for id in self.phones.with_entitlement() {
+            self.update_slices(id, ctx);
+        }
+    }
+
+    /// Tells a phone which slices it gets now, if they are not the ones that it has. If it is
+    /// busy with something else, this happens again after that.
+    pub(crate) fn update_slices(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        // An answer does not say to which command it belongs, so there is one at a time.
+        let is_changing = (self.phones.slice_change(id)).is_none_or(|change| change.is_some());
+        if is_changing || !self.can_be_told(id) {
+            return;
+        }
+        let Some(slices) = self.new_slices(id) else {
+            return;
+        };
+        self.send(id, slices.command(), ctx);
+        // Without a count for that, the connection ends.
+        if self.phones.is_released(id) {
+            return;
+        }
+        if let Some(change) = self.phones.slice_change(id) {
+            *change = Some(Box::new(SliceChange {
+                slices,
+                timer: start_timer(id, ctx),
+                expiries: 0,
+            }));
+        }
+    }
+
+    /// Whether the phone listens to such a command at the moment.
+    fn can_be_told(&self, id: AmfUeNgapId) -> bool {
+        let supi = self.phones.supi(id);
+        supi.is_some_and(|supi| self.phones.reach(supi) == Reach::Registered(id))
+            // What is left is for new keys.
+            && !self.phones.saves_counts(id)
+    }
+
+    /// The slices that a registered phone would get now (TS 23.501 §5.15.5.2.1), if they are not
+    /// the ones that it has.
+    fn new_slices(&mut self, id: AmfUeNgapId) -> Option<NewSlices> {
+        let area = self.phones.connection(id)?.tracking_area;
+        let available = self.slices_at(id);
+        let in_network = &self.config.slices;
+        let entitlement = self.phones.entitlement(id)?;
+        if entitlement.area != area {
+            return None;
+        }
+        let Entitlement {
+            requested,
+            subscribed,
+            ..
+        } = entitlement;
+        let allowed = subscribed.select(requested, &available);
+        let refused = slices::refused(
+            requested,
+            &slices::in_network(subscribed, in_network),
+            &available,
+        );
+        let has: BTreeSet<_> = (self.phones.registration_at(id)?.allowed_slices)
+            .iter()
+            .copied()
+            .collect();
+        let is_same = allowed.iter().copied().collect::<BTreeSet<_>>() == has;
+        (!is_same).then_some(NewSlices { allowed, refused })
+    }
+
+    /// T3555 expired, so the command or the answer may be lost.
+    pub(crate) fn configuration_expired(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let can_be_told = self.can_be_told(id);
+        let Some(slot) = self.phones.slice_change(id) else {
+            return;
+        };
+        let Some(mut change) = slot.take() else {
+            return;
+        };
+        change.expiries += 1;
+        if change.expiries >= LAST_EXPIRY {
+            // The phone keeps its slices until the next change, or until it comes back.
+            return ctx.emit(|| Event::SlicesNotConfirmed(id));
+        }
+        change.timer = start_timer(id, ctx);
+        let command = change.slices.command();
+        *slot = Some(change);
+        if can_be_told {
+            self.send(id, command, ctx);
+        }
+    }
+
+    /// The phone has another number since a handover. What it was told still counts, and it gets
+    /// the whole time to answer at its new gNB.
+    pub(crate) fn follow_slice_change(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        if let Some(Some(change)) = self.phones.slice_change(id) {
+            let timer = start_timer(id, ctx);
+            ctx.cancel_timer(core::mem::replace(&mut change.timer, timer));
+        }
+    }
+
+    /// The change does not matter any more, because the phone registers again, leaves or loses
+    /// its connection (§5.4.4.6 b to d).
+    pub(crate) fn stop_slice_change(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        if let Some(change) = self.phones.slice_change(id).and_then(Option::take) {
+            ctx.cancel_timer(change.timer);
+        }
+    }
+
+    /// The phone has the new slices (§5.4.4.4). Its sessions in others end.
+    pub(crate) fn configuration_confirmed(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let change = self.phones.slice_change(id).and_then(Option::take);
+        let (Some(change), Some(supi)) = (change, self.phones.supi(id)) else {
+            return ctx.emit(|| Event::UnexpectedNas(id));
+        };
+        ctx.cancel_timer(change.timer);
+        let allowed = change.slices.allowed;
+        ctx.emit(|| Event::SlicesChanged {
+            phone: id,
+            allowed: allowed.clone(),
+        });
+        let subscribed = (self.phones.entitlement(id)).map(|it| it.subscribed.clone());
+        let default = subscribed.and_then(|it| slices::for_sessions(&allowed, &it));
+        let Some(default_slice) = default else {
+            // The phone registers again without a connection. It learns from the answer to that
+            // which sessions are left.
+            self.end_sessions(supi, ctx);
+            return self.release(id, Cause::Nas(CauseNas::NormalRelease), ctx);
+        };
+        if let Some(registration) = self.phones.registration_at(id) {
+            registration.allowed_slices = allowed;
+            registration.default_slice = default_slice;
+        }
+        self.end_lost_sessions(id, ctx);
+        // The slices can have changed again since the command.
+        self.update_slices(id, ctx);
+    }
+
+    /// Has the SMFs release the sessions in slices that the phone may not use any more
+    /// (TS 23.502 §4.3.4.2, step 1f). An SMF that has not named its context yet is told once it
+    /// does.
+    pub(crate) fn end_lost_sessions(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        for session in self.sessions.of(supi) {
+            self.end_if_slice_is_lost(id, supi, session, ctx);
+        }
+    }
+
+    pub(crate) fn end_if_slice_is_lost(
+        &mut self,
+        id: AmfUeNgapId,
+        supi: Supi,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let route = self.sessions.route(supi, session);
+        let owner = route.and_then(|route| Some((route.slice, route.owner()?)));
+        let (Some((slice, owner)), Some(registration)) = (owner, self.phones.registration_at(id))
+        else {
+            return;
+        };
+        if !registration.allowed_slices.contains(&slice) {
+            let cause = nsmf::ReleaseCause::SliceNotAvailable;
+            self.ask_for_release(owner, supi, session, cause, ctx);
+        }
+    }
+}
+
+/// Starts T3555.
+fn start_timer(id: AmfUeNgapId, ctx: &mut Ctx<'_, Amf>) -> TimerId {
+    let timer = Timer::Configuration(id);
+    ctx.set_timer(timer.duration(), timer)
+}

@@ -43,7 +43,7 @@ fn container(octet: u8) -> NasContainer {
 }
 
 /// A phone wants a new session, and leaves the choice of slice and network to the AMF.
-fn wish(number: u8) -> UlNasTransport {
+pub(crate) fn wish(number: u8) -> UlNasTransport {
     UlNasTransport {
         session: session(number),
         payload: container(0xC1),
@@ -87,7 +87,7 @@ pub(crate) fn say(
 }
 
 /// The one question in `sent`, about a new session.
-fn creation(sent: &[Sent]) -> &Request<CreateSmContext> {
+pub(crate) fn creation(sent: &[Sent]) -> &Request<CreateSmContext> {
     match sent {
         [Sent::Nsmf(nsmf::Message::CreateSmContext(request))] => request,
         other => panic!("unexpected {other:?}"),
@@ -116,7 +116,7 @@ pub(crate) fn releases(sent: &[Sent]) -> (Vec<SmContextRef>, &[Sent]) {
     (released, others)
 }
 
-fn answer_creation(
+pub(crate) fn answer_creation(
     network: &mut Network,
     smf: NodeId,
     request: &Request<CreateSmContext>,
@@ -217,6 +217,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
         gnb: Some(gnb),
         user_plane: None,
         handover: None,
+        release: None,
     }
 }
 
@@ -299,6 +300,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         gnb: None,
         user_plane: None,
         handover: None,
+        release: None,
     };
     assert_eq!(update(&log.smf).operation, expected);
     let updated = Updated {
@@ -879,6 +881,7 @@ fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
                 gnb: None,
                 user_plane: Some(UserPlaneState::Deactivated),
                 handover: None,
+                release: None,
             };
             assert_eq!(request.operation, expected);
             expected.context
@@ -972,6 +975,7 @@ pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
                 gnb: None,
                 user_plane: Some(UserPlaneState::Activating),
                 handover: None,
+                release: None,
             };
             assert_eq!(request.operation, expected);
             request.clone()

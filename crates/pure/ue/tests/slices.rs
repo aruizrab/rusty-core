@@ -8,8 +8,11 @@
 
 mod common;
 
+use std::time::Duration;
+
 use rusty_core_codec::nas::{
-    GmmCause, InitialMessage, Message as Nas, NasContainer, RefusedSlice, RegistrationAccept,
+    ConfigurationUpdateCommand, ConfigurationUpdateComplete, GmmCause, InitialMessage,
+    Message as Nas, NasContainer, RefusedSlice, RegistrationAccept, RegistrationKind,
     RegistrationReject, RegistrationRequest, SecurityModeComplete, SliceRefusal,
 };
 use rusty_core_codec::session::SessionType;
@@ -236,4 +239,146 @@ fn asks_for_at_most_eight() {
     let all: Vec<_> = (1..=8).collect();
     bench.protected(accept_with(&all, &[]));
     assert_eq!(asks_for(&mut bench), Some(slices(&all)));
+}
+
+/// What the network tells a registered phone (§5.4.4).
+fn change(allowed: &[u8], others: &[RefusedSlice]) -> ConfigurationUpdateCommand {
+    ConfigurationUpdateCommand {
+        acknowledge: true,
+        register: false,
+        allowed_slices: Some(slices(allowed)),
+        refused_slices: others.to_vec(),
+    }
+}
+
+fn changed_to(allowed: &[u8]) -> Did {
+    Did::Reported(Event::SlicesChanged(slices(allowed)))
+}
+
+fn confirmed() -> Did {
+    Did::Said(ConfigurationUpdateComplete.into())
+}
+
+#[test]
+fn takes_the_slices_that_the_network_changes() {
+    let gone = [refused(3, SliceRefusal::NotInArea)];
+    let mut bench = registered([
+        refused(2, SliceRefusal::NotInNetwork),
+        refused(3, SliceRefusal::NotInArea),
+    ]);
+    // One comes, and another one goes.
+    let one = [refused(1, SliceRefusal::NotInArea)];
+    let expected = [
+        changed_to(&[3]),
+        Did::Reported(Event::SlicesRefused(one.to_vec())),
+        confirmed(),
+    ];
+    assert_eq!(bench.protected(change(&[3], &one)), expected);
+    // It did not see the confirmation.
+    assert_eq!(bench.protected(change(&[3], &one)), expected);
+    assert_eq!(asks_for(&mut bench), Some(slices(&[3])));
+    bench.protected(accept_with(&[3], &[]));
+
+    let did = bench.protected(change(&[1], &gone));
+    assert_eq!(did.last(), Some(&confirmed()));
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+}
+
+/// A network can also tell the phone its name or the time, or not want an answer.
+#[test]
+fn answers_only_if_the_network_wants_that() {
+    let mut bench = Bench::registered();
+    let nothing = ConfigurationUpdateCommand::default();
+    assert_eq!(bench.protected(nothing.clone()), []);
+    let command = ConfigurationUpdateCommand {
+        acknowledge: true,
+        ..nothing
+    };
+    assert_eq!(bench.protected(command), [confirmed()]);
+    let command = ConfigurationUpdateCommand {
+        acknowledge: false,
+        ..change(&[1], &[])
+    };
+    assert_eq!(bench.protected(command), [changed_to(&[1])]);
+}
+
+/// Otherwise anyone could take slices from the phone (§4.4.4.2).
+#[test]
+fn takes_no_change_without_protection() {
+    let mut bench = registered([
+        refused(2, SliceRefusal::NotInNetwork),
+        refused(3, SliceRefusal::NotInArea),
+    ]);
+    let did = bench.octets(Nas::from(change(&[3], &[])).encode().unwrap());
+    assert!(!did.contains(&changed_to(&[3])) && !did.contains(&confirmed()));
+    assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+}
+
+fn open_session() -> Command {
+    Command::OpenSession {
+        session: PduSessionId::new(1).unwrap(),
+        session_type: SessionType::Ipv4,
+        dnn: None,
+    }
+}
+
+fn register_again() -> ConfigurationUpdateCommand {
+    ConfigurationUpdateCommand {
+        acknowledge: true,
+        register: true,
+        ..ConfigurationUpdateCommand::default()
+    }
+}
+
+/// The update in a new connection, which does not name the AMF. Returns the slices.
+fn updates_with(bench: &mut Bench, did: &[Did]) -> Option<Vec<Snssai>> {
+    let [Did::Connected(_, None, octets)] = did else {
+        panic!("unexpected {did:?}");
+    };
+    let network = bench.network.as_mut().unwrap();
+    match network.open_initial(octets).unwrap() {
+        InitialMessage::Registration(request) => {
+            assert_eq!(request.kind, RegistrationKind::MobilityUpdate);
+            request.requested_slices
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// §5.4.4.3, and TS 23.501 §5.15.5.2.2.
+#[test]
+fn registers_again_when_the_network_ends_the_connection() {
+    let mut bench = registered([
+        refused(2, SliceRefusal::NotInNetwork),
+        refused(3, SliceRefusal::NotInArea),
+    ]);
+    let did = bench.protected(register_again());
+    assert_eq!(did, [changed_to(&[]), confirmed()]);
+    // It waits for the network, also with what the user wants.
+    assert_eq!(bench.wait(Duration::from_mins(5)), []);
+    let did = bench.radio(Downlink::Release);
+    // What it knew about its slices does not count any more.
+    assert_eq!(updates_with(&mut bench, &did), Some(slices(&[1, 2, 3])));
+    let did = bench.protected(accept_with(&[2], &[]));
+    assert!(did.contains(&UPDATED));
+    // Later connections name the AMF again.
+    bench.radio(Downlink::Release);
+    let did = bench.send(USER, Message::Command(open_session()));
+    assert!(matches!(did[..], [Did::Connected(_, Some(_), _)]));
+}
+
+/// A session that the user wants meanwhile waits for the slices.
+#[test]
+fn registers_again_before_it_asks_for_a_service() {
+    let mut bench = Bench::registered();
+    bench.protected(register_again());
+    bench.radio(Downlink::Release);
+    let did = bench.send(USER, Message::Command(open_session()));
+    assert_eq!(did, []);
+    let did = bench.protected(accept_update());
+    assert_eq!(did[1], UPDATED);
+    assert!(matches!(
+        did.last(),
+        Some(Did::Said(Nas::UlNasTransport(_)))
+    ));
 }

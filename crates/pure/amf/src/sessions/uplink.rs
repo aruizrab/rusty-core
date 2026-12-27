@@ -10,8 +10,8 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId,
         nsmf::{
-            self, CreateSmContext, FromGnb, HandoverState, ReleaseSmContext, UpdateSmContext,
-            UserPlaneState,
+            self, CreateSmContext, FromGnb, HandoverState, ReleaseCause, ReleaseSmContext,
+            UpdateSmContext, UserPlaneState,
         },
     },
 };
@@ -190,6 +190,7 @@ impl Amf {
             gnb,
             user_plane: None,
             handover: None,
+            release: None,
         };
         self.send_update(owner.smf, supi, session, operation, ctx)
     }
@@ -246,8 +247,29 @@ impl Amf {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+            release: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
+    }
+
+    /// Asks the SMF of a session to release it, which tells the phone and the gNB.
+    pub(crate) fn ask_for_release(
+        &mut self,
+        owner: Owner,
+        supi: Supi,
+        session: PduSessionId,
+        cause: ReleaseCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let operation = UpdateSmContext {
+            context: owner.context,
+            nas: None,
+            gnb: None,
+            user_plane: None,
+            handover: None,
+            release: Some(cause),
+        };
+        self.send_update(owner.smf, supi, session, operation, ctx);
     }
 
     /// Tells the SMF of a session how far a handover is. Returns the number of the question, if
@@ -268,6 +290,7 @@ impl Amf {
             gnb,
             user_plane: None,
             handover: Some(state),
+            release: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }

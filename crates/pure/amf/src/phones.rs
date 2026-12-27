@@ -22,6 +22,7 @@ use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    configuration::{Entitlement, SliceChange},
     handover::Handover,
     path_switch::PathSwitch,
     sessions::{Activation, Delivery, radio::RadioSessions},
@@ -77,6 +78,10 @@ struct Phone {
     keys: Option<KeyChain>,
     /// What a phone that is registered needs to come back, unless its step has that.
     profile: Option<Box<Profile>>,
+    /// What decides its slices, if they can change while it is registered.
+    entitlement: Option<Box<Entitlement>>,
+    /// Other slices, of which it was told and that it has not confirmed yet.
+    slice_change: Option<Box<SliceChange>>,
     /// Whether it counts as new: it did not prove who it is, lost its keys, or has a newer
     /// connection. All others belong to different subscribers.
     is_new: bool,
@@ -275,6 +280,23 @@ impl Step {
             other => other.request()?.registered.as_ref(),
         }
     }
+
+    /// The same, to change it.
+    fn registration_mut(&mut self) -> Option<&mut Registration> {
+        match self {
+            Self::Registered { registration, .. } => Some(registration),
+            Self::Identity(request)
+            | Self::Challenge { request, .. }
+            | Self::Answer { request, .. }
+            | Self::Confirmation { request, .. }
+            | Self::SecurityMode { request, .. }
+            | Self::UdmRegistration { request, .. }
+            | Self::AccessData { request, .. }
+            | Self::SliceSelection { request, .. }
+            | Self::Accepted { request, .. } => request.registered.as_mut(),
+            Self::Removal(_) | Self::Release => None,
+        }
+    }
 }
 
 /// What a phone asked for, as far as it is needed later.
@@ -349,6 +371,7 @@ struct Absent {
     numbers: Numbers,
     security: Security,
     profile: Option<Box<Profile>>,
+    entitlement: Option<Box<Entitlement>>,
     /// Where it was connected last.
     tracking_area: Tai,
 }
@@ -436,6 +459,8 @@ impl Phones {
             path_switch: None,
             keys: None,
             profile: None,
+            entitlement: None,
+            slice_change: None,
             is_new: true,
             is_second: false,
         };
@@ -500,6 +525,7 @@ impl Phones {
                     numbers,
                     security,
                     profile: phone.profile,
+                    entitlement: phone.entitlement,
                     tracking_area: phone.connection.tracking_area,
                 };
                 self.absent.insert(supi, absent);
@@ -912,6 +938,8 @@ impl Phones {
             new.activation = old.activation.take();
             new.keys = old.keys.take().map(KeyChain::in_use);
             new.profile = old.profile.take();
+            new.entitlement = old.entitlement.take();
+            new.slice_change = old.slice_change.take();
             new.has_context = true;
             new.is_second = false;
             old.is_second = true;
@@ -980,6 +1008,32 @@ impl Phones {
         }
     }
 
+    /// Keeps what decides the slices of a phone.
+    pub(crate) fn set_entitlement(&mut self, id: AmfUeNgapId, entitlement: Entitlement) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.entitlement = Some(Box::new(entitlement));
+        }
+    }
+
+    pub(crate) fn entitlement(&mut self, id: AmfUeNgapId) -> Option<&mut Entitlement> {
+        self.by_id.get_mut(&id)?.entitlement.as_deref_mut()
+    }
+
+    /// The change of slices that a phone has not confirmed yet, if there is one.
+    pub(crate) fn slice_change(
+        &mut self,
+        id: AmfUeNgapId,
+    ) -> Option<&mut Option<Box<SliceChange>>> {
+        Some(&mut self.by_id.get_mut(&id)?.slice_change)
+    }
+
+    /// The connected phones whose slices can change.
+    pub(crate) fn with_entitlement(&self) -> Vec<AmfUeNgapId> {
+        let phones = self.by_id.iter();
+        let entitled = phones.filter(|(_, phone)| phone.entitlement.is_some());
+        entitled.map(|(id, _)| *id).collect()
+    }
+
     /// What a registered phone may have.
     pub(crate) fn profile(&self, id: AmfUeNgapId) -> Option<Profile> {
         Profile::of(&self.by_id.get(&id)?.step)
@@ -1041,18 +1095,19 @@ impl Phones {
         let Some(&supi) = self.by_tmsi.get(&tmsi) else {
             return;
         };
-        let (security, numbers, profile) = if let Some(absent) = self.absent.remove(&supi) {
-            (Some(absent.security), absent.numbers, absent.profile)
+        let (security, numbers, profile, entitlement);
+        if let Some(absent) = self.absent.remove(&supi) {
+            (security, numbers) = (Some(absent.security), absent.numbers);
+            (profile, entitlement) = (absent.profile, absent.entitlement);
         } else {
             let old = self.by_supi.get(&supi);
             let Some(phone) = old.and_then(|old| self.by_id.get_mut(old)) else {
                 return;
             };
-            let numbers = core::mem::take(&mut phone.numbers);
             phone.remember();
-            let profile = phone.profile.take();
-            (phone.security.take(), numbers, profile)
-        };
+            (security, numbers) = (phone.security.take(), core::mem::take(&mut phone.numbers));
+            (profile, entitlement) = (phone.profile.take(), phone.entitlement.take());
+        }
         // Now it is clear which number the phone has.
         self.free(numbers);
         self.by_tmsi.insert(tmsi, supi);
@@ -1062,6 +1117,7 @@ impl Phones {
             phone.numbers.confirmed = Some(tmsi);
             phone.security = security;
             phone.profile = profile;
+            phone.entitlement = entitlement;
         }
         self.no_longer_new(id);
     }
@@ -1206,6 +1262,11 @@ impl Phones {
     pub(crate) fn is_served(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
         phone.is_some_and(|phone| phone.step.registration().is_some())
+    }
+
+    /// What the phone got, if it completed its registration.
+    pub(crate) fn registration_at(&mut self, id: AmfUeNgapId) -> Option<&mut Registration> {
+        self.by_id.get_mut(&id)?.step.registration_mut()
     }
 
     pub(crate) fn registration(&self, supi: Supi) -> Option<&Registration> {

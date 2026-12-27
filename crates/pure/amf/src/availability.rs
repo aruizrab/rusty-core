@@ -58,6 +58,7 @@ impl Amf {
         }
         supported.retain(|_, slices| !slices.is_empty());
         if supported.is_empty() {
+            // The list cannot be empty (TS 29.531 §6.2.6.2.2), and there is no phone that it would matter to.
             return;
         }
         let tai = |tac| Tai { plmn, tac };
@@ -144,6 +145,7 @@ impl Amf {
         if self.availability.authorized != areas {
             self.availability.authorized = areas;
             ctx.emit(|| Event::SlicesAvailable(authorized));
+            self.update_slices_of_all(ctx);
         }
     }
 
