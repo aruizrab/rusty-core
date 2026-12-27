@@ -16,8 +16,8 @@ use rusty_core_codec::{
         nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation, EapStep, Method},
         nsmf::{
             self, CreateError, CreateSmContext, Error, FromGnb, NotifySmContextStatus,
-            ReleaseSmContext, SmContextCreated, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
-            Updated,
+            ReleaseError, ReleaseSmContext, SmContextCreated, SmContextRef, ToGnb, UpdateError,
+            UpdateSmContext, Updated,
         },
         nudm::{
             self, Allowed, AuthData, DefaultQos, DeregisterAmf, DeregisterSmf, EapVector,
@@ -235,7 +235,10 @@ fn session_operations_are_saved_and_have_no_keys() {
             ToGnb::DoNotHandOver(transfer()),
         )),
         nsmf::Message::ReleaseSmContextResponse(release.respond(Ok(()))),
-        nsmf::Message::ReleaseSmContextResponse(release.respond(Err(Error::ContextNotFound))),
+        nsmf::Message::ReleaseSmContextResponse(release.respond(Err(ReleaseError {
+            error: Error::ContextNotFound,
+            recovery_time: RecoveryTime::ZERO,
+        }))),
         nsmf::Message::ReleaseSmContext(release),
     ]);
 }

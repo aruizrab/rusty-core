@@ -248,7 +248,7 @@ impl Upf {
                 self.answered(from, purpose, result, ctx);
             }
             Arrival::Repeated => self.hear(from, ctx),
-            Arrival::Discarded => ctx.emit(|| Event::Ignored),
+            Arrival::Unasked(_) | Arrival::Discarded => ctx.emit(|| Event::Ignored),
         }
     }
 

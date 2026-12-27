@@ -1800,7 +1800,10 @@ fn the_amf_ends_a_session() {
     core.release(context);
     let not_found = Response {
         id: RequestId(core.last),
-        result: Err(nsmf::Error::ContextNotFound),
+        result: Err(nsmf::ReleaseError {
+            error: nsmf::Error::ContextNotFound,
+            recovery_time: RecoveryTime::at(core.network.now),
+        }),
     };
     let not_found = nsmf::Message::ReleaseSmContextResponse(not_found);
     assert_eq!(core.sent_one(), (AMF, not_found.into()));
@@ -3693,4 +3696,58 @@ fn an_smf_that_restarted_can_be_told_from_its_former_life() {
         assert!(!contexts.contains(&context), "{context:?} of {contexts:?}");
         contexts.push(context);
     }
+}
+
+/// The former SMF asked the UPF for a session, which hears of it, also twice, after it associated
+/// with the new one. Nobody else would ever delete that session.
+#[test]
+fn a_session_that_the_former_smf_asked_for_is_deleted() {
+    let establishment = |octets: &[u8]| octets[1] == 50;
+    let mut core = Core::new();
+    core.network.fate = Box::new(move |from, octets| {
+        if establishment(octets) {
+            vec![SECONDS * 2, SECONDS * 3]
+        } else {
+            deliver(from, octets)
+        }
+    });
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.sent();
+    core.network.restart_smf(config(), SECONDS);
+    core.network.settle();
+    core.network.fate = Box::new(deliver);
+    let context = core.opened(2);
+    core.network.run(SECONDS);
+    let (_, events) = core.network.settle();
+    let created = |event: &&upf::Event| matches!(event, upf::Event::SessionEstablished(_));
+    assert_eq!(events.iter().filter(created).count(), 1);
+    core.network.run(SECONDS * 5);
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+    assert_eq!(core.sent(), []);
+
+    // An answer that arrives twice does not delete the session that it is about.
+    core.network.fate = Box::new(move |_, octets| {
+        let is_answer = octets[1] == 51;
+        vec![Duration::ZERO; 1 + usize::from(is_answer)]
+    });
+    let other = core.opened(3);
+    assert_eq!(core.network.sessions_of_upf().len(), 2);
+    for context in [context, other] {
+        core.release(context);
+        core.sent();
+    }
+    core.network.fate = Box::new(deliver);
+    core.assert_nothing_is_left();
+}
+
+/// The session is ending already, so the failure of the gNB counts as its release.
+#[test]
+fn a_gnb_can_fail_to_set_up_a_session_that_ends() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.command(SmCause::RegularDeactivation);
+    core.transfer();
+    let (answer, _) = core.gnb_says(context, gnb_failed());
+    assert_eq!(answer, Ok(Updated::default()));
 }

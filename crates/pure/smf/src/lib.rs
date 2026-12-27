@@ -118,9 +118,11 @@
 //! lost, and sets up a new association. That makes the UPF delete whatever it still has
 //! (TS 29.244 §6.2.6.2.2), so both start again with the same: nothing.
 //!
-//! One gap remains, and PFCP offers nothing to close it: the UPF cannot tell that a
-//! request is outdated if it arrives after the new association. It may then keep a
-//! session that the SMF does not know, until the next association.
+//! The UPF cannot tell that a request is outdated if it arrives after the new association. It
+//! then creates a session that the SMF does not know, for example one of before a restart of the
+//! SMF. The SMF deletes that as soon as the UPF answers. If the answer is lost, the UPF keeps it
+//! until the next association. A late request to set up or release an association can also delete
+//! sessions that the SMF still has (issue #164).
 //!
 //! An AMF that restarts has no sessions any more either. Its next request for one says when it
 //! started, and the SMF then ends all that it asked for before (TS 23.527 §6.4.2). The SMF says
@@ -214,6 +216,8 @@ enum Purpose {
     /// Only the rules of its tunnel between two gNBs.
     ChangeRelay(Seid),
     Delete(Seid),
+    /// A session that the SMF does not know, see [`Smf::answered_late`].
+    DeleteUnknown,
 }
 
 impl Smf {
@@ -278,6 +282,7 @@ impl Smf {
             }
             Arrival::Response(purpose, result) => self.answered(from, purpose, result, ctx),
             Arrival::Repeated => {}
+            Arrival::Unasked(response) => self.answered_late(from, response.message, ctx),
             Arrival::Discarded => ctx.emit(|| Event::Ignored),
         }
     }
@@ -322,6 +327,7 @@ impl Smf {
             Purpose::Modify(session) => self.modification_answered(upf, session, result, ctx),
             Purpose::ChangeRelay(session) => self.relay_changed(upf, session, result, ctx),
             Purpose::Delete(session) => self.deletion_answered(upf, session, result, ctx),
+            Purpose::DeleteUnknown => self.unknown_deleted(upf, &result, ctx),
         }
     }
 

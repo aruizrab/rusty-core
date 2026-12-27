@@ -266,9 +266,18 @@ pub struct ReleaseSmContext {
     pub context: SmContextRef,
 }
 
+/// The SMF does not have the session that it should release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseError {
+    /// Why.
+    pub error: Error,
+    /// When the SMF started, in the header of TS 29.500 §5.2.3.2.6.
+    pub recovery_time: RecoveryTime,
+}
+
 impl Operation for ReleaseSmContext {
     type Output = ();
-    type Error = Error;
+    type Error = ReleaseError;
 }
 
 /// Tells the AMF that a session is gone: `POST {smContextStatusUri}` with

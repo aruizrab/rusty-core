@@ -359,3 +359,15 @@ fn late_messages_of_a_former_life_bring_nothing_back() {
         }
     }
 }
+
+/// The new SMF knows nothing of the sessions that the UPF creates for the former one.
+#[test]
+fn late_messages_to_the_upf_bring_no_session_back() {
+    for (seed, by) in (1..=2).flat_map(|seed| ["900ms", "3s", "8s"].map(|by| (seed, by))) {
+        let faults = format!(
+            "  crash: {{at: 6s, do: restart, node: smf}}
+  slow: {{at: 3s, for: 3s, do: delay, by: {by}, interface: n4, to: upf}}\n"
+        );
+        stays_consistent(seed, "", &faults);
+    }
+}

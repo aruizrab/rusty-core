@@ -638,7 +638,8 @@ A few things to know:
   drop everything of its former life. Until then, they still count on it:
   - After a restart of the SMF, that is the next time the SMF answers the AMF about any session, and the
     next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
-    phone is not told. It learns that a session is gone when it wants to use it, and can open a new one.
+    phone is not told, so `open_session` with the same number still says that the session is in use. The phone
+    learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM. The phones have to register again.
   - The SMF and the UPF notice each other's restarts within seconds, because they ask each other regularly.

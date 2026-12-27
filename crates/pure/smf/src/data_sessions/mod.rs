@@ -23,8 +23,8 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId, Response, namf,
         nsmf::{
-            self, CreateError, NotifySmContextStatus, SmContextCreated, SmContextRef, ToGnb,
-            UpdateError, Updated,
+            self, CreateError, NotifySmContextStatus, ReleaseError, SmContextCreated, SmContextRef,
+            ToGnb, UpdateError, Updated,
         },
         nudm::{self, DeregisterSmf},
     },
@@ -378,7 +378,10 @@ impl Smf {
                     self.close(id, End::ByAmf, ctx);
                     Ok(())
                 } else {
-                    Err(nsmf::Error::ContextNotFound)
+                    Err(ReleaseError {
+                        error: nsmf::Error::ContextNotFound,
+                        recovery_time: self.recovery_time,
+                    })
                 };
                 let response = request.respond(result);
                 let response = nsmf::Message::ReleaseSmContextResponse(response);

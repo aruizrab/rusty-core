@@ -5,7 +5,7 @@ use rusty_core_codec::{
     ngap::AmfUeNgapId,
     sbi::{
         Life, RecoveryTime, RequestId, Response, ResponseTo,
-        nsmf::{self, CreateError, CreateSmContext, UpdateError, UpdateSmContext},
+        nsmf::{self, CreateError, CreateSmContext, UpdateError},
     },
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -40,18 +40,17 @@ impl Amf {
         }
     }
 
-    /// The same for an update. Only an error says it, because an SMF that restarted has nothing
-    /// that could be updated.
-    pub(super) fn check_update(
+    /// The same for a question about a session that there was. Only an error says it, because an SMF
+    /// that restarted has none of them.
+    pub(super) fn check_error(
         &mut self,
         smf: NodeId,
-        response: &ResponseTo<UpdateSmContext>,
+        answered: RequestId,
+        recovery_time: RecoveryTime,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if let Err(UpdateError { recovery_time, .. }) = response.result
-            && self.smfs.heard(smf, recovery_time) == Life::New
-        {
-            self.smf_restarted(smf, (response.id, recovery_time), ctx);
+        if self.smfs.heard(smf, recovery_time) == Life::New {
+            self.smf_restarted(smf, (answered, recovery_time), ctx);
         }
     }
 

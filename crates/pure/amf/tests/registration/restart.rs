@@ -9,8 +9,8 @@ use rusty_core_codec::{
     sbi::{
         RecoveryTime, Request, nausf,
         nsmf::{
-            self, CreateError, CreateSmContext, Error, SmContextCreated, SmContextRef, ToGnb,
-            UpdateError, UpdateSmContext, Updated,
+            self, CreateError, CreateSmContext, Error, ReleaseError, SmContextCreated,
+            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
         },
     },
 };
@@ -295,4 +295,36 @@ fn a_restart_leaves_other_questions_open() {
     let log = network.send(OTHER_SMF, Sent::Nsmf(answer));
     let nas = read(&mut phone, &NasPdu(log.nas().to_vec()));
     assert_eq!((nas.session, nas.payload), (session(7), container(0xD3)));
+}
+
+/// The phone leaves, and the SMF does not know the session that it should release.
+#[test]
+fn a_release_shows_that_an_smf_lost_all_sessions() {
+    for (recovery_time, reported, stay) in [
+        (RecoveryTime::ZERO, vec![], &[5, 6, 7][..]),
+        (
+            RESTARTED,
+            vec![Event::PeerRestarted(SMF), released(5), released(6)],
+            &[7],
+        ),
+    ] {
+        let (mut network, mut phone) = with_two_smfs();
+        // A session with the same number takes the place of this one.
+        open(&mut network, &mut phone, 8, THIRD);
+        let log = say(&mut network, &mut phone, wish(8));
+        let (Sent::Nsmf(nsmf::Message::ReleaseSmContext(asked)), _) =
+            log.smf.split_first().unwrap()
+        else {
+            panic!("unexpected {:?}", log.smf);
+        };
+        let answer = asked.respond(Err(ReleaseError {
+            error: Error::ContextNotFound,
+            recovery_time,
+        }));
+        let answer = nsmf::Message::ReleaseSmContextResponse(answer);
+        let log = network.send(SMF, Sent::Nsmf(answer));
+        assert_eq!(log.reported, reported);
+        let stay: Vec<_> = stay.iter().copied().map(session).collect();
+        assert_eq!(known(&network), stay);
+    }
 }
