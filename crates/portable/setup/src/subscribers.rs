@@ -15,7 +15,7 @@ use crate::{
 
 /// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
 /// Our choice, more than what its session may use.
-const PHONE_LIMIT: Ambr = {
+pub(crate) const PHONE_LIMIT: Ambr = {
     let rate = BitRate::new(1_000_000_000).expect("a valid rate");
     Ambr {
         downlink: rate,

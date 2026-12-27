@@ -86,6 +86,9 @@ use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
 
+The core tells the phone and its gNB that each data session may receive 100 Mbit/s and send 50 Mbit/s, and tells the gNB
+that all those of a phone together may use 1 Gbit/s each way. It does not enforce that itself, but a gNB or phone may.
+
 ## Real networks
 
 With `access: sockets` under `n6`, phones reach real networks through ordinary sockets of the program. It needs no

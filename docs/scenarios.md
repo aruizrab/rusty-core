@@ -258,7 +258,7 @@ ends. `pcf: {}` is a PCF without changes. Data sessions then may do the same as 
   alike.
 
 The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
-That is 1 Gbit/s each way, or less with `phone_limits`:
+That is 1 Gbit/s each way, or what `phone_limits` say, which can be less or more:
 
 ```yaml
   pcf:
@@ -271,7 +271,7 @@ overlap. A limit counts for all phones, and their gNB learns it: with the first 
 to it, or at once if it changes in between. In the events of a run, this is `PhonesLimited` or `LimitEnded` of the PCF,
 `PhoneLimited` of the gNB and `LimitChanged` of the AMF. Without a PCF, there is no such limit. If a fault loses
 what the PCF tells the AMF, the phone keeps what it has until the next limit. If it loses the question of the AMF, the
-PCF does not know the phone, which then has no limit until it registers again.
+PCF does not know the phone, which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 

@@ -116,6 +116,8 @@ says how a new section is made.
 - The PCF can also limit how much all data sessions of a phone may use together, with the new key
   [`phone_limits`](docs/scenarios.md#policies-that-change) in its section of the scenario. In the events of a run,
   `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and `NoPolicy` of the AMF are new.
+- With the command `run`, the core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way.
+  Before, it told them nothing, which a gNB of another vendor may refuse.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
