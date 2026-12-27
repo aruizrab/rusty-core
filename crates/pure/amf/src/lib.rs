@@ -187,8 +187,10 @@
 //! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
 //! - When the NSSF takes a slice away, a phone that is registered keeps it until it updates its
-//!   registration, and its sessions stay (issue #205). If a message of the NSSF about all areas is
-//!   lost, the AMF does not ask again.
+//!   registration, and its sessions stay (issue #205).
+//! - If a message between the AMF and the NSSF about which slices there are in the areas is lost, the
+//!   AMF does not ask again, and can refuse a slice for another reason than the right one. The
+//!   slices of a phone that registers still come from the NSSF.
 //! - There are no periodic registrations, so the AMF does not notice that a phone is gone
 //!   unless the gNB says so (issue #120).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that

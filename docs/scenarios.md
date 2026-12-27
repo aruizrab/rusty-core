@@ -162,8 +162,8 @@ without one.
 
 An outage counts for phones that register or update their registration while it lasts. The core says that the slice is
 not available in their area, so they may ask again in another one. A phone that finds none of its slices is not
-registered, and does not try again by itself. **Phones that are registered already keep their slices and data sessions
-for now** ([#205](https://github.com/aruizrab/rusty-core/issues/205)). A run does not fail because a phone is not
+registered, and does not try again by itself. **Phones that are registered already keep their slices for now**, with
+their data sessions, and can open new ones ([#205](https://github.com/aruizrab/rusty-core/issues/205)). A run does not fail because a phone is not
 registered, or has no data session, if the slices that it asks for and its default all have an outage.
 [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before, during and after an outage.
 
