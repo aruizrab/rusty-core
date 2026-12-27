@@ -110,7 +110,10 @@ jobs:
       - run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            busybox-static cpio qemu-system-x86 zstd
+            busybox-static cpio gcc-multilib qemu-system-x86 zstd
+      # Lengths have 32 bits in a browser. An overflow shows only there.
+      - run: rustup target add i686-unknown-linux-gnu
+      - run: cargo test --locked --target i686-unknown-linux-gnu -p rusty-core-sctp
       - run: sudo chmod a+rw /dev/kvm # Without it the virtual machines are slow.
       - run: scripts/check-sctp.sh
 
