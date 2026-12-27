@@ -2,7 +2,7 @@
 
 <h1><img src="docs/style/banner.webp" width="1000" alt="Rusty Core"></h1>
 
-**A 5G core network with its phones and radios, in one program. Record any run as a dataset, and repeat it byte for byte.**
+**A 3GPP 5G core, built in Rust for R&D and machine learning. Write a scenario, get a labeled dataset, and repeat it byte for byte.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/ci.yml?branch=main&style=flat-square&label=CI&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/ci.yml?query=branch%3Amain)
 [![Security checks](https://img.shields.io/github/actions/workflow/status/aruizrab/rusty-core/security.yml?branch=main&style=flat-square&label=security&labelColor=1c1e21)](https://github.com/aruizrab/rusty-core/actions/workflows/security.yml?query=branch%3Amain)
@@ -14,34 +14,41 @@
 
 </div>
 
-Rusty Core simulates a whole 5G network: the core functions, the base stations (gNBs) and the phones. You
-describe an experiment in a YAML file, and get what every node sent and did. It is for telecom
-research, machine learning on network data, and tests.
+## Why another 5G core?
+
+A production core has to keep phones online. An experiment needs something else: to set the conditions, to see
+everything that happens, and to do it again. Rusty Core is built for that. It is a 5G core with its own phones and
+base stations (gNBs), for research, for testing, and for data to train AI and machine learning models on.
+
+- **A whole network in one program.** One command starts the core, the gNBs and the phones. There is no kernel
+  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 15 MB.
+- **Runs become datasets.** Get [every message and event](docs/datasets.md) as Parquet, captures for Wireshark, and
+  measurements. Inject faults or phones that misbehave, and the data [labels what followed](docs/datasets.md#labels).
+- **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
+  through it message by message, and save it](docs/playing.md) to go on later.
+- **100,000 phones in under 1 GiB of memory.** That is what it takes to register them and open a data session for each,
+  in [19 to 31 seconds](docs/performance.md) on one processor core. Recording everything takes about twice as long, and
+  traffic needs more time and memory. `batch` runs [many scenarios and seeds](docs/scenarios.md#many-at-once) side by
+  side, and a single run can have [up to 500,000 phones](docs/scenarios.md#groups) if you have the memory.
+- **Real protocols.** NAS, NGAP, XnAP, PFCP and GTP-U messages are encoded as 3GPP specifies. The radio itself and the
+  calls between core functions are not encoded yet. [UERANSIM and PacketRusher](docs/run.md), two simulators that others
+  wrote, connect to the core in tests of every change.
+- **Next: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
+  a person. This is [planned](docs/goals.md#ai-agents-operate-the-core), and not there yet.
 
 > [!WARNING]
-> **Pre-alpha, and not a production core.** Everything runs inside one simulation, so real phones and
-> radios cannot connect yet. File formats still change between versions.
+> **Not for production.** Rusty Core is pre-alpha and made for labs. Do not give it real subscribers. File formats
+> still change between versions.
 
-## What it does
+## What works today
 
-- **Real messages.** Nodes exchange the bytes that the 3GPP specifications define: NAS, NGAP, PFCP and GTP-U.
-  Wireshark opens the captures.
-- **The same run every time.** The same scenario, seed and version give the same bytes. Time is virtual, so
-  a run does not wait for the clock.
-- **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures of N1, N2, N3 and N4 as the scenario asks,
-  every event as Parquet, JSONL or both, measurements named after TS 28.552, and checksums.
-- **Faults with labels.** [Scenarios](docs/scenarios.md#faults) can delay, drop or damage messages, and have phones that
-  misbehave. The tables [label what follows from a fault](docs/datasets.md#labels), for training and judging detectors.
-- **Large runs.** 100,000 phones on 50 gNBs register and open a data session in
-  [less than 1 GiB of memory](docs/performance.md), on one processor core.
-- **No kernel module.** It is one program that needs no special rights.
-
-| Works today | Planned, not there yet |
+| On `main` | Planned, not there yet |
 |---|---|
-| AMF, SMF, UPF, AUSF, UDM and NSSF | [Outside simulators such as UERANSIM connect](docs/goals.md#outside-simulators-connect-to-the-core) |
+| AMF, SMF, UPF, AUSF, UDM and NSSF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
 | IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
-| Groups of phones, faults and misbehaving phones | [Phones that move between cells](docs/goals.md#phones-move-between-cells) |
+| Phones that move, with handovers over Xn and N2 | [Policies that change during a run](docs/goals.md#slices-and-policies-change-during-a-run) |
+| Outside simulators, whose phones can reach [real networks](docs/run.md#real-networks), if you [build it yourself](docs/run.md) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
 The [roadmap](ROADMAP.md) has the rest.
 
@@ -80,16 +87,19 @@ Before you run it, check that it was built from this repository. This needs the
 
 ```sh
 tag=v0.2.0 # The release that you downloaded.
+ref=refs/heads/main
+[ "$tag" != v0.2.0 ] || ref=refs/tags/v0.2.0 # It was signed for its tag, unlike later ones.
 file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
 gh attestation verify "$file" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
-  --source-ref "refs/tags/$tag"
+  --source-ref "$ref"
 ```
 
-It fails if someone changed the file, or if anything but our release workflow made it for
-that tag. Add `--predicate-type https://cyclonedx.org/bom` to check the signed list of
-the crates in it (SBOM). `sha256sum --check --ignore-missing SHA256SUMS` finds a broken
-download, but does not show who made it.
+It fails if someone changed the file, or if anything but the release workflow on our protected
+branch `main` made it. It does not notice an older release under a new name, but
+`./rusty-core --version` in the archive says which one it is. Add
+`--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM).
+`sha256sum --check --ignore-missing SHA256SUMS` finds a broken download, but does not show who made it.
 
 ## Documentation
 

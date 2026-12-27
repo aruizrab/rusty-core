@@ -18,7 +18,10 @@
 //! A phone that hears another gNB clearly better says so. If the two gNBs are connected over Xn (TS
 //! 38.423, see [`Message::Xn`]), the gNB asks that one to take over the phone with its sessions,
 //! and tells the phone to go once it may. The new gNB tells the AMF when the phone is there.
-//! Otherwise, the gNB asks the AMF to have the other one take over the phone (handover over N2, TS
+//! Packets that still reach the old gNB go on to the new one ([`Message::XnU`]), which gives them to
+//! the phone before those that come from the UPF (TS 38.300 §9.2.3.2.3).
+//!
+//! If the two are not connected, the gNB asks the AMF to have the other one take over the phone (handover over N2, TS
 //! 38.413 §8.4). A phone without a session cannot move like this, because the messages have to name
 //! one.
 //!
@@ -39,8 +42,8 @@
 //! - It keeps a session whose tunnel the UPF does not know, and only reports it
 //!   (issue #176).
 //! - It does not limit the rate of packets, and treats all flows alike.
-//! - In a handover, the packets that are still at the old gNB are dropped, not forwarded
-//!   (issue #433).
+//! - In a handover through the AMF, the packets that still reach the old gNB are dropped, not
+//!   forwarded (issue #433).
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).
 //! - Flows with a guaranteed rate, and changes of a session.
@@ -54,6 +57,7 @@ extern crate alloc;
 
 mod connections;
 mod context;
+mod forwarding;
 mod handover;
 mod message;
 mod n2;
@@ -85,9 +89,11 @@ use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
 use connections::Connections;
+use forwarding::Forwards;
 use handover::Handovers;
 use paging::Listeners;
 use sessions::DataSessions;
+use user_plane::Link;
 use xn::Links;
 
 /// The number of the only cell of a gNB.
@@ -231,6 +237,9 @@ pub struct Gnb {
     links: Links,
     /// What was lost of the packets for each phone, because it was on its way.
     lost_between_gnbs: BTreeMap<NodeId, Amount>,
+    /// The same for phones that were not here yet, and did not come.
+    lost_before_arrival: Amount,
+    forwards: Forwards,
 }
 
 impl Gnb {
@@ -244,6 +253,8 @@ impl Gnb {
         Ok(Self {
             config,
             lost_between_gnbs: BTreeMap::new(),
+            lost_before_arrival: Amount::default(),
+            forwards: Forwards::default(),
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
@@ -283,6 +294,13 @@ impl Gnb {
         self.lost_between_gnbs
             .iter()
             .map(|(phone, amount)| (*phone, *amount))
+    }
+
+    /// What other gNBs sent here for phones that did not come after all. The gNB does not know which
+    /// phones those are.
+    #[must_use]
+    pub const fn lost_before_arrival(&self) -> Amount {
+        self.lost_before_arrival
     }
 
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {
@@ -413,12 +431,16 @@ impl Node for Gnb {
             Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),
+            Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
                 Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {
-                    self.receive_from_upf(from, &datagram, ctx);
+                    self.receive_in_tunnel(Link::N3, from, datagram, ctx);
+                }
+                Message::XnU(datagram) if self.config.neighbors.contains_key(&from) => {
+                    self.receive_in_tunnel(Link::Xn, from, datagram, ctx);
                 }
                 Message::Xn(octets) if self.config.neighbors.contains_key(&from) => {
                     self.handle_xn(from, &octets, ctx);
@@ -430,6 +452,7 @@ impl Node for Gnb {
                 | Message::N2Lost
                 | Message::N3(_)
                 | Message::Xn(_)
+                | Message::XnU(_)
                 | Message::Uplink(_)
                 | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });

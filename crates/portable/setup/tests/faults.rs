@@ -436,6 +436,25 @@ fn a_fault_strikes_only_what_it_says() {
 }
 
 #[test]
+fn a_fault_lets_as_many_messages_pass_as_it_says() {
+    // Both duplicate, so neither changes what the other one meets.
+    let (_, log) = run(&scenario(
+        1,
+        "  a: {at: 1s, do: duplicate, interface: n4}
+  b: {at: 1s, do: duplicate, interface: n4, skip: 2, count: 3}
+",
+    ));
+    let of = |fault: u32| -> Vec<_> {
+        let struck = log.struck.iter().filter(|struck| struck.fault == fault);
+        struck.map(|struck| (struck.time, struck.ends)).collect()
+    };
+    let all = of(0);
+    assert!(all.len() > 5);
+    assert_ne!(all[1..4], all[2..5], "the messages cannot be told apart");
+    assert_eq!(of(1), all[2..5]);
+}
+
+#[test]
 fn about_as_many_messages_are_struck_as_the_chance_says() {
     let yaml = include_str!("../../../../scenarios/traffic.yaml");
     let fault = "faults:\n  a: {at: 1s, do: duplicate, interface: n3, chance: \"30%\"}";

@@ -57,12 +57,13 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fu
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
 | Snapshot file of `play` | One JSON file, which holds a scenario and a place in its run, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
-| N1, N2, N3, N4, N6 and Xn of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
+| N1, N2, N3, N4, N6 and Xn of `sim`, also the tunnels between gNBs | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
 | Measurements for Prometheus (TCP 9464) | Only in programs that were built with `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine | [run.md](run.md#prometheus) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
+| Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it, and the core for a page has no network access | [landing-page.md](landing-page.md) |
 | Container image | Only built by users themselves. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
 
 ### Planned
@@ -73,7 +74,6 @@ what [#369](https://github.com/aruizrab/rusty-core/issues/369) lists is done. Fu
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Published container image | Outside simulators connect to the core | | Signed provenance ([#460](https://github.com/aruizrab/rusty-core/issues/460)) |
 | Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
-| Core on the landing page | A live core runs in the browser | The visitor, for themselves | The browser's sandbox. The [core for a page](browser.md) has no network access of its own, and a live one limits how many runs and phones it has. A recording has no such limits, so a large scenario can fill 4 GiB of memory and the storage that the browser gives to the page |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
 | Calls between functions (HTTP/2) and N4 (UDP 8805) | The core runs on a Kubernetes cluster | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
@@ -167,7 +167,7 @@ missing.
 | An agent merges a mistake or a hidden weakness | Medium | **High** | An agent with another model and no part in the work [reviews each change](review.md). GitHub demands that CI passes, which includes short fuzzing. The review and CodeQL are rules that agents follow | |
 | Someone takes over the maintainer's account | Low | **High** | Nobody can push to `main` without a pull request and passing checks. Published releases cannot be changed. An owner of the account can still switch both off | |
 | A pull request steals a secret or poisons a release | Medium | **High** | The repository has no stored secrets. Forks get a token that can only read, and a release uses no cache | |
-| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
+| Something unreviewed gets into a release | Low | **High** | A release commit changes only the version and the changelog, and a check with the scripts of `main` makes it again and compares. If a person or an agent pushes to it, a workflow of `main` closes it. CI must have passed on the code. The job that makes it has the token of its run, no stored secret. Only a run of the release workflow on `main` makes files that pass the check in the readme. It refuses a tag whose commit does not come from `main`, before anything of that commit runs. An agent could merge the release pull request against the [rules](../GOVERNANCE.md#merging), but its checks start only after someone with write access approves them | |
 | A download was replaced | Low | **High** | Each file has signed provenance, which [the readme](../README.md#download-and-verify) shows how to check. Nobody is forced to | Container image: [#460](https://github.com/aruizrab/rusty-core/issues/460) |
 
 ## What remains
@@ -177,6 +177,13 @@ Nothing is planned against these, so far:
 - **A workflow on another branch.** Someone with write access can add a workflow that pushes to the release pull
   request. The workflow that closes it does not start for such a push. Its checks still wait for an approval, and
   the changed files show in it.
+- **A release that we did not make.** Someone with write access can push a version tag with a workflow of its own, and
+  publish other files on the releases page. They fail the check in the readme, but not the one that the
+  readme of v0.2.0 shows, and not everybody checks.
+- **An old release under a new name.** The check in the readme says that a file was made from `main`, not which release it
+  is, so older files with known holes pass under a new name. `rusty-core --version` shows what they are. Someone with
+  write access can also tag a candidate on an old commit of `main`, and choose its number with other version tags.
+  Its code was reviewed and passed CI, but lacks later fixes, and it is signed as a candidate.
 - **One person and one account.** No second person approves anything, and agents share the account. The
   account should have two-factor authentication with a passkey or hardware key.
 - **Reviewers of the same kind.** Agents can share a blind spot. No outside audit is planned.

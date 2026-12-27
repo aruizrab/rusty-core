@@ -27,6 +27,9 @@ pub enum Message {
     N3(TunnelDatagram),
     /// The octets of one `XnAP` message, to or from another gNB.
     Xn(Vec<u8>),
+    /// One GTP-U packet, to or from another gNB: something for a phone that went from one of the two
+    /// to the other, or about the tunnel for that (Xn-U).
+    XnU(TunnelDatagram),
     /// From a phone.
     Uplink(Uplink),
     /// To a phone.
@@ -39,6 +42,7 @@ impl HideKeys for Message {
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::XnU(datagram) => Self::XnU(datagram.without_keys()),
             Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
@@ -52,7 +56,7 @@ impl fmt::Debug for Message {
         match self {
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
-            Self::N3(datagram) => datagram.fmt(f),
+            Self::N3(datagram) | Self::XnU(datagram) => datagram.fmt(f),
             Self::Xn(octets) => write!(f, "Xn({} octets)", octets.len()),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
@@ -206,6 +210,8 @@ pub enum Timer {
     Handover(RanUeNgapId),
     /// Ask the AMF again to switch the path of the phone with this number.
     PathSwitch(RanUeNgapId),
+    /// Nobody said that no more packets come in this tunnel, whose phone has moved.
+    Forwarding(Teid),
     /// Ask this gNB again for a connection over Xn.
     XnSetup(NodeId),
 }
@@ -405,10 +411,16 @@ pub enum Event {
     Unsendable(EncodeError),
     /// A packet to or from a phone was dropped.
     PacketDropped(DropReason),
-    /// A UPF sent a packet that cannot be read. It was answered if the specification asks
+    /// A UPF or another gNB sent a packet in a tunnel that cannot be read. It was answered if the specification asks
     /// for that.
     UnreadableTunnelPacket(gtpu::DecodeError),
-    /// The UPF does not know this tunnel, in which the gNB sent it a packet.
+    /// Nothing more comes in this tunnel, because the phone has moved to another gNB. The UPF says
+    /// so to the old gNB, and that one to the new one.
+    TunnelEnded(Teid),
+    /// Nobody said in time that nothing more comes in this tunnel, whose phone has moved. The gNB
+    /// goes on as if somebody had.
+    TunnelNotEnded(Teid),
+    /// The UPF or another gNB does not know this tunnel, in which the gNB sent it a packet.
     TunnelLost(Teid),
 }
 
