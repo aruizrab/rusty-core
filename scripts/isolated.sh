@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run a command where code of dependencies cannot do harm: without network, access tokens
-# and your other files. docs/dependencies.md says when. Needs bubblewrap, so Linux.
+# and the rest of your home directory. docs/dependencies.md says when, and what it can still
+# read. Needs bubblewrap, so Linux.
 # Usage, inside the repository: scripts/isolated.sh cargo test --workspace --locked
 #
 # The command sees this repository, but can only write to target/, which is target/isolated
