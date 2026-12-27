@@ -1,7 +1,8 @@
 //! The connections to other gNBs (TS 38.423 §8.4.1).
 //!
 //! A gNB asks for them once the AMF has accepted it, because the request has to say to which groups
-//! of AMFs the gNB belongs. Whoever asks first sets up the connection for both. That is usually the
+//! of AMFs the gNB belongs. The answer has to say so too, so until then the gNB turns others down
+//! and has them ask later. Whoever asks first sets up the connection for both. That is usually the
 //! one with the lower identity, because the other one waits a moment. A request on a connection that
 //! exists means that the other gNB has started anew, so no gNB has to be told that it lost the other.
 //!
@@ -12,7 +13,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::{
-    ngap::{CriticalityDiagnostics, PlmnSupport, ServedGuami, SupportedTa},
+    ngap::{CriticalityDiagnostics, PlmnSupport, ServedGuami, SupportedTa, TimeToWait},
     xnap::{
         self, AmfRegion, Cause, CauseMisc, CauseProtocol, ErrorIndication,
         HandoverPreparationFailure, Message as Xnap, Sender, TrackingAreas, XnSetupFailure,
@@ -126,6 +127,13 @@ impl Gnb {
     #[must_use]
     pub fn has_xn_with(&self, gnb: NodeId) -> bool {
         self.links.is_up(gnb)
+    }
+
+    /// The gNBs to which this one should be connected over Xn, but is not.
+    pub fn missing_xn(&self) -> impl Iterator<Item = NodeId> {
+        let neighbors = self.config.neighbors.iter();
+        let peers = neighbors.filter(|(gnb, neighbor)| neighbor.has_xn && !self.has_xn_with(**gnb));
+        peers.map(|(gnb, _)| *gnb)
     }
 
     /// Asks all neighbors for a connection that have none yet.
@@ -254,12 +262,19 @@ impl Gnb {
         ignored: Option<CriticalityDiagnostics>,
         ctx: &mut Ctx<'_>,
     ) {
-        if !self.is_named(gnb, request.gnb) {
-            // §8.4.1.3 leaves the cause to us.
-            let cause = UNSPECIFIED;
+        let amf_regions = self.links.regions();
+        // §8.4.1.3 leaves the causes to us.
+        let refusal = if !self.is_named(gnb, request.gnb) {
+            Some((UNSPECIFIED, None))
+        } else if amf_regions.is_empty() {
+            Some((WRONG_STATE, Some(TimeToWait::Seconds10)))
+        } else {
+            None
+        };
+        if let Some((cause, time_to_wait)) = refusal {
             let failure = XnSetupFailure {
                 cause: Some(cause),
-                time_to_wait: None,
+                time_to_wait,
                 diagnostics: ignored,
             };
             send_xn(gnb, failure, ctx);
@@ -270,8 +285,7 @@ impl Gnb {
             gnb: Sender(self.config.global_id()),
             tracking_areas: TrackingAreas(self.config.tracking_areas()),
             diagnostics: ignored,
-            // A list cannot be empty.
-            amf_regions: Some(self.links.regions()).filter(|regions| !regions.is_empty()),
+            amf_regions: Some(amf_regions),
         };
         send_xn(gnb, response, ctx);
         let link = self.links.by_gnb.entry(gnb).or_default();
@@ -288,11 +302,15 @@ impl Gnb {
         }
     }
 
-    /// Asks again, but not before the other gNB allows it (§8.4.1.3).
+    /// Asks again, but not before the other gNB allows it (§8.4.1.3). If the other one has asked in
+    /// the meantime, the connection is there and stays.
     fn xn_refused(&mut self, gnb: NodeId, failure: &XnSetupFailure, ctx: &mut Ctx<'_>) {
         let wanted = failure.time_to_wait.and_then(duration);
-        let retry_after = wanted.unwrap_or(REFUSED_TIMEOUT);
-        self.ask_later(gnb, retry_after, ctx);
+        let is_missing = !self.links.is_up(gnb);
+        let retry_after = is_missing.then(|| wanted.unwrap_or(REFUSED_TIMEOUT));
+        if let Some(delay) = retry_after {
+            self.ask_later(gnb, delay, ctx);
+        }
         ctx.emit(|| Event::XnRefused {
             gnb,
             cause: failure.cause,

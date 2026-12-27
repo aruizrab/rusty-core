@@ -15,7 +15,7 @@ shows only the name and length, because some messages carry keys. The exit code
 is 0 if the run did what it should, 2 if the command is wrong, and 1 otherwise.
 A run fails if, at the end:
 
-- a gNB is not connected to the core;
+- a gNB is not connected to the core, or not over [Xn](#movement) to another gNB, although it should be;
 - a phone is not registered, although the timeline makes it register, does not make it
   leave after that, and its `subscription` is `valid`;
 - a phone is registered, although the core should not know it or has a wrong key, or
@@ -359,8 +359,11 @@ session of the phone is opened or closed.
 
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
 out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the
-connection, and those without the key want all. A capture of `xn` has their messages. Phones are not handed
-over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
+connection, and those without the key want all. A capture of `xn` has their messages.
+
+A gNB asks the others once the core has accepted it, or a second later if its identity is higher than theirs, so
+that usually only one of the two asks. It asks again after 5 seconds without an answer. If it is turned down, it
+waits for as long as the other gNB says, or 60 seconds. Phones are not handed over that way yet, but always through the AMF ([#203](https://github.com/aruizrab/rusty-core/issues/203)).
 Packets that are still at the old gNB when the phone has left are lost.
 
 The [event tables](datasets.md#where-phones-are) say where each phone was and what it heard. That is a row

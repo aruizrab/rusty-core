@@ -585,6 +585,20 @@ pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mu
 }
 
 impl File {
+    /// What each gNB says about its connections, where that is not the default, which can also be
+    /// spelled out.
+    fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let others = gnb.xn.as_ref()?.value.iter();
+            let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
+            let mut all = self.gnbs.keys().filter(|other| *other != name);
+            let is_default =
+                all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
+            (!is_default).then(|| (name.clone(), others))
+        });
+        chosen.collect()
+    }
+
     /// Reports gNBs that cannot be connected as they say.
     fn check_xn(&self, problems: &mut Problems) {
         for (name, gnb) in &self.gnbs {
@@ -606,13 +620,19 @@ impl File {
                     "a gNB has no connection to itself".to_owned()
                 } else if let Some(peer) = self.gnbs.get(&other.value) {
                     let wanted = peer.xn.as_ref().map(|xn| &xn.value);
-                    if wanted.is_none_or(|xn| xn.iter().any(|it| it.value == *name)) {
+                    if wanted.is_some_and(|xn| xn.iter().all(|it| it.value != *name)) {
+                        format!(
+                            "both gNBs have to want the connection, but {} does not name {name}",
+                            other.value
+                        )
+                    } else if self.radio.is_none() || self.share_moving_phones(name, &other.value) {
                         continue;
+                    } else {
+                        format!(
+                            "no group with `mobility` has both {name} and {}, so they need no connection",
+                            other.value
+                        )
                     }
-                    format!(
-                        "both gNBs have to want the connection, but {} does not name {name}",
-                        other.value
-                    )
                 } else {
                     no_gnb(&other.value)
                 };
@@ -782,6 +802,7 @@ impl File {
     }
 
     fn into_scenario(self) -> Scenario {
+        let mut xn = self.chosen_xn();
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -798,17 +819,9 @@ impl File {
             .collect();
         interfaces.sort();
         let radio = self.radio.as_ref().map(RadioFile::radio);
-        let names: BTreeSet<_> = self.gnbs.keys().cloned().collect();
         let gnbs = self.gnbs.into_iter().map(|(name, gnb)| {
-            let xn = gnb.xn.as_ref().map(|others| {
-                let others = others.value.iter();
-                others
-                    .map(|other| other.value.clone())
-                    .collect::<BTreeSet<_>>()
-            });
             let gnb = Gnb {
-                // The default, if it is spelled out.
-                xn: xn.filter(|others| others.len() + 1 < names.len()),
+                xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
                 id: gnb.id.value,

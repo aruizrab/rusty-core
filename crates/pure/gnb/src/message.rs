@@ -290,10 +290,12 @@ pub enum Event {
         gnb: NodeId,
         /// Why. It should say so.
         cause: Option<xnap::Cause>,
-        /// After what time the gNB asks again.
-        retry_after: Duration,
+        /// After what time the gNB asks again. If absent, the two are connected already, because the
+        /// other gNB asked too.
+        retry_after: Option<Duration>,
     },
-    /// The gNB did not want a connection over Xn with another one, and said why.
+    /// The gNB turned down the connection over Xn that another one asked for, or an answer that came
+    /// from somebody else. One that exists stays.
     XnNotSetUp {
         /// The other gNB.
         gnb: NodeId,

@@ -685,17 +685,18 @@ fn xn_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             cause,
             retry_after,
         } => {
+            let next = match retry_after {
+                Some(delay) => format!("tries again in {delay:?}"),
+                None => "keeps the connection that it has".to_owned(),
+            };
             let reason = xn_reason(*cause);
             format!(
-                "got no Xn connection from {} ({reason}) and tries again in {retry_after:?}",
+                "was turned down by {} on Xn ({reason}) and {next}",
                 name(gnb)
             )
         }
         gnb::Event::XnNotSetUp { gnb, cause } => {
-            format!(
-                "does not want an Xn connection with {}: {cause:?}",
-                name(gnb)
-            )
+            format!("turns {} down on Xn: {cause:?}", name(gnb))
         }
         gnb::Event::XnNotAnswered { gnb } => {
             format!("got no answer from {} on Xn and asks again", name(gnb))

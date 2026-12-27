@@ -253,18 +253,47 @@ fn both_can_ask_at_the_same_time() {
     assert_eq!(bench.run_until(after(60_000)), []);
 }
 
+/// The answer has to say to which groups of AMFs the gNB belongs.
 #[test]
-fn a_gnb_without_an_amf_still_answers() {
+fn a_gnb_without_an_amf_wants_to_be_asked_later() {
     let mut bench = started(1);
     let done = send(&mut bench, OTHER_GNB, &request(2, "000002"));
-    let answer = XnSetupResponse {
-        gnb: name(1),
-        tracking_areas: areas("000001"),
+    let cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
+    let failure = XnSetupFailure {
+        cause: Some(cause),
+        time_to_wait: Some(TimeToWait::Seconds10),
         diagnostics: None,
-        amf_regions: None,
     };
-    assert_eq!(done, [Did::ToGnb(OTHER_GNB, answer.into()), is_up()]);
-    assert_eq!(bench.amf(setup_response()).len(), 1);
+    let refused = Event::XnNotSetUp {
+        gnb: OTHER_GNB,
+        cause,
+    };
+    assert_eq!(
+        done,
+        [
+            Did::ToGnb(OTHER_GNB, failure.into()),
+            Did::Reported(refused)
+        ]
+    );
+    // It does not have to be, because it asks by itself.
+    assert_eq!(bench.amf(setup_response())[1..], [asked()]);
+}
+
+#[test]
+fn a_late_refusal_changes_nothing() {
+    let mut bench = started(1);
+    bench.amf(setup_response());
+    send(&mut bench, OTHER_GNB, &request(2, "000002"));
+    let done = send(&mut bench, OTHER_GNB, &failure(None));
+    let refused = Event::XnRefused {
+        gnb: OTHER_GNB,
+        cause: Some(UNSPECIFIED),
+        retry_after: None,
+    };
+    assert_eq!(done, [Did::Reported(refused)]);
+    assert!(bench.gnb().has_xn_with(OTHER_GNB));
+    assert_eq!(bench.gnb().missing_xn().count(), 0);
+    assert_eq!(bench.run_until(after(100_000)), []);
 }
 
 #[test]
@@ -275,7 +304,7 @@ fn a_refused_gnb_asks_again_when_the_other_one_says() {
         let refused = Event::XnRefused {
             gnb: OTHER_GNB,
             cause: Some(UNSPECIFIED),
-            retry_after: Duration::from_secs(retry_after),
+            retry_after: Some(Duration::from_secs(retry_after)),
         };
         let failure = failure(time_to_wait);
         let done = send(&mut bench, OTHER_GNB, &failure);

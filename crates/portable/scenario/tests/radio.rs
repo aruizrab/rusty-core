@@ -243,6 +243,11 @@ fn rejects_connections_that_cannot_be() {
             "{x: 500, y: 0}\n    xn: []\n  other:\n    id: 000004/24\n    tracking_area: \"000001\"\n    position: {x: 9, y: 0}\n    xn: [middle]",
             &["both gNBs have to want the connection, but middle does not name other"],
         ),
+        (
+            "{x: 500, y: 0}",
+            "{x: 500, y: 0}\n  other:\n    id: 000004/24\n    tracking_area: \"000001\"\n    position: {x: 9, y: 0}\n    xn: [middle]",
+            &["no group with `mobility` has both other and middle, so they need no connection"],
+        ),
     ] {
         rejects(from, to, messages);
     }
