@@ -69,6 +69,8 @@ says how a new section is made.
   the AMF therefore loses none either, and the session of the UPF has a third pair of rules for up to 30 seconds.
 - With `run`, what a phone sends right after it moved or opened a session is no longer lost. It waits in the UPF until
   the SMF has said at which gNB the phone is.
+- SMF and UPF repeat a message over PFCP after half a second without an answer, then after longer pauses of up to
+  3 seconds. Before, it was always 3 seconds, so a single lost message made a handover fail.
 - After a handover, the AMF lets the old gNB forget the phone a second later than before, so that the last packets get
   through. `UeContextReleaseCommand` and `PhoneReleased` come later in the events of a run.
 - During a handover, the AMF passes on how far the old gNB got with the packets of a phone (RAN Status Transfer). Our own gNBs do not

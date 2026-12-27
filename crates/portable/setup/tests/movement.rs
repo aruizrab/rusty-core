@@ -397,15 +397,61 @@ timeline:";
         let mut log = Handovers::default();
         let end = Time::ZERO.after(scenario.stop.at);
         simulation.sim.run_until(end, &mut log);
-        let mut missed = 0;
-        for (_, node) in simulation.sim.nodes() {
-            if let AnyNode::Phone(phone) = node {
-                let traffic = phone.traffic();
-                missed += traffic.wanted.packets - traffic.received.packets;
-            }
-        }
-        assert_eq!(missed, 0);
+        assert_eq!(missed(&simulation), 0);
         assert_eq!(log.forwarded > 0, is_connected);
+    }
+}
+
+/// How many packets that phones asked for did not come.
+fn missed(simulation: &Simulation) -> u64 {
+    let phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => Some(phone.traffic()),
+        _ => None,
+    });
+    phones
+        .map(|traffic| traffic.wanted.packets - traffic.received.packets)
+        .sum()
+}
+
+/// The SMF asks the UPF for the tunnel between the gNBs again before the AMF gives up the handover.
+#[test]
+fn a_lost_message_to_the_upf_does_not_stop_a_handover() {
+    for to in ["upf", "smf"] {
+        let yaml = format!(
+            r#"
+format: 1
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: rural_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}, xn: []}}
+  east: {{id: 000002/24, tracking_area: "000001", position: {{x: 1000, y: 0}}, xn: []}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    arrival: {{start: 1s, pattern: together}}
+    open_session_after: 1s
+    traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
+    mobility: {{model: path, points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}], speed: 300km/h}}
+faults:
+  lost: {{at: 4s, do: drop, interface: n4, to: {to}, count: 1}}
+timeline: []
+capture: {{interfaces: []}}
+stop: {{at: 20s}}
+"#
+        );
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut log = Handovers::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut log);
+        let [phone, east] = ["bus-1", "east"].map(|name| node(&simulation, name));
+        assert_eq!(log.done.first(), Some(&(phone, east)), "{to}");
+        assert_eq!(log.failed, [], "{to}");
+        assert_eq!(missed(&simulation), 0, "{to}");
     }
 }
 

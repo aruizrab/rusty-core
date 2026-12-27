@@ -993,9 +993,18 @@ fn packets_from_the_old_gnb_come_first() {
 fn a_phone_does_not_wait_long_for_what_the_old_gnb_has() {
     let (mut bench, _) = offered(flows());
     bench.phone(PHONE, Uplink::Arrive(1));
+    // The AMF and the SMF have to tell the UPF first. Once it sends here, the end marker is due.
+    let ended = Did::Reported(Event::TunnelNotEnded(FORWARDED));
+    let (mut without, _) = offered(flows());
+    without.phone(PHONE, Uplink::Arrive(1));
+    assert_eq!(received(&without.run_until(after(2))), NONE);
+    assert!(without.run_until(after(3)).contains(&ended));
+    assert_eq!(bench.run_until(after(1)), []);
     bench.send(UPF, data(NEW, 1));
-    assert_eq!(received(&bench.run_until(after(2))), NONE);
-    let done = bench.run_until(after(3));
-    assert!(done.contains(&Did::Reported(Event::TunnelNotEnded(FORWARDED))));
-    assert_eq!(received(&done), [1]);
+    let half = Duration::from_millis(500);
+    assert_eq!(received(&bench.run_until(after(1).after(half))), NONE);
+    bench.send(UPF, data(NEW, 2));
+    let done = bench.run_until(after(2));
+    assert!(done.contains(&ended));
+    assert_eq!(received(&done), [1, 2]);
 }

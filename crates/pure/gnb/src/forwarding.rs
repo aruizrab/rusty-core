@@ -33,8 +33,8 @@ const LONGEST_FORWARDING: Duration = Duration::from_secs(5);
 /// How long the new gNB waits for the end marker once the UPF sends the packets here. Our choice: it
 /// takes the way from the UPF to the two gNBs once.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
-/// The same after a handover through the AMF, from the arrival of the phone. Our choice: it leaves
-/// time for the AMF and the SMF, which tell the UPF.
+/// The same after a handover through the AMF, from the arrival of the phone to the first packet of
+/// the UPF. Our choice: it leaves time for the AMF and the SMF, which tell the UPF.
 const LONGEST_WAIT_ON_N2: Duration = Duration::from_secs(3);
 /// How many packets wait for one session on each of the two ways. Our choice. Before the phone is
 /// here, more are dropped. Then, those of the UPF do not wait any longer for their turn.
@@ -246,6 +246,15 @@ impl Gnb {
         let Some(here) = self.forwards.here.get_mut(&downlink) else {
             return;
         };
+        let is_on_n2 = matches!(
+            self.forwards.from_gnbs.get(&here.tunnel),
+            Some((Link::N3, _))
+        );
+        if is_on_n2 && sender == Sender::Upf && here.from_upf.is_empty() && here.timer.is_some() {
+            // Now it is known that the UPF sends here.
+            cancel(here.timer, ctx);
+            here.timer = Some(ctx.set_timer(LONGEST_WAIT, Timer::Forwarding(here.tunnel)));
+        }
         let queue = match sender {
             Sender::Upf => &mut here.from_upf,
             Sender::OldGnb => &mut here.from_gnb,

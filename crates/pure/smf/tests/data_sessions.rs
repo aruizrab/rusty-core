@@ -2999,7 +2999,7 @@ fn the_tunnel_goes_later_if_the_upf_is_busy() {
     core.hand_over(context, HandoverState::Completed, None)
         .unwrap();
     core.network.run(SECONDS * 29);
-    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 3);
     core.suspend(context);
     core.network.run(SECONDS * 2);
     assert!(relay_of_upf(&core).is_some());
