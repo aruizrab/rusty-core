@@ -23,8 +23,13 @@ port=$(<"$port_file")
 echo secret >"$outside/file"
 
 expect() { # name, yes or no, command
-  local got=no
-  if scripts/isolated.sh bash -c "$3" >/dev/null 2>&1; then got=yes; fi
+  local got=no output
+  if output=$(scripts/isolated.sh bash -c "echo started; $3" 2>&1); then got=yes; fi
+  # Otherwise everything that should not work would pass if the script itself failed.
+  if [[ $output != started* ]]; then
+    printf 'FAIL %s: it did not start\n%s\n' "$1" "$output" >&2
+    exit 1
+  fi
   if [[ $2 != "$got" ]]; then
     echo "FAIL $1: expected $2, got $got" >&2
     exit 1
