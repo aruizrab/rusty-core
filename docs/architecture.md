@@ -18,7 +18,7 @@ flowchart TB
     RAN <-- "N1, N2, N3" --> NF
   end
   Runtime -- "every event" --> Bus[Event bus]
-  Bus --> Data[Dataset: pcapng, JSONL, Parquet, KPIs, labels, manifest]
+  Bus --> Data[Dataset: pcapng, Parquet, JSONL, KPIs, labels, manifest]
   Bus -- "filtered stream" --> API
 ```
 
@@ -54,7 +54,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 |---|---|
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
 | SMF, UPF | Built |
-| NSSF | Built. It chooses the slices of phones that register, if the scenario has one. Without it, the AMF does |
+| NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
 | Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
 | PCF | Milestone "Slices and policies change during a run". Until then policy comes from the scenario |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
@@ -91,7 +91,7 @@ SMF apply local policy when there is no dynamic policy.
 
 ## Datasets
 
-[datasets.md](datasets.md) describes what a run records today. In the end, a run directory holds one pcapng file per interface, event tables in JSONL and Parquet, KPIs named after
+[datasets.md](datasets.md) describes what a run records today. In the end, a run directory holds one pcapng file per interface, event tables in Parquet, JSONL or both, KPIs named after
 TS 28.552, ground-truth labels, and `manifest.json` with the scenario hash, seed, version, per-node 3GPP
 release and checksums.
 
@@ -106,8 +106,8 @@ release and checksums.
 ## Control API
 
 - [One protobuf definition](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto) is the source
-  for gRPC, REST and MCP. The browser build exposes the same calls over messages to a Web Worker.
-  [ADR 18](adr/0018-control-api.md) says how it is answered. So far, no program offers it.
+  for gRPC, REST and MCP. The [browser build](browser.md) exposes the same calls over messages to a Web Worker.
+  [ADR 18](adr/0018-control-api.md) says how it is answered. The programs do not offer it yet ([#61](https://github.com/aruizrab/rusty-core/issues/61)).
 - Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
 - A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
 - Streams are filtered on the server, resume from a cursor and report what they dropped.
@@ -116,6 +116,12 @@ release and checksums.
 - Even a core on the user's own machine checks the `Host` and `Origin` headers and asks for a token.
   Otherwise any website the user visits could try to drive it.
 - In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.
+
+## Console
+
+A page of static files that shows saved and live runs in the same way. It has a place of its own in
+the events, so its view can be paused while a core in real time runs on.
+[ADR 19](adr/0019-web-console.md) says how it is built.
 
 ## Security
 
@@ -135,7 +141,7 @@ not permit.
 | Unit | State machines with controlled time, published cryptographic test vectors |
 | Reproducibility | Each reference scenario twice natively and once as wasm, comparing checksums |
 | Independent decoding | `tshark` reports no malformed packets; decode and re-encode gives equal bytes |
-| Fuzzing | Every decoder, briefly on each pull request and longer on a schedule |
+| Fuzzing | Every decoder, and the AMF and the UPF within a run, briefly on each pull request and longer on a schedule |
 | Interoperability | [UERANSIM](https://github.com/aligungr/UERANSIM), [PacketRusher](https://github.com/HewlettPackard/PacketRusher) and [OCUDU](https://docs.ocudu.org/pdf/ocudu-tutorials.pdf), the successor of srsRAN, as separate unmodified programs |
 | Performance | A fixed scenario tracked over time |
 

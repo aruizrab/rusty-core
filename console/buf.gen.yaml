@@ -1,0 +1,10 @@
+# Makes the messages of the control API from its definition.
+version: v2
+clean: true
+inputs:
+  - directory: ../crates/portable/control/proto
+plugins:
+  - local: protoc-gen-es
+    out: src/generated
+    opt: [target=js+dts, import_extension=js]
+    include_imports: true

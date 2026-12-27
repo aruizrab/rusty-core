@@ -1,27 +1,31 @@
 //! Mobility registration update (TS 24.501 §5.5.1.3): a registered phone tells what changed,
 //! and stays registered.
 
-use alloc::collections::BTreeSet;
+use alloc::{collections::BTreeSet, vec::Vec};
 
 use rusty_core_codec::{
-    nas::{GmmCause, RegistrationRequest},
+    nas::{GmmCause, RefusedSlice, RegistrationRequest},
     ngap::AmfUeNgapId,
 };
 use rusty_core_node::Ctx;
+use rusty_core_types::Snssai;
 
 use crate::{
     Amf,
     phones::{Profile, Registration, Repaired, Request},
+    refusal::no_slices,
     registration::octets_of,
     slices,
 };
 
 impl Amf {
     /// Handles an update that was protected with the keys of the phone (§5.5.1.3.4). The
-    /// sessions stay that the phone still has.
+    /// sessions stay that the phone still has, except those in slices that it cannot use where it
+    /// is now. These end once the phone has confirmed the update (TS 23.501 §5.15.5.2.2).
     ///
     /// The UDM knows already that this AMF serves the phone. What it says about the phone is
-    /// not asked for again, so the phone gets no other slices than before.
+    /// not asked for again, so the phone gets no other slices than before, unless there is an
+    /// NSSF.
     pub(crate) fn update_registration(
         &mut self,
         id: AmfUeNgapId,
@@ -45,21 +49,21 @@ impl Amf {
                 Err(cause) => return self.reject(id, cause, ctx),
             };
         }
+        // The phone learns its slices from the answer to this instead.
+        self.stop_slice_change(id, ctx);
+        let requested = update.requested_slices.clone().unwrap_or_default();
         let available = self.slices_at(id);
-        // The AMF does not know why the phone did not get other slices, so it does not name them.
-        let mut requested = update.requested_slices.clone().unwrap_or_default();
-        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
-        requested.retain(|slice| had.contains(slice));
-        let refused_slices = slices::refused(&requested, &had, &available);
-        let mut allowed_slices = registration.allowed_slices.clone();
-        allowed_slices.retain(|slice| available.contains(slice));
-        let default_slice = if allowed_slices.contains(&registration.default_slice) {
-            Some(registration.default_slice)
-        } else {
-            allowed_slices.first().copied()
-        };
-        let Some(default_slice) = default_slice else {
-            return self.reject(id, refusal, ctx);
+        let slices = self.slices_after_update(id, &registration, &requested, &available);
+        let AfterUpdate {
+            allowed: allowed_slices,
+            default: Some(default_slice),
+            refused: refused_slices,
+        } = slices
+        else {
+            if self.phones.entitlement(id).is_none() {
+                return self.reject(id, refusal, ctx);
+            }
+            return self.reject_slices(id, no_slices(&requested), slices.refused, ctx);
         };
         let Some(k_gnb) = self.phones.security(id).map(|security| security.k_gnb()) else {
             return;
@@ -69,7 +73,7 @@ impl Amf {
         let request = Request {
             capability,
             old_key_set: Some(key_set),
-            slices: update.requested_slices.clone().unwrap_or_default(),
+            slices: requested,
             refused_slices,
             resend: false,
             whole: octets_of(update),
@@ -83,4 +87,49 @@ impl Amf {
         };
         self.accept(id, request, (allowed_slices, default_slice), &k_gnb, ctx);
     }
+
+    /// The slices that the phone gets where it is now.
+    fn slices_after_update(
+        &mut self,
+        id: AmfUeNgapId,
+        registration: &Registration,
+        requested: &[Snssai],
+        available: &BTreeSet<Snssai>,
+    ) -> AfterUpdate {
+        let area = (self.phones.connection(id)).map(|connection| connection.tracking_area);
+        if let Some(entitlement) = self.phones.entitlement(id) {
+            entitlement.requested = requested.to_vec();
+            entitlement.area = area.unwrap_or(entitlement.area);
+            // Until the phone confirms the answer, which can be lost.
+            entitlement.is_in_doubt = true;
+            let subscribed = &entitlement.subscribed;
+            let allowed = subscribed.select(requested, available);
+            let in_network = slices::in_network(subscribed, &self.config.slices);
+            return AfterUpdate {
+                default: slices::for_sessions(&allowed, subscribed),
+                refused: slices::refused(requested, &in_network, available),
+                allowed,
+            };
+        }
+        let had: BTreeSet<_> = registration.allowed_slices.iter().copied().collect();
+        // The AMF does not know why the phone did not get other slices, so it does not name them.
+        let requested = requested.iter().copied();
+        let requested: Vec<_> = requested.filter(|slice| had.contains(slice)).collect();
+        let mut allowed = registration.allowed_slices.clone();
+        allowed.retain(|slice| available.contains(slice));
+        let default = Some(registration.default_slice).filter(|slice| allowed.contains(slice));
+        AfterUpdate {
+            default: default.or_else(|| allowed.first().copied()),
+            refused: slices::refused(&requested, &had, available),
+            allowed,
+        }
+    }
+}
+
+/// The slices of a phone that updated its registration.
+struct AfterUpdate {
+    allowed: Vec<Snssai>,
+    /// `None` if the phone gets no slice.
+    default: Option<Snssai>,
+    refused: Vec<RefusedSlice>,
 }

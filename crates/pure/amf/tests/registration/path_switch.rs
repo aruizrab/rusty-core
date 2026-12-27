@@ -39,7 +39,7 @@ fn capabilities() -> UeSecurityCapabilities {
 }
 
 /// The phone is at the other gNB, which has these sessions, and not those.
-fn moved(network: &Network, sessions: &[u8], failed: &[u8]) -> PathSwitchRequest {
+pub(crate) fn moved(network: &Network, sessions: &[u8], failed: &[u8]) -> PathSwitchRequest {
     PathSwitchRequest {
         ran_ue_id: NEW_RAN_ID,
         amf_ue_id: network.id,
@@ -60,8 +60,9 @@ fn asked(log: &Log) -> Vec<(SmContextRef, Option<FromGnb>, Option<UserPlaneState
             gnb,
             user_plane,
             handover,
+            release,
         } = request.operation;
-        assert_eq!((nas, handover), (None, None));
+        assert_eq!((nas, handover, release), (None, None, None));
         (context, gnb, user_plane)
     };
     updates(&log.smf).into_iter().map(about).collect()
@@ -71,7 +72,7 @@ fn switch(octet: u8) -> FromGnb {
     FromGnb::PathSwitch(Transfer(vec![octet]))
 }
 
-fn done(octet: u8) -> Result<Updated, UpdateError> {
+pub(crate) fn done(octet: u8) -> Result<Updated, UpdateError> {
     for_gnb(ToGnb::PathSwitched(Transfer(vec![octet])))
 }
 

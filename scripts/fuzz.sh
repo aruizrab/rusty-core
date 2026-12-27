@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fuzz every target of fuzz/ for some seconds, 60 by default, starting from the
 # messages that the tests use. Needs cargo-fuzz. Usage: scripts/fuzz.sh [seconds]
+# FUZZ_JOBS says how many run at a time, 2 by default.
 #
 # A finding ends up in fuzz/artifacts. Add its octets to a test when you fix it.
 set -euo pipefail
@@ -40,6 +41,21 @@ seconds=${1:-60}
   echo "sctp_association $address"
   echo "sctp_association $address 8f10 05000010 0001000c 43901a0bf9e9e1a1 8c0400000064 0a02ffff 0a02ffff 0a02ffff"
   grep -v '^#' crates/pure/codec/tests/fixtures/pfcp.tsv | cut -f2 | sed 's/^/pfcp /'
+  # Attacks on the AMF and the UPF: the first messages pass, and the next one comes 1000 times
+  # with other numbers, or changed. The run has 39 messages to the AMF, and 6 on N3 and 17 on N4.
+  passed=
+  for number in {1..39}; do
+    echo "amf $passed 07 0000 0b"
+    ((number > 6)) || echo "upf 00 $passed 07 0000 06"
+    ((number > 17)) || echo "upf 01 $passed 04 0808 0102"
+    passed+=' 00'
+  done
+  # One flood after the other, for what remembers only a little of each message.
+  floods=$(printf ' 07 0000 0b%.0s' {1..5})
+  echo "amf 00 00 $floods"
+  # Strangers that arrive last, while no answer about them does.
+  echo "amf 000001000101 $(printf '00%.0s' {1..13}) 0700000b 0000000000 0700000b 000000 $(printf '01%.0s' {1..1500})"
+  echo "upf 00 ${floods//0b/06}"
 } | while read -r target message; do
   seeds=fuzz/corpus/$target
   mkdir -p "$seeds"
@@ -50,14 +66,17 @@ done
 
 # No sanitizer: they need a nightly compiler, and without unsafe code they find
 # little. The targets themselves measure the memory that decoding takes.
-# Two targets run at a time, because each uses one processor. A failure of one does not stop
+# Each target uses one processor. A failure of one does not stop
 # the others, and still fails the script.
 run_target() {
   set -o pipefail
   cargo fuzz run --sanitizer none "$1" -- \
-    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1 2>&1 | sed -u "s/^/$1: /"
+    -max_total_time="$seconds" -max_len=4096 -timeout=5 -print_final_stats=1 2>&1 | sed -u "s/^/$1: /" || {
+    echo "$1: failed"
+    return 1
+  }
 }
 export -f run_target
 export seconds
 cargo fuzz build --sanitizer none
-(cd fuzz && cargo fuzz list) | xargs -P 2 -I{} bash -c 'run_target {}'
+(cd fuzz && cargo fuzz list) | xargs -P "${FUZZ_JOBS:-2}" -I{} bash -c 'run_target {}'

@@ -372,7 +372,9 @@ const fn required_header(message: &Message) -> SecurityHeader {
         | Message::ServiceReject(_)
         | Message::GmmStatus(_)
         | Message::UlNasTransport(_)
-        | Message::DlNasTransport(_) => SecurityHeader::IntegrityCiphered,
+        | Message::DlNasTransport(_)
+        | Message::ConfigurationUpdateCommand(_)
+        | Message::ConfigurationUpdateComplete(_) => SecurityHeader::IntegrityCiphered,
     }
 }
 

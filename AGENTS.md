@@ -6,7 +6,8 @@ access to your conversation must be able to continue from the issue alone.
 
 - The maintainer's goals are in [docs/goals.md](docs/goals.md). Check your change
   against them. Never narrow, reword, postpone or drop one: propose it
-  in an issue, which waits for the maintainer.
+  in an issue, which waits for the maintainer. Only outdated facts there
+  [need no question](GOVERNANCE.md#merging).
 - Where the goals leave a choice open, decide by [docs/principles.md](docs/principles.md).
   It also says which security risks do not matter here.
 - Before starting, read the issue and its comments, set `status:in-progress` and

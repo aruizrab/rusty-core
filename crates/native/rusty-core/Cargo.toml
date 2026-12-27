@@ -1,6 +1,6 @@
 [package]
 name = "rusty-core"
-description = "A 5G Core network in Rust"
+description = "A 3GPP 5G core, built in Rust for R&D and machine learning"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

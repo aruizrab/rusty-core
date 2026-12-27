@@ -17,7 +17,7 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, Stage, answer_update, update_error};
+use super::{Asker, DataSession, Stage, Way, answer_update, update_error};
 use crate::{Smf, rules};
 
 /// A handover that is under way.
@@ -134,7 +134,7 @@ impl Smf {
             self.set_handover(id, None);
             return answer_update(update, Err(update_error(Error::SystemFailure)), ctx);
         };
-        self.connect(id, seid, tunnel, (update, false), ctx);
+        self.connect(id, seid, tunnel, (update, Way::HandedOver), ctx);
     }
 
     /// The phone moved to another gNB, which got the session from the old one. If the answer is
@@ -156,7 +156,7 @@ impl Smf {
             // If the old gNB was setting it up, for the first time or again, its answer comes later or
             // never. It did so before it sent the phone away, or the new one would not have the session.
             Some((Stage::Active | Stage::Activating | Stage::Offering(_), Some(seid))) => {
-                self.connect(id, seid, tunnel, (update, true), ctx);
+                self.connect(id, seid, tunnel, (update, Way::Switched), ctx);
             }
             // The UPF is still busy with the tunnel before.
             Some((

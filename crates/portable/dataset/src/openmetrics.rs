@@ -8,40 +8,82 @@ use rusty_core_setup::{AnyNode, Event, Measured, Measurement, Message, Part, Tim
 
 use crate::node_name;
 
+/// What the format wants at the end.
+const END: &[u8] = b"# EOF\n";
+
 /// Collects the values of a run. The format wants all values of a measurement together, so it
 /// can only be written at the end.
 #[derive(Default)]
 pub(crate) struct OpenMetrics {
     /// The time in nanoseconds and the value.
-    series: BTreeMap<(Measurement, Part), Vec<(u64, u64)>>,
+    series: BTreeMap<(Measurement, NodeId, Part), Vec<(u64, u64)>>,
+    /// How long their text will be.
+    length: Length,
+}
+
+/// Counts the octets that are written to it.
+#[derive(Default)]
+struct Length(u64);
+
+impl Write for Length {
+    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+        self.0 += octets.len() as u64;
+        Ok(octets.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl OpenMetrics {
+    /// How many octets [`OpenMetrics::finish`] will write.
+    pub(crate) const fn octets(&self) -> u64 {
+        self.length.0 + END.len() as u64
+    }
+
     /// The value of a counter is what was counted since the start, as Prometheus expects it.
-    /// `time` is the end of the interval.
-    pub(crate) fn add(&mut self, time: u64, measured: &Measured) {
-        let key = (measured.what, measured.part.clone());
+    /// `time` is the end of the interval, and `name` what `node`, the one that is measured, is called.
+    pub(crate) fn add(
+        &mut self,
+        time: u64,
+        node: NodeId,
+        name: &str,
+        measured: &Measured,
+    ) -> io::Result<()> {
+        let (what, part) = (measured.what, &measured.part);
+        let key = (what, node, part.clone());
+        let has_header = self.series.contains_key(&key)
+            || self.series.keys().any(|(other, _, _)| *other == what);
+        let mut text = Text {
+            out: &mut self.length,
+            last: has_header.then_some(what),
+        };
         let samples = self.series.entry(key).or_default();
         let mut value = measured.value;
         if measured.what.is_counter() {
             if samples.is_empty() {
                 // Otherwise nobody sees that the first interval counted something.
-                samples.push((time.saturating_sub(measured.interval_ns), 0));
+                let start = time.saturating_sub(measured.interval_ns);
+                text.sample(what, part, name, 0, Some(start))?;
+                samples.push((start, 0));
             }
             value = value.saturating_add(samples.last().map_or(0, |(_, before)| *before));
         }
+        text.sample(what, part, name, value, Some(time))?;
         samples.push((time, value));
+        Ok(())
     }
 
     /// Writes the whole file. `name` says what the node of a measurement is called.
     pub(crate) fn finish(
         &self,
         out: impl Write,
-        name: impl Fn(Measurement) -> String,
+        name: impl Fn(NodeId) -> String,
     ) -> io::Result<()> {
         let mut text = Text::new(BufWriter::new(out));
-        for ((what, part), samples) in &self.series {
-            let node = name(*what);
+        for ((what, node, part), samples) in &self.series {
+            let node = name(*node);
             for (time, value) in samples {
                 text.sample(*what, part, &node, *value, Some(*time))?;
             }
@@ -57,7 +99,7 @@ impl OpenMetrics {
 /// because Prometheus notes when it asked.
 #[derive(Default)]
 pub struct CurrentMetrics {
-    series: BTreeMap<(Measurement, Part), Sample>,
+    series: BTreeMap<(Measurement, NodeId, Part), Sample>,
     /// When the last interval ended, in nanoseconds.
     end: u64,
     has_changed: bool,
@@ -78,11 +120,11 @@ impl CurrentMetrics {
 
     fn text(&self, names: &BTreeMap<NodeId, String>) -> String {
         let mut text = Text::new(Vec::new());
-        for ((what, part), sample) in &self.series {
+        for ((what, node, part), sample) in &self.series {
             // A gauge can be from an earlier interval, for example the mean time of
             // registrations if there was none since.
             if what.is_counter() || sample.end == self.end {
-                let node = node_name(names, what.node());
+                let node = node_name(names, *node);
                 text.sample(*what, part, &node, sample.value, None)
                     .expect("writing to memory never fails");
             }
@@ -91,8 +133,8 @@ impl CurrentMetrics {
         String::from_utf8(text.out).expect("it is made of strings")
     }
 
-    fn add(&mut self, end: u64, measured: &Measured) {
-        let key = (measured.what, measured.part.clone());
+    fn add(&mut self, end: u64, node: NodeId, measured: &Measured) {
+        let key = (measured.what, node, measured.part.clone());
         let sample = self.series.entry(key).or_insert(Sample { value: 0, end });
         sample.value = if measured.what.is_counter() {
             sample.value.saturating_add(measured.value)
@@ -108,7 +150,7 @@ impl CurrentMetrics {
 impl Observer<AnyNode> for CurrentMetrics {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         if let EventKind::Reported(Event::Measured(measured)) = event.kind {
-            self.add(event.time.as_nanos(), measured);
+            self.add(event.time.as_nanos(), event.node, measured);
         }
     }
 }
@@ -149,6 +191,9 @@ impl<W: Write> Text<W> {
             Part::Whole => {}
             Part::Slice(slice) => write!(out, ",snssai=\"{slice}\"")?,
             Part::Cause(cause) => write!(out, ",cause=\"{cause:?}\"")?,
+            Part::NotPrepared(Some(cause)) => write!(out, ",cause=\"{cause:?}\"")?,
+            Part::NotPrepared(None) => out.write_all(b",cause=\"\"")?,
+            Part::Ended(reason) => write!(out, ",cause=\"{reason:?}\"")?,
         }
         write!(out, "}} {value}")?;
         if let Some(time) = time {
@@ -159,7 +204,7 @@ impl<W: Write> Text<W> {
     }
 
     fn end(&mut self) -> io::Result<()> {
-        self.out.write_all(b"# EOF\n")?;
+        self.out.write_all(END)?;
         self.out.flush()
     }
 }
@@ -167,10 +212,11 @@ impl<W: Write> Text<W> {
 /// The name of a measurement in Prometheus. `Open5GS` builds its names in the same way, so
 /// dashboards for it find the measurements that both have.
 fn family(what: Measurement) -> String {
-    // The names of the AMF and the SMF start with their kinds of management.
+    // The names of the AMF, the SMF and gNBs start with their kinds of management.
     let object = match what.name().split_once('.') {
         Some(("RM", _)) => "amffunction",
         Some(("SM", _)) => "smffunction",
+        Some(("MM", _)) => "nrcellcu",
         _ => "ep_n3",
     };
     let name = what.name().to_lowercase().replace('.', "_");

@@ -1,15 +1,22 @@
 //! The table as Parquet.
 
 use std::io::{self, Write};
+use std::slice;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use parquet::basic::{Compression, Encoding};
 use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int64Type};
-use parquet::file::metadata::KeyValue;
+use parquet::errors::ParquetError;
+use parquet::file::metadata::{
+    FileMetaData, KeyValue, ParquetMetaData, ParquetMetaDataWriter, RowGroupMetaData,
+};
 use parquet::file::properties::{DEFAULT_CREATED_BY, EnabledStatistics, WriterProperties};
 use parquet::file::writer::{SerializedFileWriter, SerializedRowGroupWriter};
-use parquet::schema::{parser::parse_message_type, types::ColumnPath};
+use parquet::schema::{
+    parser::parse_message_type,
+    types::{ColumnPath, SchemaDescPtr, SchemaDescriptor},
+};
 
 use super::{Row, SCHEMA};
 
@@ -45,6 +52,9 @@ pub(super) struct ParquetTable<W: Write + Send> {
     rows: Columns,
     /// Memory for the values of the column that is written now. Each column needs a lot of it.
     values: Vec<ByteArray>,
+    columns: SchemaDescPtr,
+    /// How many octets about the groups come at the end of the file.
+    end: u64,
 }
 
 /// Rows that are not written yet, by column.
@@ -101,6 +111,10 @@ impl<W: Write + Send> ParquetTable<W> {
         let version = KeyValue::new("rusty_core.schema".to_owned(), SCHEMA.to_string());
         let mut properties = WriterProperties::builder()
             .set_compression(Compression::SNAPPY)
+            // What the file says about each part of a group would wait in memory until the end. A
+            // group is so small that nobody has to skip parts of it.
+            .set_statistics_enabled(EnabledStatistics::Chunk)
+            .set_offset_index_disabled(true)
             .set_key_value_metadata(Some(vec![version]));
         // Numbers that mostly rise are small as differences. Other columns repeat their
         // values, except for the last two, where looking for repetition is wasted.
@@ -115,17 +129,26 @@ impl<W: Write + Send> ParquetTable<W> {
                 .set_column_dictionary_enabled(ColumnPath::from(name), false)
                 .set_column_statistics_enabled(ColumnPath::from(name), EnabledStatistics::None);
         }
+        let columns = Arc::new(SchemaDescriptor::new(Arc::clone(&schema)));
         Ok(Self {
             file: SerializedFileWriter::new(out, schema, Arc::new(properties.build()))?,
             rows: Columns::default(),
             values: Vec::new(),
+            columns,
+            end: 0,
         })
+    }
+
+    /// How many octets the end of the file will have. It grows with the file, because it says for
+    /// each group where its columns are.
+    pub(super) const fn end(&self) -> u64 {
+        self.end
     }
 
     pub(super) fn add(&mut self, row: &Row<'_>) -> io::Result<()> {
         self.rows.add(row);
         if self.rows.id.present.len() >= MAX_ROWS || self.rows.content >= MAX_CONTENT {
-            self.write_rows()?;
+            self.write_rows().map_err(as_it_was)?;
         }
         Ok(())
     }
@@ -133,9 +156,10 @@ impl<W: Write + Send> ParquetTable<W> {
     /// Writes what is left and the end of the file.
     pub(super) fn finish(mut self) -> io::Result<W> {
         if !self.rows.id.present.is_empty() {
-            self.write_rows()?;
+            self.write_rows().map_err(as_it_was)?;
         }
-        Ok(self.file.into_inner()?)
+        let file = self.file.into_inner();
+        file.map_err(|error| as_it_was(error.into()))
     }
 
     fn write_rows(&mut self) -> io::Result<()> {
@@ -173,7 +197,31 @@ impl<W: Write + Send> ParquetTable<W> {
         data.write(&mut group, values)?;
         group.close()?;
         *content = 0;
+        let groups = self.file.flushed_row_groups();
+        let last = groups.last().map_or(&[][..], slice::from_ref);
+        self.end += end_with(&self.columns, last)? - end_with(&self.columns, &[])?;
         Ok(())
+    }
+}
+
+/// How many octets a file with these groups would have at its end.
+fn end_with(columns: &SchemaDescPtr, groups: &[RowGroupMetaData]) -> io::Result<u64> {
+    let file = FileMetaData::new(1, 0, None, None, Arc::clone(columns), None);
+    let mut end = Vec::new();
+    ParquetMetaDataWriter::new(&mut end, &ParquetMetaData::new(file, groups.to_vec())).finish()?;
+    Ok(end.len() as u64)
+}
+
+/// The error of the file itself, without what the crate wraps around it, so that people read the
+/// same as when any other file cannot be written.
+fn as_it_was(error: io::Error) -> io::Error {
+    match error.downcast() {
+        Ok(ParquetError::External(cause)) => match cause.downcast() {
+            Ok(cause) => *cause,
+            Err(cause) => io::Error::other(cause),
+        },
+        Ok(error) => error.into(),
+        Err(error) => error,
     }
 }
 
@@ -287,10 +335,7 @@ fn write_column<T: DataType, W: Write + Send>(
 
 #[cfg(test)]
 mod tests {
-    use parquet::file::{
-        metadata::RowGroupMetaData,
-        reader::{FileReader, SerializedFileReader},
-    };
+    use parquet::file::reader::{FileReader, SerializedFileReader};
 
     use super::*;
     use crate::tables::Content;
@@ -336,6 +381,23 @@ mod tests {
         let half = MAX_CONTENT / 2;
         assert_eq!(groups((0..5).map(|id| row(id, half))), [2, 2, 1]);
         assert_eq!(groups(std::iter::empty()), [0_i64; 0]);
+    }
+
+    #[test]
+    fn the_length_of_the_end_is_known_before() {
+        let mut table = ParquetTable::new(Vec::new()).unwrap();
+        for id in 0..200 {
+            table.add(&row(id, 1)).unwrap();
+            table.write_rows().unwrap(); // Each has a group of its own.
+        }
+        let (before, end) = (table.file.bytes_written() as u64, table.end());
+        let file = table.finish().unwrap();
+        let written = file.len() as u64 - before;
+        // The columns themselves and the version are not counted.
+        assert!(
+            end > 100_000 && (end..end + 2000).contains(&written),
+            "{end} {written}"
+        );
     }
 
     /// Parquet has these numbers as signed ones, with a note that they are not.

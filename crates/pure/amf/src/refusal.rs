@@ -9,6 +9,7 @@ use rusty_core_codec::{
     sbi::{nausf, nudm},
 };
 use rusty_core_node::Ctx;
+use rusty_core_types::Snssai;
 
 use crate::{Amf, Event, Failure, phones::Step};
 
@@ -72,6 +73,18 @@ impl Amf {
         ctx.emit(|| Event::NotRegistered { phone: id, reason });
         self.phones.forget_keys(id);
         self.release(id, Cause::Nas(CauseNas::AuthenticationFailure), ctx);
+    }
+}
+
+/// Why a phone is refused for which there are no slices where it is.
+///
+/// Cause 62 is only for a phone that asked for slices (§A.3). For another, we choose the cause
+/// that makes it look for a better area.
+pub(crate) const fn no_slices(requested: &[Snssai]) -> GmmCause {
+    if requested.is_empty() {
+        GmmCause::NoSuitableCells
+    } else {
+        GmmCause::NoNetworkSlicesAvailable
     }
 }
 

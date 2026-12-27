@@ -23,8 +23,11 @@ are costly to change.
   the last fault or misbehavior behind it, and this one can name another. Nothing is guessed from
   how an event looks, so what has no trail of causes has no label. One number for each row is
   enough for that, and the recorder only remembers events that can still cause others.
-- **Every recorded run has the tables.** A run without them has no complete record of its
-  events, and later features build on them.
+- **Every recorded run has its events.** A run without them has no complete record, and later
+  features build on them. Until 2026-12-27 they were always in both formats. Since then a scenario
+  chooses Parquet, JSONL or both, and gets Parquet if it does not say
+  ([#453](https://github.com/aruizrab/rusty-core/issues/453)), because with much traffic JSONL takes
+  most of the disk and the time. What reads a dataset has to cope with either.
 - **The [`parquet`](https://crates.io/crates/parquet) crate writes the file**, without its
   Arrow part, at one exact version. An update changes every checksum, so it is a decision of
   its own and the manifest names the version. It writes groups of rows of limited size, which
@@ -68,6 +71,6 @@ We consider the risk here close to zero:
 - Nothing of it is in what that build makes, and the native build does not use it at all.
 - MIT, which we accept, does not mention patents either.
 
-The maintainer allowed it on 2026-12-25, for this crate only. `deny.toml` names the crate, so
-any other one under CC0-1.0 still fails the check and needs a decision of its own. Decide again
-if something that we ship ever contains `tiny-keccak`.
+The maintainer allowed it on 2026-12-25 for this crate only, and on 2026-12-27 for every library
+([governance](../../GOVERNANCE.md#merging)). As it covers no patents, prefer another library if
+there is one as good.

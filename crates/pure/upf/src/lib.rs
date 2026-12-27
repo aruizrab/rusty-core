@@ -26,6 +26,11 @@
 //! buffering action rule (BAR) can only be empty, because the UPF announces none of the
 //! features that its parameters need.
 //!
+//! # When a phone moved
+//!
+//! If the SMF asks for it with the new tunnel, the UPF tells the old gNB with an end marker that
+//! nothing more comes there (TS 23.501 §5.8.2.9.1).
+//!
 //! # What it refuses
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes

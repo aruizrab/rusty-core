@@ -24,7 +24,7 @@ An agent may merge a pull request, its own included, when all of this is true:
 - the `ci` and `pr-policy` checks passed on its latest commit, the latest run of
   every other check there passed or was skipped, and the branch is up to date
   with `main`;
-- once the repository is public, both CodeQL jobs ran on that commit and the
+- once the repository is public, every CodeQL job ran on that commit and the
   pull request adds no code scanning alert that `main` does not have;
 - the latest [independent review](docs/review.md) is a `PASS` that covers that
   commit and was posted by the maintainer's account, which agents use. Anyone can
@@ -35,7 +35,8 @@ The agent that merges checks each point on GitHub first and squash-merges with
 the head commit pinned, so nothing slips in after the review. It waits while the
 maintainer makes a release, as [Releasing](docs/releasing.md#official-release) says.
 
-These wait for the maintainer, who decides on the issue or pull request:
+These wait for the maintainer, who decides on the issue or pull request, except for what the
+standing permissions below allow:
 
 - every official release: no agent merges the release pull request from the branch
   `automation/release`, approves its workflow runs, or pushes a version tag;
@@ -48,7 +49,18 @@ These wait for the maintainer, who decides on the issue or pull request:
 - promises made in the maintainer's name, such as response times and support
   periods.
 
-Two more follow from delegating at all. Agents cannot extend their own
+The maintainer gave agents three standing permissions on 2026-12-27, which need no
+question each time. They can be taken back at any time.
+
+- **Facts:** correct an outdated fact in the roadmap or the goals, such as "planned" for
+  something that is done. What a goal asks for, its scope, the order and promises are not facts.
+- **Licenses of dependencies:** use a library under 0BSD, MIT-0 or CC0-1.0. CC0-1.0 covers no
+  patents ([ADR 13](docs/adr/0013-event-tables.md#the-license-of-tiny-keccak)), so prefer another
+  library that is as good. Any license that [`deny.toml`](deny.toml) does not list still waits.
+- **Details of the web console:** decide small questions of its design, and show the
+  maintainer a short video of each visible step. Its direction still waits.
+
+Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or
 a required check waits for the maintainer; one that tightens them does not. And
 a pull request from a fork waits too, because its checks run the workflow files

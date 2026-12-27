@@ -207,6 +207,7 @@ impl Gnb {
             uplink: data.uplink,
             session_type: data.session_type,
             flows: data.flows.clone(),
+            forwarding: data.flows.iter().map(|flow| flow.id).collect(),
         });
         let no_limit = Ambr {
             downlink: BitRate::MAX,
@@ -258,6 +259,8 @@ impl Gnb {
             return;
         };
         self.handovers.enter(id, Stage::Left, ctx);
+        let admitted = answer.admitted.as_deref().unwrap_or_default();
+        self.forward_to(gnb, phone, id, admitted);
         let downlink = Downlink::HandOver { to: gnb, identity };
         ctx.send(phone, Message::Downlink(downlink));
         ctx.emit(|| Event::PhoneSentAway { phone, to: gnb });
@@ -414,6 +417,7 @@ impl Gnb {
                 let cause = ngap::CauseRadioNetwork::SliceNotSupported;
                 Err(ngap::Cause::RadioNetwork(cause))
             } else {
+                let offered = wanted.forwarding;
                 let transfer = SetupRequestTransfer {
                     ambr: wanted.ambr,
                     uplink: wanted.uplink,
@@ -421,10 +425,12 @@ impl Gnb {
                     flows: wanted.flows,
                 };
                 let outcome = self.admit(ran_ue_id, session, wanted.slice, transfer);
-                outcome.map_err(|failure| failure.cause)
+                (outcome.map(|works| (works, offered))).map_err(|failure| failure.cause)
             };
             match outcome {
-                Ok(works) => {
+                Ok((works, offered)) => {
+                    let downlink = works.downlink.teid;
+                    let forwarding = self.accept_forwarding(&offered, &works.flows, downlink);
                     let failed = works.failed_flows.into_iter();
                     admitted.push(AdmittedSession {
                         session,
@@ -432,6 +438,7 @@ impl Gnb {
                         failed_flows: failed
                             .map(|(flow, cause)| (flow, Some(on_xn(cause))))
                             .collect(),
+                        forwarding,
                     });
                 }
                 Err(cause) => {
@@ -514,7 +521,7 @@ impl Gnb {
     /// Forgets a phone that did not come, and of which the AMF does not know.
     pub(crate) fn forget_unknown(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         self.handovers.forget(id, ctx);
-        self.sessions.remove_all(id);
+        self.remove_sessions(id, false, ctx);
         if let Some((_, Some(lost))) = self.connections.remove(id) {
             ctx.cancel_timer(lost.timer);
         }
@@ -617,10 +624,11 @@ impl Gnb {
         }
         for SessionItem { session, .. } in answer.released.iter().flatten() {
             let session = *session;
-            if self.sessions.remove(ran_id, session) {
+            if self.remove_session(ran_id, session, ctx) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
             }
         }
+        self.expect_end(ran_id, ctx);
         let release = UeContextRelease {
             source_id: from.source_id,
             target_id: target_id(ran_id),

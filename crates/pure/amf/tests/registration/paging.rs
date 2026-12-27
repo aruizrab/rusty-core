@@ -9,7 +9,7 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
-        nsmf::ToGnb,
+        nsmf::{SmContextRef, ToGnb},
     },
 };
 use rusty_core_types::STmsi;
@@ -22,6 +22,7 @@ use crate::{
     network::*,
     recovery::protected,
     service,
+    slice_changes::to_release,
     update::changed,
 };
 
@@ -171,7 +172,7 @@ fn a_phone_can_answer_with_an_update_of_its_registration() {
         identity: nas::MobileIdentity::Guti(accept.guti.unwrap()),
         ..request
     };
-    let log = network.connect_in(2, phone.protect_initial(request).unwrap());
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
     open_accept(&mut phone, &log);
     let log = network.uplink(protected(&mut phone, RegistrationComplete));
     let asked = activations(&log.smf);
@@ -183,4 +184,19 @@ fn a_phone_can_answer_with_an_update_of_its_registration() {
     assert_set_up_again(&log.n2[0], 5);
     let log = network.wait(T3513 * 4);
     assert_eq!((pages(&log), failures(&log)), (0, vec![]));
+}
+
+/// The gNB there has only another slice (TS 23.501 §5.15.5.2.2), and there is no NSSF. A session
+/// that ends gets no user plane.
+#[test]
+fn an_update_elsewhere_ends_the_sessions_that_the_gnb_cannot_have() {
+    let (mut network, mut phone) = with_sessions();
+    let update = phone.protect_initial(changed(&network, None)).unwrap();
+    network.disconnect();
+    packets_wait(&mut network, 5);
+    let log = network.connect_in(2, update);
+    assert_eq!(log.smf, []);
+    open_accept(&mut phone, &log);
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    assert_eq!(to_release(&log.smf), [FIRST, SECOND, SmContextRef(3)]);
 }

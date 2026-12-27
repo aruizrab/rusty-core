@@ -39,6 +39,9 @@ const FORMS: [&[u8]; 4] = [
 const HOST: [u8; 4] = [198, 51, 100, 1];
 const GNB_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 33);
 
+/// Has the events in each format, so that a search sees all that a recording can hold.
+const BOTH: &str = ", tables: [jsonl, parquet]";
+
 /// Records a phone that registers without concealing who it is, and pings a host.
 fn record(capture: &str) -> Dataset<Vec<u8>> {
     let yaml = format!(
@@ -178,7 +181,7 @@ fn places(dataset: &Dataset<Vec<u8>>, part: &[u8]) -> Vec<String> {
 #[test]
 fn no_configured_identity_is_in_a_recording() {
     // Shows that the search finds them.
-    let real = record(", real_identities: true");
+    let real = record(&format!("{BOTH}, real_identities: true"));
     let in_nas = places(&real, FORMS[0]);
     for place in [
         "n2.pcapng",
@@ -190,7 +193,7 @@ fn no_configured_identity_is_in_a_recording() {
     let in_text = places(&real, FORMS[3]);
     assert_eq!(in_text, ["events.jsonl", "events.parquet data"]);
 
-    let dataset = record("");
+    let dataset = record(BOTH);
     for form in FORMS {
         assert_eq!(places(&dataset, form), [""; 0]);
     }
@@ -210,8 +213,8 @@ fn no_configured_identity_is_in_a_recording() {
 
 #[test]
 fn user_packets_are_recorded_only_on_request() {
-    let hidden = record("");
-    let shown = record(", user_packets: true");
+    let hidden = record(BOTH);
+    let shown = record(&format!("{BOTH}, user_packets: true"));
     let with_packets = places(&shown, &HOST);
     for place in [
         "n3.pcapng",
@@ -231,4 +234,18 @@ fn user_packets_are_recorded_only_on_request() {
     );
     let manifest: Value = serde_json::from_slice(&shown.files["manifest.json"]).unwrap();
     assert!(manifest.get("hidden_user_packets").is_none());
+}
+
+#[test]
+fn a_configuration_can_choose_the_tables() {
+    for (capture, parquet, jsonl) in [
+        ("", true, false),
+        (", tables: [parquet]", true, false),
+        (", tables: [jsonl]", false, true),
+        (BOTH, true, true),
+    ] {
+        let files = record(capture).files;
+        assert_eq!(files.contains_key("events.parquet"), parquet, "{capture}");
+        assert_eq!(files.contains_key("events.jsonl"), jsonl, "{capture}");
+    }
 }

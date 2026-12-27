@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
-# Check that the checked-out commit can be released under a tag: scripts/prepare-release.sh
-# made it, it is on main or is a candidate made from there, and CI passed.
-# Needs the full history, and the gh CLI unless the last check is skipped.
-# Usage: scripts/check-release.sh <tag> [--skip-ci]
+# Check that a commit can be released under a tag: it is on main or is a candidate made
+# from there, scripts/prepare-release.sh made it, and CI passed. Whoever can push may have
+# made the commit, so nothing of it runs before it is known to come from main.
+# Needs the full history and the gh CLI.
+# Usage: scripts/check-release.sh <tag> [commit]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tag=${1:?}
+commit=$(git rev-parse --verify "${2:-HEAD}^{commit}")
 fail() { echo "error: $1" >&2; exit 1; }
 
-version=$(cargo metadata --locked --no-deps --format-version 1 |
-  jq -er '.packages[] | select(.name == "rusty-core").version')
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || fail "'$tag' is not a tag of a release"
+version=$(git show "$commit:Cargo.toml" | sed -nE 's/^version = "(.*)"$/\1/p')
 [[ $tag == "v$version" ]] || fail "Cargo.toml has version $version, so the tag is v$version and not $tag"
 
-scripts/release-notes.sh "$version" >/dev/null
-scripts/check-prepared.sh HEAD
-
 # CI does not run on a candidate, which has the code of its parent.
-tested=HEAD
-[[ $version != *-* ]] || tested=HEAD^
-commit=$(git rev-parse "$tested")
-git merge-base --is-ancestor "$commit" origin/main || fail "$commit is not on main"
+tested=$commit
+[[ $version != *-* ]] || tested=$(git rev-parse --verify "$commit^")
+# In full, because a tag named origin/main would come first.
+git merge-base --is-ancestor "$tested" refs/remotes/origin/main || fail "$tested is not on main"
+[[ $version != *-* ]] || ! git rev-parse --verify --quiet "refs/tags/v${version%-*}" >/dev/null ||
+  fail "v${version%-*} is released, so it needs no more candidates"
 
-[[ ${2:-} == --skip-ci ]] && exit
-results=$(gh api "repos/aruizrab/rusty-core/commits/$commit/check-runs?check_name=ci" \
+scripts/check-prepared.sh "$commit"
+changelog=$(mktemp)
+trap 'rm -f "$changelog"' EXIT
+git show "$commit:CHANGELOG.md" >"$changelog"
+scripts/release-notes.sh "$version" "$changelog" >/dev/null
+
+results=$(gh api "repos/aruizrab/rusty-core/commits/$tested/check-runs?check_name=ci" \
   --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion // .status] | unique | join(" ")')
-[[ $results == success ]] || fail "the check 'ci' of $commit has to pass first. It says: ${results:-nothing}"
+[[ $results == success ]] || fail "the check 'ci' of $tested has to pass first. It says: ${results:-nothing}"
