@@ -4,7 +4,7 @@
 outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
 [PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-It needs Linux, and [a released program](../README.md#download-and-verify) or one that you built. **It is made for
+It needs Linux, and [a released program](../README.md#download-and-verify) after v0.2.0 or one that you built. **It is made for
 experiments, not for a production network.** Nothing on the way to the radios is encrypted, so keep it on your own
 machine or in a network that only you use, or read [who may attach](#who-may-attach) first.
 

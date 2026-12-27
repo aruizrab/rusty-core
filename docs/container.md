@@ -13,12 +13,13 @@ docker pull ghcr.io/aruizrab/rusty-core:latest
 docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
 ```
 
-To build it yourself instead, you need Docker and a clone of this repository, and some minutes. Read
-[who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md) in it.
+To build it yourself instead, you need Docker and a clone of this repository, and some minutes:
 
 ```sh
 docker build --tag rusty-core .
 ```
+
+With either, read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
 
 ## Verify
 
