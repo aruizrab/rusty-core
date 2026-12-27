@@ -91,6 +91,15 @@ fn a_group_stands_for_its_phones() {
 }
 
 #[test]
+fn phones_ask_for_the_slices_of_their_group() {
+    let yaml = edited("slice: \"3\"", "requested_slices: [\"9\", 3]");
+    let phones = parse(&yaml).every_phone();
+    let expected = ["3", "9"].map(|slice| slice.parse().unwrap());
+    assert_eq!(phones["sensors-30"].requested_slices, expected);
+    assert_eq!(phones["people-1"].requested_slices, []);
+}
+
+#[test]
 fn phones_arrive_in_the_pattern_of_their_group() {
     let start = Duration::from_secs(2);
     let steady = arrivals(&parse(EXAMPLE), "sensors");
@@ -229,6 +238,10 @@ fn hash_covers_groups() {
         ("[gnb-1, gnb-2]", "[gnb-2, gnb-1]"),
         ("    slice: \"3\"", "    slice: \"1\""),
         ("    slice: \"3\"\n", ""),
+        (
+            "    slice: \"3\"\n",
+            "    slice: \"3\"\n    requested_slices: [\"3\"]\n",
+        ),
         ("start: 2s", "start: 3s"),
         ("every: 100ms", "every: 101ms"),
         ("steady\n      every: 100ms", "together"),
@@ -293,6 +306,24 @@ fn rejects_groups_that_cannot_be() {
         ),
         ("slice: \"3\"", "slice: \"2\"", "slice: \"2\"", "no slice 2"),
         ("slice: \"3\"", "slice:", "slice:", ""),
+        (
+            "slice: \"3\"",
+            "requested_slices: []",
+            "requested_slices:",
+            "leave out the key",
+        ),
+        (
+            "slice: \"3\"",
+            "requested_slices: [1, 2, 3, 4, 5, 6, 7, 8, 9]",
+            "requested_slices:",
+            "at most 8 slices",
+        ),
+        (
+            "slice: \"3\"",
+            "requested_slices: [9, 1, 9]",
+            "requested_slices:",
+            "slice 9 is already on",
+        ),
         (
             "      every: 100ms\n",
             "",

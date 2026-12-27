@@ -10,7 +10,7 @@ use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
 use rusty_core_codec::{
     gtpu,
-    nas::sm::PduAddress,
+    nas::{RefusedSlice, SliceRefusal, sm::PduAddress},
     ngap,
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
@@ -675,6 +675,18 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     }
 }
 
+fn refused_slices(slices: &[RefusedSlice]) -> String {
+    let slices = slices.iter().map(|refused| {
+        let reason = match refused.reason {
+            SliceRefusal::NotInNetwork => "in this network",
+            SliceRefusal::NotInArea => "in this area",
+            SliceRefusal::NotAuthenticated => "without authentication",
+        };
+        format!("slice {} {reason}", refused.slice)
+    });
+    slices.collect::<Vec<_>>().join(", ")
+}
+
 /// What a gNB reports about its connections to others.
 fn xn_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     let name = |id: &NodeId| name(names, *id);
@@ -728,6 +740,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         }
         ue::Event::Registered { guti: Some(guti) } => format!("is registered as {guti}"),
         ue::Event::Registered { guti: None } => "is registered".to_owned(),
+        ue::Event::SlicesRefused(slices) => format!("may not use {}", refused_slices(slices)),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),

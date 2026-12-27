@@ -7,7 +7,7 @@ use core::ops::ControlFlow;
 use rusty_core_codec::{
     nas::{
         GmmCause, KeySet, Message as Nas, MobileIdentity, RegistrationAccept, RegistrationComplete,
-        RegistrationKind, RegistrationRequest,
+        RegistrationKind, RegistrationReject, RegistrationRequest,
     },
     ngap::RrcEstablishmentCause,
 };
@@ -113,12 +113,12 @@ impl Phone {
             key_set: KeySet::native(key_set),
             identity: MobileIdentity::Guti(guti),
             security_capability: Some(CAPABILITY),
-            requested_slices: None,
+            requested_slices: self.slices.requested(),
             sessions: Some(registered.sessions.numbers()),
             container: None,
         };
         let whole = (Nas::from(request.clone()).encode())
-            .expect("a request for at most 15 sessions always fits");
+            .expect("a request for at most 8 slices and 15 sessions always fits");
         if registered.connected {
             self.send(request, &mut registered.session, ctx);
         } else {
@@ -157,6 +157,7 @@ impl Phone {
         self.reset_attempts(ctx);
         registered.connected = true;
         ctx.emit(|| Event::RegistrationUpdated);
+        self.slices.accepted(accept, ctx);
         self.take_identity(registered, accept.guti, ctx);
         registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
         // A refusal of an earlier service counts no more, nor do failed attempts (§5.6.1.1).
@@ -190,9 +191,14 @@ impl Phone {
     pub(crate) fn update_rejected(
         &mut self,
         mut registered: Registered,
-        cause: GmmCause,
+        reject: &RegistrationReject,
         ctx: &mut Ctx<'_>,
     ) -> State {
+        let cause = reject.cause;
+        // Otherwise anyone could take slices from the phone.
+        if registered.session.is_protected() {
+            self.slices.refused(&reject.refused_slices, ctx);
+        }
         // If the phone doubts the refusal, it tries again once T3247 expires (§5.3.20.2).
         if let Some(update) = registered.update.replace(Box::new(Update::Needed)) {
             update.stop(ctx);
@@ -208,6 +214,8 @@ impl Phone {
                 ControlFlow::Break(state) => {
                     if matches!(state, State::Registered(_)) {
                         self.reset_attempts(ctx);
+                    } else if cause != GmmCause::NoNetworkSlicesAvailable {
+                        self.slices.not_registered();
                     }
                     return state;
                 }

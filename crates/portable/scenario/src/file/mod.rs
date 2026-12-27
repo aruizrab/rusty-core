@@ -29,6 +29,8 @@ pub(crate) const FORMAT: u32 = 1;
 /// The most slices that the subscription of one phone can have. This is our
 /// choice: TS 23.501 §5.15.3 only limits how many the UDM sends to an AMF.
 pub(crate) const MAX_SLICES: usize = 16;
+/// The most slices that a phone can ask for (TS 24.501 §9.11.3.37).
+const MAX_REQUESTED_SLICES: usize = 8;
 /// The data session that a step is about if it does not say which, and the one of the
 /// phones in a group.
 pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
@@ -142,6 +144,16 @@ struct PhoneFile {
     /// What the core knows about this phone.
     #[serde(default, deserialize_with = "word")]
     subscription: Subscription,
+    /// The slices that the phone asks for, 1 to 8. They need not be in the subscription or
+    /// in the network, to see how the core refuses them. If absent, the core chooses.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<SliceText>",
+        length(min = 1, max = MAX_REQUESTED_SLICES),
+        extend("uniqueItems" = true),
+        transform = without_default
+    )]
+    requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -581,6 +593,27 @@ impl StepFile {
     }
 }
 
+/// Reports what is wrong with the slices that a phone asks for.
+fn check_requested_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
+    if slices.value.is_empty() {
+        let message = "without a slice, leave out the key `requested_slices`".to_owned();
+        problems.add(slices.referenced, message);
+    }
+    if slices.value.len() > MAX_REQUESTED_SLICES {
+        let message = format!("a phone can ask for at most {MAX_REQUESTED_SLICES} slices");
+        problems.add(slices.referenced, message);
+    }
+    check_repeated_slices(slices, problems);
+}
+
+/// The slices that a phone asks for, sorted.
+fn requested_slices(slices: Option<Spanned<Vec<Spanned<Snssai>>>>) -> Vec<Snssai> {
+    let slices = slices.into_iter().flat_map(|slices| slices.value);
+    let mut slices: Vec<_> = slices.map(|slice| slice.value).collect();
+    slices.sort();
+    slices
+}
+
 /// Reports what is wrong with the slices of a network.
 pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
     if slices.value.is_empty() {
@@ -596,6 +629,10 @@ pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mu
         );
     }
 
+    check_repeated_slices(slices, problems);
+}
+
+fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
     let each = slices.value.iter();
     problems.repeats(
         each.map(|slice| (slice.referenced, &slice.value)).collect(),
@@ -715,6 +752,9 @@ impl File {
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {
                 problems.add(phone.gnb.referenced, no_gnb(&phone.gnb.value));
+            }
+            if let Some(requested) = &phone.requested_slices {
+                check_requested_slices(requested, &mut problems);
             }
         }
         self.check_groups(&mut problems);
@@ -854,6 +894,7 @@ impl File {
                 gnb: phone.gnb.value,
                 subscription: phone.subscription,
                 slice: None,
+                requested_slices: requested_slices(phone.requested_slices),
                 movement: None,
             };
             (name, phone)

@@ -36,6 +36,10 @@ pub struct Group {
     /// network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<Snssai>,
+    /// The slices that its phones ask for, up to 8. If absent, they ask for none, and the core
+    /// gives them the default one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requested_slices: Vec<Snssai>,
     /// When its phones register.
     pub arrival: Arrival,
     /// How long after it starts to register each phone opens a data session, or later once it is
@@ -134,6 +138,7 @@ impl Scenario {
                     gnb: gnb.clone(),
                     subscription: group.subscription,
                     slice: group.slice,
+                    requested_slices: group.requested_slices.clone(),
                     movement: group.movement(self.seed, index, &all),
                 };
                 (group_name.of_phone(index), phone)
