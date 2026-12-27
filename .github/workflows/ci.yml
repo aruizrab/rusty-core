@@ -193,7 +193,7 @@ jobs:
         with:
           persist-credentials: false
       # Building UERANSIM takes over two minutes and gives the same each time, because its Dockerfile
-      # names a commit. So its layers are kept, and Docker finds them in check-compose.sh. Only this
+      # names a commit. So its layers are kept, and Docker finds them in check-simulators.sh. Only this
       # image store, the default of new installations of Docker, can write them to a directory.
       - run: |
           sudo touch /etc/docker/daemon.json
