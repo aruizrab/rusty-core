@@ -178,7 +178,7 @@ fn registers_a_phone() {
         "1.000000000  phone-1   sends radio connection request to gnb-1\n",
         "1.000000000  ausf      sends authentication challenge to amf\n",
         "1.000000000  phone-1   is registered as 5g-guti-",
-        "1.000000000  amf       registered phone 0 as 5g-guti-",
+        "1.000000000  amf       registered phone 1 as 5g-guti-",
     ] {
         assert!(text.contains(line), "{line} is not in {text}");
     }
