@@ -232,3 +232,30 @@ expect "with what was in it" "add d mend h mend g mend i mend c" "$(scripts/rele
 git tag v1.0.0
 land 'feat!: change f (#11)'
 expect "a breaking change after 1.0 is a major version" 2.0.0 "$(scripts/next-version.sh)"
+
+# A skopeo that knows one image in the registry, or fails as it is told.
+cat >"$work/bin/skopeo" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  'inspect --raw oci-archive:'*) echo new ;;
+  'inspect --raw docker://r/i:v1') [[ ! -s $CALLS.error ]] || { cat "$CALLS.error" >&2; exit 1; }; cat "$CALLS.image" ;;
+  copy*) echo "$*" >>"$CALLS" ;;
+esac
+EOF
+chmod +x "$work/bin/skopeo"
+upload() { # what the registry has, how it fails
+  : >"$CALLS"
+  echo "$1" >"$CALLS.image"
+  printf %s "$2" >"$CALLS.error"
+  PATH=$work/bin:$PATH scripts/push-image.sh image.tar r/i v1 2>"$work/log" || echo refused
+  cat "$CALLS"
+}
+uploaded="sha256:$(echo new | sha256sum | cut -d ' ' -f 1)
+copy --all --preserve-digests oci-archive:image.tar docker://r/i:v1"
+expect "the image of a new version is uploaded" "$uploaded" "$(upload '' 'reading manifest v1 in r/i: manifest unknown')"
+expect "also the first of all" "$uploaded" \
+  "$(upload '' 'Requesting bearer token: invalid status code from registry 403 (Forbidden)')"
+expect "in whichever way the registry says so" "$uploaded" "$(upload '' 'denied: permission_denied: read_package')"
+expect "and the same one again" "$uploaded" "$(upload new '')"
+expect "another image of a version is not" refused "$(upload old '')"
+expect "nor one while the registry fails" refused "$(upload old 'received unexpected HTTP status: 500 Internal Server Error')"

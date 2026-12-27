@@ -22,6 +22,7 @@
 ## Follow and change it
 
 - [Goals](goals.md) and [roadmap](../ROADMAP.md): what it is meant to become.
+- [Principles](principles.md): how we decide when the goals leave a choice open.
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
 - [Work on the web console](../console/README.md): how to build it and work on it.
