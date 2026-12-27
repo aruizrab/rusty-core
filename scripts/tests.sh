@@ -200,7 +200,9 @@ git tag --force v1.0.0 >/dev/null
 git push -q --force origin v1.0.0
 expect "a tag that moved is not published" refused "$(draft v1.0.0 '[]')"
 git push -q --force origin "$release:refs/tags/v1.0.0"
+moved=$(git rev-parse HEAD)
 # shellcheck disable=SC2016 # The fake gh expands it.
-echo '[[ $2 != create ]] || git push -q --force origin HEAD:refs/tags/v1.0.0' >>"$repo/bin/gh"
+echo '[[ $2 != create ]] || git -C origin update-ref refs/tags/v1.0.0 '"$moved" >>"$repo/bin/gh"
 expect "nor one that moves during the upload" "refused
 $(head -n 1 <<<"$created")" "$(draft v1.0.0 '[]')"
+expect "which it did" "$moved" "$(git -C origin rev-parse v1.0.0)"

@@ -108,9 +108,9 @@ The maintainer sets these once under
 
 The provenance says which workflow signed a file, on which branch, and the commit of `main` that the
 workflow came from. The release itself can be another commit: its first 12 digits are in
-`rusty-core --version`, and the log of the workflow run has all of them. v0.2.0 was signed for its
-tag instead. Sigstore signs the provenance for the run of the workflow, so there is no key that we
-could lose. GitHub keeps it too, together with a signature that ties each SBOM to its archive.
+`rusty-core --version`, and the log of the workflow run has all of them. v0.2.0 and its
+candidate were signed for their tags instead. Sigstore signs the provenance for the run of the
+workflow, so there is no key that we could lose. GitHub keeps it too, together with a signature that ties each SBOM to its archive.
 
 The jobs that run code of our dependencies can neither sign nor write. That does not
 protect against a dependency that changes the binary while it is built:
