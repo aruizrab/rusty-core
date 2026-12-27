@@ -19,7 +19,7 @@ answered, so both are costly to change.
   the octets of a request, and returns those of the answer. It has no socket, thread or clock. A server and a Web
   Worker only carry octets, so a new call changes neither, and all callers get the same answers.
 - **Whoever owns it calls `advance` with the time that has passed**, and answers calls in between. Each time, only a
-  limited number of inputs is handled and of intervals measured, so that a call does not wait for a long run. This works on
+  limited number of inputs is handled and of intervals measured, and fewer if they lead to many events, so that a call does not wait for a long run. This works on
   the one thread of a browser, and with an ordinary thread in a server. The runs are those of `rusty-core-playback`
   ([ADR 17](0017-snapshots.md)), so the API has no rules of its own about time.
 - **It holds several runs**, because a fork is a run of its own. Each has a name that is never used again.
@@ -41,7 +41,10 @@ answered, so both are costly to change.
   much time as recording it.
 - A filter with a kind or an interface that no event can have is refused. Otherwise, a typing error would look
   like silence. Names are not checked, because a node that has the name can come later.
-- Everybody waits while the core answers one call, so whatever a caller chooses the size of needs a limit.
+- Everybody waits while the core answers one call, so whatever a caller chooses the size of needs a limit. A scenario
+  has many such numbers: phones, gNBs, which all can connect to each other, faults, points on a way, and how often a
+  phone turns. They are counted before the rest of the scenario is checked. What grows only while a run plays has a
+  limit too: a run in which too many messages and timers wait fails.
 - The compiler does not check that every call in the definition is answered. A test has to.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition
   together with the code that answers them.

@@ -45,6 +45,14 @@ pub struct Limits {
     pub runs: u32,
     /// Phones in one run.
     pub phones: u32,
+    /// gNBs in one run. Each can have a connection to every other one.
+    pub gnbs: u32,
+    /// Faults in one run. Each looks at every message, or keeps a copy of the node that it restarts.
+    pub faults: u32,
+    /// Points on the way of a phone. Each phone keeps all of its way.
+    pub points: u32,
+    /// Messages and timers of one run that wait for their time.
+    pub waiting: u32,
     /// The length of a scenario file.
     pub scenario_octets: usize,
     /// The memory for the events of one run, roughly. It can be up to twice as much.
@@ -56,6 +64,10 @@ impl Default for Limits {
         Self {
             runs: 8,
             phones: 10_000,
+            gnbs: 200,
+            faults: 50,
+            points: 1000,
+            waiting: 200_000,
             scenario_octets: 1 << 20,
             event_octets: 64 << 20,
         }
@@ -236,8 +248,9 @@ impl Control {
     }
 
     /// Lets every run that plays go on, by at most `inputs` events that its nodes handle or
-    /// intervals that it measures, so that calls do not have to wait long. `now` is the time that has passed since any moment, always
-    /// the same one.
+    /// intervals that it measures, so that calls do not have to wait long. It is less if they
+    /// lead to many other events. `now` is the time that has passed since any moment, always the
+    /// same one.
     ///
     /// Returns how long nothing has to be done if no call comes, or nothing if no run plays.
     pub fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {
@@ -250,6 +263,10 @@ impl Control {
         let Limits {
             runs,
             phones,
+            gnbs,
+            faults,
+            points,
+            waiting,
             scenario_octets,
             event_octets,
         } = self.limits;
@@ -261,6 +278,10 @@ impl Control {
             limits: Some(api::Limits {
                 runs,
                 phones,
+                gnbs,
+                faults,
+                points,
+                waiting,
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,
             }),

@@ -143,6 +143,15 @@ impl Playback {
         next.filter(|time| *time <= self.end())
     }
 
+    /// When something happens next: a step, or the end of an interval that is measured. A run in
+    /// which nothing is left to do still measures, until the scenario ends.
+    #[must_use]
+    pub fn next_time(&self) -> Option<Time> {
+        let report = self.simulation.sim.hook().next_report();
+        let report = report.filter(|time| *time <= self.end());
+        self.next_step().into_iter().chain(report).min()
+    }
+
     /// Goes on until the run is where it should be, but makes at most `most` steps. Each interval
     /// that is measured counts as one too, because a long time in which nothing happens can have
     /// millions of them.

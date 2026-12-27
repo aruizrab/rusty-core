@@ -17,6 +17,10 @@ pub(crate) struct Run {
     scenario: String,
     /// Only while it plays.
     play: Option<Play>,
+    /// The most messages and timers that may wait.
+    max_waiting: usize,
+    /// Why it cannot go on.
+    problem: Option<String>,
 }
 
 struct Play {
@@ -27,6 +31,14 @@ struct Play {
     /// When it started, and how fast it goes since then.
     pace: Option<(Duration, Pace)>,
 }
+
+/// How many events take as long as one input. It usually leads to two or three.
+const EVENTS_PER_INPUT: u64 = 10;
+/// How often a phone may turn in a whole run. If nobody has asked for long where it is, it makes
+/// up for all of its turns at once, which takes some milliseconds then.
+const MAX_TURNS: u64 = 1_000_000;
+/// Nobody reads more of them at once.
+const MAX_PROBLEMS: usize = 100;
 
 impl Run {
     pub(crate) fn new(yaml: &str, limits: &Limits) -> Result<Self, Error> {
@@ -39,6 +51,8 @@ impl Run {
             playback,
             scenario,
             play: None,
+            max_waiting: limits.waiting as usize,
+            problem: None,
         })
     }
 
@@ -50,14 +64,19 @@ impl Run {
         &self.events
     }
 
+    /// Whether nothing can happen in it any more.
     pub(crate) fn has_ended(&self) -> bool {
-        self.playback.has_ended()
+        self.playback.has_ended() || self.problem.is_some()
     }
 
     /// Starts to play, or changes how it does.
     pub(crate) fn play(&mut self, speed: Option<f64>, until: Option<u64>) -> Result<(), Error> {
         if self.has_ended() {
-            let message = "the run has ended".to_owned();
+            let failed = self.problem.as_ref();
+            let message = failed.map_or_else(
+                || "the run has ended".to_owned(),
+                |problem| format!("the run has failed: {problem}"),
+            );
             return Err(Error::new(Code::FailedPrecondition, message));
         }
         let speed = speed.map(|speed| {
@@ -87,8 +106,8 @@ impl Run {
         self.play = None;
     }
 
-    /// Plays on, by at most `inputs` steps. Returns how long nothing has to be done, or nothing
-    /// if it does not play any more.
+    /// Plays on, by at most `inputs` steps, or fewer if they lead to many events. Returns how long
+    /// nothing has to be done, or nothing if it does not play any more.
     pub(crate) fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {
         let play = self.play.as_mut()?;
         let run = &mut self.playback;
@@ -100,26 +119,43 @@ impl Run {
         let allowed = pace.map_or(play.until, |(since, pace)| {
             pace.due(now.saturating_sub(since)).min(play.until)
         });
-        let mut events = self.events.watch();
-        let progress = run.advance(Until::Time(allowed), inputs.into(), &mut events);
-        if progress == Progress::Limited {
-            return Some(Duration::ZERO);
+        let enough = self.events.count() + u64::from(inputs) * EVENTS_PER_INPUT;
+        let mut left = inputs;
+        // One at a time, because a single one can lead to thousands of messages.
+        while run.advance(Until::Time(allowed), 1, &mut self.events.watch()) == Progress::Limited {
+            let waiting = run.simulation().sim.waiting();
+            if waiting > self.max_waiting {
+                self.problem = Some(format!(
+                    "{waiting} messages and timers wait, and the limit is {}",
+                    self.max_waiting
+                ));
+                self.play = None;
+                return None;
+            }
+            left = left.saturating_sub(1);
+            if left == 0 || self.events.count() >= enough {
+                return Some(Duration::ZERO);
+            }
         }
         let Some((since, pace)) = pace.filter(|_| allowed < play.until) else {
             self.play = None;
             return None;
         };
-        let next = run.next_step();
+        let next = run.next_time();
         let next = next.map_or(play.until, |next| next.min(play.until));
         Some(pace.until(next).saturating_sub(now.saturating_sub(since)))
     }
 
     pub(crate) fn describe(&self, name: String) -> api::Run {
         let sim = &self.simulation().sim;
-        let state = match (&self.play, self.has_ended()) {
-            (_, true) => api::RunState::Ended,
-            (Some(_), false) => api::RunState::Playing,
-            (None, false) => api::RunState::Paused,
+        let state = if self.problem.is_some() {
+            api::RunState::Failed
+        } else if self.playback.has_ended() {
+            api::RunState::Ended
+        } else if self.play.is_some() {
+            api::RunState::Playing
+        } else {
+            api::RunState::Paused
         };
         let mut run = api::Run {
             run: name,
@@ -129,6 +165,7 @@ impl Run {
             events: self.events.count(),
             scenario_sha256: self.scenario.clone(),
             seed: self.playback.scenario().seed,
+            problem: self.problem.clone().unwrap_or_default(),
             ..api::Run::default()
         };
         for (_, node) in sim.nodes() {
@@ -156,23 +193,45 @@ fn check(yaml: &str, limits: &Limits) -> Result<Scenario, Error> {
     if yaml.len() > most {
         return too_much(format!("the scenario has more than {most} octets"));
     }
-    let scenario =
-        Scenario::parse(yaml).map_err(|problems| cannot_start(&StartError::Scenario(problems)))?;
-    let in_groups = scenario.groups.values().map(|group| u64::from(group.count));
-    let phones = scenario.phones.len() as u64 + in_groups.sum::<u64>();
-    let most = limits.phones;
-    if phones > most.into() {
-        return too_much(format!(
-            "the scenario has {phones} phones, and the limit is {most}"
-        ));
+    let invalid = |problems| cannot_start(&StartError::Scenario(problems));
+    let size = Scenario::size(yaml).map_err(|problem| invalid(vec![problem]))?;
+    let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+    for (what, found, most) in [
+        ("phones", size.phones, limits.phones),
+        ("gNBs", count(size.gnbs), limits.gnbs),
+        ("faults", count(size.faults), limits.faults),
+        ("points on a path", count(size.points), limits.points),
+    ] {
+        if found > most.into() {
+            return too_much(format!(
+                "the scenario has {found} {what}, and the limit is {most}"
+            ));
+        }
+    }
+    let scenario = Scenario::parse(yaml).map_err(invalid)?;
+    for (name, group) in &scenario.groups {
+        let mobility = group.mobility.as_ref();
+        if mobility.is_some_and(|mobility| mobility.turns(scenario.stop.at) > MAX_TURNS) {
+            return too_much(format!(
+                "each phone of {name} turns more than {MAX_TURNS} times, which is the limit"
+            ));
+        }
     }
     Ok(scenario)
 }
 
 fn cannot_start(error: &StartError) -> Error {
-    let what = match error {
-        StartError::Scenario(_) => "not a valid scenario:\n",
-        StartError::Setup(_) => "the scenario cannot run: ",
-    };
-    Error::invalid(format!("{what}{error}"))
+    match error {
+        StartError::Scenario(problems) => {
+            let mut lines = vec!["not a valid scenario:".to_owned()];
+            let shown = problems.iter().take(MAX_PROBLEMS);
+            lines.extend(shown.map(ToString::to_string));
+            let more = problems.len().saturating_sub(MAX_PROBLEMS);
+            if more > 0 {
+                lines.push(format!("and {more} more"));
+            }
+            Error::invalid(lines.join("\n"))
+        }
+        StartError::Setup(error) => Error::invalid(format!("the scenario cannot run: {error}")),
+    }
 }

@@ -14,7 +14,7 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Action, Capture, Gnb, Interface, MEASURE_EVERY, Misbehavior, MisbehaviorKind, Name, Network,
-    OpenSession, Phone, Problem, Scenario, Security, SessionType, Step, Stop, Subscription,
+    OpenSession, Phone, Problem, Scenario, Security, SessionType, Size, Step, Stop, Subscription,
 };
 
 mod faults;
@@ -383,6 +383,25 @@ where
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     read::<File>(yaml).map_err(|problem| vec![problem])?.check()
+}
+
+pub(crate) fn size(yaml: &str) -> Result<Size, Problem> {
+    let file: File = read(yaml)?;
+    let in_groups = file
+        .groups
+        .values()
+        .map(|group| u64::from(group.count.value));
+    Ok(Size {
+        phones: file.phones.len() as u64 + in_groups.sum::<u64>(),
+        gnbs: file.gnbs.len(),
+        faults: file.faults.len(),
+        points: file
+            .groups
+            .values()
+            .map(groups::GroupFile::points)
+            .max()
+            .unwrap_or(0),
+    })
 }
 
 /// Reads a file without looking for contradictions. Fails at the first thing that it does not

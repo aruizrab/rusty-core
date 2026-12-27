@@ -253,6 +253,30 @@ fn the_speed_decides_how_the_time_passes() {
     }
 }
 
+/// A long time in which nothing happens but measurements, which are not late.
+#[test]
+fn the_time_also_passes_while_nothing_happens() {
+    let mut control = Control::default();
+    let long = PING.replace("at: 5s", "at: 60s");
+    assert_ne!(long, PING);
+    create(&mut control, &long).unwrap();
+    play(&mut control, "run-1", Some(1.0), None).unwrap();
+    let mut now = Duration::ZERO;
+    let mut second = 0;
+    while let Some(wait) = control.advance(now, 1000) {
+        assert!(wait <= Duration::from_secs(1), "{wait:?} at {now:?}");
+        assert!(
+            second == now.as_secs() || wait > Duration::ZERO,
+            "at {now:?}"
+        );
+        let run = get(&mut control, "run-1").unwrap();
+        assert_eq!(u128::from(run.time_ns), now.as_nanos());
+        second = now.as_secs();
+        now += wait;
+    }
+    assert_eq!(now, Duration::from_mins(1));
+}
+
 /// The last measurements come after the last message, at the same moment.
 #[test]
 fn a_run_ends_only_after_all_that_happens_at_its_end() {
@@ -327,6 +351,136 @@ fn what_cannot_run_is_refused_and_leaves_nothing_behind() {
     // Nobody takes the new run for the old one.
     assert_eq!(create(&mut control, PING).unwrap().run, "run-3");
     assert_eq!(list(&mut control), ["run-2", "run-3"]);
+}
+
+/// A scenario in which 100 phones move between gNBs that all know each other.
+fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
+    let names: Vec<_> = (0..gnbs).map(|number| format!("g{number}")).collect();
+    let lines = names.iter().zip(1..).map(|(name, id)| {
+        format!(
+            "  {name}: {{id: {id:06x}/24, tracking_area: '000001', position: {{x: {id}, y: 0}}}}\n"
+        )
+    });
+    format!(
+        "format: 1\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
+         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\ntimeline: []\n\
+         capture: {{interfaces: []}}\nstop: {{at: 1h}}\ngroups:\n  walkers:\n    count: 100\n    \
+         first_supi: imsi-999700000000001\n    gnbs: [{}]\n    \
+         arrival: {{start: 0s, pattern: together}}\n    mobility: {{{mobility}}}\n{more}",
+        lines.collect::<String>(),
+        names.join(", ")
+    )
+}
+
+#[test]
+fn nothing_in_a_scenario_is_without_a_limit() {
+    let limits = Limits {
+        gnbs: 3,
+        faults: 2,
+        points: 4,
+        ..Limits::default()
+    };
+    let path = |points: usize| {
+        let points = vec!["{x: 0, y: 0}, {x: 9, y: 0}"; points / 2].join(", ");
+        format!("model: path, speed: 5km/h, points: [{points}]")
+    };
+    let place = |far: u32| {
+        format!(
+            "model: random_waypoint, speed: 500km/h, area: {{from: {{x: 0, y: 0}}, to: {{x: {far}, y: 0}}}}"
+        )
+    };
+    let faults = |count: usize| {
+        let faults =
+            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, node: amf}}\n"));
+        format!("faults:\n{}", faults.collect::<String>())
+    };
+    let mut control = Control::new(limits);
+    create(&mut control, &moving(3, &path(4), &faults(2))).unwrap();
+    create(&mut control, &moving(3, &place(10), "")).unwrap();
+    for (scenario, problem) in [
+        (moving(4, &path(4), ""), "4 gNBs, and the limit is 3"),
+        (
+            moving(3, &path(6), ""),
+            "6 points on a path, and the limit is 4",
+        ),
+        (
+            moving(3, &path(4), &faults(3)),
+            "3 faults, and the limit is 2",
+        ),
+        // It turns every few milliseconds.
+        (
+            moving(3, &place(1), ""),
+            "each phone of walkers turns more than",
+        ),
+    ] {
+        let error = create(&mut control, &scenario).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted, "{error}");
+        assert!(error.message.contains(problem), "{error}");
+    }
+
+    // Also what is wrong in it does not get longer and longer.
+    let steps = "  - {at: 0s, phone: x, do: ping}\n".repeat(150);
+    let wrong = PING.replace("timeline:\n", &format!("timeline:\n{steps}"));
+    let error = create(&mut control, &wrong).unwrap_err();
+    assert_eq!(error.message.lines().count(), 102, "{error}");
+    assert!(error.message.ends_with("\nand 50 more"), "{error}");
+}
+
+#[test]
+fn a_run_with_too_much_under_way_fails() {
+    let limits = Limits {
+        waiting: 500,
+        ..Limits::default()
+    };
+    // Every message on N2 becomes several, and so do all that they lead to.
+    let faults = (0..5).map(|number| {
+        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
+    });
+    let scenario = format!("{PING}faults:\n{}", faults.collect::<String>());
+    let mut control = Control::new(limits);
+    create(&mut control, &scenario).unwrap();
+    play(&mut control, "run-1", None, None).unwrap();
+    // Not even one long call goes on for much longer.
+    assert_eq!(control.advance(Duration::ZERO, u32::MAX), None);
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!(run.state(), RunState::Failed);
+    assert!(run.problem.contains("the limit is 500"), "{}", run.problem);
+    let error = play(&mut control, "run-1", None, None).unwrap_err();
+    assert_eq!(error.code, Code::FailedPrecondition);
+    assert!(error.message.contains(&run.problem), "{error}");
+    // What happened until then is still there, and a stream ends.
+    let request = StreamEventsRequest {
+        stop_at_newest: false,
+        ..all("run-1")
+    };
+    assert_eq!(events(&control, &request).len() as u64, run.events);
+    let mut stream = control
+        .subscribe("StreamEvents", &request.encode_to_vec())
+        .unwrap();
+    while let Next::Answer(_) = control.next(&mut stream).unwrap() {}
+    assert_eq!(control.next(&mut stream), Ok(Next::End));
+}
+
+/// One input can lead to thousands of packets, so the number of inputs alone says little.
+#[test]
+fn a_burst_of_packets_does_not_keep_anybody_waiting() {
+    let mut control = Control::default();
+    let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
+    let groups = format!(
+        "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
+         arrival: {{start: 0s, pattern: together}}, open_session_after: 100ms, {traffic}}}\n"
+    );
+    create(&mut control, &format!("{PING}{groups}")).unwrap();
+    play(&mut control, "run-1", None, Some(2 * SECOND)).unwrap();
+    let mut most = 0;
+    let mut before = 0;
+    while control.advance(Duration::ZERO, 100).is_some() {
+        let events = get(&mut control, "run-1").unwrap().events;
+        most = most.max(events - before);
+        before = events;
+    }
+    // The last input of a call may be such a burst.
+    assert!((5000..7000).contains(&most), "{most}");
 }
 
 #[test]
