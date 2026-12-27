@@ -70,7 +70,10 @@ impl Batch {
                 continue;
             };
             let mut value = || {
-                let value = args.next();
+                let is_value = |value: &&OsString| {
+                    !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--")
+                };
+                let value = args.next().filter(is_value);
                 value.ok_or_else(|| format!("{option} needs a value"))
             };
             let is_new = match option {
@@ -372,6 +375,7 @@ mod tests {
             ("", "at least one scenario"),
             ("--seeds 1-2", "at least one scenario"),
             ("a --seeds", "--seeds needs a value"),
+            ("--record --seeds a", "--record needs a value"),
             ("a --seeds 2-1", "--seeds 2-1: expected"),
             ("a --seeds -1", "--seeds -1: expected"),
             ("a --seeds 1-", "--seeds 1-: expected"),
@@ -383,6 +387,9 @@ mod tests {
             let found = parse(line).unwrap_err();
             assert!(found.contains(message), "{line}: {found}");
         }
+        let nowhere = ["a", "--record", ""].map(OsString::from);
+        let found = Batch::parse(&nowhere).unwrap_err();
+        assert_eq!(found, "--record needs a value");
     }
 
     #[test]

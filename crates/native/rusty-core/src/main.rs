@@ -30,8 +30,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(feature = "run", target_os = "linux"))]
 macro_rules! usage_of_run {
     () => {
-        "\
-  rusty-core run <configuration> <keys> [<directory>]
+        "  rusty-core run <configuration> <keys> [<directory>]
                                        Run a core for radios outside until it is
                                        interrupted, and record it in a new directory
 "
@@ -56,8 +55,7 @@ Usage:
                                        of its own
 ",
     usage_of_run!(),
-    "\
-  rusty-core validate <file>           Check a scenario without running it
+    "  rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );

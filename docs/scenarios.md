@@ -95,7 +95,7 @@ cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-da
 | `--jobs` | How many runs go on at the same time | As many as there are processors |
 | `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7` | Nothing is recorded |
 
-It prints a line for each run, in the order of the list: what `sim` says at the end, and the checksum of the recording.
+It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
 The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
 
 - **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
@@ -105,7 +105,8 @@ The last line says how many succeeded, and how fast that was. If any failed, the
   valid, and for a bug that ends a run. But the system ends all of them if the memory runs out. Each run needs as much
   [memory](performance.md) as alone, so use `--jobs` if they are large.
 - **Nothing is overwritten.** A run whose directory exists already fails. So the same `--record` with other
-  seeds adds to what is there.
+  seeds adds to what is there. After an interrupt, delete the directories without a `manifest.json`, which were cut
+  short, before you run the rest again.
 - **Runs are called like their files**, so two files in one list need different names.
 
 ## Format
