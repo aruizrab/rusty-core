@@ -21,7 +21,7 @@ everything that happens, and to do it again. Rusty Core is built for that. It is
 base stations (gNBs), for research, for testing, and for data to train AI and machine learning models on.
 
 - **A whole network in one program.** One command starts the core, the gNBs and the phones. There is no kernel
-  module, no database and no cluster to set up, and the [container image](docs/container.md) has less than 20 MB.
+  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 25 MB.
 - **Runs become datasets.** Get [every message and event](docs/datasets.md) as Parquet, captures for Wireshark, and
   measurements. Inject faults or phones that misbehave, and the data [labels what followed](docs/datasets.md#labels).
 - **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
