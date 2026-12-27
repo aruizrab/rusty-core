@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_codec::nas::sm::FlowDescription;
-use rusty_core_codec::session::Ambr;
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
@@ -110,6 +110,21 @@ impl Run {
             (maximum.uplink, maximum.downlink)
         });
         sessions.collect()
+    }
+
+    /// What the gNBs know that each phone may use in all its sessions, in megabits up and down.
+    fn limits_of_phones(&self) -> Vec<(u64, u64)> {
+        let sim = &self.simulation.sim;
+        let nodes = || self.simulation.names.keys().copied();
+        let gnbs = nodes().filter_map(|node| match sim.node(node) {
+            Some(AnyNode::Gnb(gnb)) => Some(gnb),
+            _ => None,
+        });
+        let limits = gnbs.flat_map(|gnb| nodes().filter_map(|phone| gnb.limit(phone)));
+        let mega = |rate: BitRate| rate.get() / 1_000_000;
+        limits
+            .map(|limit| (mega(limit.uplink), mega(limit.downlink)))
+            .collect()
     }
 
     fn changes_of(&self, name: &str) -> &[Terms] {
@@ -243,6 +258,12 @@ fn a_pcf_without_changes_decides_like_the_subscription() {
     // A question and an answer for each phone and each session.
     assert_eq!(runs.each_ref().map(|run| run.log.npcf), [28, 0]);
     assert_eq!(runs[0].limits(), runs[1].limits());
+    // The gNBs know what a phone may do in all also without a PCF (TS 38.413 §8.2.1.2).
+    for run in &runs {
+        let limits = run.limits_of_phones();
+        assert_eq!(limits.len(), 7);
+        assert!(limits.iter().all(|it| *it == (1000, 1000)), "{limits:?}");
+    }
 }
 
 /// TS 23.502 §4.16.2.2. The first phone has its session before the limit, and the last registers

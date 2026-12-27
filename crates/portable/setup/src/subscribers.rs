@@ -27,8 +27,7 @@ pub(crate) const PHONE_LIMIT: Ambr = {
 ///
 /// A phone may use its only slice, or else all slices of the network. The first one in
 /// [`Network::slices`](rusty_core_scenario::Network::slices) is then its default.
-/// In each, it may open IPv4 sessions with the only data network. Only a PCF changes how much they
-/// may use together, so without one there is no such limit.
+/// In each, it may open IPv4 sessions with the only data network.
 ///
 /// # Errors
 ///
@@ -46,7 +45,7 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
         let subscriber = Subscriber {
             authentication,
             slices: SubscribedSlices::new(default, other)?,
-            ue_ambr: scenario.network.pcf.as_ref().map(|_| PHONE_LIMIT),
+            ue_ambr: Some(PHONE_LIMIT),
             data_networks: data_networks(slices),
         };
         known.insert(phone.supi, subscriber);

@@ -441,8 +441,9 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::LimitChanged(phone) => format!("changed the limit of phone {}", phone.get()),
         amf::Event::LimitNotChanged { phone, cause } => {
             format!(
-                "could not change the limit of phone {}: {cause:?}",
-                phone.get()
+                "could not change the limit of phone {}: {}",
+                phone.get(),
+                reason(*cause)
             )
         }
         amf::Event::NoPolicy { error, .. } => {
