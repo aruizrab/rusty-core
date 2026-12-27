@@ -19,6 +19,10 @@ It reads a [configuration](#configuration) and a file with [keys](#keys), prints
 until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at the end, it also
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
+A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, and the core
+goes on and says so. What the program prints has no limit. With many phones that is a lot, so if you keep it in a file or a journal,
+limit that there.
+
 - A line that begins with `n2`, `n3` or `n6` is about the connections themselves, for example which [SCTP](sctp.md) it uses.
 - Each connection of a gNB has a name of its own, such as `connection-2`. A gNB that comes back gets another one.
 - Senders of packets of phones are shown by their address, because nothing in such a packet says which gNB it is.
@@ -65,6 +69,7 @@ capture:
   measure_every: 1s          # The length of the intervals for measurements, also those for Prometheus.
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
+  size_limit_mib: 10240      # The recording ends when its files have this size.
 ```
 
 The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached

@@ -129,6 +129,7 @@ pub(crate) fn run(
         gateway: gateway.as_ref(),
         page: page.as_ref().map(|page| (page, CurrentMetrics::default())),
         names: &names,
+        size_limit: parsed.capture.size_limit,
         has_warned: false,
     };
     if let Some(address) = parsed.metrics {
@@ -171,6 +172,8 @@ struct Observers<'a, W> {
     /// What Prometheus gets, and what it is made from.
     page: Option<(&'a Page, CurrentMetrics)>,
     names: &'a BTreeMap<NodeId, String>,
+    /// How many octets the files of the recording may have.
+    size_limit: u64,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
 }
@@ -192,6 +195,7 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
         }
         if let Some((_, recording)) = &mut self.recording {
             recording.observer().event(event);
+            self.end_full_recording();
         }
     }
 }
@@ -216,6 +220,29 @@ impl<W: Write> Observers<'_, W> {
             ));
         }
         self.printer.flush().map_err(crate::cannot_write_output)
+    }
+}
+
+impl<W> Observers<'_, W> {
+    /// Completes the recording if it is as large as it may get, so that nobody can fill the disk.
+    fn end_full_recording(&mut self) {
+        let is_full = |(_, recording): &mut (&Path, Recording<'_>)| {
+            recording.problem().is_none() && recording.size() >= self.size_limit
+        };
+        let Some((directory, recording)) = self.recording.take_if(is_full) else {
+            return;
+        };
+        let directory = directory.display();
+        let limit = self.size_limit >> 20;
+        match recording.finish() {
+            Ok(checksum) => warn(format_args!(
+                "the recording in {directory} has reached {limit} MiB and ends here, but the core \
+                 goes on. For a longer one, raise size_limit_mib. sha256:{checksum}"
+            )),
+            Err(error) => warn(format_args!(
+                "nothing more is recorded in {directory}: {error}"
+            )),
+        }
     }
 }
 
@@ -494,6 +521,9 @@ fn warn(text: fmt::Arguments<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+    use std::process;
+
     use super::*;
 
     /// Which would have its identity until then.
@@ -534,5 +564,64 @@ mod tests {
         assert_eq!(open_page("metrics: {address: '::1'}"), None);
         let open = open_page("metrics: {address: 0.0.0.0}");
         assert_eq!(open.as_deref(), Some("0.0.0.0:9464"));
+    }
+
+    #[test]
+    fn a_recording_ends_at_its_limit_and_the_core_goes_on() {
+        let yaml = "format: 1\nnetwork: {plmn: 999-70, slices: [1]}\n\
+                    capture: {interfaces: [n3], size_limit_mib: 1}\n";
+        let parsed = Configuration::parse(yaml).unwrap();
+        let keys = "format: 1\nsubscribers: [{supi: imsi-999700000000001, \
+                    k: 00112233445566778899aabbccddeeff, opc: 63bfa50ee6523365ff14c1f45f88737d}]\n";
+        let secrets = KeyFile::parse(keys, &parsed).unwrap();
+        let mut core = LiveCore::new(&parsed, &secrets, System::default(), 0).unwrap();
+        let (names, addresses) = (core.names.clone(), core.addresses.clone());
+        let directory = std::env::temp_dir().join(format!("rusty-core-limit-{}", process::id()));
+        let new = |create| Recorder::live(&parsed, yaml, [], &names, &addresses, create);
+        let recording = Recording::start(&directory, new).unwrap();
+        let mut printed = Vec::new();
+        let mut observers = Observers {
+            printer: Printer::new(&names, &[], &mut printed),
+            recording: Some((&directory, recording)),
+            gateway: None,
+            page: None,
+            names: &names,
+            size_limit: parsed.capture.size_limit,
+            has_warned: false,
+        };
+
+        // Packets for a tunnel that does not exist, as a stranger could send them.
+        let peer = LiveCore::<System>::n3_peer(Ipv4Addr::new(192, 0, 2, 1));
+        let packet = [0x30, 0xff, 0, 0, 0, 0, 0, 1];
+        let mut sent = 0;
+        while observers.recording.is_some() {
+            sent += 1;
+            assert!(sent < 10_000);
+            let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
+            core.sim.send(peer, UPF, message, &mut observers);
+            core.sim.run_until(core.sim.now(), &mut observers);
+            observers.flush().unwrap();
+        }
+        let size = |name| fs::metadata(directory.join(name)).unwrap().len();
+        let content = fs::read_dir(&directory).unwrap();
+        let total: u64 = content
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!((1 << 20..9 << 17).contains(&total), "{total}");
+        assert!(size("manifest.json") > 0);
+        let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
+        assert!(events.ends_with("}\n"));
+        fs::remove_dir_all(&directory).unwrap();
+
+        let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
+        core.sim.send(peer, UPF, message, &mut observers);
+        observers.flush().unwrap();
+        assert!(!directory.exists());
+        drop(observers);
+        assert!(
+            String::from_utf8(printed)
+                .unwrap()
+                .contains("dropped a packet")
+        );
     }
 }
