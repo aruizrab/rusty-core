@@ -14,6 +14,8 @@ use serde::Serialize;
 /// A run that is being recorded.
 pub(crate) struct Recording<'a> {
     directory: PathBuf,
+    /// The directories above it that were made for it, from the outside to the inside.
+    above: Vec<PathBuf>,
     recorder: Recorder<'a, BufWriter<File>, Create>,
     started_at: SystemTime,
     started: Instant,
@@ -36,6 +38,13 @@ const BUFFER: usize = 1 << 16;
 /// Creates a file of a dataset.
 pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
 
+/// The directories above this one, from the outside to the inside.
+fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
+    let parents: Vec<_> = directory.ancestors().skip(1).collect();
+    let parents = parents.into_iter().rev();
+    parents.filter(|parent| !parent.as_os_str().is_empty())
+}
+
 impl<'a> Recording<'a> {
     /// Creates the directory, which must not exist yet, so that no run is ever
     /// overwritten or mixed with another.
@@ -45,8 +54,14 @@ impl<'a> Recording<'a> {
         directory: &Path,
         new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<File>, Create>>,
     ) -> io::Result<Self> {
-        if let Some(parent) = directory.parent() {
-            fs::create_dir_all(parent)?;
+        let mut above = Vec::new();
+        for parent in parents(directory) {
+            // Only what this program made itself may ever be removed.
+            match fs::create_dir(parent) {
+                Ok(()) => above.push(parent.to_owned()),
+                Err(_) if parent.is_dir() => {}
+                Err(error) => return Err(error),
+            }
         }
         fs::create_dir(directory)?;
         let directory = directory.to_owned();
@@ -58,6 +73,7 @@ impl<'a> Recording<'a> {
         Ok(Self {
             recorder: new(create)?,
             directory,
+            above,
             started_at: SystemTime::now(),
             started: Instant::now(),
         })
@@ -68,10 +84,34 @@ impl<'a> Recording<'a> {
         &mut self.recorder
     }
 
+    /// The recorder, to tell it about the run.
+    pub(crate) fn recorder(&mut self) -> &mut Recorder<'a, BufWriter<File>, Create> {
+        &mut self.recorder
+    }
+
     /// What went wrong, if anything did. Nothing is recorded after that.
-    #[cfg(all(feature = "run", target_os = "linux"))]
     pub(crate) fn problem(&self) -> Option<&io::Error> {
         self.recorder.problem()
+    }
+
+    /// Removes the directory, which has nothing but what was recorded, and those that were made for
+    /// it.
+    pub(crate) fn abandon(self) -> io::Result<()> {
+        let Self {
+            recorder,
+            directory,
+            above,
+            ..
+        } = self;
+        drop(recorder);
+        fs::remove_dir_all(directory)?;
+        for directory in above.iter().rev() {
+            // Somebody else may use it by now.
+            if fs::remove_dir(directory).is_err() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Completes the directory and returns the checksum of the dataset.

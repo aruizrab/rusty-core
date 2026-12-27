@@ -1,9 +1,12 @@
 use std::fmt;
 
-use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
+use rusty_core_dataset::{Moment, Parent};
+use rusty_core_node::{EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_scenario::{Problem, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
 use serde::{Deserialize, Serialize};
+
+use crate::SaveError;
 
 /// One simulated run, which stands still unless somebody advances it.
 #[derive(Clone)]
@@ -13,6 +16,7 @@ pub struct Playback {
     simulation: Simulation,
     steps: u64,
     settled: bool,
+    parent: Option<Parent>,
 }
 
 /// Where a run is. The same scenario is always in the same state there.
@@ -38,7 +42,7 @@ pub enum Until {
     Message,
     /// The event with this number, or the next one if the number is missing. The rest of the
     /// step in which it happens belongs to it.
-    Event(EventId),
+    Event(u64),
     /// Everything up to and including this time.
     Time(Time),
 }
@@ -92,7 +96,42 @@ impl Playback {
             simulation,
             steps: 0,
             settled: false,
+            parent: None,
         })
+    }
+
+    /// The same run once more, which goes its own way from here on. Its dataset should
+    /// [name this one](rusty_core_dataset::Recorder::forked_from).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Playback::snapshot`], which identifies this run.
+    pub fn fork(&self) -> Result<Self, SaveError> {
+        let mut fork = self.clone();
+        fork.parent = Some(Parent {
+            snapshot: self.snapshot()?.sha256(),
+            until: self.moment(),
+        });
+        Ok(fork)
+    }
+
+    /// The run that this one is a fork of.
+    #[must_use]
+    pub const fn parent(&self) -> Option<&Parent> {
+        self.parent.as_ref()
+    }
+
+    pub(crate) fn set_parent(&mut self, parent: Option<Parent>) {
+        self.parent = parent;
+    }
+
+    /// Where the run is, as events and datasets say it.
+    #[must_use]
+    pub fn moment(&self) -> Moment {
+        Moment {
+            time: self.simulation.sim.now(),
+            next_event: self.simulation.sim.next_event(),
+        }
     }
 
     /// The text of the scenario.
@@ -163,7 +202,7 @@ impl Playback {
             let is_there = match until {
                 Until::Steps(steps) => made >= steps,
                 Until::Message => arrived,
-                Until::Event(event) => self.simulation.sim.next_event() > event,
+                Until::Event(event) => self.simulation.sim.next_event().as_u64() > event,
                 Until::Time(time) if time < end && next.is_none_or(|next| next > time) => {
                     // It may be past that already, and time never goes back.
                     if time >= self.simulation.sim.now() {
