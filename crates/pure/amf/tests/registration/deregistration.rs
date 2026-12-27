@@ -394,8 +394,8 @@ fn a_phone_that_registers_is_rejected() {
     let (mut network, mut phone) = Network::secured();
     let asked = network.uplink(protected(&mut phone, SecurityModeComplete::default()));
     let log = remove(&mut network);
-    let reject = RegistrationReject { cause: CAUSE };
-    assert_eq!(answers(&log, &mut phone), [reject.into()]);
+    let reject = RegistrationReject::new(CAUSE);
+    assert_eq!(answers(&log, &mut phone), [reject.clone().into()]);
     assert_eq!(log.failure(), Failure::Rejected(CAUSE));
     assert_udm_knows(&log);
     network.answer_registration(&asked, Ok(())).assert_silent();

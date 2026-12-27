@@ -266,7 +266,7 @@ fn an_unknown_phone_is_refused() {
     let mut core = Core::new("    subscription: unknown\n");
     let log = core.connect();
     let cause = GmmCause::IllegalUe;
-    log.assert_refused(RegistrationReject { cause });
+    log.assert_refused(RegistrationReject::new(cause));
     assert_eq!(log.failures, [Failure::Rejected(cause)]);
     assert_eq!(core.amf().connected_phones(), 0);
 }

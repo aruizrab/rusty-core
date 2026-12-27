@@ -1591,7 +1591,7 @@ fn authenticate_and_accept(bench: &mut Bench) -> Vec<Did> {
 fn waits_while_the_phone_doubts_a_refusal() {
     let mut bench = Bench::registering();
     let cause = GmmCause::IllegalUe;
-    let did = bench.plain(RegistrationReject { cause });
+    let did = bench.plain(RegistrationReject::new(cause));
     let Some(Did::Reported(Event::WillRetry { after })) = did.last() else {
         panic!("the phone does not try again: {did:?}")
     };

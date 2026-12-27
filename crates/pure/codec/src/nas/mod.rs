@@ -40,8 +40,8 @@ pub mod sm;
 
 pub use cause::GmmCause;
 pub use elements::{
-    AccessType, Algorithm, IdentityType, KeySet, MobileIdentity, NasContainer, RegistrationKind,
-    RequestType, ServiceType, Timer, UeSecurityCapability,
+    AccessType, Algorithm, IdentityType, KeySet, MobileIdentity, NasContainer, RefusedSlice,
+    RegistrationKind, RequestType, ServiceType, SliceRefusal, Timer, UeSecurityCapability,
 };
 pub use envelope::{Pdu, ProtectedMessage, SecurityHeader, protect};
 pub use error::{DecodeError, EncodeError};

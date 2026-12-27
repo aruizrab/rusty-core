@@ -14,7 +14,8 @@ use rusty_core_types::{
 
 use super::{
     AccessType, DecodeError, EncodeError, GmmCause, IdentityType, KeySet, MobileIdentity,
-    RegistrationKind, RequestType, ServiceType, Timer, UeSecurityCapability,
+    RefusedSlice, RegistrationKind, RequestType, ServiceType, SliceRefusal, Timer,
+    UeSecurityCapability,
 };
 
 /// Slices in an allowed or requested NSSAI (TS 24.501 §9.11.3.37).
@@ -334,6 +335,49 @@ pub(super) fn slices_to_wire(
     }
     let slices: Vec<_> = slices.iter().copied().map(slice_to_wire).collect();
     wire::Nssai::from_snssais(&slices).map_err(|_| EncodeError::Invalid(field))
+}
+
+/// Reads the first 8 slices, as §9.11.3.46 asks of a phone. One with a reserved cause says
+/// nothing that the phone could act on, so it is dropped.
+pub(super) fn refused_from_wire(refused: &wire::RejectedNssai) -> Vec<RefusedSlice> {
+    use wire::RejectedNssaiCause as Cause;
+
+    let refused = refused.entries().into_iter();
+    let refused = refused.filter_map(|(cause, slice)| {
+        Some(RefusedSlice {
+            slice: slice_from_parts(slice.sst, slice.sd)?,
+            reason: match cause {
+                Cause::NotAvailableInPlmnOrSnpn => SliceRefusal::NotInNetwork,
+                Cause::NotAvailableInRegistrationArea => SliceRefusal::NotInArea,
+                Cause::AuthenticationOrAuthorizationFailedOrRevoked => {
+                    SliceRefusal::NotAuthenticated
+                }
+                _ => return None,
+            },
+        })
+    });
+    refused.collect()
+}
+
+/// Writes up to 8 slices. Without any, there is no element.
+pub(super) fn refused_to_wire(
+    refused: &[RefusedSlice],
+) -> Result<Option<wire::RejectedNssai>, EncodeError> {
+    use wire::RejectedNssaiCause as Cause;
+
+    if refused.is_empty() {
+        return Ok(None);
+    }
+    let slices: Vec<_> = refused.iter().map(|it| slice_to_wire(it.slice)).collect();
+    let causes = refused.iter().map(|it| match it.reason {
+        SliceRefusal::NotInNetwork => Cause::NotAvailableInPlmnOrSnpn,
+        SliceRefusal::NotInArea => Cause::NotAvailableInRegistrationArea,
+        SliceRefusal::NotAuthenticated => Cause::AuthenticationOrAuthorizationFailedOrRevoked,
+    });
+    let entries: Vec<_> = causes.zip(&slices).collect();
+    wire::RejectedNssai::from_entries(&entries)
+        .map(Some)
+        .map_err(|_| EncodeError::Invalid("refused_slices"))
 }
 
 fn area_from_wire(area: &wire_id::Tai5gs) -> Option<Tai> {
