@@ -6,6 +6,7 @@ use std::{
     io::{self, Write},
 };
 
+use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
@@ -41,7 +42,8 @@ pub(crate) fn run(
 /// The list says what is not as it should be at the end: a gNB that is not
 /// connected to the core, a phone or data session that is not registered or open and
 /// should be, or the other way around, a phone that got more or fewer answers to its
-/// pings than it should, or one that did not get all the traffic that it asked for. If it is empty, the run was a success.
+/// pings than it should, or one that did not get all the traffic that it asked for, except what was
+/// lost while it went to another gNB. If it is empty, the run was a success.
 ///
 /// # Errors
 ///
@@ -68,6 +70,16 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
+    let mut lost = BTreeMap::<NodeId, Amount>::new();
+    for (_, node) in sim.nodes() {
+        if let AnyNode::Gnb(gnb) = node {
+            for (phone, amount) in gnb.lost_between_gnbs() {
+                let of_phone = lost.entry(phone).or_default();
+                *of_phone = of_phone.plus(amount);
+                totals.lost += amount.packets;
+            }
+        }
+    }
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
@@ -111,8 +123,10 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
-                if traffic.received != traffic.wanted {
-                    let (name, got, all) = (name(), traffic.received, traffic.wanted);
+                let (got, all) = (traffic.received, traffic.wanted);
+                let lost = lost.get(&id).copied().unwrap_or_default();
+                if got != all && got.plus(lost) != all {
+                    let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
                         got.packets, all.packets
@@ -150,6 +164,8 @@ pub(crate) struct Totals {
     /// Packets of traffic.
     sent: u64,
     received: u64,
+    /// Packets for phones that had just left for another gNB.
+    lost: u64,
     bursts_not_sent: u64,
 }
 
@@ -172,6 +188,7 @@ impl fmt::Display for Totals {
             answers,
             sent,
             received,
+            lost,
             bursts_not_sent,
         } = self;
         write!(f, "{connected} of {gnbs} gNBs connected")?;
@@ -189,6 +206,9 @@ impl fmt::Display for Totals {
                 f,
                 ", {sent} packets of traffic sent and {received} received"
             )?;
+        }
+        if *lost > 0 {
+            write!(f, ", {lost} packets lost in handovers")?;
         }
         if *bursts_not_sent > 0 {
             write!(f, ", {bursts_not_sent} bursts not sent")?;
@@ -417,6 +437,26 @@ mod tests {
         let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
         let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
         assert!(failed.contains(&expected), "{failed:?}");
+    }
+
+    /// An answer from the data network arrives just when the phone has left.
+    #[test]
+    fn a_packet_that_a_handover_lost_is_no_failure() {
+        let moving = include_str!("../../../../scenarios/moving-phones.yaml");
+        let steady = "traffic: {every: 100ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}\n    mobility:\n      model: path";
+        let yaml = moving.replace("mobility:\n      model: path", steady);
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut out = Vec::new();
+        let failed = run(
+            &mut simulation,
+            Time::from_nanos(30_000_000_000),
+            &mut out,
+            (),
+        );
+        assert_eq!(failed.unwrap(), Vec::<String>::new());
+        let text = String::from_utf8(out).unwrap();
+        let last = text.lines().last().unwrap();
+        assert!(last.contains(" packets lost in handovers"), "{last}");
     }
 
     /// The SMF only has IPv4.

@@ -45,6 +45,11 @@ says how a new section is made.
   `PhoneExpected`, `PhoneNotTaken`, `PhoneArrived` and `PhoneNotArrived` of a gNB, `HandedOver` and
   `NotArrived` of a phone, and the messages `HearsBetter`, `HandOver`, `Arrive` and `Arrived` on the
   radio.
+- gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
+  `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
+  `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- The last line of a run says how many packets were lost because a phone had just left for another
+  gNB. A run does not fail because of them.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
   processors. The released binaries use the memory allocator mimalloc, so that they gain from more
   processors too.

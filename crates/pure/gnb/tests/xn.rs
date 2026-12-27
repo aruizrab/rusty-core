@@ -7,24 +7,17 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    AMF, Bench, Did, GNB, OTHER_GNB, THIRD_GNB, amf_id, config, neighbor, session, setup_response,
-    wanted,
+    AMF, Bench, Did, GNB, OTHER_GNB, THIRD_GNB, config, handover_request, neighbor, setup_response,
 };
 use rusty_core_codec::{
-    ngap::{
-        CellIdentity, CellSize, Fault, GlobalCell, GlobalGnbId, KGnb, PlmnSupport,
-        SetupRequestTransfer, SupportedTa, TimeToWait, Transfer, TunnelAddress,
-        UeSecurityCapabilities, VisitedCell,
-    },
-    rrc,
+    ngap::{Fault, GlobalGnbId, PlmnSupport, SupportedTa, TimeToWait},
     xnap::{
-        self, AmfRegion, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, ErrorIndication,
-        HandoverPreparationFailure, HandoverRequest, History, Sender, SessionToSetUp,
-        TrackingAreas, UeContext, UeContextRelease, UeXnapId, XnSetupFailure, XnSetupRequest,
-        XnSetupResponse,
+        self, AmfRegion, Cause, CauseMisc, CauseProtocol, ErrorIndication,
+        HandoverPreparationFailure, Sender, TrackingAreas, UeContextRelease, UeXnapId,
+        XnSetupFailure, XnSetupRequest, XnSetupResponse,
     },
 };
-use rusty_core_gnb::{Config, Event, Gnb, Message, Neighbor};
+use rusty_core_gnb::{Config, Event, Gnb, HandoverCause, Message, Neighbor};
 use rusty_core_node::{HideKeys as _, NodeId, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::GnbId;
@@ -131,55 +124,6 @@ fn is_up() -> Did {
 
 fn unexpected(from: NodeId) -> Did {
     Did::Reported(Event::Unexpected { from })
-}
-
-fn handover_request() -> HandoverRequest {
-    let SetupRequestTransfer {
-        ambr,
-        uplink,
-        session_type,
-        flows,
-    } = wanted();
-    let algorithms = 0xC000;
-    HandoverRequest {
-        source_id: UeXnapId(9),
-        cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
-        target: GlobalCell {
-            plmn: config().plmn,
-            cell: CellIdentity::new(config().id, 1).unwrap(),
-        },
-        guami: "999-70-010041".parse().unwrap(),
-        context: UeContext {
-            amf_ue_id: amf_id(7),
-            amf_address: TunnelAddress::V4([192, 0, 2, 3].into()),
-            security_capabilities: UeSecurityCapabilities {
-                nr_encryption: algorithms,
-                nr_integrity: algorithms,
-                eutra_encryption: 0,
-                eutra_integrity: 0,
-            },
-            key: KGnb::from_bytes([0xAB; 32]),
-            chaining_count: 0.try_into().unwrap(),
-            ambr: ambr.unwrap(),
-            sessions: vec![SessionToSetUp {
-                session: session(5),
-                slice: config().slices[0],
-                ambr,
-                uplink,
-                session_type,
-                flows,
-            }],
-            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
-        },
-        history: Some(History(vec![VisitedCell {
-            cell: GlobalCell {
-                plmn: config().plmn,
-                cell: CellIdentity::new(config().id, 1).unwrap(),
-            },
-            size: CellSize::Large,
-            seconds: 10,
-        }])),
-    }
 }
 
 #[test]
@@ -493,17 +437,20 @@ fn other_messages_get_the_right_answer() {
     );
 
     let request = handover_request();
+    let cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
     let failure = HandoverPreparationFailure {
         source_id: request.source_id,
-        cause: Some(Cause::Protocol(
-            CauseProtocol::MessageNotCompatibleWithReceiverState,
-        )),
+        cause: Some(cause),
         diagnostics: None,
     };
+    let cause = HandoverCause::Xn(cause);
     let done = send(&mut bench, OTHER_GNB, &request.into());
     assert_eq!(
         done,
-        [Did::ToGnb(OTHER_GNB, failure.into()), unexpected(OTHER_GNB)]
+        [
+            Did::ToGnb(OTHER_GNB, failure.into()),
+            Did::Reported(Event::PhoneNotTaken { cause })
+        ]
     );
 }
 

@@ -1582,6 +1582,7 @@ name = "rusty-core-gnb"
 version = "0.2.0"
 dependencies = [
  "rusty-core-codec",
+ "rusty-core-crypto",
  "rusty-core-node",
  "rusty-core-sim",
  "rusty-core-types",
