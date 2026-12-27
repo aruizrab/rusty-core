@@ -452,6 +452,17 @@ impl Scenario {
         file::size(yaml)
     }
 
+    /// Like [`Scenario::parse`], but with this seed instead of the one in the file. Also returns
+    /// the file with this seed in it, which describes the same scenario.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Scenario::parse`], or that the seed of the file is written in a way that
+    /// nothing else can be put in its place.
+    pub fn parse_with_seed(yaml: &str, seed: u64) -> Result<(String, Self), Vec<Problem>> {
+        file::parse_with_seed(yaml, seed)
+    }
+
     /// SHA-256 of what the scenario means, in hexadecimal.
     ///
     /// Formatting, comments, the order of names and spelling out a default do
