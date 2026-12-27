@@ -150,6 +150,7 @@ impl Amf {
             }
         }
         self.phones.begin_switch(id, switch);
+        self.doubt_limit(id);
         for session in unknown {
             self.not_switched(id, supi, session, None, ctx);
         }

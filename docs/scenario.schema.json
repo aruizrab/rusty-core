@@ -790,6 +790,13 @@
             "$ref": "#/$defs/PolicyChange"
           },
           "type": "array"
+        },
+        "phone_limits": {
+          "description": "When all data sessions of a phone may use another rate together, for all phones.",
+          "items": {
+            "$ref": "#/$defs/PhoneLimit"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -835,6 +842,32 @@
       "required": [
         "supi",
         "gnb"
+      ],
+      "type": "object"
+    },
+    "PhoneLimit": {
+      "additionalProperties": false,
+      "description": "A time during which all data sessions of a phone together may use more or less. It has at least\none of `uplink` and `downlink`.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that a phone may receive. As before if absent."
+        },
+        "from": {
+          "$ref": "#/$defs/Time",
+          "description": "When it starts, as time since the start of the run."
+        },
+        "until": {
+          "$ref": "#/$defs/Time",
+          "description": "When it ends. Never if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that a phone may send. As before if absent."
+        }
+      },
+      "required": [
+        "from"
       ],
       "type": "object"
     },

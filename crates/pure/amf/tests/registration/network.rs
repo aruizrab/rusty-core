@@ -17,9 +17,10 @@ use rusty_core_codec::{
     sbi::{
         Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
-        nnssf,
+        nnssf, npcf,
         nudm::{self, AccessData, SubscribedSlices},
     },
+    session::Ambr,
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -39,6 +40,7 @@ pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
 pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
 pub(crate) const NSSF: NodeId = NodeId::new(6, 0);
+pub(crate) const PCF: NodeId = NodeId::new(7, 0);
 
 /// The number that the gNB gives the first phone.
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
@@ -155,6 +157,7 @@ pub(crate) struct Log {
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
     pub nssf: Vec<nnssf::Message>,
+    pub pcf: Vec<npcf::Message>,
     pub reported: Vec<Event>,
     /// The reports that are only there to be counted.
     pub counted: Vec<Event>,
@@ -168,6 +171,7 @@ impl Observer<Amf> for Log {
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
                 Sent::Nnssf(message) => self.nssf.push(message.clone()),
+                Sent::Npcf(message) => self.pcf.push(message.clone()),
                 message @ (Sent::Command(_) | Sent::N2Lost) => {
                     panic!("the AMF sent {message:?}")
                 }
@@ -229,6 +233,7 @@ impl Log {
         assert_eq!(self.smf, []);
         assert_eq!(self.other_smf, []);
         assert_eq!(self.nssf, []);
+        assert_eq!(self.pcf, []);
     }
 }
 
@@ -265,6 +270,19 @@ impl Network {
         limits: Option<Limits>,
         nssf: Option<NodeId>,
     ) -> Self {
+        Self::with_all(ciphering, limits, nssf, None)
+    }
+
+    pub(crate) fn with_pcf() -> Self {
+        Self::with_all(NasAlgorithm::Aes, None, None, Some(PCF))
+    }
+
+    fn with_all(
+        ciphering: NasAlgorithm,
+        limits: Option<Limits>,
+        nssf: Option<NodeId>,
+        pcf: Option<NodeId>,
+    ) -> Self {
         let mut sim = Sim::new(1);
         let amf = Amf::new(Config {
             name: "amf-1".try_into().unwrap(),
@@ -276,6 +294,7 @@ impl Network {
             ausf: AUSF,
             udm: UDM,
             nssf,
+            pcf,
             smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
                 .map(|(slice, smf, dnn)| {
                     let default_dnn = dnn.parse().unwrap();
@@ -410,9 +429,14 @@ impl Network {
 
     /// The phone may use slice 1 without asking, and 2 to 4 if it asks.
     pub(crate) fn answer_access_data(&mut self, asked: &Log) -> Log {
+        self.answer_with_limit(asked, None)
+    }
+
+    /// All its sessions together may use so much.
+    pub(crate) fn answer_with_limit(&mut self, asked: &Log, ue_ambr: Option<Ambr>) -> Log {
         let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["2", "3", "4"]));
         let slices = subscribed.unwrap();
-        self.answer_access_data_with(asked, Ok(AccessData { slices }))
+        self.answer_access_data_with(asked, Ok(AccessData { slices, ue_ambr }))
     }
 
     pub(crate) fn answer_access_data_with(

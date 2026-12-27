@@ -176,6 +176,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(default, other)?,
+            ue_ambr: None,
             data_networks: data_networks(slices),
         };
         Ok((supi, subscriber))

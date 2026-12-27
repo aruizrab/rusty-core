@@ -126,6 +126,31 @@ pub struct Pcf {
     /// When it decides something else for a slice, sorted. No two are about the same slice at the
     /// same time.
     pub changes: Vec<PolicyChange>,
+    /// When all data sessions of a phone may use another rate together, sorted. No two are at the
+    /// same time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub phone_limits: Vec<PhoneLimit>,
+}
+
+/// A time during which all data sessions of a phone together may use another rate.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[non_exhaustive]
+pub struct PhoneLimit {
+    /// When it starts, as time since the start of the run.
+    #[serde(serialize_with = "as_nanos")]
+    pub from: Duration,
+    /// When it ends. Never if absent.
+    #[serde(
+        serialize_with = "as_nanos_if_there",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub until: Option<Duration>,
+    /// The most that they may send, if that is different.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<BitRate>,
+    /// The most that they may receive, if that is different.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<BitRate>,
 }
 
 /// A time during which the data sessions of a slice may do something else.

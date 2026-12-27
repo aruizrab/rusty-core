@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_saphyr::Spanned;
 
 use super::{File, Problems, SliceText, Time, present, without_default};
-use crate::{Pcf, PolicyChange};
+use crate::{Pcf, PhoneLimit, PolicyChange};
 
 /// The function that tells the core what data sessions may do.
 #[derive(Deserialize, JsonSchema)]
@@ -19,6 +19,32 @@ pub(super) struct PcfFile {
     /// When it decides something else for a slice.
     #[serde(default)]
     changes: Vec<PolicyChangeFile>,
+    /// When all data sessions of a phone may use another rate together, for all phones.
+    #[serde(default)]
+    phone_limits: Vec<PhoneLimitFile>,
+}
+
+/// A time during which all data sessions of a phone together may use more or less. It has at least
+/// one of `uplink` and `downlink`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "PhoneLimit")]
+struct PhoneLimitFile {
+    /// When it starts, as time since the start of the run.
+    #[schemars(with = "Time")]
+    from: Spanned<Time>,
+    /// When it ends. Never if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    until: Option<Spanned<Time>>,
+    /// The most that a phone may send. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    uplink: Option<Rate>,
+    /// The most that a phone may receive. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    downlink: Option<Rate>,
 }
 
 /// A time during which the data sessions of a slice may do more or less, or are treated in
@@ -116,16 +142,37 @@ impl TryFrom<u8> for FiveQiNumber {
     }
 }
 
+type Times<'a> = (&'a Spanned<Time>, &'a Option<Spanned<Time>>);
+
+/// Whether two times have a moment in common. One can start when the other ends.
+fn overlap(one: Times<'_>, other: Times<'_>) -> bool {
+    let end = |(_, until): Times<'_>| {
+        let until = until.as_ref();
+        until.map_or(Duration::MAX, |until| until.value.0)
+    };
+    one.0.value.0 < end(other) && other.0.value.0 < end(one)
+}
+
+impl PhoneLimitFile {
+    const fn times(&self) -> Times<'_> {
+        (&self.from, &self.until)
+    }
+
+    fn into_limit(self) -> PhoneLimit {
+        PhoneLimit {
+            from: self.from.value.0,
+            until: self.until.map(|until| until.value.0),
+            uplink: self.uplink.map(|Rate(rate)| rate),
+            downlink: self.downlink.map(|Rate(rate)| rate),
+        }
+    }
+}
+
 impl PolicyChangeFile {
     /// Whether both change the same slice at the same time.
     fn collides_with(&self, other: &Self) -> bool {
-        let end = |change: &Self| {
-            let until = change.until.as_ref();
-            until.map_or(Duration::MAX, |until| until.value.0)
-        };
         self.slice.value == other.slice.value
-            && self.from.value.0 < end(other)
-            && other.from.value.0 < end(self)
+            && overlap((&self.from, &self.until), (&other.from, &other.until))
     }
 
     fn into_change(self) -> PolicyChange {
@@ -146,7 +193,13 @@ impl PcfFile {
         let mut changes: Vec<_> = changes.map(PolicyChangeFile::into_change).collect();
         // The order in the file means nothing.
         changes.sort();
-        Pcf { changes }
+        let limits = self.phone_limits.into_iter();
+        let mut phone_limits: Vec<_> = limits.map(PhoneLimitFile::into_limit).collect();
+        phone_limits.sort();
+        Pcf {
+            changes,
+            phone_limits,
+        }
     }
 }
 
@@ -171,6 +224,20 @@ impl File {
                     slice.value
                 );
                 problems.add(slice.referenced, message);
+            }
+        }
+        for (number, limit) in pcf.phone_limits.iter().enumerate() {
+            self.check_times(&limit.from, limit.until.as_ref(), "limit", problems);
+            if limit.uplink.is_none() && limit.downlink.is_none() {
+                let message = "this limits nothing, so add `uplink` or `downlink`";
+                problems.add(limit.from.referenced, message.to_owned());
+            }
+            let mut earlier = pcf.phone_limits.iter().take(number);
+            if let Some(other) = earlier.find(|other| overlap(other.times(), limit.times())) {
+                let line = other.from.referenced.line();
+                let message =
+                    format!("there is another limit at that time already, on line {line}");
+                problems.add(limit.from.referenced, message);
             }
         }
     }

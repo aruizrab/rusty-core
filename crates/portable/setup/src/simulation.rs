@@ -20,7 +20,7 @@ use rusty_core_pcf as pcf;
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
     self as scenario, Action, Gnb as GnbSection, MisbehaviorKind, Name, Network,
-    Phone as PhoneSection, PolicyChange, Radio, Scenario, Subscription,
+    Phone as PhoneSection, PhoneLimit, PolicyChange, Radio, Scenario, Subscription,
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
@@ -496,6 +496,20 @@ fn policy_changes(pcf: Option<&scenario::Pcf>) -> Vec<Step> {
             && !changes.iter().any(is_next)
         {
             step(until, pcf::Command::Revert { slice });
+        }
+    }
+    let limits = pcf.map_or_default(|pcf| &pcf.phone_limits[..]);
+    for limit in limits {
+        let what = pcf::Limit {
+            uplink: limit.uplink,
+            downlink: limit.downlink,
+        };
+        step(limit.from, pcf::Command::LimitPhones(what));
+        let is_next = |next: &PhoneLimit| Some(next.from) == limit.until;
+        if let Some(until) = limit.until
+            && !limits.iter().any(is_next)
+        {
+            step(until, pcf::Command::EndLimit);
         }
     }
     steps

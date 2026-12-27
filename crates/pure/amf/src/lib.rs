@@ -198,8 +198,9 @@
 //!   other slices than the phone got at first. Both are issue #401.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141). The next gNB gets one if the phone is handed over.
-//! - It does not ask a PCF about the phone, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
-//!   15, 16 and 21b).
+//! - It asks the PCF only for the most that all sessions of a phone may use together (TS 23.502
+//!   §4.2.2.2.2, step 16), and does not wait for the answer. There is no policy for the phone
+//!   itself (step 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone without a connection, also if
 //!   the phone left by itself (TS 33.501 §6.8.1.1.1). They go when the phone is
@@ -231,6 +232,7 @@ mod ng_setup;
 mod paging;
 mod path_switch;
 mod phones;
+mod policy;
 mod refusal;
 mod registration;
 mod reset;
@@ -256,6 +258,7 @@ pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
 pub use phones::Registration;
+use policy::Policies;
 use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
@@ -278,6 +281,8 @@ pub struct Config {
     /// The NSSF to ask which slices a phone gets. If this is absent, the AMF decides it by
     /// itself.
     pub nssf: Option<NodeId>,
+    /// The PCF to ask what phones may do. If this is absent, the subscription decides it.
+    pub pcf: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
@@ -326,6 +331,7 @@ pub struct Amf {
     sessions: Sessions,
     pages: Pages,
     availability: Availability,
+    policies: Policies,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
 }
@@ -346,6 +352,7 @@ impl Amf {
             sessions: Sessions::default(),
             pages: Pages::default(),
             availability: Availability::default(),
+            policies: Policies::default(),
             known_to_udm: BTreeSet::new(),
         })
     }
@@ -402,7 +409,10 @@ impl Node for Amf {
                 Message::Nnssf(message) if Some(from) == self.config.nssf => {
                     self.receive_nnssf(from, message, ctx);
                 }
-                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) => {
+                Message::Npcf(message) if Some(from) == self.config.pcf => {
+                    self.receive_npcf(from, message, ctx);
+                }
+                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) | Message::Npcf(_) => {
                     ctx.emit(|| Event::Ignored);
                 }
             },

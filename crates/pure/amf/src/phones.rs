@@ -15,6 +15,7 @@ use rusty_core_codec::{
         RequestId, SubscribedSlices, SupiOrSuci,
         nausf::{AuthCtxId, Authentication},
     },
+    session::Ambr,
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, TimerId};
@@ -82,6 +83,8 @@ struct Phone {
     entitlement: Option<Box<Entitlement>>,
     /// Other slices, of which it was told and that it has not confirmed yet.
     slice_change: Option<Box<SliceChange>>,
+    /// The most that all its sessions may use together, as its gNB knows it.
+    told_limit: ToldLimit,
     /// Whether it counts as new: it did not prove who it is, lost its keys, or has a newer
     /// connection. All others belong to different subscribers.
     is_new: bool,
@@ -299,6 +302,15 @@ impl Step {
     }
 }
 
+/// What a gNB was told about how much all sessions of a phone may use together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ToldLimit {
+    pub now: Option<Ambr>,
+    /// What it was told before, until it says that it follows the change. If the phone moves on in
+    /// the meantime, the next gNB may only know this.
+    pub before: Option<Ambr>,
+}
+
 /// What a phone asked for, as far as it is needed later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -461,6 +473,7 @@ impl Phones {
             profile: None,
             entitlement: None,
             slice_change: None,
+            told_limit: ToldLimit::default(),
             is_new: true,
             is_second: false,
         };
@@ -1034,6 +1047,11 @@ impl Phones {
         id: AmfUeNgapId,
     ) -> Option<&mut Option<Box<SliceChange>>> {
         Some(&mut self.by_id.get_mut(&id)?.slice_change)
+    }
+
+    /// What the gNB was told about how much the sessions of a phone may use together, if it was.
+    pub(crate) fn told_limit(&mut self, id: AmfUeNgapId) -> Option<&mut ToldLimit> {
+        Some(&mut self.by_id.get_mut(&id)?.told_limit)
     }
 
     /// The connected phones whose slices can change.

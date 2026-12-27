@@ -76,6 +76,7 @@ pub use messages::{
     PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
+    UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
     UplinkRanStatusTransfer,
 };

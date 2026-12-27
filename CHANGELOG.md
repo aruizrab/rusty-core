@@ -113,6 +113,9 @@ says how a new section is made.
   With the new key [`pcf`](docs/scenarios.md#policies-that-change) in the scenario, that changes during a run, also
   for open data sessions. In the events of a run, the interface `npcf`, the node `pcf`, `SessionChanged` of a phone,
   and `DataSessionChanged` and `DataSessionNotChanged` of the SMF are new.
+- The PCF can also limit how much all data sessions of a phone may use together, with the new key
+  [`phone_limits`](docs/scenarios.md#policies-that-change) in its section of the scenario. In the events of a run,
+  `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and `NoPolicy` of the AMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

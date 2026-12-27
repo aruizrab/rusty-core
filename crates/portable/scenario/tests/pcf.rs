@@ -171,6 +171,60 @@ fn changes_that_do_not_meet_are_fine() {
     }
 }
 
+fn limits(limits: &str) -> String {
+    with(&format!("{{phone_limits: [{limits}]}}"))
+}
+
+#[test]
+fn reads_and_sorts_limits_of_phones() {
+    let text = "{from: 3s, downlink: 2Mbps}, {from: 1s, until: 3s, uplink: 1Mbps}";
+    let pcf = Scenario::parse(&limits(text)).unwrap().network.pcf.unwrap();
+    assert_eq!(pcf.changes, []);
+    let limits = pcf.phone_limits.iter().map(|limit| {
+        let times = (limit.from.as_secs(), limit.until.map(|it| it.as_secs()));
+        (times, limit.uplink, limit.downlink)
+    });
+    let expected = [
+        ((1, Some(3)), BitRate::new(1_000_000), None),
+        ((3, None), None, BitRate::new(2_000_000)),
+    ];
+    assert_eq!(limits.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn rejects_limits_that_make_no_sense() {
+    let twice = "there is another limit at that time already, on line 14";
+    for (text, word, message) in [
+        (
+            "{from: 1s}",
+            "1s",
+            "this limits nothing, so add `uplink` or `downlink`",
+        ),
+        (
+            "{from: 10s, uplink: 1Mbps}",
+            "10s",
+            "this limit never happens, because the run stops first",
+        ),
+        (
+            "{from: 2s, until: 2s, uplink: 1Mbps}",
+            "2s, uplink",
+            "`until` has to be later than `from`",
+        ),
+        (
+            "{from: 1s, uplink: 1Mbps}, {from: 2s, downlink: 1Mbps}",
+            "2s, down",
+            twice,
+        ),
+        (
+            "{from: 2s, uplink: 1Mbps}, {from: 1s, until: 3s, downlink: 1Mbps}",
+            "1s, until",
+            twice,
+        ),
+    ] {
+        rejects(&limits(text), word, message);
+    }
+}
+
 /// A fault can only name a PCF that is there.
 #[test]
 fn faults_can_name_the_pcf() {
@@ -196,6 +250,9 @@ fn the_hash_covers_the_pcf() {
         changes("{slice: 2, from: 1s, until: 2s, five_qi: 5}"),
         changes("{slice: 2, from: 1s, uplink: 1Mbps}"),
         changes("{slice: 2, from: 1s, downlink: 1Mbps}"),
+        limits("{from: 1s, downlink: 1Mbps}"),
+        limits("{from: 1s, uplink: 1Mbps}"),
+        limits("{from: 1s, until: 2s, uplink: 1Mbps}"),
     ];
     let mut hashes: Vec<_> = texts.iter().map(|yaml| hash(yaml)).collect();
     hashes.sort();

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use rusty_core_codec::nas::sm::FlowDescription;
 use rusty_core_codec::session::Ambr;
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
@@ -33,17 +34,23 @@ struct Log {
     /// How often the SMF changed a session, or could not.
     changed: usize,
     not_changed: usize,
-    /// The messages between the SMF and the PCF.
+    /// The messages from and to the PCF.
     npcf: usize,
+    /// What the gNBs learned about each phone, in megabits up and down.
+    limits: Vec<(u64, u64)>,
 }
 
 fn terms(ambr: Ambr, flows: &[FlowDescription]) -> Terms {
-    const MEGABIT: u64 = 1_000_000;
     let [flow] = flows else {
         panic!("unexpected {flows:?}");
     };
-    let (uplink, downlink) = (ambr.uplink.get(), ambr.downlink.get());
-    (uplink / MEGABIT, downlink / MEGABIT, flow.five_qi.get())
+    let (uplink, downlink) = megabits(ambr);
+    (uplink, downlink, flow.five_qi.get())
+}
+
+const fn megabits(ambr: Ambr) -> (u64, u64) {
+    const MEGABIT: u64 = 1_000_000;
+    (ambr.uplink.get() / MEGABIT, ambr.downlink.get() / MEGABIT)
 }
 
 impl Observer<AnyNode> for Log {
@@ -60,6 +67,9 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Smf(smf::Event::DataSessionNotChanged { .. })) => {
                 self.not_changed += 1;
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneLimited { limit, .. })) => {
+                self.limits.push(megabits(*limit));
             }
             EventKind::Sent { message, .. } if matches!(message.with_keys(), Message::Npcf(_)) => {
                 self.npcf += 1;
@@ -230,7 +240,31 @@ fn a_pcf_without_changes_decides_like_the_subscription() {
         assert_eq!((run.log.changed, run.log.not_changed), (0, 0));
         run
     });
-    // A question and an answer for each session.
-    assert_eq!(runs.each_ref().map(|run| run.log.npcf), [14, 0]);
+    // A question and an answer for each phone and each session.
+    assert_eq!(runs.each_ref().map(|run| run.log.npcf), [28, 0]);
     assert_eq!(runs[0].limits(), runs[1].limits());
+}
+
+/// TS 23.502 §4.16.2.2. The first phone has its session before the limit, and the last registers
+/// after it.
+#[test]
+fn registered_phones_follow_their_limit() {
+    let limits = "  pcf:\n    phone_limits:\n      \
+                  - {from: 3500ms, until: 6s, uplink: 20Mbps}\n      \
+                  - {from: 6s, until: 9s, downlink: 30Mbps}\n";
+    let (before, rest) = EXAMPLE.split_once("  pcf:\n").unwrap();
+    let (_, after) = rest.split_once("\ngnbs:").unwrap();
+    let mut run = Run::new(&format!("{before}{limits}\ngnbs:{after}"));
+    run.until(5);
+    let slow = |run: &Run, limit| run.log.limits.iter().filter(|it| **it == limit).count();
+    // Two groups with two phones each that have a session by then.
+    assert_eq!(run.log.limits, [(20, 1000); 4]);
+    run.until(8);
+    assert_eq!(slow(&run, (1000, 30)), 7);
+    assert_eq!(run.log.limits.len(), 11);
+    run.until(10);
+    // One after the other, without anything in between.
+    assert_eq!(slow(&run, (1000, 1000)), 7);
+    assert_eq!(run.log.limits.len(), 18);
+    assert_eq!((run.log.changed, run.log.not_changed), (0, 0));
 }
