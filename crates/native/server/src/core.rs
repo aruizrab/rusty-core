@@ -267,6 +267,8 @@ mod tests {
     use super::*;
     use crate::budget::Budget;
 
+    const LONG: Duration = Duration::from_secs(20);
+
     /// A run, as octets.
     fn create(held: Arc<Held>) -> Request {
         let scenario = include_str!("../../../../scenarios/one-gnb.yaml");
@@ -372,7 +374,7 @@ mod tests {
             run_with(control, &commands, Duration::ZERO, Duration::ZERO);
         });
         for answered in answers {
-            let answered = tokio::time::timeout(Duration::from_secs(20), answered).await;
+            let answered = tokio::time::timeout(LONG, answered).await;
             let (_, next) = answered.expect("it has its turn").unwrap();
             assert!(next.is_ok());
         }
@@ -463,10 +465,66 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_at_full_speed_waits_for_who_reads_on() {
-        let (core, thread, mut events) = play(Duration::from_secs(20)).await;
+        let (core, thread, mut events) = play(LONG).await;
         let before = state(&core).await;
         events.next().await.unwrap().unwrap();
         assert_eq!(state(&core).await, before);
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    /// It waits no longer than until they have asked again.
+    #[tokio::test]
+    async fn a_run_at_full_speed_goes_on_with_its_readers() {
+        let (core, thread, mut events) = play(LONG).await;
+        let read = async { while events.next().await.transpose().unwrap().is_some() {} };
+        let read = tokio::time::timeout(LONG / 2, read).await;
+        read.expect("each turn is much shorter than it could be");
+        assert_eq!(state(&core).await.state(), v1alpha1::RunState::Ended);
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_at_full_speed_waits_for_nobody_without_readers() {
+        let (control, (core, commands)) = (playing(), connect());
+        let thread = std::thread::spawn(move || run_with(control, &commands, Duration::ZERO, LONG));
+        let ends = async { while state(&core).await.state() != v1alpha1::RunState::Ended {} };
+        let ends = tokio::time::timeout(LONG / 2, ends).await;
+        ends.expect("nobody reads");
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    /// Nothing else would wake it.
+    #[tokio::test]
+    async fn a_run_starts_also_if_somebody_waits_for_its_events_at_once() {
+        let mut control = Control::new(Limits::default());
+        let held = Budget::new(1 << 20).start(&Arc::default(), 0).unwrap();
+        call(&mut control, "CreateRun", &create(held)).unwrap();
+        let name = "run-1".to_owned();
+        let events = v1alpha1::StreamEventsRequest {
+            run: name.clone(),
+            ..Default::default()
+        };
+        let stream = control.subscribe("StreamEvents", &events.encode_to_vec());
+        let (core, commands) = connect();
+        let (answer, _played) = oneshot::channel();
+        let play = v1alpha1::PlayRequest {
+            run: name,
+            ..Default::default()
+        };
+        let play = Command::Call("Play".to_owned(), request(&play), answer);
+        let (answer, answered) = oneshot::channel();
+        let stream = stream.unwrap();
+        // Both are there before its first turn.
+        core.commands.send(play).unwrap();
+        let next = Command::Next(Waiting { stream, answer });
+        core.commands.send(next).unwrap();
+        let thread = std::thread::spawn(move || run(control, &commands));
+        let answered = tokio::time::timeout(LONG, answered).await;
+        let (_, next) = answered.expect("the run plays").unwrap();
+        assert!(matches!(next, Ok(Next::Answer(_))));
         core.stop();
         thread.join().unwrap();
     }
@@ -475,7 +533,7 @@ mod tests {
     async fn a_run_at_full_speed_does_not_wait_for_who_stops_reading() {
         let (core, thread, events) = play(Duration::from_millis(1)).await;
         let ends = async { while state(&core).await.state() != v1alpha1::RunState::Ended {} };
-        let ends = tokio::time::timeout(Duration::from_secs(20), ends).await;
+        let ends = tokio::time::timeout(LONG, ends).await;
         ends.expect("the run goes on");
         drop(events);
         core.stop();
