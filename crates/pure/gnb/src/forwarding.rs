@@ -29,7 +29,8 @@ const LONGEST_FORWARDING: Duration = Duration::from_secs(5);
 /// How long the new gNB waits for the end marker once the UPF sends the packets here. Our choice: it
 /// takes the way from the UPF to the two gNBs once.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
-/// How many packets wait for one session on each of the two ways. More are dropped. Our choice.
+/// How many packets wait for one session on each of the two ways. Our choice. Before the phone is
+/// here, more are dropped. Then, those of the UPF do not wait any longer for their turn.
 const MAX_WAITING: usize = 1024;
 
 /// The sessions whose packets go from one gNB to another.
@@ -64,6 +65,8 @@ struct Here {
     from_gnb: VecDeque<Waiting>,
     /// What came from the UPF, which has to wait for the end marker of the other gNB.
     from_upf: VecDeque<Waiting>,
+    /// Whether so many waited that both ways now go straight to the phone.
+    is_out_of_order: bool,
     /// Once the UPF sends the packets here.
     timer: Option<TimerId>,
 }
@@ -89,7 +92,7 @@ impl Forwards {
 
     /// Whether packets from the UPF in this tunnel have to wait.
     pub(crate) fn has_to_wait(&self, tunnel: Teid) -> bool {
-        self.here.contains_key(&tunnel)
+        (self.here.get(&tunnel)).is_some_and(|here| !here.is_out_of_order)
     }
 
     /// The other gNB does not know this tunnel. Returns whether this one used it.
@@ -138,6 +141,7 @@ impl Gnb {
             tunnel,
             from_gnb: VecDeque::new(),
             from_upf: VecDeque::new(),
+            is_out_of_order: false,
             timer: None,
         };
         self.forwards.here.insert(downlink, here);
@@ -187,6 +191,7 @@ impl Gnb {
         waiting: Waiting,
         ctx: &mut Ctx<'_>,
     ) {
+        let is_coming = self.is_coming(downlink);
         let Some(here) = self.forwards.here.get_mut(&downlink) else {
             return;
         };
@@ -196,8 +201,16 @@ impl Gnb {
         };
         if queue.len() < MAX_WAITING {
             queue.push_back(waiting);
-        } else {
+        } else if is_coming {
             self.lose_waiting(downlink, [waiting], ctx);
+        } else {
+            // A packet in the wrong order is better than none. More can still come from the other
+            // gNB.
+            here.is_out_of_order = true;
+            let all = core::mem::take(&mut here.from_upf);
+            for (upf, datagram) in all.into_iter().chain([waiting]) {
+                self.receive_in_tunnel(Link::N3, upf, datagram, ctx);
+            }
         }
     }
 

@@ -144,7 +144,7 @@ impl Gnb {
     }
 
     /// Whether the phone of this tunnel is still on its way here.
-    fn is_coming(&self, downlink: Teid) -> bool {
+    pub(crate) fn is_coming(&self, downlink: Teid) -> bool {
         let receiver = self.sessions.of_tunnel(downlink);
         receiver.is_some_and(|(id, _)| self.handovers.is_coming(id))
     }

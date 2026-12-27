@@ -341,11 +341,45 @@ fn only_so_many_packets_wait() {
     assert_eq!(bench.gnb().lost_before_arrival(), packets(1));
     let done = bench.phone(PHONE, Uplink::Arrive(identity));
     assert_eq!(done.iter().filter(|did| **did == to_phone(1)).count(), 1024);
+}
+
+/// The UPF is not to send anything here before the phone is there, but that is no reason to keep
+/// it all.
+#[test]
+fn only_so_many_packets_of_the_upf_wait_for_the_phone() {
+    let mut bench = connected();
+    accept(&mut bench);
+    for _ in 0..1024 {
+        assert_eq!(bench.upf(packet(FROM_UPF, 1)), []);
+    }
+    assert_eq!(bench.upf(packet(FROM_UPF, 1)), [LOST]);
+    assert_eq!(bench.gnb().lost_before_arrival(), packets(1));
+}
+
+/// The end marker may be lost, and the phone is there.
+#[test]
+fn packets_get_out_of_order_rather_than_lost() {
+    let mut bench = arrived();
+    assert_eq!(bench.amf(switched()), is_switched());
     for _ in 0..1024 {
         assert_eq!(bench.upf(packet(FROM_UPF, 2)), []);
     }
-    assert_eq!(bench.upf(packet(FROM_UPF, 2)), [LOST]);
-    assert_eq!(bench.lost(), [(PHONE, packets(1))]);
+    let mut all: Vec<_> = (0..1024).map(|_| to_phone(2)).collect();
+    all.push(to_phone(3));
+    assert_eq!(bench.upf(packet(FROM_UPF, 3)), all);
+    // Both ways are open from now on.
+    assert_eq!(bench.upf(packet(FROM_UPF, 4)), [to_phone(4)]);
+    assert_eq!(
+        bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 1)),
+        [to_phone(1)]
+    );
+    assert_eq!(bench.lost(), []);
+    let mut without =
+        Bench(serde_json::from_str(&serde_json::to_string(&bench.0).unwrap()).unwrap());
+    assert_eq!(bench.gnb_sends(OTHER_GNB, end(FROM_GNB)), [ended(FROM_GNB)]);
+    assert_eq!(bench.run_until(after(60)), []);
+    assert_eq!(without.run_until(after(60)), [not_ended(FROM_GNB)]);
+    assert_eq!(without.upf(packet(FROM_UPF, 5)), [to_phone(5)]);
 }
 
 /// The phone goes on to a third gNB before the first one has sent everything.
