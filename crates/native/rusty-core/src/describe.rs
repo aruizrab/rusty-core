@@ -35,7 +35,8 @@ use rusty_core_upf as upf;
 
 use crate::sim::name;
 
-/// One line, or `None` if the event says nothing that another one does not.
+/// One line, or `None` if the event says nothing that another one does not. [`is_described`] has to
+/// know which these are.
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
@@ -77,8 +78,9 @@ pub(crate) fn describe(
     })
 }
 
-/// Whether [`describe`] has something to say about an event. It is much faster.
-#[cfg(any(test, all(feature = "run", target_os = "linux")))]
+/// Whether [`describe`] has something to say about an event. It is much faster, and has to name the
+/// same events.
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn is_described(kind: &EventKind<'_, Message, Timer, Event>) -> bool {
     !matches!(
         kind,
@@ -1124,13 +1126,15 @@ mod tests {
 
     #[test]
     fn it_is_known_without_a_description_whether_there_is_one() {
-        // Phones that move also measure.
-        let yaml = include_str!("../../../../scenarios/moving-phones.yaml");
-        let scenario = Scenario::parse(yaml).unwrap();
-        let mut simulation = Simulation::new(&scenario).unwrap();
         let mut described = Described::default();
-        let end = Time::from_nanos(5_000_000_000);
-        simulation.sim.run_until(end, &mut described);
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scenarios");
+        for file in std::fs::read_dir(directory).unwrap() {
+            let yaml = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let scenario = Scenario::parse(&yaml).unwrap();
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::from_nanos(20_000_000_000);
+            simulation.sim.run_until(end, &mut described);
+        }
         assert!(described.0.iter().all(|&count| count > 100));
     }
 
