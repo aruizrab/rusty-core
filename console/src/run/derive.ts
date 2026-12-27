@@ -199,7 +199,7 @@ function proceduresOf(table: Table, roles: Role[], phone: Int32Array): Int8Array
     const procedure = begins[(table.interface[row] as number) * width + (name[row] as number)] as number;
     if (procedure === NONE) continue;
     found[row] = procedure;
-    // An encrypted message has no name, and a timer does not say what for. What they lead to does.
+    // A message that cannot be read has no name, and a timer does not say what for. What they lead to does.
     for (let from = cause[row] as number; from >= 0; from = cause[from] as number) {
       const hasNoName = table.interface[from] === n1 && n1 !== NONE && name[from] === NONE;
       const carries = name[from] !== NONE && carriers.includes(name[from] as number);

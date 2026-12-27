@@ -3,14 +3,11 @@ import { derive, Glimpses, unclearReports } from "./derive.ts";
 import type { Dataset } from "./files.ts";
 import { members } from "./json.ts";
 import { openJsonl } from "./jsonl.ts";
-import { type Manifest, readManifest } from "./manifest.ts";
+import { type Manifest, readManifest, SCHEMA } from "./manifest.ts";
 import { only } from "./only.ts";
 import { openParquet } from "./parquet.ts";
-import { kindNumber, LIMIT, type Run, TableBuilder } from "./run.ts";
+import { kindNumber, LIMIT, type Run, SEARCHED, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
-
-/** Only the whole run says which phone an event is about, so all of it is in memory for a while, also for a part. This many events take about 2 GB. */
-const SEARCHED = 16_000_000;
 
 /** What part of a run to open. */
 export interface Part {
@@ -44,12 +41,20 @@ export async function open(dataset: Dataset): Promise<{ about: About; source: So
       notes.push("manifest.json cannot be read, so the recording was probably cut short.");
     }
   }
+  if (manifest?.isNewer || (source.schema ?? 0) > SCHEMA) {
+    notes.push("A newer version of Rusty Core wrote this, so what the console shows can be wrong.");
+  }
   const about = { name: dataset.name, format, events, isExact, end, notes, ...(manifest && { manifest }) };
   return { about, source };
 }
 
 async function openTable({ parquet, jsonl }: Dataset, notes: string[]): Promise<Source> {
-  if (parquet) {
+  if (parquet?.size === 0) {
+    // It gets its rows only when the recording ends.
+    const empty = `${parquet.name} is still empty, so the recording goes on or was cut short`;
+    if (!jsonl) throw new Error(`${empty}.`);
+    notes.push(`${empty}. This comes from ${jsonl.name}.`);
+  } else if (parquet) {
     try {
       return await openParquet(parquet);
     } catch (error) {

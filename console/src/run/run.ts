@@ -3,6 +3,8 @@
 
 /** More events than this do not open at once. */
 export const LIMIT = 4_000_000;
+/** Only the whole run says which phone an event is about, so all of it is in memory for a while, also for a part. This many events take about 2 GB. */
+export const SEARCHED = 16_000_000;
 
 /** In a column of rows or names: there is none. */
 export const NONE = -1;

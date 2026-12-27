@@ -36,7 +36,8 @@ export function nameOf(run: Run, row: number): string {
   const name = run.names[run.name[row] as number];
   if (name !== undefined) return name;
   const on = run.interfaces[run.interface[row] as number];
-  if (on === "n1") return "Encrypted message";
+  // Most of these are encrypted, but one can also be broken.
+  if (on === "n1") return "Unreadable message";
   if (on === "n6") return "IP packet";
   if (on !== undefined) return "Message without a name";
   const kind = (run.kinds[run.kind[row] as number] ?? "").replaceAll("_", " ");

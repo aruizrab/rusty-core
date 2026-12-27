@@ -31,8 +31,10 @@ export async function openParquet(file: File): Promise<Source> {
     return found;
   };
   const last = events > 0 ? await rows(["time_ns"], events - 1, events) : [];
+  const schema = metadata.key_value_metadata?.find(({ key }) => key === "rusty_core.schema")?.value;
   return {
     format: "Parquet",
+    ...(schema !== undefined && { schema: Number(schema) }),
     events,
     isExact: true,
     end: Number(last[0]?.[0] ?? 0),

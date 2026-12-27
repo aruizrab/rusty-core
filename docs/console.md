@@ -22,6 +22,8 @@ faster, and otherwise `events.jsonl`. A small example comes with the page.
 - **Each line** is an event. For a message, an arrow goes from its sender to its receiver. Arrows are dashed on `radio`, `xn` and `n6`, which share
   the color of `n1`, `n2` and `n3`. A lost message ends in a cross halfway. An arrow stands for the arrival too, unless
   the message arrives later, more than once or never.
+- **An unreadable message** on `n1` is one that the table gives no name: usually because its header calls it encrypted, and
+  otherwise because it is broken.
 - **Silence** of a second or more is one line with its length. It also says how many events the filters hide in it.
 - **Routine events** are hidden until you ask for them: heartbeats, measurements, positions, starts, timers that are
   set or cancelled, timers that are due anyway, and what a phone says about its signal while nothing follows from it.

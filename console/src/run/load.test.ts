@@ -314,6 +314,19 @@ describe("a damaged recording", () => {
     await assert.rejects(open({ name: "", parquet: noEnd }), /events\.parquet is damaged/);
   });
 
+  test("says if it is not finished, or newer than the console", async () => {
+    const empty = new File([], "events.parquet");
+    assert.match((await read({ parquet: empty, jsonl })).about.notes.join(), /still empty/);
+    await assert.rejects(read({ parquet: empty }), /still empty/);
+    const newer = [{ format: 2 }, { format: 1, tables: { schema: 3 } }];
+    for (const says of newer) {
+      const { about } = await read({ parquet, manifest: new File([JSON.stringify(says)], "manifest.json") });
+      assert.match(about.notes.join(), /newer version/);
+    }
+    assert.deepEqual((await read({ parquet, manifest })).about.notes, []);
+    assert.equal((await read({ parquet })).source.schema, 2);
+  });
+
   test("is refused if it is no table of events", async () => {
     await assert.rejects(read({ jsonl: new File([], "e.jsonl") }), /no event/);
     await assert.rejects(

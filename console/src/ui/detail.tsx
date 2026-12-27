@@ -65,7 +65,9 @@ function Event({ run, row }: { run: Run; row: number }) {
   const title = useRef<HTMLHeadingElement>(null);
   // What opened this event is not in the page any more if it was a step or the last "Back". Tab goes on from here.
   useLayoutEffect(() => {
-    if (document.activeElement === document.body) title.current?.focus();
+    if (document.activeElement === document.body) title.current?.focus({ preventScroll: true });
+    // In a small window it can be below what is in sight.
+    title.current?.closest("aside")?.scrollIntoView({ block: "nearest" });
   }, []);
   return (
     <div class="inside">

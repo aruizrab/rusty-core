@@ -2,7 +2,7 @@ import { useSignal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { type Dataset, datasetsIn, type Found } from "../run/files.ts";
 import type { About, Part } from "../run/load.ts";
-import { LIMIT } from "../run/run.ts";
+import { LIMIT, SEARCHED } from "../run/run.ts";
 import { close, openDataset, openPart, problem, screen } from "../state.ts";
 import { count, duration } from "../text.ts";
 
@@ -176,6 +176,7 @@ export function Reading({ name, share }: { name: string; share: number }) {
 
 /** Asks for a part of a run that is too large, before anything of it is loaded. */
 export function ChoosePart({ about, tried }: { about: About; tried: Part | undefined }) {
+  const hasPhones = !about.isExact || about.events <= SEARCHED;
   const by = useSignal<"span" | "phones">(tried?.phones ? "phones" : "span");
   // Less than what fits if the events are spread evenly, because they rarely are.
   const fits = Math.max(Math.floor(((about.end / 1e9) * LIMIT * 0.75) / about.events), 1);
@@ -241,7 +242,7 @@ export function ChoosePart({ about, tried }: { about: About; tried: Part | undef
             />
           </label>
         </fieldset>
-        <fieldset>
+        <fieldset disabled={!hasPhones}>
           <legend>
             <label>
               <input type="radio" name="by" checked={by.value === "phones"} onChange={() => (by.value = "phones")} />{" "}
@@ -259,6 +260,7 @@ export function ChoosePart({ about, tried }: { about: About; tried: Part | undef
               }}
             />
           </label>
+          {!hasPhones && <p class="soft">Only for runs of up to {SEARCHED.toLocaleString("en")} events.</p>}
         </fieldset>
         <div class="choices">
           <button type="submit" class="main" disabled={by.value === "span" ? !isSpan : phones.length === 0}>

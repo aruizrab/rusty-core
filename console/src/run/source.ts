@@ -32,6 +32,8 @@ export interface Take {
 
 export interface Source {
   format: "Parquet" | "JSONL";
+  /** The version of the columns, if the table itself says it. */
+  schema?: number;
   /** How many events there are, or an estimate. */
   events: number;
   isExact: boolean;

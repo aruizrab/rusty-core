@@ -10,9 +10,12 @@ import { Messages } from "./messages.tsx";
 import { Phones } from "./phones.tsx";
 
 export function OpenRun({ about, run, part, isCut, notes: problems }: { about: About; part: Part } & Loaded) {
-  const { start, end } = spanOf(run);
+  const { end } = spanOf(run);
   const notes = [...about.notes, ...problems];
-  if (part.span) notes.push(`This is a part of the run, from ${seconds(start)} s to ${seconds(end)} s.`);
+  if (part.span)
+    notes.push(
+      `This is a part of the run, from ${seconds(Math.max(part.span.from, 0))} s to ${seconds(Math.min(part.span.to, about.end))} s.`,
+    );
   if (part.phones) {
     const names = run.phones.map(({ node }) => run.nodes[node]).join(", ");
     notes.push(`This is a part of the run: what is about ${names}, with its causes.`);
@@ -57,13 +60,15 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
 export function RunFacts({ about }: { about: About }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { manifest } = about;
+  // A run in real time has no scenario and no seed.
+  const none = manifest && !manifest.repeatable ? "none" : "unknown";
   return (
     <>
       <dl class="facts">
         <dt>Scenario</dt>
-        <dd class="mono">{manifest?.scenario?.slice(0, 8) ?? "unknown"}</dd>
+        <dd class="mono">{manifest?.scenario?.slice(0, 8) ?? none}</dd>
         <dt>Seed</dt>
-        <dd class="mono">{manifest?.seed ?? "unknown"}</dd>
+        <dd class="mono">{manifest?.seed ?? none}</dd>
         <dt>Version</dt>
         <dd class="mono">{manifest?.version ?? "unknown"}</dd>
       </dl>
@@ -74,9 +79,9 @@ export function RunFacts({ about }: { about: About }) {
         <h2>{about.name}</h2>
         <dl>
           <dt>Scenario hash</dt>
-          <Fact value={manifest?.scenario} />
+          <Fact value={manifest?.scenario} none={none} />
           <dt>Seed</dt>
-          <Fact value={manifest?.seed} />
+          <Fact value={manifest?.seed} none={none} />
           <dt>Version</dt>
           <Fact value={manifest?.version} />
           <dt>Commit</dt>
@@ -103,8 +108,8 @@ export function RunFacts({ about }: { about: About }) {
   );
 }
 
-function Fact({ value }: { value: string | undefined }) {
-  if (value === undefined) return <dd>unknown</dd>;
+function Fact({ value, none = "unknown" }: { value: string | undefined; none?: string }) {
+  if (value === undefined) return <dd>{none}</dd>;
   return (
     <dd class="mono">
       {value} <Copy text={() => value} />
