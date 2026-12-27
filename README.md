@@ -30,8 +30,9 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
   in [19 to 31 seconds](docs/performance.md) on one processor core. Recording everything takes about twice as long, and
   traffic needs more time and memory. `batch` runs [many scenarios and seeds](docs/scenarios.md#many-at-once) side by
   side, and a single run can have [up to 500,000 phones](docs/scenarios.md#groups) if you have the memory.
-- **Real protocols.** The bytes are those that 3GPP specifies. [UERANSIM and PacketRusher](docs/run.md), two simulators
-  that others wrote, connect to the core in tests of every change.
+- **Real protocols.** NAS, NGAP, XnAP, PFCP and GTP-U messages are encoded as 3GPP specifies. The radio itself and the
+  calls between core functions are not encoded yet. [UERANSIM and PacketRusher](docs/run.md), two simulators that others
+  wrote, connect to the core in tests of every change.
 - **Next: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
   a person. This is [planned](docs/goals.md#ai-agents-operate-the-core), and not there yet.
 
@@ -47,7 +48,7 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
 | IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
 | Phones that move, with handovers over Xn and N2 | [Policies that change during a run](docs/goals.md#slices-and-policies-change-during-a-run) |
-| Outside simulators, if you [build it yourself](docs/run.md) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
+| Outside simulators, whose phones can reach [real networks](docs/run.md#real-networks), if you [build it yourself](docs/run.md) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
 The [roadmap](ROADMAP.md) has the rest.
 
