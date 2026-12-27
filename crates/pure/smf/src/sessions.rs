@@ -441,16 +441,20 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let is_known = |id| self.sessions.contains_key(&id);
+        let is_asked = matches!(
+            self.associations.get(&upf),
+            Some(Association::Requested { .. } | Association::Up { .. })
+        );
         let created = match response.body {
             Body::SessionEstablishmentResponse(created) if created.cause.is_accepted() => created,
             _ => return ctx.emit(|| Event::Ignored),
         };
-        // It can be a copy of an answer that arrived before. Without an association, the next one
-        // deletes everything.
+        // It can be a copy of an answer that arrived before. If the UPF has not been asked for an
+        // association since, that deletes everything.
         let Some(FSeid { seid: remote, .. }) = created.up_seid else {
             return ctx.emit(|| Event::Ignored);
         };
-        if response.header.session.is_none_or(is_known) || !self.is_associated(upf) {
+        if response.header.session.is_none_or(is_known) || !is_asked {
             return ctx.emit(|| Event::Ignored);
         }
         let (request, purpose) = (SessionDeletionRequest {}, Purpose::DeleteUnknown);
@@ -469,10 +473,11 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         match result {
-            Ok(Body::SessionDeletionResponse(response)) => {
+            Ok(Body::SessionDeletionResponse(response)) if self.is_associated(upf) => {
                 self.check_association(upf, response.cause, ctx);
             }
-            other => self.unusable(upf, other, ctx),
+            Ok(_) => {}
+            Err(_) => self.unusable(upf, result, ctx),
         }
     }
 
