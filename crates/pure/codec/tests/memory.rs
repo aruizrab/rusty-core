@@ -35,6 +35,8 @@ fn peak(octets: &[u8]) -> usize {
     let _ = ngap::SetupRequestTransfer::decode(octets);
     let _ = ngap::SetupResponseTransfer::decode(octets);
     let _ = ngap::SetupFailureTransfer::decode(octets);
+    let _ = ngap::ModifyRequestTransfer::decode(octets);
+    let _ = ngap::ModifyResponseTransfer::decode(octets);
     let _ = ngap::HandoverAcceptedTransfer::decode(octets);
     let _ = ngap::HandoverCommandTransfer::decode(octets);
     let _ = ngap::SourceContainer::decode(octets);

@@ -138,13 +138,7 @@ impl Waits {
         now: Time,
     ) {
         if back_off.is_none() || cause == SmCause::ReactivationRequested {
-            for scope in [
-                Scope::Network(dnn.clone()),
-                Scope::NetworkInSlice(dnn),
-                Scope::Slice,
-            ] {
-                self.lift(&scope);
-            }
+            self.modified(dnn);
             return;
         }
         let scope = match cause {
@@ -155,6 +149,18 @@ impl Waits {
             _ => return,
         };
         self.set(scope, back_off, None, now);
+    }
+
+    /// The network changed a session, and so has time for the phone again (TS 24.501
+    /// §6.3.2.3).
+    pub(crate) fn modified(&mut self, dnn: Option<Dnn>) {
+        for scope in [
+            Scope::Network(dnn.clone()),
+            Scope::NetworkInSlice(dnn),
+            Scope::Slice,
+        ] {
+            self.lift(&scope);
+        }
     }
 
     /// Replaces the wait of this scope. `default` counts if the network says no time.

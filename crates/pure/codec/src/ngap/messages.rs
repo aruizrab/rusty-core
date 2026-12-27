@@ -13,9 +13,9 @@ use super::{
     AmfUeNgapId, Cause, ConnectionIds, Criticality, CriticalityDiagnostics, DecodeError,
     EncodeError, Fault, GlobalGnbId, HandoverTarget, HandoverType, KGnb, ListedSession, NasPdu,
     NodeName, PagingAreas, PagingDrx, PagingIdentity, PlmnSupport, RanUeNgapId, ResetType,
-    RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem, SessionToSetUp,
-    SessionToTakeOver, SupportedTa, TimeToWait, Transfer, TriggeringMessage, UeNgapIds,
-    UeSecurityCapabilities, UserLocation,
+    RrcEstablishmentCause, SecurityContext, ServedGuami, SessionItem, SessionToModify,
+    SessionToSetUp, SessionToTakeOver, SupportedTa, TimeToWait, Transfer, TriggeringMessage,
+    UeNgapIds, UeSecurityCapabilities, UserLocation,
     elements::Requested,
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
@@ -219,6 +219,36 @@ messages! {
         /// The sessions that failed, 1 to 256, each with a
         /// [`SetupFailureTransfer`](super::SetupFailureTransfer).
         58 Ignore Optional failed: Vec<SessionItem>,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The AMF asks the gNB to change sessions (TS 38.413 §9.2.1.5). The answer says for
+    /// each session how it went.
+    PduSessionResourceModifyRequest = 26 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256.
+        64 Reject Required sessions: Vec<SessionToModify>,
+    }
+
+    /// The gNB says which sessions it changed (TS 38.413 §9.2.1.6).
+    PduSessionResourceModifyResponse = 26 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// The sessions that changed at least in part, 1 to 256, each with a
+        /// [`ModifyResponseTransfer`](super::ModifyResponseTransfer).
+        65 Ignore Optional modified: Vec<SessionItem>,
+        /// The sessions that stay as they were, 1 to 256, each with a
+        /// [`SetupFailureTransfer`](super::SetupFailureTransfer), which has the same fields as
+        /// the part that belongs here.
+        54 Ignore Optional failed: Vec<SessionItem>,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
         /// What the gNB did not understand in the request.
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
@@ -519,6 +549,8 @@ impl Message {
             | Self::UeContextReleaseComplete(_)
             | Self::PduSessionResourceSetupRequest(_)
             | Self::PduSessionResourceSetupResponse(_)
+            | Self::PduSessionResourceModifyRequest(_)
+            | Self::PduSessionResourceModifyResponse(_)
             | Self::PduSessionResourceReleaseCommand(_)
             | Self::PduSessionResourceReleaseResponse(_)
             | Self::HandoverRequired(_)
