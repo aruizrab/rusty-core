@@ -296,6 +296,12 @@ fn rest_says_what_is_wrong() {
     for (line, body, problem) in [
         ("POST /v1alpha1/runs", "[]", "no JSON object"),
         ("POST /v1alpha1/runs", &unknown, "unrecognized field"),
+        ("POST /v1alpha1/runs", "{\"scenario\":5}", "at scenario:"),
+        (
+            "GET /v1alpha1/runs/run-1/nodes?page_size=x",
+            "",
+            "at page_size:",
+        ),
         ("POST /v1alpha1/runs?scenario=x", &good, "not in the query"),
         (
             "POST /v1alpha1/runs/run-1:play",

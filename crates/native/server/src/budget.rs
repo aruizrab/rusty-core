@@ -30,10 +30,20 @@ impl Budget {
     }
 
     /// Starts a call whose headers have this many octets.
-    pub(crate) fn start(self: &Arc<Self>, headers: usize) -> Result<Arc<Held>, Status> {
+    ///
+    /// The only call of a connection can use a quarter more than others. So who does not read
+    /// many answers on a few connections does not keep others from pausing a run.
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        connection: &Arc<Connection>,
+        headers: usize,
+    ) -> Result<Arc<Held>, Status> {
+        let is_only = connection.calls.load(Ordering::Relaxed) == 0;
         let held = Held {
             budget: Arc::clone(self),
+            connection: Arc::clone(connection),
             octets: AtomicUsize::new(0),
+            limit: self.limit + if is_only { self.limit / 4 } else { 0 },
         };
         held.check()?;
         held.add(CALL + headers);
@@ -45,24 +55,29 @@ impl Budget {
 #[derive(Debug)]
 pub(crate) struct Held {
     budget: Arc<Budget>,
+    connection: Arc<Connection>,
     octets: AtomicUsize,
+    /// What all calls may hold when this one needs more.
+    limit: usize,
 }
 
 impl Held {
     /// Fails if nothing more fits. What is added after that can go beyond the limit, but only
     /// once.
     pub(crate) fn check(&self) -> Result<(), Status> {
-        let Budget { held, limit } = &*self.budget;
-        if held.load(Ordering::Relaxed) < *limit {
+        if self.budget.held.load(Ordering::Relaxed) < self.limit {
             return Ok(());
         }
         Err(Status::resource_exhausted(format!(
-            "all calls together hold {limit} octets, which is the limit. Try again later"
+            "all calls together hold {} octets, which is the limit. Try again later",
+            self.limit
         )))
     }
 
     pub(crate) fn add(&self, octets: usize) {
-        self.octets.fetch_add(octets, Ordering::Relaxed);
+        if self.octets.fetch_add(octets, Ordering::Relaxed) == 0 {
+            self.connection.calls.fetch_add(1, Ordering::Relaxed);
+        }
         self.budget.held.fetch_add(octets, Ordering::Relaxed);
     }
 
@@ -74,6 +89,9 @@ impl Held {
     pub(crate) fn release(&self) {
         let octets = self.octets.swap(0, Ordering::Relaxed);
         self.budget.held.fetch_sub(octets, Ordering::Relaxed);
+        if octets > 0 {
+            self.connection.calls.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -168,22 +186,27 @@ impl Body for Kept {
     }
 }
 
-/// The answers that a client has not read yet, on one connection.
+/// The calls on one connection.
 #[derive(Debug, Default)]
-pub(crate) struct Unread(Mutex<Vec<(Instant, Weak<Held>)>>);
+pub(crate) struct Connection {
+    /// How many hold something.
+    calls: AtomicUsize,
+    /// The answers that the client has not read yet.
+    unread: Mutex<Vec<(Instant, Weak<Held>)>>,
+}
 
-impl Unread {
-    /// Streams hold nothing, so they can take as long as they want.
-    pub(crate) fn add(&self, held: &Arc<Held>) {
+impl Connection {
+    /// Notes that an answer begins. Streams hold nothing, so they can take as long as they want.
+    pub(crate) fn answered(&self, held: &Arc<Held>) {
         if held.octets() > 0 {
-            let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut answers = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
             answers.push((Instant::now(), Arc::downgrade(held)));
         }
     }
 
-    /// Whether one has waited for longer than this.
+    /// Whether an answer has waited for longer than this.
     pub(crate) fn has_waited(&self, limit: Duration) -> bool {
-        let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answers = self.unread.lock().unwrap_or_else(PoisonError::into_inner);
         answers.retain(|(_, held)| held.strong_count() > 0);
         answers.iter().any(|(since, _)| since.elapsed() > limit)
     }
@@ -198,14 +221,16 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_counts_until_the_client_has_it() {
-        let budget = Budget::new(2 * PIECE + CALL);
-        let held = budget.start(0).unwrap();
+        let budget = Budget::new(2 * PIECE + 2 * CALL);
+        let connection = Arc::default();
+        let other = budget.start(&connection, 0).unwrap();
+        let held = budget.start(&connection, 0).unwrap();
         held.add(2 * PIECE);
         let body = tonic::body::Body::new(Full::new(Bytes::from(vec![7; 2 * PIECE])));
         let mut body = Kept::new(body, held);
         assert_eq!(body.size_hint().exact(), Some(2 * PIECE as u64));
         for left in [PIECE, 0] {
-            let refused = budget.start(0).unwrap_err();
+            let refused = budget.start(&connection, 0).unwrap_err();
             assert_eq!(refused.code(), Code::ResourceExhausted);
             let piece = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(piece, vec![7; PIECE]);
@@ -213,23 +238,41 @@ mod tests {
         }
         assert!(body.is_end_stream());
         drop(body);
-        assert!(budget.start(0).is_ok());
+        assert!(budget.start(&connection, 0).is_ok());
+        drop(other);
+    }
+
+    #[test]
+    fn a_connection_without_other_calls_has_more_room() {
+        let budget = Budget::new(4 * CALL);
+        let [busy, idle, late] = [(); 3].map(|()| Arc::default());
+        let calls = [(); 4].map(|()| budget.start(&busy, 0).unwrap());
+        assert!(budget.start(&busy, 0).is_err());
+        let only = budget.start(&idle, 0).unwrap();
+        assert!(budget.start(&late, 0).is_err());
+        drop(only);
+        // A stream does not count.
+        let stream = budget.start(&idle, 0).unwrap();
+        stream.release();
+        assert!(budget.start(&idle, 0).is_ok());
+        drop(calls);
+        assert!(budget.start(&busy, 0).is_ok());
     }
 
     #[test]
     fn only_what_holds_memory_has_to_be_read_in_time() {
         let budget = Budget::new(1 << 20);
-        let unread = Unread::default();
-        let [read, stream, slow] = [(); 3].map(|()| budget.start(0).unwrap());
+        let connection = Arc::default();
+        let [read, stream, slow] = [(); 3].map(|()| budget.start(&connection, 0).unwrap());
         stream.release();
-        unread.add(&read);
-        unread.add(&stream);
+        connection.answered(&read);
+        connection.answered(&stream);
         drop(read);
         std::thread::sleep(Duration::from_millis(2));
-        assert!(!unread.has_waited(Duration::ZERO));
-        unread.add(&slow);
+        assert!(!connection.has_waited(Duration::ZERO));
+        connection.answered(&slow);
         std::thread::sleep(Duration::from_millis(2));
-        assert!(!unread.has_waited(Duration::from_mins(1)));
-        assert!(unread.has_waited(Duration::ZERO));
+        assert!(!connection.has_waited(Duration::from_mins(1)));
+        assert!(connection.has_waited(Duration::ZERO));
     }
 }

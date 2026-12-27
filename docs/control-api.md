@@ -18,7 +18,7 @@ token 0f1e...
 ```
 
 It goes on until it is interrupted with Ctrl+C or gets the signal TERM. Streams then end with an error, and clients have three
-seconds to read it. The runs are only in its memory, so they are gone then.
+seconds to read it, so ending can take some seconds. The runs are only in its memory, so they are gone then.
 
 Every call needs the token. In another terminal, with curl 7.82 or later and [jq](https://jqlang.org):
 
@@ -132,8 +132,11 @@ All runs together can need about 4 GB: up to 128 MiB each for the newest events,
 them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.
 Besides that, calls together can hold about 64 MiB: their requests until they are answered, and the answers until the
-clients have them. Beyond it, calls fail with `RESOURCE_EXHAUSTED` until others are done. A request can have 4 MiB, and a
+clients have them. Beyond it, calls fail with `RESOURCE_EXHAUSTED` until others are done. A connection with only one such
+call can still use 16 MiB more, so you can pause or delete a run while another program leaves many answers unread. Whoever
+opens many connections for that can use up these too. A request can have 4 MiB, and a
 connection 100 calls at once. A client has 60 seconds to send a request, and 60 to read the answer, or else its
-connection ends. Only streams can take as long as they want.
+connection ends. Only streams can take as long as they want. If many read the events of a large run at once, they share
+the work of two threads for JSON, and other calls do not wait for them.
 A client that has not shown the token 10 seconds after it connected is disconnected. Others on the network can still keep
 new clients out by opening connections all the time, so let only those reach the port who should.

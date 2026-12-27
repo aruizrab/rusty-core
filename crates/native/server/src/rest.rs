@@ -21,6 +21,8 @@ use prost_reflect::{
 };
 use rusty_core_control::DEFINITION;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
+use tokio::task::spawn_blocking;
 use tonic::body::Body;
 use tonic::{Code, Status};
 
@@ -33,10 +35,45 @@ const JSON: HeaderValue = HeaderValue::from_static("application/json");
 /// JSON with one value per line.
 const LINES: HeaderValue = HeaderValue::from_static("application/x-ndjson");
 
+/// Longer messages are translated on threads of their own, because that takes some milliseconds
+/// for each 100 kB, in which a thread of the network could answer others.
+const LONG: usize = 16 << 10;
+
 /// All calls, and how they look in REST.
 pub(crate) struct Routes {
     service: ServiceDescriptor,
-    routes: Vec<Route>,
+    all: Vec<Route>,
+    calls: Translators,
+    streams: Translators,
+}
+
+#[derive(Clone)]
+struct Translators(Arc<Semaphore>);
+
+impl Translators {
+    fn new(threads: usize) -> Self {
+        Self(Arc::new(Semaphore::new(threads)))
+    }
+
+    /// Does this work, whose message has this many octets.
+    async fn translate<T: Send + 'static>(
+        &self,
+        octets: usize,
+        work: impl FnOnce() -> Result<T, Status> + Send + 'static,
+    ) -> Result<T, Status> {
+        if octets < LONG {
+            return work();
+        }
+        let ends = || Status::unavailable("the core ends");
+        let permit = Arc::clone(&self.0).acquire_owned().await;
+        let permit = permit.map_err(|_| ends())?;
+        let done = spawn_blocking(move || {
+            let done = work();
+            drop(permit);
+            done
+        });
+        done.await.map_err(|_| ends())?
+    }
 }
 
 struct Route {
@@ -55,12 +92,13 @@ enum Segment {
 }
 
 impl Routes {
-    /// Reads the definition, which is a part of this program.
+    /// Reads the definition, which is a part of this program. These are the numbers of long
+    /// messages of calls and of streams that are translated at the same time.
     ///
     /// # Panics
     ///
     /// If the definition has something that is not supported here. A test looks at all of it.
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(calls: usize, streams: usize) -> Self {
         let pool = DescriptorPool::decode(DEFINITION).expect("the definition is complete");
         let service = pool.get_service_by_name(SERVICE);
         let service = service.expect("the definition has the service");
@@ -87,8 +125,10 @@ impl Routes {
             Route::new(verb, &template, body.is_some(), method)
         });
         Self {
-            routes: routes.collect(),
+            all: routes.collect(),
             service,
+            calls: Translators::new(calls),
+            streams: Translators::new(streams),
         }
     }
 
@@ -98,7 +138,7 @@ impl Routes {
 
     /// Finds the call for a path, with the fields that are in the path.
     fn find(&self, verb: &Method, path: &str) -> Result<(&Route, Map<String, Value>), Failure> {
-        let fits = self.routes.iter().filter_map(|route| {
+        let fits = self.all.iter().filter_map(|route| {
             let fields = route.fields(path)?;
             Some((route, fields))
         });
@@ -218,36 +258,20 @@ async fn try_answer(
 ) -> Result<Response<Body>, Failure> {
     let held = Arc::clone(&body.held);
     let (route, fields) = routes.find(&request.method, request.uri.path())?;
-    let mut message = if route.has_body {
-        read(request, body).await?
-    } else {
-        Map::new()
-    };
-    let input = route.method.input();
-    let query = request.uri.query().unwrap_or_default();
+    let query = request.uri.query().unwrap_or_default().to_owned();
     if route.has_body && !query.is_empty() {
         let reason = "the fields of this call belong in the body, not in the query";
         return Err(Status::invalid_argument(reason).into());
     }
-    if !is_well_encoded(query) {
-        let reason =
-            "the query has a % without the two digits of an octet, or text that is not UTF-8";
-        return Err(Status::invalid_argument(reason).into());
-    }
-    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
-        add(&mut message, &input, &name, value)?;
-    }
-    for (field, value) in fields {
-        let both = message.insert(field.clone(), value.clone());
-        if both.is_some_and(|other| other != value) {
-            let reason = format!("{field} is not the same as in the path");
-            return Err(Status::invalid_argument(reason).into());
-        }
-    }
-    let options = DeserializeOptions::new().deny_unknown_fields(true);
-    let message = DynamicMessage::deserialize_with_options(input, Value::Object(message), &options)
-        .map_err(|error| Status::invalid_argument(format!("cannot read the request: {error}")))?;
-    let message = Bytes::from(message.encode_to_vec());
+    let json = if route.has_body {
+        read(request, body).await?
+    } else {
+        Bytes::new()
+    };
+    let input = route.method.input();
+    let octets = json.len() + query.len();
+    let work = move || to_message(input, &json, &query, fields);
+    let message = routes.calls.translate(octets, work).await?;
     let message = Request {
         message,
         held: Arc::clone(&held),
@@ -256,20 +280,33 @@ async fn try_answer(
     let (name, output) = (route.method.name(), route.method.output());
     if !route.method.is_server_streaming() {
         let answer = core.call(name, message).await?;
-        let mut answer = to_json(&output, &answer)?;
+        let octets = answer.len();
+        let work = move || to_json(&output, &answer);
+        let mut answer = routes.calls.translate(octets, work).await?;
         answer.push(b'\n');
         held.add(answer.len());
         return Ok(respond(StatusCode::OK, JSON, answer.into()));
     }
     let answers = core.stream(name, message).await?;
-    let lines = answers.map(move |answer| {
-        // The status of the response is long gone, so each line says whether it is an error.
-        let answer = answer.and_then(|answer| to_json(&output, &answer));
-        let line = match answer {
-            Ok(answer) => [b"{\"result\":", &*answer, b"}\n"].concat().into(),
-            Err(status) => line(&describe(&status)),
-        };
-        Ok::<_, Status>(Frame::data(line))
+    let translators = routes.streams.clone();
+    let lines = answers.then(move |answer| {
+        let (translators, output) = (translators.clone(), output.clone());
+        async move {
+            // The status of the response is long gone, so each line says whether it is an error.
+            let answer = match answer {
+                Ok(answer) => {
+                    let octets = answer.len();
+                    let work = move || to_json(&output, &answer);
+                    translators.translate(octets, work).await
+                }
+                Err(status) => Err(status),
+            };
+            let line = match answer {
+                Ok(answer) => [b"{\"result\":", &*answer, b"}\n"].concat().into(),
+                Err(status) => line(&describe(&status)),
+            };
+            Ok::<_, Status>(Frame::data(line))
+        }
     });
     let body = Body::new(StreamBody::new(lines));
     Ok(respond_with(StatusCode::OK, LINES, body))
@@ -282,8 +319,50 @@ fn is_well_encoded(query: &str) -> bool {
         && percent_decode_str(query).decode_utf8().is_ok()
 }
 
-/// Reads the fields in the body.
-async fn read(request: &Parts, body: Counted) -> Result<Map<String, Value>, Status> {
+/// Makes the message of a call from what is in the body, the query and the path.
+fn to_message(
+    input: MessageDescriptor,
+    json: &[u8],
+    query: &str,
+    fields: Map<String, Value>,
+) -> Result<Bytes, Status> {
+    let mut message: Map<String, Value> = if json.is_empty() {
+        Map::new()
+    } else {
+        let message = serde_json::from_slice(json);
+        message.map_err(|error| {
+            Status::invalid_argument(format!("the body is no JSON object: {error}"))
+        })?
+    };
+    if !is_well_encoded(query) {
+        let reason =
+            "the query has a % without the two digits of an octet, or text that is not UTF-8";
+        return Err(Status::invalid_argument(reason));
+    }
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        add(&mut message, &input, &name, value)?;
+    }
+    for (field, value) in fields {
+        let both = message.insert(field.clone(), value.clone());
+        if both.is_some_and(|other| other != value) {
+            let reason = format!("{field} is not the same as in the path");
+            return Err(Status::invalid_argument(reason));
+        }
+    }
+    let options = DeserializeOptions::new().deny_unknown_fields(true);
+    let mut track = serde_path_to_error::Track::new();
+    let message = Value::Object(message);
+    let message = serde_path_to_error::Deserializer::new(message, &mut track);
+    let message = DynamicMessage::deserialize_with_options(input, message, &options);
+    let message = message.map_err(|error| {
+        let field = track.path();
+        Status::invalid_argument(format!("cannot read the request at {field}: {error}"))
+    })?;
+    Ok(message.encode_to_vec().into())
+}
+
+/// Reads the body, which has to be JSON.
+async fn read(request: &Parts, body: Counted) -> Result<Bytes, Status> {
     let body = Limited::new(body, MAX_REQUEST).collect().await;
     let body = body.map_err(|error| {
         if error.is::<LengthLimitError>() {
@@ -296,7 +375,7 @@ async fn read(request: &Parts, body: Counted) -> Result<Map<String, Value>, Stat
     })?;
     let body = body.to_bytes();
     if body.is_empty() {
-        return Ok(Map::new());
+        return Ok(body);
     }
     let content = request.headers.get(CONTENT_TYPE);
     let content = content.and_then(|content| content.to_str().ok());
@@ -305,8 +384,7 @@ async fn read(request: &Parts, body: Counted) -> Result<Map<String, Value>, Stat
         let message = "the body has to be JSON, with `Content-Type: application/json`";
         return Err(Status::invalid_argument(message));
     }
-    serde_json::from_slice(&body)
-        .map_err(|error| Status::invalid_argument(format!("the body is no JSON object: {error}")))
+    Ok(body)
 }
 
 /// Adds a field from the query, such as `filter.kinds=sent`.

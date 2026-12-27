@@ -21,6 +21,7 @@ percent-encoding = "2.3.2"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 rusty-core-control = { path = "../../portable/control" }
 serde_json.workspace = true
+serde_path_to_error = "0.1"
 socket2 = "0.6.7"
 subtle = "2.6.1"
 tokio = { version = "1.55.0", features = ["net", "rt-multi-thread", "sync", "time"] }

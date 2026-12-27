@@ -1,5 +1,6 @@
 //! The thread that owns the runs, and how others reach it.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use tonic::Status;
 
 use crate::budget::Held;
 
-/// How long the runs may go on before calls are answered.
+/// How long the runs may go on before calls are answered. Streams get as long after them.
 const SLICE: Duration = Duration::from_millis(10);
 /// How many events the nodes of a run may handle before somebody looks at the clock. That takes
 /// well below a millisecond, but much longer in unusual scenarios.
@@ -62,6 +63,19 @@ impl Waiting {
         )]
         let _ = self.answer.send((self.stream, next));
         None
+    }
+
+    /// Answers those that can go on, at least one, until the time is up. Returns whether somebody had no turn,
+    /// who is the first then.
+    fn check_all(all: &mut VecDeque<Self>, control: &Control, is_up: impl Fn() -> bool) -> bool {
+        for left in (0..all.len()).rev() {
+            let next = all.pop_front();
+            all.extend(next.and_then(|next| next.check(control)));
+            if left > 0 && is_up() {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -133,19 +147,25 @@ impl Core {
 }
 
 /// Answers and lets the runs go on, until it is told to stop.
-pub(crate) fn run(mut control: Control, Commands(commands): &Commands) {
+pub(crate) fn run(control: Control, commands: &Commands) {
+    run_with(control, commands, SLICE);
+}
+
+fn run_with(mut control: Control, Commands(commands): &Commands, slice: Duration) {
     let start = Instant::now();
-    let mut waiting: Vec<Waiting> = Vec::new();
+    let mut waiting: VecDeque<Waiting> = VecDeque::new();
     loop {
         let begin = start.elapsed();
         let mut pause = control.advance(begin, INPUTS);
-        while pause == Some(Duration::ZERO) && start.elapsed().saturating_sub(begin) < SLICE {
+        while pause == Some(Duration::ZERO) && start.elapsed().saturating_sub(begin) < slice {
             pause = control.advance(start.elapsed(), INPUTS);
         }
-        waiting = waiting
-            .into_iter()
-            .filter_map(|it| it.check(&control))
-            .collect();
+        // Many streams that catch up could take seconds, so others get their turn in between.
+        let begin = start.elapsed();
+        let is_up = || start.elapsed().saturating_sub(begin) >= slice;
+        if Waiting::check_all(&mut waiting, &control, is_up) {
+            pause = Some(Duration::ZERO);
+        }
         let first = match pause {
             Some(Duration::ZERO) => commands.try_recv().ok(),
             Some(pause) => match commands.recv_timeout(pause) {
@@ -176,7 +196,7 @@ pub(crate) fn run(mut control: Control, Commands(commands): &Commands) {
                     )]
                     let _ = answer.send(control.subscribe(&method, &request.message));
                 }
-                Command::Next(next) => waiting.extend(next.check(&control)),
+                Command::Next(next) => waiting.push_back(next),
                 Command::Stop => return,
             }
         }
@@ -197,6 +217,8 @@ fn status(error: Error) -> Status {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use rusty_core_control::Limits;
     use tonic::Code;
 
@@ -215,44 +237,112 @@ mod tests {
 
     #[tokio::test]
     async fn it_does_nothing_for_clients_who_left_or_beyond_the_limit() {
+        let connection = Arc::default();
         let (core, commands) = connect();
         let (small, large) = (Budget::new(1), Budget::new(1 << 20));
         let (answer, left) = oneshot::channel();
         drop(left);
-        let request = create(large.start(0).unwrap());
+        let request = create(large.start(&connection, 0).unwrap());
         let gone = Command::Call("CreateRun".to_owned(), request, answer);
         core.commands.send(gone).unwrap();
         let thread = std::thread::spawn(move || run(Control::new(Limits::default()), &commands));
 
-        let refused = core.call("CreateRun", create(small.start(0).unwrap()));
+        let refused = core.call("CreateRun", create(small.start(&connection, 0).unwrap()));
         assert_eq!(refused.await.unwrap_err().code(), Code::ResourceExhausted);
-        let held = large.start(0).unwrap();
+        let held = large.start(&connection, 0).unwrap();
         let message = Bytes::new();
         let runs = core.call("ListRuns", Request { message, held });
         assert_eq!(runs.await.unwrap(), b"");
 
         // What it answers counts, too.
-        let held = large.start(0).unwrap();
+        let held = large.start(&connection, 0).unwrap();
         let answer = core.call("CreateRun", create(Arc::clone(&held)));
         let answer = answer.await.unwrap().len();
-        assert_eq!(held.octets(), large.start(0).unwrap().octets() + answer);
+        assert_eq!(
+            held.octets(),
+            large.start(&connection, 0).unwrap().octets() + answer
+        );
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    type Answered = oneshot::Receiver<(Subscription, Result<Next, Error>)>;
+
+    /// A run without events, and streams that wait for some or else end at once.
+    fn streams<const N: usize>(end: [bool; N]) -> (Control, [(Waiting, Answered); N]) {
+        let budget = Budget::new(1 << 20);
+        let mut control = Control::new(Limits::default());
+        let request = create(budget.start(&Arc::default(), 0).unwrap());
+        call(&mut control, "CreateRun", &request).unwrap();
+        let streams = end.map(|stop_at_newest| {
+            let request = rusty_core_control::v1alpha1::StreamEventsRequest {
+                run: "run-1".to_owned(),
+                stop_at_newest,
+                ..Default::default()
+            };
+            let request = prost::Message::encode_to_vec(&request);
+            let stream = control.subscribe("StreamEvents", &request).unwrap();
+            let (answer, answered) = oneshot::channel();
+            (Waiting { stream, answer }, answered)
+        });
+        (control, streams)
+    }
+
+    #[test]
+    fn streams_take_turns() {
+        let (control, streams) = streams([false, true, true]);
+        let (waiting, mut answers): (Vec<_>, Vec<_>) = streams.into_iter().unzip();
+        let mut waiting = VecDeque::from(waiting);
+        let mut answered = || {
+            let mut answers = answers.iter_mut();
+            [(); 3].map(|()| answers.next().unwrap().try_recv().is_ok())
+        };
+        // There is time for two.
+        let turns = Cell::new(0);
+        let is_up = || turns.replace(turns.get() + 1) == 1;
+        assert!(Waiting::check_all(&mut waiting, &control, is_up));
+        assert_eq!(answered(), [false, true, false]);
+        // The next turn begins where this one ended.
+        turns.set(1);
+        assert!(Waiting::check_all(&mut waiting, &control, is_up));
+        assert_eq!(answered(), [false, false, true]);
+        assert!(!Waiting::check_all(&mut waiting, &control, || false));
+        assert_eq!(waiting.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn streams_without_a_turn_get_the_next() {
+        let (control, streams) = streams([true, true, true]);
+        let (core, commands) = connect();
+        let answers = streams.map(|(waiting, answered)| {
+            core.commands.send(Command::Next(waiting)).unwrap();
+            answered
+        });
+        // There is only time for one in each turn, and nothing else happens.
+        let thread = std::thread::spawn(move || run_with(control, &commands, Duration::ZERO));
+        for answered in answers {
+            let answered = tokio::time::timeout(Duration::from_secs(20), answered).await;
+            let (_, next) = answered.expect("it has its turn").unwrap();
+            assert!(next.is_ok());
+        }
         core.stop();
         thread.join().unwrap();
     }
 
     #[tokio::test]
     async fn a_stream_gives_back_what_its_request_took() {
+        let connection = Arc::default();
         let (core, commands) = connect();
         let thread = std::thread::spawn(move || run(Control::new(Limits::default()), &commands));
         let budget = Budget::new(1 << 20);
-        let run = core.call("CreateRun", create(budget.start(0).unwrap()));
+        let run = core.call("CreateRun", create(budget.start(&connection, 0).unwrap()));
         run.await.unwrap();
         let request = rusty_core_control::v1alpha1::StreamEventsRequest {
             run: "run-1".to_owned(),
             ..Default::default()
         };
         let message = prost::Message::encode_to_vec(&request).into();
-        let held = budget.start(1000).unwrap();
+        let held = budget.start(&connection, 1000).unwrap();
         let request = Request {
             message,
             held: Arc::clone(&held),

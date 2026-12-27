@@ -20,7 +20,7 @@ use tokio::time::{sleep, timeout};
 use tonic::Status;
 use tonic::body::Body;
 
-use crate::budget::{Budget, Counted, Kept, Unread};
+use crate::budget::{Budget, Connection, Counted, Kept};
 use crate::core::Core;
 use crate::rest::{self, Routes};
 use crate::{Settings, grpc, guard};
@@ -42,6 +42,10 @@ pub(crate) struct Limits {
     /// answers until the clients have them. Streams count until they start, and have a limit of
     /// their own.
     octets: usize,
+    /// How many long messages of calls are translated to or from JSON at the same time.
+    long_calls: usize,
+    /// The same for streams, so that nobody has to wait for those who read whole runs.
+    long_streams: usize,
     /// How long a client can take to show the token on a new connection. Otherwise, strangers could
     /// hold all of them.
     time_to_prove: Duration,
@@ -55,6 +59,8 @@ impl Default for Limits {
         Self {
             connections: 512,
             octets: 64 << 20,
+            long_calls: 2,
+            long_streams: 2,
             time_to_prove: Duration::from_secs(10),
             time_to_answer: Duration::from_secs(60),
         }
@@ -83,7 +89,7 @@ pub(crate) async fn listen(
         settings,
         limits,
         core,
-        routes: Routes::new(),
+        routes: Routes::new(limits.long_calls, limits.long_streams),
         budget: Budget::new(limits.octets),
     });
     let connections = Arc::new(Semaphore::new(limits.connections.into()));
@@ -162,15 +168,15 @@ async fn serve(
     mut ended: watch::Receiver<()>,
 ) {
     let limit = server.limits.time_to_answer;
-    let unread = Arc::new(Unread::default());
-    let answers = Arc::clone(&unread);
+    let calls = Arc::new(Connection::default());
+    let of_client = Arc::clone(&calls);
     let service = service_fn(move |request| {
         let (server, is_trusted) = (Arc::clone(&server), Arc::clone(&is_trusted));
-        let unread = Arc::clone(&answers);
-        async move { Ok::<_, Infallible>(answer(request, &server, &is_trusted, &unread).await) }
+        let calls = Arc::clone(&of_client);
+        async move { Ok::<_, Infallible>(answer(request, &server, &is_trusted, &calls).await) }
     });
     let stalled = async {
-        while !unread.has_waited(limit) {
+        while !calls.has_waited(limit) {
             sleep(limit / 4).await;
         }
     };
@@ -201,7 +207,7 @@ async fn answer(
     request: Request<Incoming>,
     server: &Server,
     is_trusted: &AtomicBool,
-    unread: &Unread,
+    calls: &Arc<Connection>,
 ) -> Response<Body> {
     let (parts, body) = request.into_parts();
     let is_grpc = grpc::is_grpc(&parts);
@@ -220,7 +226,7 @@ async fn answer(
     let headers = headers.map(|(name, value)| name.as_str().len() + value.len());
     let octets =
         headers.sum::<usize>() + parts.uri.path_and_query().map_or(0, |it| it.as_str().len());
-    let held = match server.budget.start(octets) {
+    let held = match server.budget.start(calls, octets) {
         Ok(held) => held,
         Err(status) => return fail(status),
     };
@@ -238,7 +244,7 @@ async fn answer(
     };
     let answer = timeout(server.limits.time_to_answer, answer).await;
     let answer = answer.unwrap_or_else(|_| fail(Status::deadline_exceeded("this took too long")));
-    unread.add(&held);
+    calls.answered(&held);
     answer.map(|body| Body::new(Kept::new(body, held)))
 }
 
@@ -256,6 +262,8 @@ mod tests {
     const LIMITS: Limits = Limits {
         connections: 2,
         octets: 100_000,
+        long_calls: 2,
+        long_streams: 2,
         time_to_prove: Duration::from_millis(300),
         time_to_answer: Duration::from_millis(300),
     };
@@ -391,6 +399,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_messages_have_threads_of_their_own() {
+        const HELLO: &str = "GET /v1alpha1/hello";
+        const CREATE: &str = "POST /v1alpha1/runs";
+        const NODES: &str = "GET /v1alpha1/runs/run-1/nodes?page_size=1000";
+        const EVENTS: &str = "GET /v1alpha1/runs/run-1/events?stop_at_newest=true";
+        let ask = async |address, line: &str, body: &str| {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let head =
+                head(line, body.len(), TOKEN).replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
+            client.write_all((head + body).as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            let read = timeout(LONG, client.read_to_string(&mut answer)).await;
+            read.map(|_| answer)
+        };
+        let scenario = include_str!("../../../../scenarios/two-groups.yaml")
+            .replace("count: 30", "count: 600")
+            .replace("every: 100ms", "every: 10ms");
+        let short = serde_json::json!({ "scenario": scenario }).to_string();
+        let padded = format!("{scenario}\n# {}", "x".repeat(20_000));
+        let long = serde_json::json!({ "scenario": padded }).to_string();
+        // Not longer than needed for what never comes.
+        let wait = |threads| {
+            if threads == 0 {
+                Duration::from_secs(2)
+            } else {
+                LONG
+            }
+        };
+        for (long_calls, long_streams) in [(0, 1), (1, 0)] {
+            let limits = Limits {
+                connections: 9,
+                octets: 1 << 20,
+                long_calls,
+                long_streams,
+                time_to_answer: wait(long_calls),
+                ..LIMITS
+            };
+            let address = start(limits).await;
+            let answer = ask(address, CREATE, &short).await.unwrap();
+            assert!(answer.contains("run-1"), "{answer}");
+            let play = "POST /v1alpha1/runs/run-1:play";
+            ask(address, play, "{\"until_ns\":\"9000000000\"}")
+                .await
+                .unwrap();
+            while !ask(address, "GET /v1alpha1/runs/run-1", "")
+                .await
+                .unwrap()
+                .contains("PAUSED")
+            {}
+
+            // Without a thread, long messages wait until their time is up.
+            let status = if long_calls == 0 {
+                "HTTP/1.1 504"
+            } else {
+                "HTTP/1.1 200"
+            };
+            for (line, body) in [(CREATE, &*long), (NODES, "")] {
+                let answer = ask(address, line, body).await.unwrap();
+                assert!(answer.starts_with(status), "{line} {}", answer.len());
+            }
+            let events = timeout(wait(long_streams), ask(address, EVENTS, "")).await;
+            let has_ended = matches!(&events, Ok(Ok(events)) if events.contains("\"result\""));
+            assert_eq!(has_ended, long_streams > 0);
+            let answer = ask(address, HELLO, "").await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        }
+    }
+
+    #[tokio::test]
     async fn requests_count_while_they_arrive() {
         let address = start(LIMITS).await;
         let grpc = "POST /rusty_core.control.v1alpha1.ControlService/CreateRun";
@@ -403,7 +480,7 @@ mod tests {
             client.write_all(head.as_bytes()).await.unwrap();
             // The start of a message of gRPC. It is no JSON either way.
             client.write_all(&[0, 0, 15, 0, 0]).await.unwrap();
-            client.write_all(&vec![0; 84_000]).await.unwrap();
+            client.write_all(&vec![0; 109_000]).await.unwrap();
             // Alone, so that the server leaves nothing unread, which would reset the connection.
             sleep(Duration::from_millis(50)).await;
             client.write_all(&[0]).await.unwrap();
@@ -437,7 +514,7 @@ mod tests {
         let length = u32::from_be_bytes([0, frame[0], frame[1], frame[2]]);
         let mut settings = vec![0; length as usize];
         client.read_exact(&mut settings).await.unwrap();
-        // SETTINGS_MAX_CONCURRENT_STREAMS (RFC 9113 section 6.5.2).
+        // SETTINGS_MAX_CONCURRENT_STREAMS (IETF RFC 9113 §6.5.2).
         let mut limits = settings.chunks(6).filter(|it| it[..2] == [0, 3]);
         assert_eq!(limits.next().unwrap()[2..], 100_u32.to_be_bytes());
     }
@@ -448,7 +525,7 @@ mod tests {
         // SETTINGS_INITIAL_WINDOW_SIZE is 0, so the server may not send a body.
         let settings = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0];
         let mut hello = [&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"[..], &settings].concat();
-        // GET and http, from the table of RFC 7541 appendix A, and then fields as text.
+        // GET and http, from the static table of HPACK, and then fields as text.
         let mut fields = vec![0x82, 0x86];
         for (name, value) in [
             (":path", "/v1alpha1/hello"),
