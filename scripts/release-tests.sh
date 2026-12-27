@@ -129,6 +129,15 @@ expect "CI has to pass on the commit under it" "api repos/aruizrab/rusty-core/co
 expect "a tag with another version is refused" "Cargo.toml has version 0.2.0-rc.1, so the tag is v0.2.0-rc.1 and not v0.2.0" \
   "$(released v0.2.0 "$candidate")"
 expect "a tag that is no version is refused" "'main' is not a tag of a release" "$(released main "$candidate")"
+hidden=$(
+  git checkout -q "$candidate"
+  echo '# more' >>Cargo.toml
+  git commit -q --amend --all --no-edit
+  git rev-parse HEAD
+  git checkout -q main
+)
+expect "a candidate that hides something is refused" "${hidden:0:12} is not what scripts/prepare-release.sh makes of its parent" \
+  "$(released v0.2.0-rc.1 "$hidden" | tail -n 1)"
 
 # Someone who can push makes a branch whose scripts would run a command and call everything
 # prepared, and releases from there. Nothing of it may run, even if a tag looks like main.

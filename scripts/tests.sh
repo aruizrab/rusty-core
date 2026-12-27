@@ -179,6 +179,7 @@ git remote add origin origin
 git tag v1.0.0-rc.1 # One tag is an object of its own, and one is not.
 git tag --annotate --message release v1.0.0
 git push -q origin v1.0.0 v1.0.0-rc.1
+: >CHANGELOG.md # The notes come from the commit, and not from here.
 touch bundle files/a
 draft() { # tag, releases that exist
   echo "$2" >releases
