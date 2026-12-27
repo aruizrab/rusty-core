@@ -163,6 +163,14 @@ fn message_name(message: &Message) -> String {
             nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
                 "authentication confirmation error"
             }
+            nausf::Message::ContinueEap(_) => "EAP response",
+            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+                Ok(nausf::EapStep::Request(_)) => "EAP request",
+                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                    "authentication result"
+                }
+                Err(_) => "authentication error",
+            },
         }
         .to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -733,9 +741,8 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         // Like the measurements of the network, there are too many.
         ue::Event::Measured { .. } => return None,
         ue::Event::NetworkAuthenticated => "believes the network and answers it".to_owned(),
-        ue::Event::ChallengeRefused(cause) => {
-            format!("does not accept the challenge of the network: {cause:?}")
-        }
+        ue::Event::ChallengeRefused(cause) => refused_challenge(&format!("{cause:?}")),
+        ue::Event::EapChallengeRefused(refusal) => refused_challenge(eap_refusal(*refusal)),
         ue::Event::Secured { ciphering } => {
             let how = match ciphering {
                 NasAlgorithm::Null => "without encryption",
@@ -830,6 +837,18 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             format!("dropped a packet that it did not expect in data session {session}")
         }
     })
+}
+
+fn refused_challenge(why: &str) -> String {
+    format!("does not accept the challenge of the network: {why}")
+}
+
+fn eap_refusal(refusal: ue::EapRefusal) -> &'static str {
+    match refusal {
+        ue::EapRefusal::NotAccepted => "its home network did not make it, or not for this network",
+        ue::EapRefusal::WrongSequenceNumber => "its sequence number does not fit",
+        ue::EapRefusal::Unusable => "it cannot be read, or was changed on the way",
+    }
 }
 
 /// An IPv6 address is not complete yet, so this shows the link-local one

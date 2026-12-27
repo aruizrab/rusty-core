@@ -8,9 +8,13 @@ use alloc::{
 };
 
 use rusty_core_codec::{
+    eap,
     nas::{GmmCause, KeySet, RefusedSlice, SecurityContext, UeSecurityCapability},
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
-    sbi::{RequestId, SupiOrSuci, nausf::Authentication},
+    sbi::{
+        RequestId, SupiOrSuci,
+        nausf::{AuthCtxId, Authentication},
+    },
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, TimerId};
@@ -199,9 +203,18 @@ pub(crate) enum Step {
         authentication: Authentication,
     },
     /// The AUSF was asked whether the answer is right.
-    Confirmation(Request),
+    Confirmation {
+        request: Request,
+        identity: SupiOrSuci,
+        context: AuthCtxId,
+    },
     /// The phone was told to protect its messages with new keys.
-    SecurityMode { request: Request, new: Security },
+    SecurityMode {
+        request: Request,
+        new: Security,
+        /// That the authentication succeeded, if it was with EAP.
+        eap: Option<eap::Packet>,
+    },
     /// The UDM was told that this AMF serves the phone.
     UdmRegistration {
         request: Request,
@@ -236,7 +249,7 @@ impl Step {
             Self::Identity(request)
             | Self::Challenge { request, .. }
             | Self::Answer { request, .. }
-            | Self::Confirmation(request)
+            | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }

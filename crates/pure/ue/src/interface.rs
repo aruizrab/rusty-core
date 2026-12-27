@@ -320,6 +320,17 @@ pub enum Timer {
     PowerOff,
 }
 
+/// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum EapRefusal {
+    /// Its home network did not make it, or not for this network.
+    NotAccepted,
+    /// The sequence number does not fit.
+    WrongSequenceNumber,
+    /// It cannot be read, or its code is wrong.
+    Unusable,
+}
+
 /// What a phone reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Event {
@@ -329,6 +340,8 @@ pub enum Event {
     NetworkAuthenticated,
     /// The phone refused a challenge.
     ChallengeRefused(GmmCause),
+    /// The phone refused a challenge that came with EAP.
+    EapChallengeRefused(EapRefusal),
     /// Messages are protected from now on.
     Secured {
         /// How they are encrypted.
