@@ -153,6 +153,10 @@ export function Messages({ run }: { run: Run }) {
         aria-activedescendant={activeLine >= first && activeLine < last ? `line-${activeLine}` : undefined}
         onScroll={onScroll}
         onKeyDown={onKeyDown}
+        // A line that is scrolled away is taken out of the page, and a focus on it would be lost.
+        onFocusIn={(event) => {
+          if (event.target !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
+        }}
       >
         <div class="head" aria-hidden="true">
           <span class="time">Seconds</span>

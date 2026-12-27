@@ -37,7 +37,7 @@ reports `PhoneReleased` with a number of its own, so after the link to a gNB is 
 
 - **Which phone an event is about.** Messages on the radio and events of a phone say it. Another event is about the phone
   that it led to, if it led to only one. Otherwise it is about the same phone as its cause. So what the core functions do for a
-  phone is in its list too.
+  phone is in its list too. What functions and gNBs agree on among themselves, such as N4 associations and heartbeats, is about no phone.
 - **Which procedure it belongs to.** Some messages begin one, such as `RegistrationRequest`. What they cause for the same phone belongs
   to it until another one begins.
 

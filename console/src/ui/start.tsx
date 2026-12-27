@@ -177,8 +177,8 @@ export function Reading({ name, share }: { name: string; share: number }) {
 /** Asks for a part of a run that is too large, before anything of it is loaded. */
 export function ChoosePart({ about, tried }: { about: About; tried: Part | undefined }) {
   const by = useSignal<"span" | "phones">(tried?.phones ? "phones" : "span");
-  // About as much as fits, if the events were spread evenly.
-  const fits = Math.max(Math.floor(((about.end / 1e9) * LIMIT * 0.9) / about.events), 1);
+  // Less than what fits if the events are spread evenly, because they rarely are.
+  const fits = Math.max(Math.floor(((about.end / 1e9) * LIMIT * 0.75) / about.events), 1);
   const from = useSignal(String((tried?.span?.from ?? 0) / 1e9));
   const to = useSignal(String(tried?.span ? tried.span.to / 1e9 : fits));
   const names = useSignal(tried?.phones?.join(" ") ?? "");

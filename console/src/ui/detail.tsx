@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { PROCEDURES } from "../run/derive.ts";
 import { indent } from "../run/json.ts";
 import { messageOf } from "../run/load.ts";
@@ -44,6 +44,7 @@ export function Detail({ run }: { run: Run }) {
           aria-label="Close"
           onClick={() => {
             trail.value = [];
+            document.querySelector<HTMLElement>("[role=listbox]")?.focus();
           }}
         >
           ✕
@@ -61,9 +62,16 @@ function Event({ run, row }: { run: Run; row: number }) {
   const on = run.interfaces[run.interface[row] as number];
   const label = run.label[row] as number;
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;
+  const title = useRef<HTMLHeadingElement>(null);
+  // What opened this event is not in the page any more if it was a step or the last "Back". Tab goes on from here.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) title.current?.focus();
+  }, []);
   return (
     <div class="inside">
-      <h2>{sentence(run, row)}</h2>
+      <h2 ref={title} tabIndex={-1}>
+        {sentence(run, row)}
+      </h2>
       <dl>
         <dt>Time</dt>
         <dd class="mono">{seconds(run.time[row] as number, 9)} s</dd>

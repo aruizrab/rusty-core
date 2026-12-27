@@ -77,6 +77,8 @@ export async function load(
   limit = LIMIT,
   searched = SEARCHED,
 ): Promise<Loaded> {
+  const tooMany = `Phones can be looked up in up to ${searched.toLocaleString("en")} events, and this run has more. Open a span of time instead.`;
+  if (part.phones && source.isExact && source.events > searched) throw new Error(tooMany);
   const table = new TableBuilder();
   const earlier = new Glimpses();
   let isCut = false;
@@ -102,12 +104,7 @@ export async function load(
   await nameByNumber(run, source, earlier);
   if (!part.phones) return { run, isCut, notes };
 
-  if (isCut) {
-    const most = searched.toLocaleString("en");
-    throw new Error(
-      `Phones can be looked up in up to ${most} events, and this run has more. Open a span of time instead.`,
-    );
-  }
+  if (isCut) throw new Error(tooMany);
   const { phones, missing } = find(run, part.phones);
   const names = missing.join(", ");
   if (phones.size === 0) throw new Error(`There is no phone ${names} in this run.`);
