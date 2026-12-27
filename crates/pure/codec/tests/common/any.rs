@@ -968,6 +968,25 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             }
             .into()
         }),
+        (
+            any::<[bool; 2]>(),
+            of(tais()),
+            of(slices(8)),
+            refused_slices()
+        )
+            .prop_map(
+                |([acknowledge, register], tracking_areas, allowed_slices, refused_slices)| {
+                    nas::ConfigurationUpdateCommand {
+                        acknowledge,
+                        register,
+                        tracking_areas,
+                        allowed_slices,
+                        refused_slices,
+                    }
+                    .into()
+                }
+            ),
+        Just(nas::ConfigurationUpdateComplete.into()),
         (any::<bool>(), left.clone(), of(key_set()), identity()).prop_map(
             |(switch_off, access, key_set, identity)| {
                 nas::DeregistrationRequest {

@@ -88,8 +88,9 @@ impl Upf {
             node: self.config.name.clone(),
             cause: Cause::RequestAccepted,
             started: Some(self.started),
-            // It has to choose the tunnels, and to say so (TS 29.244 §5.5.1).
-            up_features: UpFeatures::FTUP,
+            // It has to choose the tunnels and to send end markers, and to say so (TS 29.244
+            // §5.5.1 and §5.3.2).
+            up_features: UpFeatures::FTUP | UpFeatures::EMPU,
             cp_features: CpFeatures::default(),
         };
         self.answer(reply, None, response, ctx);

@@ -63,6 +63,9 @@ says how a new section is made.
 - A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why
   others failed, and how long phones were on their way, with the names of
   [TS 28.552](docs/datasets.md#measurements).
+- After a handover, the UPF tells the old gNB with a GTP-U end marker that no more packets come there. In the
+  events of a run, `TunnelEnded` of a gNB is new. A gNB that has already forgotten the phone reports
+  nothing. Before, a UPF refused a request for an end marker.
 - The last line of a run says how many packets were lost because a phone had just left for another
   gNB. A run does not fail because of them.
 - The new command [`batch`](docs/scenarios.md#many-at-once) runs many scenarios and seeds side by side, on all
@@ -74,6 +77,9 @@ says how a new section is made.
   [`nssf`](docs/scenarios.md#slices-that-go-away) in the scenario, slices go away and come back during a run. In the
   events of a run, the interface `nnssf`, the node `nssf` and the events `SlicesAvailable` and `BetterServedBy` of the
   AMF are new.
+- When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
+  went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
+  the AMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

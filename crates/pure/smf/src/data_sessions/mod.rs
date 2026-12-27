@@ -136,6 +136,17 @@ enum Stage {
     Releasing(Release),
 }
 
+/// Why packets for a phone go to a gNB from now on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// It has set the session up, for the first time or again. They went nowhere before.
+    SetUp,
+    /// The phone moved there through the AMF.
+    HandedOver,
+    /// The phone moved there without the AMF.
+    Switched,
+}
+
 impl Stage {
     /// The updates of the AMF that wait for the UPF.
     fn updates(&self) -> impl Iterator<Item = Asker> + use<> {

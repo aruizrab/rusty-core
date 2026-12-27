@@ -35,10 +35,14 @@ impl Smf {
             gnb,
             user_plane,
             handover,
+            release,
         } = request.operation;
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
             return answer_update(update, Err(update_error(error)), ctx);
+        }
+        if release.is_some() {
+            return self.release_for_amf(context, update, ctx);
         }
         match user_plane {
             Some(UserPlaneState::Deactivated) => return self.suspend(context, update, ctx),

@@ -69,7 +69,8 @@
 //!   is told to register. A real one also returns to a cell that it did not trust after
 //!   some minutes.
 //! - After a reject, or when it has left, it waits for the network to end the connection
-//!   without a time limit (T3540). Only a phone that is switched off has one.
+//!   without a time limit (T3540). Only a phone that is switched off has one. The same goes for
+//!   a phone that gets no slices any more and has to register again (TS 24.501 §5.4.4.3).
 //! - If the network wants it to register again, it does not open its data sessions again.
 //! - It ignores a time that the network sets when it makes the phone leave or does not serve
 //!   it (T3346, issue #376).
@@ -87,8 +88,9 @@
 //!   is registered, because it is still in that area.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
 //!   data, because the network called it, or to repeat a request about a session.
-//! - It updates its registration only to tell about a session that it dropped, or after it was
-//!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t). After five
+//! - It updates its registration only to tell about a session that it dropped, after it was
+//!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t), or because the
+//!   network wants it. After five
 //!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
 //!   told to leave during an update, it does not wait for the answer (§5.5.1.3.7 l). Both are
 //!   issue #401.
@@ -743,6 +745,16 @@ impl Phone {
             }
             Outcome::Other(nas::Message::ServiceReject(reject)) if is_asking => {
                 return self.service_rejected(registered, reject, ctx);
+            }
+            Outcome::Other(nas::Message::ConfigurationUpdateCommand(command)) => {
+                self.slices.changed(&command, ctx);
+                if command.acknowledge {
+                    let complete = nas::ConfigurationUpdateComplete;
+                    self.send(complete, &mut registered.session, ctx);
+                }
+                if command.register {
+                    registered.needs_update_after_release(ctx);
+                }
             }
             Outcome::Other(nas::Message::DlNasTransport(transport)) => {
                 self.handle_transport(&mut registered, &transport, ctx);
