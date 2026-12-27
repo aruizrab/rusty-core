@@ -8,6 +8,8 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
+  public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
@@ -18,6 +20,8 @@ says how a new section is made.
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
+- The core can be built for a browser, where it runs in a Web Worker, answers the control API and
+  records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
   events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
   `NotRegistered`.
