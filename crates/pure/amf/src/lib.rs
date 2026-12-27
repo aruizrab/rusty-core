@@ -166,6 +166,14 @@
 //! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
 //! registered stay so and can come back, through any gNB.
 //!
+//! # When an SMF restarts
+//!
+//! The SMF has lost its sessions then. The next time it answers about any session, it says when it
+//! started, and the AMF drops all that this SMF had before (TS 23.527 §6.3.2). It has the gNBs release
+//! them, after a handover if one goes on. Only an SMF could tell the phones that a session ended, so
+//! each phone keeps it until it wants to use it, and then learns from the answer that it is gone (TS
+//! 24.501 §5.6.1.4.1). The AMF tells SMFs and the UDM when it started itself, for the same reason.
+//!
 //! # What it leaves out
 //!
 //! - It never loses a part of its own state, so it does not start an NG Reset.

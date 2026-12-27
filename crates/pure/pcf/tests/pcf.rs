@@ -476,3 +476,41 @@ fn the_same_request_again_gets_the_same_answer() {
     let other = network.create_from(OTHER_SMF, 1, 1, 1);
     assert_ne!(other.reference, first.reference);
 }
+
+/// TS 29.512 §4.2.2.16.
+#[test]
+fn an_smf_that_restarted_loses_its_policies() {
+    let started = |second| RecoveryTime(Duration::from_secs(second));
+    let mut network = Network::new();
+    let ask = |network: &mut Network, life, smf, phone, number| {
+        network.ask_in_life(started(life), (smf, phone, number, 1), life)
+    };
+    for (phone, number) in [(1, 1), (1, 2), (2, 1)] {
+        assert_eq!(ask(&mut network, 5, SMF, phone, number).1, []);
+    }
+    let other = ask(&mut network, 5, OTHER_SMF, 2, 2).0.unwrap();
+    // It has not answered these two when it restarts.
+    let open = network.change(1, SLOW);
+    assert_eq!(open.len(), 4);
+
+    let (policy, reported) = ask(&mut network, 9, SMF, 3, 1);
+    let policy = policy.unwrap();
+    assert_eq!(reported, [Event::PeerRestarted(SMF)]);
+    assert_eq!(network.sessions(), 2);
+    // It waits only for the answer of the other one.
+    let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
+    assert_eq!(state["notices"].as_object().unwrap().len(), 1, "{state}");
+    let told = network.revert(1);
+    let told: Vec<_> = told
+        .iter()
+        .map(|(_, asked)| asked.operation.policy)
+        .collect();
+    assert_eq!(told, [other.reference, policy.reference]);
+    // A request that it sent before it restarted, and one from after that.
+    let error = Error::LateOverlappingRequest;
+    let refused = (Err(error), vec![Event::Refused(error)]);
+    assert_eq!(ask(&mut network, 5, SMF, 1, 1), refused);
+    assert_eq!(network.sessions(), 2);
+    assert_eq!(ask(&mut network, 9, SMF, 1, 1).1, []);
+    assert_eq!(network.sessions(), 3);
+}

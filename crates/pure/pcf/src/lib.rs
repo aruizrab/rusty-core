@@ -18,6 +18,11 @@
 //! then, also if it is more. A change says only what is different, and one slice has at most one
 //! change at a time.
 //!
+//! # When an SMF restarts
+//!
+//! The SMF has lost its sessions then. The PCF notices it when the SMF asks for the next policy,
+//! which says when the SMF started, and forgets the older ones (TS 29.512 §4.2.2.16).
+//!
 //! # What it leaves out
 //!
 //! - It has no rules for single flows (PCC rules), so no flow has a guaranteed rate.

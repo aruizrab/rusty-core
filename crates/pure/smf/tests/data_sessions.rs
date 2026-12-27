@@ -3611,3 +3611,86 @@ fn a_session_that_did_not_move_is_suspended() {
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
 }
+
+/// The phones and addresses of all sessions that the SMF knows.
+fn known(core: &Core) -> Vec<(Supi, Option<Ipv4Addr>)> {
+    let sessions = core.network.smf.data_sessions();
+    let mut known: Vec<_> = sessions
+        .map(|(supi, session, address)| {
+            assert_eq!(session, number());
+            (supi, address)
+        })
+        .collect();
+    known.sort();
+    known
+}
+
+/// TS 23.527 §6.4.2: nobody can use a session any more that an AMF asked for in its former life.
+#[test]
+fn the_sessions_of_an_amf_that_restarted_end() {
+    let mut core = Core::new();
+    core.opened(1);
+    core.create_from(OTHER_AMF, 2, "1", "internet", wants(SessionType::Ipv4));
+    core.sent_one();
+    core.reported();
+
+    core.amf_started = RecoveryTime(SECONDS);
+    core.create(3);
+    let (events, _) = core.network.settle();
+    assert_eq!(events[..2], [Event::PeerRestarted(AMF), released(1)]);
+    let sent = core.sent();
+    let [
+        (UDM, Message::Nudm(nudm::Message::DeregisterSmf(gone))),
+        (UDM, Message::Nudm(nudm::Message::GetSessionData(question))),
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(gone.operation.supi, supi(1));
+    assert_eq!(question.operation.supi, supi(3));
+    assert_eq!(core.network.sessions_of_upf(), []);
+    assert_eq!(known(&core), [(supi(2), None), (supi(3), None)]);
+    let answer = nudm::Message::GetSessionDataResponse(question.respond(Ok(subscription())));
+    core.network.arrive_at_smf(UDM, answer);
+    core.sent();
+    assert_eq!(known(&core), [(supi(2), None), (supi(3), Some(SECOND))]);
+
+    // A request that the AMF sent before it restarted comes too late.
+    core.amf_started = RecoveryTime::ZERO;
+    core.create(3);
+    let refusal = core.created().unwrap_err();
+    assert_eq!(
+        (refusal.error, refusal.nas),
+        (nsmf::Error::SystemFailure, None)
+    );
+    assert_eq!(known(&core), [(supi(2), None), (supi(3), Some(SECOND))]);
+}
+
+/// Everything that an AMF compares after a restart: names of sessions are new, and answers say when
+/// the SMF started. A message can arrive before the SMF was told to start.
+#[test]
+fn an_smf_that_restarted_can_be_told_from_its_former_life() {
+    let mut core = Core::new();
+    let mut contexts = vec![core.opened(1)];
+    for _ in 0..2 {
+        core.network.run(Duration::from_nanos(1));
+        core.network.smf = Smf::new(config()).unwrap();
+        core.update_from(AMF, contexts[0], None, None);
+        let error = core.updated().0.unwrap_err();
+        assert_eq!(error.error, nsmf::Error::ContextNotFound);
+        assert_eq!(error.recovery_time, RecoveryTime::at(core.network.now));
+
+        core.create_from(AMF, 1, "1", "unknown", wants(SessionType::Ipv4));
+        let refusal = core.created().unwrap_err();
+        assert_eq!(refusal.recovery_time, error.recovery_time);
+
+        core.create(1);
+        core.answer_question(Err(nudm::Error::UserNotFound));
+        core.sent();
+        core.network.restart_smf(config(), Duration::from_nanos(1));
+        core.network.settle();
+        let context = core.opened(1);
+        assert!(!contexts.contains(&context), "{context:?} of {contexts:?}");
+        contexts.push(context);
+    }
+}

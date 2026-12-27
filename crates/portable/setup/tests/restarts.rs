@@ -120,10 +120,10 @@ impl Run {
         smf.data_sessions().collect()
     }
 
-    /// Every function has the same sessions as the SMF, and each session its own address. Returns
-    /// whose they are.
+    /// The AMF, the UPF and the PCF have the same sessions as the SMF, and each session its own
+    /// address. Returns them.
     #[track_caller]
-    fn all_agree(&self, context: &str) -> Vec<Supi> {
+    fn core_agrees(&self, context: &str) -> Sessions {
         let at_smf = self.at_smf();
         let sessions: Sessions = at_smf.iter().map(|(supi, id, _)| (*supi, *id)).collect();
         let addresses: BTreeSet<_> = at_smf
@@ -141,7 +141,13 @@ impl Run {
             panic!("no PCF");
         };
         assert_eq!(pcf.sessions(), sessions.len(), "{context}");
+        sessions
+    }
 
+    /// The same, and no other session is at the UDM or a phone. Returns whose sessions they are.
+    #[track_caller]
+    fn all_agree(&self, context: &str) -> Vec<Supi> {
+        let sessions = self.core_agrees(context);
         let AnyNode::Udm(udm) = self.node("udm") else {
             panic!("no UDM");
         };
@@ -230,6 +236,126 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
                 phones.map(|name| run.supi(name)).into()
             };
             assert_eq!(left, expected, "{context}");
+        }
+    }
+}
+
+/// Phones that move and send all the time, so that a restart strikes in the middle of handovers,
+/// calls and requests for a service. One more comes when all is calm, so that every function hears
+/// from every other one.
+fn busy_scenario(seed: u64, xn: &str, faults: &str) -> Scenario {
+    let yaml = format!(
+        "format: 1
+seed: {seed}
+network: {{plmn: 999-70, slices: [\"1\"], nssf: {{}}, pcf: {{}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}, inactivity_timer: 2s{xn}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 300, y: 0}}, inactivity_timer: 2s{xn}}}
+phones:
+  last: {{supi: imsi-999700000000999, gnb: west}}
+groups:
+  runners:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    arrival: {{start: 1s, pattern: random, within: 5s}}
+    open_session_after: 1s
+    traffic: {{every: 3s, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}
+    mobility:
+      model: path
+      points: [{{x: 0, y: 30}}, {{x: 300, y: 30}}]
+      speed: 200km/h
+timeline:
+  - {{at: 100s, phone: last, do: register}}
+  - {{at: 102s, phone: last, do: open_session}}
+  - {{at: 120s, phone: last, do: open_session}}
+  - {{at: 121s, phone: last, do: ping}}
+faults:
+{faults}
+capture: {{interfaces: []}}
+stop: {{at: 125s}}
+"
+    );
+    Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?} in\n{yaml}"))
+}
+
+/// Runs it until the end. The core agrees, no gNB has a session that the core does not have, and
+/// the last phone is served. Returns how many sessions there are.
+#[track_caller]
+fn stays_consistent(seed: u64, xn: &str, faults: &str) -> usize {
+    let context = format!("seed {seed}{xn}\n{faults}");
+    let mut run = Run {
+        simulation: Simulation::new(&busy_scenario(seed, xn, faults)).unwrap(),
+        phones: Vec::new(),
+    };
+    run.until(125_000);
+    assert_eq!(run.phone("last").answered_pings(), 1, "{context}");
+    let sessions = run.core_agrees(&context);
+    for number in 1..=10 {
+        let name = format!("runners-{number}");
+        let supi: Supi = format!("imsi-{}", 999_700_000_000_000_u64 + number)
+            .parse()
+            .unwrap();
+        let mut names = run.simulation.names.iter();
+        let (id, _) = names.find(|(_, other)| **other == name).unwrap();
+        for gnb in ["west", "east"] {
+            let AnyNode::Gnb(gnb) = run.node(gnb) else {
+                panic!("no gNB");
+            };
+            for (session, _) in gnb.data_sessions(*id) {
+                assert!(sessions.contains(&(supi, session)), "{context}: {name}");
+            }
+        }
+    }
+    sessions.len()
+}
+
+const STATEFUL: [&str; 3] = ["amf", "smf", "upf"];
+/// With a connection between the gNBs, and through the AMF.
+const XN: [&str; 2] = ["", ", xn: []"];
+
+#[test]
+fn a_restart_while_phones_move_and_send_leaves_nothing_behind() {
+    for xn in XN {
+        for (seed, function) in (1..=2).flat_map(|seed| STATEFUL.map(|name| (seed, name))) {
+            let at = 20_000 + seed * 137;
+            let fault = format!("  crash: {{at: {at}ms, do: restart, node: {function}}}\n");
+            let left = stays_consistent(seed, xn, &fault);
+            // Phones of a group do not open their sessions again.
+            assert_eq!(left, 1, "{function}");
+        }
+    }
+}
+
+#[test]
+fn several_restarts_leave_nothing_behind() {
+    for first in STATEFUL {
+        for second in STATEFUL {
+            // At the same instant, a moment later, and long after.
+            for gap in [0, 1, 700, 9000] {
+                let (at, then) = (20_000, 20_000 + gap);
+                let faults = format!(
+                    "  first: {{at: {at}ms, do: restart, node: {first}}}
+  second: {{at: {then}ms, do: restart, node: {second}}}\n"
+                );
+                stays_consistent(1, "", &faults);
+            }
+        }
+    }
+}
+
+/// Everything that the functions say to each other for some seconds arrives long after the
+/// restart, in between what the new life says.
+#[test]
+fn late_messages_of_a_former_life_bring_nothing_back() {
+    for (seed, function) in (1..=2).flat_map(|seed| STATEFUL.map(|name| (seed, name))) {
+        for by in ["900ms", "3s", "8s"] {
+            let faults = format!(
+                "  crash: {{at: 6s, do: restart, node: {function}}}
+  slow: {{at: 3s, for: 4s, do: delay, by: {by}, interface: sbi, chance: \"50%\"}}\n"
+            );
+            stays_consistent(seed, "", &faults);
         }
     }
 }

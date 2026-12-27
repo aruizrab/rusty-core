@@ -247,6 +247,28 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
     RanUeNgapId(RAN_ID.0 + count - 1)
 }
 
+/// It chooses SMFs for the slices 1 and 3, and no others.
+pub(crate) fn amf(ciphering: NasAlgorithm, limits: Option<Limits>, nssf: Option<NodeId>) -> Amf {
+    Amf::new(Config {
+        name: "amf-1".try_into().unwrap(),
+        guami: "999-70-010041".parse().unwrap(),
+        slices: slices(&["1", "2", "3", "4"]),
+        gnbs: None,
+        limits,
+        ciphering,
+        ausf: AUSF,
+        udm: UDM,
+        nssf,
+        smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
+            .map(|(slice, smf, dnn)| {
+                let default_dnn = dnn.parse().unwrap();
+                (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
+            })
+            .into(),
+    })
+    .unwrap()
+}
+
 impl Network {
     pub(crate) fn new() -> Self {
         Self::with(NasAlgorithm::Aes)
@@ -265,25 +287,14 @@ impl Network {
         limits: Option<Limits>,
         nssf: Option<NodeId>,
     ) -> Self {
+        Self::started_at(Time::ZERO, amf(ciphering, limits, nssf))
+    }
+
+    /// The AMF starts then, and the gNBs know it at once.
+    pub(crate) fn started_at(start: Time, amf: Amf) -> Self {
         let mut sim = Sim::new(1);
-        let amf = Amf::new(Config {
-            name: "amf-1".try_into().unwrap(),
-            guami: "999-70-010041".parse().unwrap(),
-            slices: slices(&["1", "2", "3", "4"]),
-            gnbs: None,
-            limits,
-            ciphering,
-            ausf: AUSF,
-            udm: UDM,
-            nssf,
-            smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
-                .map(|(slice, smf, dnn)| {
-                    let default_dnn = dnn.parse().unwrap();
-                    (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
-                })
-                .into(),
-        });
-        sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
+        sim.insert(AMF, amf, start).unwrap();
+        sim.run_until(start, &mut Log::default());
         let mut network = Self {
             sim,
             id: 1.try_into().unwrap(),

@@ -6,6 +6,11 @@
 //! remembers which AMF serves it, and which SMF each of its data sessions (§5.3).
 //! It tells an SMF which data sessions a phone may have (§5.2).
 //!
+//! An AMF or an SMF that registers for a phone says when it started. If that is later than before, it
+//! restarted, and the UDM forgets everything that it served in its former life (TS 23.527 §6.4.2).
+//! After a restart of its own, the UDM does not learn again who serves a phone until somebody
+//! registers for it (issue #686).
+//!
 //! A phone can conceal its identity in a SUCI. The UDM reveals it with a
 //! [`HomeNetworkKey`], the function that TS 33.501 §6.12.5 calls SIDF. It also takes an
 //! identity that is not concealed, even if it has such keys.

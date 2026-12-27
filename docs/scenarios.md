@@ -634,6 +634,18 @@ A few things to know:
   The NSSF also remembers the outages. The PCF also remembers the changes and which data sessions are open. Messages that
   were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
   connection the next time.
+- The other functions notice a restart when they next hear from the restarted function, and then
+  drop everything of its former life. Until then, they still count on it:
+  - After a restart of the SMF, that is the next time the SMF answers the AMF about any session, and the
+    next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
+    phone is not told. It learns that a session is gone when it wants to use it, and can open a new one.
+  - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
+    that it registers at the UDM. The phones have to register again.
+  - The SMF and the UPF notice each other's restarts within seconds, because they ask each other regularly.
+    The phones are told that their sessions ended. The first session that a phone opens after a restart of the
+    UPF can be refused ([#685](https://github.com/aruizrab/rusty-core/issues/685)).
+  - The UDM does not learn again who serves a phone, until the phone registers or opens a session
+    ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 
 ## Protection of signaling
 

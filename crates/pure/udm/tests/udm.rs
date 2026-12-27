@@ -626,3 +626,100 @@ fn keeps_its_number_if_it_fits_or_the_request_is_forged() {
         assert_eq!(u64::from(network.sqn()), 6 << 5 | 1);
     }
 }
+
+/// TS 23.527 §6.4.2. What came from its former life does not count any more.
+#[test]
+fn an_amf_or_smf_that_restarted_serves_nobody() {
+    let started = |second| RecoveryTime(Duration::from_secs(second));
+    let phones =
+        [1, 2, 3].map(|number| -> Supi { format!("imsi-99970000000000{number}").parse().unwrap() });
+    let subscribers = phones.map(|supi| (supi, subscriber(0))).into();
+    let mut sim = Sim::new(1);
+    let udm = Udm::new(subscribers, home_network_keys());
+    sim.insert(UDM, udm, Time::ZERO).unwrap();
+    let mut network = Network(sim);
+
+    let mut serve_phone = |node, guami: &str, supi, second| {
+        let operation = RegisterAmf {
+            supi,
+            guami: guami.parse().unwrap(),
+            recovery_time: started(second),
+        };
+        let log = network.send_from(node, Message::RegisterAmf(Request { id: ID, operation }));
+        let [Message::RegisterAmfResponse(response)] = &log.sent[..] else {
+            panic!("unexpected {:?}", log.sent);
+        };
+        let served = phones.map(|supi| network.udm().serving_amf(supi).is_some());
+        (response.result, log.reported, served)
+    };
+    let (amf, other) = (NodeId::new(4, 0), NodeId::new(4, 1));
+    let (guami, other_guami) = ("999-70-010041", "999-70-010081");
+    serve_phone(amf, guami, phones[0], 5).0.unwrap();
+    serve_phone(other, other_guami, phones[1], 5).0.unwrap();
+    let registered = Event::AmfRegistered {
+        supi: phones[2],
+        guami: guami.parse().unwrap(),
+    };
+    let gone = Event::AmfDeregistered(phones[0]);
+    let expected = vec![Event::PeerRestarted(amf), gone, registered];
+    let served = [false, true, true];
+    assert_eq!(
+        serve_phone(amf, guami, phones[2], 9),
+        (Ok(()), expected, served)
+    );
+    let refused = || {
+        (
+            Err(Error::SystemFailure),
+            vec![Event::Refused(Error::SystemFailure)],
+        )
+    };
+    let (error, events) = refused();
+    assert_eq!(
+        serve_phone(amf, guami, phones[0], 5),
+        (error, events, served)
+    );
+
+    let mut serve_session = |smf, supi, session: &str, second| {
+        let operation = RegisterSmf {
+            supi,
+            session: session.parse().unwrap(),
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+            recovery_time: started(second),
+        };
+        let log = network.send_from(smf, Message::RegisterSmf(Request { id: ID, operation }));
+        let [Message::RegisterSmfResponse(response)] = &log.sent[..] else {
+            panic!("unexpected {:?}", log.sent);
+        };
+        let sessions = ["5", "6"].map(|session| session.parse().unwrap());
+        let serving = |supi| {
+            sessions.map(|session| {
+                let serving = network.udm().serving_smf(supi, session);
+                serving.map(|serving| serving.smf)
+            })
+        };
+        (response.result, log.reported, phones.map(serving))
+    };
+    let (smf, other) = (NodeId::new(3, 0), NodeId::new(3, 1));
+    serve_session(smf, phones[0], "5", 5).0.unwrap();
+    serve_session(other, phones[0], "6", 5).0.unwrap();
+    serve_session(smf, phones[1], "5", 5).0.unwrap();
+    let gone = |supi: Supi| Event::SmfDeregistered {
+        supi,
+        session: "5".parse().unwrap(),
+    };
+    let registered = Event::SmfRegistered {
+        supi: phones[2],
+        session: "6".parse().unwrap(),
+        smf,
+    };
+    let restarted = Event::PeerRestarted(smf);
+    let expected = vec![restarted, gone(phones[0]), gone(phones[1]), registered];
+    let serving = [[None, Some(other)], [None, None], [None, Some(smf)]];
+    let answer = serve_session(smf, phones[2], "6", 9);
+    assert_eq!(answer, (Ok(()), expected, serving));
+    let (error, events) = refused();
+    let answer = serve_session(smf, phones[0], "5", 5);
+    assert_eq!(answer, (error, events, serving));
+}

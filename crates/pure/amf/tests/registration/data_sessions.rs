@@ -46,7 +46,7 @@ pub(crate) fn session(number: u8) -> PduSessionId {
 /// After this time, the AMF takes an answer of the gNB for lost.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn container(octet: u8) -> NasContainer {
+pub(crate) fn container(octet: u8) -> NasContainer {
     NasContainer(vec![0x2E, octet])
 }
 
@@ -76,7 +76,7 @@ fn registered() -> (Network, SecurityContext) {
 }
 
 /// The same with only some of the slices.
-fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
+pub(crate) fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
     let (mut network, mut phone) = Network::secured();
     let complete = whole_request(slices(names));
     let log = network.finish(&mut phone, complete);
@@ -234,7 +234,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
 }
 
 /// The AMF has the gNB release a session on its own.
-fn own_release(network: &Network, number: u8) -> ngap::Message {
+pub(crate) fn own_release(network: &Network, number: u8) -> ngap::Message {
     let cause = Cause::Nas(CauseNas::NormalRelease);
     let command = PduSessionResourceReleaseCommand {
         amf_ue_id: network.id,
@@ -248,7 +248,7 @@ fn own_release(network: &Network, number: u8) -> ngap::Message {
     command.into()
 }
 
-fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport {
+pub(crate) fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport {
     match phone.open(octets) {
         Ok(nas::Message::DlNasTransport(transport)) => transport,
         other => panic!("unexpected {other:?}"),

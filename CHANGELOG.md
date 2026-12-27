@@ -73,6 +73,11 @@ says how a new section is made.
 - Packets that reach the old gNB of a phone go on to the new one if the two are connected over Xn, so none get
   lost there. The new capture `xn-u.pcapng` holds them, and in the events of a run they are on `xn`.
   `TunnelNotEnded` of a gNB and the message `XnU` are new.
+- When the SMF or the AMF restarts, the other functions notice it at the next contact and drop the sessions and
+  phones that it lost. Before, they kept them, a phone could go on sending into a session that nobody served, and
+  two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
+  `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
+  the field `recovery_time` in messages between the core functions are new.
 - gNBs without a connection over Xn pass such packets on through the UPF. A phone that is handed over through
   the AMF therefore loses none either, and the session of the UPF has a third pair of rules for up to 30 seconds.
   If the UPF is too slow for that, `NotForwarded` of the SMF says so.

@@ -261,6 +261,13 @@ fn network(plmn: &str) -> ServingNetworkName {
     plmn.parse::<Plmn>().unwrap().into()
 }
 
+fn ausf() -> Ausf {
+    Ausf::new(Config {
+        udm: UDM,
+        serving_networks: BTreeSet::from([network("999-70"), network("001-01")]),
+    })
+}
+
 struct Core {
     sim: Sim<Home>,
     last_request: u64,
@@ -303,11 +310,7 @@ impl Core {
 
     fn without_udm() -> Self {
         let mut sim = Sim::new(1);
-        let ausf = Ausf::new(Config {
-            udm: UDM,
-            serving_networks: BTreeSet::from([network("999-70"), network("001-01")]),
-        });
-        sim.insert(AUSF, Home::Ausf(ausf), Time::ZERO).unwrap();
+        sim.insert(AUSF, Home::Ausf(ausf()), Time::ZERO).unwrap();
         Self {
             sim,
             last_request: 100,
@@ -1031,4 +1034,23 @@ fn another_request_gives_the_phone_the_whole_time_again() {
     // The failure was reported already.
     assert_eq!(core.wait(Duration::from_secs(1)).reported, []);
     assert!(core.ausf().is_idle());
+}
+
+/// The AMF can still ask about an authentication of before. That must not count for another phone.
+#[test]
+fn an_ausf_that_restarted_uses_no_number_again() {
+    let mut core = Core::new();
+    let before = core.start(suci(), "999-70").unwrap().context;
+    let udm = core.udm().clone();
+    core.sim = Sim::new(1);
+    let restart = Time::ZERO.after(Duration::from_nanos(1));
+    for (id, node) in [(AUSF, Home::Ausf(ausf())), (UDM, Home::Udm(udm))] {
+        core.sim.insert(id, node, restart).unwrap();
+    }
+    core.wait(Duration::from_nanos(1));
+    let after = core.start(suci(), "999-70").unwrap().context;
+    assert_ne!(after, before);
+    let answer = Answer::ResStar(ResStar::from_bytes([0; 16]));
+    assert_eq!(core.confirm(before, answer), Err(Error::ContextNotFound));
+    assert!(!core.ausf().is_idle());
 }

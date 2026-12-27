@@ -121,6 +121,10 @@
 //! One gap remains, and PFCP offers nothing to close it: the UPF cannot tell that a
 //! request is outdated if it arrives after the new association. It may then keep a
 //! session that the SMF does not know, until the next association.
+//!
+//! An AMF that restarts has no sessions any more either. Its next request for one says when it
+//! started, and the SMF then ends all that it asked for before (TS 23.527 §6.4.2). The SMF says
+//! the same to AMFs, the UDM and the PCF, because they have to do so when the SMF restarts.
 
 #![no_std]
 
