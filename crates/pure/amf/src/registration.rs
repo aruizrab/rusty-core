@@ -14,7 +14,7 @@ use rusty_core_codec::{
     ngap::{self, AmfUeNgapId, Cause, CauseNas, InitialContextSetupRequest},
     sbi::{
         self, SupiOrSuci,
-        nausf::{self, Confirmation},
+        nausf::{self, Authentication, Confirmation, EapStep, Method},
         nudm::{self, AccessData, GetAccessData, RegisterAmf},
     },
 };
@@ -313,8 +313,8 @@ impl Amf {
                 self.phones.set_step(id, Step::Release);
                 ctx.emit(|| Event::UnexpectedNas(id));
             }
-            Some(Step::SecurityMode { request, new }) if uses_new_keys(octets) => {
-                self.receive_security_mode(id, octets, request, new, ctx);
+            Some(Step::SecurityMode { request, new, eap }) if uses_new_keys(octets) => {
+                self.receive_security_mode(id, octets, request, new, eap, ctx);
             }
             Some(step) => match self.read(id, octets, ctx) {
                 Some((nas::Message::RegistrationRequest(request), was_protected)) => {
@@ -348,11 +348,11 @@ impl Amf {
             (
                 Step::Answer {
                     request,
+                    identity,
                     authentication,
-                    ..
                 },
                 nas::Message::AuthenticationResponse(response),
-            ) => self.receive_answer(id, &response, request, &authentication, ctx),
+            ) => self.receive_answer(id, response, identity, request, authentication, ctx),
             (
                 Step::Answer {
                     request,
@@ -429,23 +429,56 @@ impl Amf {
                     return;
                 };
                 match (step, response.result) {
-                    (Step::Confirmation(request), Ok(Confirmation::Success { k_seaf, supi })) => {
-                        match supi.or_else(|| self.phones.supi(id)) {
-                            Some(supi) => self.secure(id, request, &k_seaf, supi, ctx),
-                            // Without a SUPI there is no key, although the AMF sent a SUCI.
-                            None => self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx),
-                        }
+                    (
+                        Step::Confirmation { request, .. },
+                        Ok(Confirmation::Success { k_seaf, supi }),
+                    ) => self.authenticated(id, request, &k_seaf, supi, None, ctx),
+                    (Step::Confirmation { .. }, Ok(Confirmation::Failure)) => {
+                        self.reject_authentication(id, None, ctx);
                     }
-                    (Step::Confirmation(_), Ok(Confirmation::Failure)) => {
-                        self.reject_authentication(id, ctx);
-                    }
-                    (step @ Step::Confirmation(_), Err(error)) => {
+                    (step @ Step::Confirmation { .. }, Err(error)) => {
                         self.refuse(id, &step, refusal_by_ausf(error), ctx);
                     }
                     (step, _) => self.wrong_answer(id, step, ctx),
                 }
             }
-            nausf::Message::Authenticate(_) | nausf::Message::Confirm(_) => {
+            nausf::Message::ContinueEapResponse(response) => {
+                let Some((id, step)) = self.answered(response.id, ctx) else {
+                    return;
+                };
+                match (step, response.result) {
+                    (
+                        Step::Confirmation {
+                            request,
+                            identity,
+                            context,
+                        },
+                        Ok(EapStep::Request(packet)),
+                    ) => {
+                        let method = Method::Eap(packet);
+                        let authentication = Authentication { context, method };
+                        self.challenge(id, identity, request, authentication, ctx);
+                    }
+                    (
+                        Step::Confirmation { request, .. },
+                        Ok(EapStep::Success {
+                            packet,
+                            k_seaf,
+                            supi,
+                        }),
+                    ) => self.authenticated(id, request, &k_seaf, supi, Some(packet), ctx),
+                    (Step::Confirmation { .. }, Ok(EapStep::Failure(packet))) => {
+                        self.reject_authentication(id, packet, ctx);
+                    }
+                    (step @ Step::Confirmation { .. }, Err(error)) => {
+                        self.refuse(id, &step, refusal_by_ausf(error), ctx);
+                    }
+                    (step, _) => self.wrong_answer(id, step, ctx),
+                }
+            }
+            nausf::Message::Authenticate(_)
+            | nausf::Message::Confirm(_)
+            | nausf::Message::ContinueEap(_) => {
                 ctx.emit(|| Event::Ignored);
             }
         }

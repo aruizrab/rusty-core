@@ -495,7 +495,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 14] = [
+const WORDS: [(&str, &str, &str, &str); 16] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -538,6 +538,19 @@ const WORDS: [(&str, &str, &str, &str); 14] = [
         "groups:\n  a: {subscription: WORD, count: 1, first_supi: imsi-999700000000002, \
              gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
         "wrong_key",
+    ),
+    (
+        "/$defs/PhoneFile/properties/authentication",
+        "supi:",
+        "authentication: WORD\n    supi:",
+        "eap_aka_prime",
+    ),
+    (
+        "/$defs/GroupFile/properties/authentication",
+        "timeline:",
+        "groups:\n  a: {authentication: WORD, count: 1, first_supi: imsi-999700000000002, \
+             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
+        "5g_aka",
     ),
     (
         "/$defs/ArrivalFile/properties/pattern",
@@ -822,7 +835,7 @@ fn hash_ignores_how_the_file_is_written() {
          "capture": {"export_keys": true, "interfaces": ["n2", "n1"]},
          "timeline": [{"do": "register", "phone": "phone-1", "at": "1s"},
                       {"do": "deregister", "phone": "phone-1", "at": "6000000us"}],
-         "phones": {"phone-1": {"gnb": "gnb-1", "supi": "imsi-999700000000001", "subscription": "valid"},
+         "phones": {"phone-1": {"gnb": "gnb-1", "supi": "imsi-999700000000001", "subscription": "valid", "authentication": "5g_aka"},
                     "phone-2": {"gnb": "gnb-1", "supi": "imsi-999700000000002"}},
          "gnbs": {"gnb-1": {"tracking_area": "000001", "id": "000001/24"}}, # A comment.
          "network": {"security": {"ciphering": "nea2"}, "slices": ["1"], "plmn": "999-70"},
@@ -853,6 +866,10 @@ fn hash_changes_with_the_meaning() {
         ("\"000001\"", "\"000002\""),
         ("supi: imsi-999700000000001", "supi: imsi-999700000000002"),
         ("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key"),
+        (
+            "gnb: gnb-1",
+            "gnb: gnb-1\n    authentication: eap_aka_prime",
+        ),
         ("at: 1s", "at: 2s"),
         ("do: deregister", "do: switch_off"),
         ("[n1, n2]", "[n2]"),
