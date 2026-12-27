@@ -10,7 +10,10 @@ use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
 use super::radio::MobilityFile;
-use super::{File, Percent, Problems, SliceText, Time, Word, present, without_default, word};
+use super::{
+    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
+    present, requested_slices, without_default, word,
+};
 use crate::{
     Arrival, ArrivalPattern, Device, Group, GroupTraffic, Name, Subscription, Timing,
     groups::LAST_ANSWERS,
@@ -45,6 +48,16 @@ pub(super) struct GroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SliceText", transform = without_default)]
     slice: Option<Spanned<Snssai>>,
+    /// The slices that the phones ask for, 1 to 8. They need not be in the subscription or
+    /// in the network, to see how the core refuses them. If absent, the core chooses.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<SliceText>",
+        length(min = 1, max = MAX_REQUESTED_SLICES),
+        extend("uniqueItems" = true),
+        transform = without_default
+    )]
+    requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
     /// When the phones register.
     arrival: ArrivalFile,
     /// How long after it starts to register each phone opens an IPv4 data session, such as
@@ -280,6 +293,7 @@ impl GroupFile {
             gnbs: (self.gnbs.value.into_iter()).map(|gnb| gnb.value).collect(),
             subscription: self.subscription,
             slice: self.slice.map(|slice| slice.value),
+            requested_slices: requested_slices(self.requested_slices),
             arrival: Arrival {
                 start: self.arrival.start.value.0,
                 pattern: self.arrival.pattern(),
@@ -388,6 +402,10 @@ impl File {
                     format!("the network has no slice {}", slice.value),
                 );
             }
+        }
+
+        if let Some(requested) = &group.requested_slices {
+            check_requested_slices(requested, problems);
         }
 
         group.arrival.check_keys(problems);

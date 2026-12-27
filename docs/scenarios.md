@@ -116,6 +116,13 @@ Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
 lowest one is its default, which it gets when it does not ask for a slice.
 
+A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
+It gets those that it may use, or else its default one. The core tells it which it may not use and
+why, and the phone reports them as `SlicesRefused` in the events of a run. It does not ask for a refused
+slice again before it is switched off with `switch_off`. If only its area lacks the slice, it may also ask again
+in another area or after it left the network. [`slices.yaml`](../scenarios/slices.yaml) shows this. Its data
+session goes to the default slice if it got that one, and otherwise to the lowest one that it got.
+
 A scenario must also make sense as a whole. For example, a phone must connect to
 a gNB that exists, and no step may come after the end of the run. After each
 `register`, the phone can leave once and the network can remove it once. Both may
@@ -258,6 +265,7 @@ groups:
 | `gnbs` | The gNBs that the phones connect to, in turn. With `mobility`, each phone can use all of them and takes the one that it hears best | Required |
 | `subscription` | What the core knows about the phones, as in `phones` | `valid` |
 | `slice` | The only slice in their subscription | All slices of the network |
+| `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `arrival` | When they register: from `start` on, in a `pattern` | Required |
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4. More than zero. If it is not registered by then, it opens the session as soon as it is | No data session |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |

@@ -78,7 +78,12 @@
 //! - It believes a Registration Reject without protection that has cause 81 or 82,
 //!   against TS 24.501 §4.4.4.2, because the codec reads both as an unspecified
 //!   error.
-//! - It does not send its 5GMM capability, nor ask for slices.
+//! - It does not send its 5GMM capability. So the network does not know which features it has.
+//! - It never names a slice for a data session, and the network chooses one of those that the
+//!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
+//!   §5.5.1.2.5, cause 62).
+//! - It does not notice that it left the area in which a slice was refused, until it registers
+//!   somewhere else (issue #404).
 //! - Without a connection, it asks for a service to open or close a data session, to send user
 //!   data, because the network called it, or to repeat a request about a session.
 //! - It updates its registration only to tell about a session that it dropped, or after it was
@@ -113,6 +118,7 @@ mod registration;
 mod service;
 mod session;
 mod sim_card;
+mod slices;
 mod traffic;
 mod unsent;
 mod update;
@@ -138,7 +144,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Plmn, STmsi, Supi};
+use rusty_core_types::{Guti, PduSessionId, Plmn, STmsi, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use data_session::{DataSessions, Wanted};
@@ -152,6 +158,7 @@ use registration::Registration;
 use service::Service;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
+use slices::Slices;
 use traffic::OwnTraffic;
 use unsent::{Unsent, What};
 use update::Update;
@@ -176,6 +183,8 @@ pub struct Config {
     /// The key in its SIM that conceals its permanent identity. Without one, the phone sends
     /// the identity in the open (TS 33.501 §6.12.2).
     pub concealment_key: Option<ConcealmentKey>,
+    /// The slices that it asks for, at most 8. Without any, the network chooses.
+    pub slices: Vec<Snssai>,
     /// How it moves. Without this, it is nowhere, and always hears its gNB.
     pub movement: Option<Movement>,
 }
@@ -207,6 +216,7 @@ pub struct Phone {
     refusals: Refusals,
     /// The number of the last transaction about a data session, or 0 before the first.
     last_transaction: u8,
+    slices: Slices,
     /// Which data sessions it may not ask for at the moment.
     waits: Waits,
     /// The data sessions that it asks for once it is registered.
@@ -311,6 +321,7 @@ impl Phone {
             k,
             opc,
             concealment_key,
+            slices,
             movement,
         } = config;
         Ok(Self {
@@ -322,6 +333,7 @@ impl Phone {
             attempts: 0,
             refusals: Refusals::default(),
             last_transaction: 0,
+            slices: Slices::new(slices),
             waits: Waits::default(),
             wanted: Vec::new(),
             pings: Pings::default(),
@@ -376,7 +388,11 @@ impl Phone {
     fn advance(&mut self, next: impl FnOnce(&mut Self, State) -> State) {
         let nothing = State::Deregistered(Deregistered::default());
         let state = core::mem::replace(&mut self.state, nothing);
+        let was_registered = matches!(state, State::Registered(_));
         self.state = next(self, state);
+        if was_registered && matches!(self.state, State::Deregistered(_) | State::Leaving(_)) {
+            self.slices.left();
+        }
     }
 
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
@@ -703,7 +719,7 @@ impl Phone {
                 self.update_accepted(&mut registered, &accept, ctx);
             }
             Outcome::Other(nas::Message::RegistrationReject(reject)) if update.is_some() => {
-                return self.update_rejected(registered, reject.cause, ctx);
+                return self.update_rejected(registered, &reject, ctx);
             }
             // The network did not get the answer to the first one.
             Outcome::Other(nas::Message::RegistrationAccept(RegistrationAccept {

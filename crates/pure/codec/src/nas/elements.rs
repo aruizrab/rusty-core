@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use rusty_core_types::{Guti, Suci};
+use rusty_core_types::{Guti, Snssai, Suci};
 use serde::{Deserialize, Serialize};
 
 /// Who a phone says it is (TS 24.501 §9.11.3.4).
@@ -14,6 +14,26 @@ pub enum MobileIdentity {
     Suci(Suci),
     /// The temporary identity that an AMF gave it.
     Guti(Guti),
+}
+
+/// A slice that the network refused to a phone (TS 24.501 §9.11.3.46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RefusedSlice {
+    /// The slice.
+    pub slice: Snssai,
+    /// Why.
+    pub reason: SliceRefusal,
+}
+
+/// Why a phone may not use a slice, which also says for how long (TS 24.501 §9.11.3.46).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SliceRefusal {
+    /// It is not available to the phone in the whole network.
+    NotInNetwork,
+    /// It is not available where the phone is registered.
+    NotInArea,
+    /// The phone failed the authentication for this slice.
+    NotAuthenticated,
 }
 
 /// The kind of identity that the network asks for (TS 24.501 §9.11.3.3).

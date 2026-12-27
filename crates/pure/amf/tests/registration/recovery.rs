@@ -284,7 +284,7 @@ fn rejects_a_phone_if_another_function_does_not_answer() {
     let mut network = Network::new();
     network.connect(request());
     let log = network.wait(FOREVER);
-    assert_eq!(log.plain(), RegistrationReject { cause }.into());
+    assert_eq!(log.plain(), RegistrationReject::new(cause).into());
     assert_eq!(log.failure(), Failure::Rejected(cause));
 
     let mut network = Network::new();
@@ -292,13 +292,13 @@ fn rejects_a_phone_if_another_function_does_not_answer() {
     network.give_challenge(&asked);
     network.respond();
     let log = network.wait(FOREVER);
-    assert_eq!(log.plain(), RegistrationReject { cause }.into());
+    assert_eq!(log.plain(), RegistrationReject::new(cause).into());
 
     let (mut network, mut phone) = Network::secured();
     let complete = protected(&mut phone, SecurityModeComplete::default());
     let asked = network.uplink(complete);
     let log = network.wait(FOREVER);
-    let reject = RegistrationReject { cause };
+    let reject = RegistrationReject::new(cause);
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
     // Too late.
     let log = network.answer_registration(&asked, Ok(()));
