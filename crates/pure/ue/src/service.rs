@@ -16,6 +16,7 @@ use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
     Timer, Uplink,
     data_session::Wanted,
+    deregistration::register_on_release,
     refusals::{forbids_area, is_about_area},
 };
 
@@ -519,15 +520,12 @@ impl Phone {
                 let known = self.registers_instead(registered, ctx);
                 ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
                 let keeps_identity = cause == GmmCause::ImplicitlyDeregistered;
-                State::Deregistered(Deregistered {
-                    known: if keeps_identity {
-                        known
-                    } else {
-                        Known::default()
-                    },
-                    register_on_release: true,
-                    ..Deregistered::default()
-                })
+                let known = if keeps_identity {
+                    known
+                } else {
+                    Known::default()
+                };
+                register_on_release(known, ctx)
             }
             GmmCause::IllegalUe
             | GmmCause::IllegalMe

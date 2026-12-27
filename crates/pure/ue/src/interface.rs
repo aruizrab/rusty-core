@@ -355,8 +355,8 @@ pub enum Timer {
     Arrival,
     /// Time for the next message of a phone that misbehaves, or to register after that.
     Misbehave,
-    /// The phone was switched off, and the network did not end its connection.
-    PowerOff,
+    /// T3540: the network did not end the connection. Also for a phone that is switched off.
+    Release,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).

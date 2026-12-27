@@ -28,6 +28,10 @@ const LAST_EXPIRY: u8 = 5;
 /// How long a phone that is switched off has to get its request out (TS 24.501 §5.5.2.2.1).
 /// It uses all of this time, unless the network ends the connection first.
 const POWER_OFF: Duration = Duration::from_secs(5);
+/// T3540: how long a phone that has to register again waits for the network to end the connection
+/// (TS 24.501 §10.2). TS 24.501 §5.5.2.3.2 names no limit after a request of the network to leave,
+/// so there it is our choice.
+pub(crate) const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A phone that has asked the network to let it go, and waits for the answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -282,11 +286,7 @@ impl Phone {
             // The cause does not count then.
             self.waits.registers_again();
             ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
-            return State::Deregistered(Deregistered {
-                known,
-                register_on_release: true,
-                ..Deregistered::default()
-            });
+            return register_on_release(known, ctx);
         }
         self.removed(known, request.cause, ctx)
     }
@@ -331,6 +331,16 @@ impl Phone {
     }
 }
 
+/// Registers again once the connection has ended.
+pub(crate) fn register_on_release(known: Known, ctx: &mut Ctx<'_>) -> State {
+    State::Deregistered(Deregistered {
+        known,
+        register_on_release: true,
+        release_due: Some(ctx.set_timer(RELEASE_TIMEOUT, Timer::Release)),
+        ..Deregistered::default()
+    })
+}
+
 /// Whether the network means the access that the phone uses. It has no other one.
 pub(crate) const fn concerns_this_access(request: NetworkDeregistrationRequest) -> bool {
     matches!(request.access, AccessType::ThreeGpp | AccessType::Both)
@@ -352,7 +362,7 @@ fn wait_for_accept(
         ctx.emit(|| Event::Deregistered(Departure::SwitchedOff));
         return State::Deregistered(Deregistered {
             known,
-            power_off: Some(ctx.set_timer(POWER_OFF, Timer::PowerOff)),
+            release_due: Some(ctx.set_timer(POWER_OFF, Timer::Release)),
             ..Deregistered::default()
         });
     }

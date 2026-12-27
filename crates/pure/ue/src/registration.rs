@@ -356,7 +356,7 @@ impl Phone {
             register_after_refusal,
             register_on_release: false,
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
-            power_off: None,
+            release_due: None,
         })
     }
 }
