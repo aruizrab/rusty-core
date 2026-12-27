@@ -26,10 +26,10 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
   measurements. Inject faults or phones that misbehave, and the data [labels what followed](docs/datasets.md#labels).
 - **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
   through it message by message, and save it](docs/playing.md) to go on later.
-- **100,000 phones in under 1 GiB of memory.** They register and open a data session in
-  [19 to 31 seconds](docs/performance.md) on one processor core. That is without traffic, and recording everything
-  takes about twice as long. `batch` runs [many scenarios and seeds](docs/scenarios.md#many-at-once) side by side, and
-  a single run can have [up to 500,000 phones](docs/scenarios.md#groups) if you have the memory.
+- **100,000 phones in under 1 GiB of memory.** That is what it takes to register them and open a data session for each,
+  in [19 to 31 seconds](docs/performance.md) on one processor core. Recording everything takes about twice as long, and
+  traffic needs more time and memory. `batch` runs [many scenarios and seeds](docs/scenarios.md#many-at-once) side by
+  side, and a single run can have [up to 500,000 phones](docs/scenarios.md#groups) if you have the memory.
 - **Real protocols.** The bytes are those that 3GPP specifies. [UERANSIM and PacketRusher](docs/run.md), two simulators
   that others wrote, connect to the core in tests of every change.
 - **Next: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
