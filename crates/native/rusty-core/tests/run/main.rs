@@ -1,6 +1,6 @@
 //! `rusty-core run` in a virtual machine, as a normal user, with a radio and a phone of our own
 //! outside. Run by scripts/check-sctp.sh.
-#![cfg(all(feature = "run", target_os = "linux"))]
+#![cfg(target_os = "linux")]
 #![expect(
     clippy::unwrap_used,
     reason = "clippy.toml allows it in tests, but not in what tests call"

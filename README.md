@@ -44,11 +44,11 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 
 | On `main` | Planned, not there yet |
 |---|---|
-| AMF, SMF, UPF, AUSF, UDM and NSSF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
+| AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
 | IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
-| Phones that move, with handovers over Xn and N2 | [Policies that change during a run](docs/goals.md#slices-and-policies-change-during-a-run) |
-| Outside simulators, whose phones can reach [real networks](docs/run.md#real-networks), if you [build it yourself](docs/run.md) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
+| Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/143) |
+| Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
 The [roadmap](ROADMAP.md) has the rest.
 

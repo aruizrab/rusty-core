@@ -164,13 +164,15 @@ fn the_kernel_restarts() {
     lab.vm
         .run(&format!("{} &", connect(&ITS_V4, &OUR_V4, "20 100 stay")));
     lab.wait_for_line("all ");
-    // Its goodbye gets lost.
+    // Its goodbye gets lost. The links stay down until that has happened and the next program
+    // connects, because until then the kernel would answer a heartbeat of ours with an ABORT.
     lab.down = OUR_V4.map(ip).into();
-    lab.vm.run("killall peer; sleep 1; echo killed");
-    lab.wait_for_line("killed");
+    lab.vm.run("killall peer; wait");
+    lab.wait_until("its goodbye", |lab| lab.has_lost("ABORT"));
+    lab.vm.run(&connect(&ITS_V4, &OUR_V4, "20 100 close"));
+    lab.wait_until("the next program", |lab| lab.has_lost("INIT"));
     lab.down.clear();
     assert_eq!((restarts(&lab), lab.reasons()), (0, vec![]));
-    lab.vm.run(&connect(&ITS_V4, &OUR_V4, "20 100 close"));
     lab.wait_for_line("all ");
     lab.wait_for_line("association finished");
     lab.wait_until("closed", |lab| !lab.reasons().is_empty());

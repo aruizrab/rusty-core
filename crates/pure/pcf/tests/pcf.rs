@@ -1,0 +1,469 @@
+//! Scripted SMFs ask the PCF.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use core::time::Duration;
+
+use rusty_core_codec::{
+    sbi::{
+        Request, RequestId, Response,
+        npcf::{
+            self, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef,
+            UpdateNotify,
+        },
+        nsmf::SmContextRef,
+        nudm::DefaultQos,
+    },
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
+};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_pcf::{Change, Command, Event, Message, Pcf, Timer};
+use rusty_core_sim::Sim;
+use rusty_core_types::{PduSessionId, Snssai, Supi};
+
+const PCF: NodeId = NodeId::new(1, 0);
+const SMF: NodeId = NodeId::new(2, 0);
+const OTHER_SMF: NodeId = NodeId::new(2, 1);
+const OPERATOR: NodeId = NodeId::new(3, 0);
+const ID: RequestId = RequestId(7);
+
+const SLOW: Change = Change {
+    uplink: None,
+    downlink: BitRate::new(2000),
+    five_qi: None,
+};
+
+fn slice(sst: u8) -> Snssai {
+    Snssai::new(sst, None)
+}
+
+fn supi(number: u32) -> Supi {
+    format!("imsi-99970000000000{number}").parse().unwrap()
+}
+
+fn session(number: u8) -> PduSessionId {
+    PduSessionId::new(number).unwrap()
+}
+
+fn rule(uplink: u64, downlink: u64, five_qi: u8) -> SessionRule {
+    SessionRule {
+        ambr: Ambr {
+            downlink: BitRate::new(downlink).unwrap(),
+            uplink: BitRate::new(uplink).unwrap(),
+        },
+        default_qos: DefaultQos {
+            five_qi: FiveQi::new(five_qi).unwrap(),
+            arp: Arp {
+                priority: ArpPriority::new(8).unwrap(),
+                may_preempt: false,
+                preemptable: true,
+            },
+        },
+    }
+}
+
+/// What the subscription of every phone allows.
+fn subscribed() -> SessionRule {
+    rule(5000, 9000, 9)
+}
+
+#[derive(Default)]
+struct Log {
+    sent: Vec<(NodeId, npcf::Message)>,
+    reported: Vec<Event>,
+}
+
+impl Observer<Pcf> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Sent { to, message } if event.node == PCF => match message.with_keys() {
+                Message::Npcf(message) => self.sent.push((to, message.clone())),
+                Message::Command(command) => panic!("the PCF sent {command:?}"),
+            },
+            EventKind::Reported(event) => self.reported.push(*event),
+            _ => {}
+        }
+    }
+}
+
+struct Network(Sim<Pcf>);
+
+impl Network {
+    fn new() -> Self {
+        let mut sim = Sim::new(1);
+        sim.insert(PCF, Pcf::new(), Time::ZERO).unwrap();
+        Self(sim)
+    }
+
+    fn send(&mut self, from: NodeId, message: impl Into<Sent>) -> Log {
+        let Sent(message) = message.into();
+        let mut log = Log::default();
+        self.0.send(from, PCF, message, &mut log);
+        self.0.run_until(self.0.now(), &mut log);
+        log
+    }
+
+    /// The SMF names a session of a phone after both.
+    fn create_from(&mut self, smf: NodeId, phone: u32, number: u8, sst: u8) -> SmPolicy {
+        let (result, reported) = self.ask(smf, phone, number, sst, 0);
+        assert_eq!(reported, []);
+        result.unwrap()
+    }
+
+    /// The SMF asked at this second.
+    fn ask(
+        &mut self,
+        smf: NodeId,
+        phone: u32,
+        number: u8,
+        sst: u8,
+        second: u64,
+    ) -> (Result<SmPolicy, Error>, Vec<Event>) {
+        let operation = CreateSmPolicy {
+            supi: supi(phone),
+            session: session(number),
+            session_type: SessionType::Ipv4,
+            slice: slice(sst),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+            subscribed: subscribed(),
+            notify: context(phone, number),
+            originated: Duration::from_secs(second),
+        };
+        let request = npcf::Message::CreateSmPolicy(Request { id: ID, operation });
+        let log = self.send(smf, request);
+        match &log.sent[..] {
+            [(to, npcf::Message::CreateSmPolicyResponse(response))] => {
+                assert_eq!((*to, response.id), (smf, ID));
+                (response.result, log.reported)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn create(&mut self, phone: u32, number: u8, sst: u8) -> SmPolicy {
+        self.create_from(SMF, phone, number, sst)
+    }
+
+    fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
+        let operation = DeleteSmPolicy { policy };
+        let log = self.send(
+            SMF,
+            npcf::Message::DeleteSmPolicy(Request { id: ID, operation }),
+        );
+        let [(SMF, npcf::Message::DeleteSmPolicyResponse(response))] = &log.sent[..] else {
+            panic!("unexpected {:?}", log.sent);
+        };
+        assert_eq!(response.id, ID);
+        let refused = response.result.err().map(Event::Refused);
+        assert_eq!(log.reported, Vec::from_iter(refused));
+        response.result
+    }
+
+    fn change(&mut self, sst: u8, change: Change) -> Vec<(NodeId, Request<UpdateNotify>)> {
+        let slice = slice(sst);
+        let log = self.send(OPERATOR, Command::Change { slice, change });
+        let sessions = u32::try_from(log.sent.len()).unwrap();
+        let changed = Event::PolicyChanged {
+            slice,
+            change,
+            sessions,
+        };
+        assert_eq!(log.reported, [changed]);
+        notices(log)
+    }
+
+    fn revert(&mut self, sst: u8) -> Vec<(NodeId, Request<UpdateNotify>)> {
+        let slice = slice(sst);
+        let log = self.send(OPERATOR, Command::Revert { slice });
+        let sessions = u32::try_from(log.sent.len()).unwrap();
+        let reverted = Event::PolicyReverted { slice, sessions };
+        assert_eq!(log.reported, [reverted]);
+        notices(log)
+    }
+
+    fn answer(&mut self, smf: NodeId, id: RequestId, result: Result<(), Error>) -> Vec<Event> {
+        let response = Response { id, result };
+        let log = self.send(smf, npcf::Message::UpdateNotifyResponse(response));
+        assert_eq!(log.sent, []);
+        log.reported
+    }
+
+    fn sessions(&self) -> usize {
+        self.0.node(PCF).unwrap().sessions()
+    }
+}
+
+struct Sent(Message);
+
+impl From<npcf::Message> for Sent {
+    fn from(message: npcf::Message) -> Self {
+        Self(Message::Npcf(message))
+    }
+}
+
+impl From<Command> for Sent {
+    fn from(command: Command) -> Self {
+        Self(Message::Command(command))
+    }
+}
+
+fn context(phone: u32, number: u8) -> SmContextRef {
+    SmContextRef(u64::from(phone) * 100 + u64::from(number))
+}
+
+fn notices(log: Log) -> Vec<(NodeId, Request<UpdateNotify>)> {
+    let notices = log.sent.into_iter().map(|(to, message)| match message {
+        npcf::Message::UpdateNotify(request) => (to, request),
+        other => panic!("unexpected {other:?}"),
+    });
+    notices.collect()
+}
+
+#[test]
+fn a_session_may_do_what_the_subscription_allows() {
+    let mut network = Network::new();
+    let policy = network.create(1, 5, 1);
+    assert_eq!(policy.decision, subscribed());
+    let SmPolicyRef {
+        supi: of,
+        session: number,
+        ..
+    } = policy.reference;
+    assert_eq!((of, number), (supi(1), session(5)));
+    assert_ne!(network.create(1, 6, 1).reference, policy.reference);
+    assert_eq!(network.sessions(), 2);
+}
+
+/// Each part of a change counts by itself.
+#[test]
+fn a_new_session_follows_the_change_of_its_slice() {
+    let five_qi = FiveQi::new(8);
+    let rate = BitRate::new(1000);
+    for (change, expected) in [
+        (SLOW, rule(5000, 2000, 9)),
+        (
+            Change {
+                uplink: rate,
+                ..Change::default()
+            },
+            rule(1000, 9000, 9),
+        ),
+        (
+            Change {
+                five_qi,
+                ..Change::default()
+            },
+            rule(5000, 9000, 8),
+        ),
+        (Change::default(), subscribed()),
+    ] {
+        let mut network = Network::new();
+        assert_eq!(network.change(1, change), []);
+        assert_eq!(network.create(1, 5, 1).decision, expected);
+        assert_eq!(network.create(1, 6, 2).decision, subscribed());
+        network.revert(1);
+        assert_eq!(network.create(1, 7, 1).decision, subscribed());
+    }
+}
+
+/// TS 29.512 §4.2.3.2.
+#[test]
+fn open_sessions_follow_a_change_of_their_slice() {
+    let mut network = Network::new();
+    let first = network.create(1, 5, 1);
+    network.create(1, 6, 2);
+    let second = network.create_from(OTHER_SMF, 2, 5, 1);
+
+    let notices = network.change(1, SLOW);
+    let expected = |policy: SmPolicy, phone, decision| UpdateNotify {
+        policy: policy.reference,
+        context: context(phone, 5),
+        decision,
+    };
+    let of = |notices: &[(NodeId, Request<UpdateNotify>)]| -> Vec<_> {
+        let each = notices.iter();
+        each.map(|(to, notice)| (*to, notice.operation)).collect()
+    };
+    let slow = rule(5000, 2000, 9);
+    let slowed = [
+        (SMF, expected(first, 1, slow)),
+        (OTHER_SMF, expected(second, 2, slow)),
+    ];
+    assert_eq!(of(&notices), slowed);
+    assert_ne!(notices[0].1.id, notices[1].1.id);
+    for (smf, notice) in notices {
+        assert_eq!(network.answer(smf, notice.id, Ok(())), []);
+    }
+
+    // Nothing is different.
+    assert_eq!(network.change(1, SLOW), []);
+    let before = [
+        (SMF, expected(first, 1, subscribed())),
+        (OTHER_SMF, expected(second, 2, subscribed())),
+    ];
+    assert_eq!(of(&network.revert(1)), before);
+    assert_eq!(network.revert(1), []);
+}
+
+#[test]
+fn a_session_that_is_gone_is_forgotten() {
+    let mut network = Network::new();
+    let first = network.create(1, 5, 1).reference;
+    let other = network.create(1, 6, 1).reference;
+    // The phone opens a new one with the same number, before its first SMF deletes the old one.
+    let second = network.create_from(OTHER_SMF, 1, 5, 1).reference;
+    assert_eq!(network.sessions(), 2);
+    assert_eq!(network.delete(first), Err(Error::PolicyAssociationNotFound));
+    assert_eq!(network.delete(second), Ok(()));
+    assert_eq!(
+        network.delete(second),
+        Err(Error::PolicyAssociationNotFound)
+    );
+    let notices = network.change(1, SLOW);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1.operation.policy, other);
+    assert_eq!(network.delete(other), Ok(()));
+    assert_eq!(network.delete(other), Err(Error::PolicyAssociationNotFound));
+    assert_eq!(network.revert(1), []);
+    // The answer comes after the end.
+    assert_eq!(network.answer(SMF, notices[0].1.id, Ok(())), []);
+}
+
+/// Nothing stays behind of any of these, so it is as if they had never been.
+#[test]
+fn keeps_nothing_about_sessions_that_are_gone() {
+    let state = |network: &Network| {
+        let pcf = network.0.node(PCF).unwrap();
+        let mut state = serde_json::to_value(pcf).unwrap();
+        // How many there were.
+        state
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| !key.starts_with("next"));
+        state
+    };
+    let empty = state(&Network::new());
+    let mut network = Network::new();
+    network.create(1, 5, 1);
+    network.change(1, SLOW);
+    network.revert(1);
+    // It replaces one that never answered.
+    let last = network.create(1, 5, 1).reference;
+    network.change(1, SLOW);
+    network.revert(1);
+    network.delete(last).unwrap();
+    assert_eq!(state(&network), empty);
+}
+
+#[test]
+fn an_smf_can_refuse_a_change() {
+    let mut network = Network::new();
+    network.create(1, 5, 1);
+    let refused = |error| Event::ChangeRefused {
+        supi: supi(1),
+        session: session(5),
+        error,
+    };
+    let old = network.change(1, SLOW).remove(0).1.id;
+    let error = Error::RulePermanentError;
+    let new = network.revert(1).remove(0).1.id;
+    // Another one has replaced it, or it is not from the SMF of the session.
+    assert_eq!(network.answer(SMF, old, Err(error)), []);
+    assert_eq!(network.answer(OTHER_SMF, new, Err(error)), [Event::Ignored]);
+    assert_eq!(network.answer(SMF, new, Err(error)), [refused(error)]);
+    assert_eq!(network.answer(SMF, new, Err(error)), []);
+    assert_eq!(network.sessions(), 1);
+
+    // The SMF does not have the session any more.
+    let last = network.change(1, SLOW).remove(0).1.id;
+    let error = Error::ResourceContextNotFound;
+    assert_eq!(network.answer(SMF, last, Err(error)), [refused(error)]);
+    assert_eq!(network.sessions(), 0);
+}
+
+#[test]
+fn drops_what_only_a_pcf_can_say() {
+    let mut network = Network::new();
+    let policy = network.create(1, 5, 1);
+    let messages = [
+        npcf::Message::CreateSmPolicyResponse(Response {
+            id: ID,
+            result: Ok(policy),
+        }),
+        npcf::Message::UpdateNotify(Request {
+            id: ID,
+            operation: UpdateNotify {
+                policy: policy.reference,
+                context: context(1, 5),
+                decision: subscribed(),
+            },
+        }),
+        npcf::Message::DeleteSmPolicyResponse(Response {
+            id: ID,
+            result: Ok(()),
+        }),
+    ];
+    for message in messages {
+        let log = network.send(SMF, message);
+        assert_eq!((log.sent, log.reported), (vec![], vec![Event::Ignored]));
+    }
+}
+
+#[test]
+fn a_message_is_shown_as_what_it_carries() {
+    let slice = slice(1);
+    let command = Command::Revert { slice };
+    let shown = format!("{:?}", Message::Command(command));
+    assert_eq!(shown, format!("{command:?}"));
+}
+
+/// Open sessions still follow it after that.
+#[test]
+fn a_restart_changes_nothing() {
+    let mut network = Network::new();
+    network.create(1, 5, 1);
+    network.change(1, SLOW);
+    let before = network.0.node(PCF).unwrap().clone();
+    let mut after = Pcf::new();
+    rusty_core_node::Node::restart_after(&mut after, &before);
+    assert_eq!(after, before);
+}
+
+/// TS 29.512 §4.2.7.1. The request for the session before arrives after the one for this session.
+#[test]
+fn a_late_request_does_not_replace_a_newer_session() {
+    let mut network = Network::new();
+    let open = network.ask(SMF, 1, 1, 1, 4).0.unwrap();
+    let error = Error::LateOverlappingRequest;
+    let refused = (Err(error), vec![Event::Refused(error)]);
+    assert_eq!(network.ask(OTHER_SMF, 1, 1, 1, 2), refused);
+    // It says nothing about other sessions.
+    network.ask(OTHER_SMF, 1, 2, 2, 2).0.unwrap();
+    let notices = network.change(1, SLOW);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1.operation.policy, open.reference);
+    // A newer one does, also in the same moment.
+    let newer = network.ask(OTHER_SMF, 1, 1, 1, 4).0.unwrap();
+    assert_ne!(newer.reference, open.reference);
+    assert_eq!(network.sessions(), 2);
+}
+
+/// The answer may have been lost, or the request arrived twice.
+#[test]
+fn the_same_request_again_gets_the_same_answer() {
+    let mut network = Network::new();
+    let first = network.create(1, 1, 1);
+    assert_eq!(network.create(1, 1, 1), first);
+    assert_eq!(network.sessions(), 1);
+    let notices = network.change(1, SLOW);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1.operation.policy, first.reference);
+    // A phone that comes to another SMF has a new session.
+    let other = network.create_from(OTHER_SMF, 1, 1, 1);
+    assert_ne!(other.reference, first.reference);
+}

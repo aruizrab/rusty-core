@@ -20,6 +20,8 @@ const ANSWER_LOST: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Task {
     SetUp,
+    /// Change it. It stays there, whatever the outcome.
+    Modify,
     Release,
 }
 
@@ -53,8 +55,9 @@ struct RadioSession {
 impl RadioSession {
     /// Whether the gNB has the session, or will have it once it has done its tasks.
     fn is_set_up(&self) -> bool {
-        let last = self.pending.back();
-        self.next.is_some() || last.map_or(self.is_there, |told| told.task == Task::SetUp)
+        let mut tasks = self.pending.iter().rev().map(|told| told.task);
+        let last = tasks.find(|task| *task != Task::Modify);
+        self.next.is_some() || last.map_or(self.is_there, |task| task == Task::SetUp)
     }
 }
 
@@ -156,6 +159,7 @@ impl RadioSessions {
         match task {
             // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4).
             Task::SetUp => radio.is_there |= succeeded,
+            Task::Modify => {}
             Task::Release => radio.is_there = false,
         }
         if radio.pending.is_empty() && !radio.is_there && radio.next.is_none() {

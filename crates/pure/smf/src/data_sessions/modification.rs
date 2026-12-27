@@ -1,0 +1,520 @@
+//! Changes an open session after the policy for it changed (TS 23.502 §4.3.3.2, TS 24.501
+//! §6.3.2).
+
+use alloc::boxed::Box;
+use core::time::Duration;
+
+use rusty_core_codec::{
+    nas::sm::SmCause,
+    ngap::{
+        Cause, CauseRadioNetwork, ModifyResponseTransfer, SetupFailureTransfer,
+        SetupRequestTransfer, Transfer,
+    },
+    sbi::{
+        Request, RequestId,
+        namf::{self, N1N2MessageTransfer},
+        npcf::{
+            self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
+        },
+        nsmf::{SmContextRef, ToGnb, Updated},
+    },
+    session::SessionType,
+};
+use rusty_core_node::{Ctx, NodeId, Time};
+use serde::{Deserialize, Serialize};
+
+use super::{Asker, DataSession, Stage, answer_update};
+use crate::{
+    ChangeFailure, Event, Smf, Timer,
+    policy::{Refusal, Terms},
+    rules::{self, PlaneChange},
+};
+
+/// T3591 (TS 24.501 §10.3).
+const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
+/// At this expiry the SMF gives up, instead of sending the command again (TS 24.501 §6.3.2.5
+/// a).
+const LAST_EXPIRY: u8 = 5;
+
+/// What the PCF decided about a session. Without a PCF there is none, and a session stays as it
+/// was set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Policy {
+    /// The name that the PCF gave it.
+    pub(super) reference: SmPolicyRef,
+    /// What the phone, the gNB and the UPF go by.
+    terms: Terms,
+    /// What they should go by.
+    wanted: Terms,
+    /// Whether the phone or the gNB may know something else than `terms`, because a change was
+    /// not finished.
+    is_unsure: bool,
+    /// The newest notice of the PCF that arrived.
+    last_notice: Option<RequestId>,
+    /// Only while the session is active.
+    modification: Option<Modification>,
+}
+
+/// What the PCF decided about a session that does not have its policy yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Notice {
+    id: RequestId,
+    policy: SmPolicyRef,
+    decision: SessionRule,
+}
+
+/// A change that is under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Modification {
+    /// What the session will be like.
+    terms: Terms,
+    /// Whether the phone still has to say that it is done.
+    phone: bool,
+    /// The same for the gNB.
+    gnb: bool,
+    expiries: u8,
+}
+
+impl Policy {
+    const fn new(reference: SmPolicyRef, terms: Terms) -> Self {
+        Self {
+            reference,
+            terms,
+            wanted: terms,
+            is_unsure: false,
+            last_notice: None,
+            modification: None,
+        }
+    }
+
+    /// Whatever goes on with the session now comes first. The change starts again after that.
+    pub(super) const fn abort(&mut self) {
+        self.modification = None;
+    }
+}
+
+impl Smf {
+    /// Asks the PCF what a session may do, if there is one (TS 23.502 §4.3.2.2.1, step 7b).
+    /// Returns whether an answer follows.
+    pub(super) fn ask_for_policy(
+        &mut self,
+        id: SmContextRef,
+        terms: Terms,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        let session = self.data_sessions.contexts.get(&id);
+        let Some((pcf, session)) = self.config.pcf.zip(session) else {
+            return false;
+        };
+        let operation = CreateSmPolicy {
+            supi: session.supi,
+            session: session.session,
+            session_type: SessionType::Ipv4,
+            slice: session.slice,
+            dnn: session.dnn.clone(),
+            plmn: session.plmn,
+            subscribed: SessionRule {
+                ambr: terms.ambr,
+                default_qos: terms.qos,
+            },
+            notify: id,
+            originated: ctx.now().since(Time::ZERO),
+        };
+        let request = |id| npcf::Message::CreateSmPolicy(Request { id, operation }).into();
+        self.ask(id, pcf, request, ctx);
+        true
+    }
+
+    pub(crate) fn receive_npcf(
+        &mut self,
+        from: NodeId,
+        message: npcf::Message,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if self.config.pcf != Some(from) {
+            return ctx.emit(|| Event::Ignored);
+        }
+        match message {
+            npcf::Message::CreateSmPolicyResponse(response) => {
+                match (self.answer_to(from, response.id), response.result) {
+                    (Some(id), result) => self.policy_answered(id, result, ctx),
+                    // Nobody waits for it any more, so nobody would ever delete it. But the
+                    // answer that a session goes by can arrive twice.
+                    (None, Ok(policy)) if !self.goes_by(policy.reference) => {
+                        self.delete_policy(policy.reference, ctx);
+                    }
+                    (None, _) => {}
+                }
+            }
+            npcf::Message::UpdateNotify(request) => {
+                let result = self.policy_changed(&request);
+                let context = request.operation.context;
+                let response = npcf::Message::UpdateNotifyResponse(request.respond(result));
+                ctx.send(from, response.into());
+                self.apply_policy(context, ctx);
+            }
+            // The session is gone, whatever the PCF says.
+            npcf::Message::DeleteSmPolicyResponse(_) => {}
+            npcf::Message::CreateSmPolicy(_)
+            | npcf::Message::UpdateNotifyResponse(_)
+            | npcf::Message::DeleteSmPolicy(_) => ctx.emit(|| Event::Ignored),
+        }
+    }
+
+    /// Whether a session has this policy.
+    fn goes_by(&self, reference: SmPolicyRef) -> bool {
+        let mut sessions = self.data_sessions.contexts.values();
+        sessions.any(|session| {
+            let policy = session.policy.as_deref();
+            policy.is_some_and(|policy| policy.reference == reference)
+        })
+    }
+
+    /// The PCF says what a new session may do.
+    fn policy_answered(
+        &mut self,
+        id: SmContextRef,
+        result: Result<SmPolicy, npcf::Error>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        let Some(session) = session else {
+            return;
+        };
+        let Stage::Authorizing {
+            create,
+            terms,
+            newer,
+        } = session.stage
+        else {
+            return;
+        };
+        let terms = match result {
+            Ok(SmPolicy {
+                reference,
+                decision,
+            }) => {
+                let newer = newer.filter(|notice| notice.policy == reference);
+                let decided = terms.with(newer.map_or(decision, |notice| notice.decision));
+                // Also if the SMF cannot do that, because then the PCF has to forget it.
+                let mut policy = Policy::new(reference, decided.unwrap_or(terms));
+                policy.last_notice = newer.map(|notice| notice.id);
+                session.policy = Some(Box::new(policy));
+                decided.ok_or_else(Refusal::unusable_policy)
+            }
+            Err(error) => Err(Refusal::by_pcf(error)),
+        };
+        self.go_on_with(id, create, terms, ctx);
+    }
+
+    /// The PCF decided anew. The SMF does that at once, or when the session allows it (TS 29.512
+    /// §4.2.3.2, note). That can arrive before the answer to its question, on which it then waits, and
+    /// after what the PCF decided later, which counts then.
+    fn policy_changed(&mut self, notice: &Request<UpdateNotify>) -> Result<(), npcf::Error> {
+        let (id, update) = (notice.id, &notice.operation);
+        let SmPolicyRef { supi, session, .. } = update.policy;
+        let known = self.data_sessions.contexts.get_mut(&update.context);
+        let known = known.filter(|known| (known.supi, known.session) == (supi, session));
+        let session = known.ok_or(npcf::Error::ResourceContextNotFound)?;
+        if let Stage::Authorizing { terms, newer, .. } = &mut session.stage {
+            if newer.is_some_and(|newer| newer.id > id) {
+                return Ok(());
+            }
+            let decided = terms.with(update.decision);
+            decided.ok_or(npcf::Error::RulePermanentError)?;
+            *newer = Some(Notice {
+                id,
+                policy: update.policy,
+                decision: update.decision,
+            });
+            return Ok(());
+        }
+        let policy = session.policy.as_deref_mut();
+        let policy = policy.filter(|policy| policy.reference == update.policy);
+        let policy = policy.ok_or(npcf::Error::ResourceContextNotFound)?;
+        if policy.last_notice > Some(id) {
+            return Ok(());
+        }
+        policy.last_notice = Some(id);
+        let wanted = policy.wanted.with(update.decision);
+        policy.wanted = wanted.ok_or(npcf::Error::RulePermanentError)?;
+        Ok(())
+    }
+
+    /// Makes the PCF forget a session (TS 23.502 §4.3.4.2, step 12).
+    pub(super) fn delete_policy(&mut self, policy: SmPolicyRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(pcf) = self.config.pcf else {
+            return;
+        };
+        let operation = DeleteSmPolicy { policy };
+        let request = |id| npcf::Message::DeleteSmPolicy(Request { id, operation }).into();
+        self.tell(pcf, request, ctx);
+    }
+
+    /// Changes the session if the PCF wants something else than what it has, and if nothing else
+    /// goes on with it.
+    pub(super) fn apply_policy(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some((session, policy)) = self.active(id) else {
+            return;
+        };
+        let is_done = policy.wanted == policy.terms && !policy.is_unsure;
+        if is_done || policy.modification.is_some() || session.handover.is_some() {
+            return;
+        }
+        let modification = Modification {
+            terms: policy.wanted,
+            phone: true,
+            gnb: true,
+            expiries: 0,
+        };
+        self.send_change(id, modification, ctx);
+    }
+
+    fn active(&self, id: SmContextRef) -> Option<(&DataSession, &Policy)> {
+        let session = self.data_sessions.contexts.get(&id)?;
+        let policy = session.policy.as_deref()?;
+        (session.stage == Stage::Active).then_some((session, policy))
+    }
+
+    /// The change that is under way.
+    fn modification(&self, id: SmContextRef) -> Option<Modification> {
+        self.active(id)?.1.modification
+    }
+
+    /// Steps 3b to 5: tells the phone and the gNB, unless they are done.
+    fn send_change(
+        &mut self,
+        id: SmContextRef,
+        modification: Modification,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let timer = ctx.set_timer(PHONE_TIMEOUT, Timer::DataSession(id));
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        if let Some(old) = session.timer.replace(timer) {
+            ctx.cancel_timer(old);
+        }
+        if let Some(policy) = session.policy.as_deref_mut() {
+            policy.is_unsure = true;
+            policy.modification = Some(modification);
+        }
+        let Modification {
+            terms, phone, gnb, ..
+        } = modification;
+        let nas = phone.then(|| session.message(None, rules::modification_command(&terms)));
+        let gnb = gnb.then(|| rules::modify_request(&terms).encode().ok());
+        let operation = N1N2MessageTransfer {
+            supi: session.supi,
+            session: session.session,
+            slice: session.slice,
+            nas: nas.flatten(),
+            gnb: gnb.flatten().map(ToGnb::Modify),
+            // It gets the change when it comes back.
+            skip_if_idle: true,
+            notify: None,
+        };
+        let amf = session.amf;
+        // If the AMF cannot pass it on, the timer has the SMF try again, or the AMF says that the
+        // phone lost its connection.
+        let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
+        self.tell(amf, request, ctx);
+    }
+
+    /// The gNB changed the session (TS 38.413 §8.2.3.2), and has passed the command on.
+    pub(super) fn gnb_modified(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transfer: &Transfer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        answer_update(update, Ok(Updated::default()), ctx);
+        let response = ModifyResponseTransfer::decode(&transfer.0).ok();
+        if response.is_some_and(|response| response.failed_flows.is_empty()) {
+            return self.changed_by(id, |modification| modification.gnb = false, ctx);
+        }
+        // The phone may follow the command nevertheless.
+        self.keep_terms(id, ChangeFailure::Gnb(None), true, ctx);
+    }
+
+    /// The gNB did not, so the phone knows nothing of it (TS 24.501 §6.3.2.5 e and f).
+    pub(super) fn gnb_not_modified(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transfer: &Transfer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        answer_update(update, Ok(Updated::default()), ctx);
+        let failure = SetupFailureTransfer::decode(&transfer.0).ok();
+        let cause = failure.map(|failure| failure.cause);
+        let is_moving = matches!(
+            cause,
+            Some(Cause::RadioNetwork(
+                CauseRadioNetwork::NgIntraSystemHandoverTriggered
+                    | CauseRadioNetwork::XnHandoverTriggered
+            ))
+        );
+        let Some(modification) = self.modification(id) else {
+            return;
+        };
+        if is_moving {
+            // The change starts again at the new gNB, or once the phone stays.
+            return self.stop_change(id, ctx);
+        }
+        // An earlier command may have reached the phone.
+        let is_repeated = modification.expiries > 0;
+        self.keep_terms(id, ChangeFailure::Gnb(cause), is_repeated, ctx);
+    }
+
+    /// TS 24.501 §6.3.2.3.
+    pub(super) fn phone_modified(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        answer_update(update, Ok(Updated::default()), ctx);
+        self.changed_by(id, |modification| modification.phone = false, ctx);
+    }
+
+    /// The phone keeps the session as it was (TS 24.501 §6.3.2.4). The gNB may have changed it.
+    pub(super) fn phone_not_modified(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        answer_update(update, Ok(Updated::default()), ctx);
+        self.keep_terms(id, ChangeFailure::Phone(cause), true, ctx);
+    }
+
+    /// Whether the phone was told to change the session and has not answered.
+    pub(super) fn is_changing(&self, id: SmContextRef) -> bool {
+        self.modification(id).is_some_and(|it| it.phone)
+    }
+
+    /// Goes on once both are done (steps 12 and 13).
+    fn changed_by(
+        &mut self,
+        id: SmContextRef,
+        note: impl FnOnce(&mut Modification),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(mut modification) = self.modification(id) else {
+            return;
+        };
+        note(&mut modification);
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        let Some(policy) = session.policy.as_deref_mut() else {
+            return;
+        };
+        if modification.phone || modification.gnb {
+            policy.modification = Some(modification);
+            return;
+        }
+        let terms = modification.terms;
+        let before = core::mem::replace(&mut policy.terms, terms);
+        policy.is_unsure = false;
+        let for_gnb = session.for_gnb.as_ref();
+        session.for_gnb = for_gnb.and_then(|for_gnb| with_terms(for_gnb, &terms));
+        let (supi, number, plane) = (session.supi, session.session, session.user_plane);
+        self.stop_change(id, ctx);
+        if before != terms {
+            ctx.emit(|| Event::DataSessionChanged {
+                supi,
+                session: number,
+                ambr: terms.ambr,
+                five_qi: terms.qos.five_qi,
+            });
+        }
+        if before.ambr != terms.ambr {
+            let change = PlaneChange::Limits(terms.ambr);
+            if plane.is_none_or(|seid| self.change_plane(seid, change, ctx).is_err()) {
+                return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+            }
+        }
+        // The PCF may have decided something else since.
+        self.apply_policy(id, ctx);
+    }
+
+    /// Ends the procedure, whatever became of it. If there is none, the timer is for something else.
+    pub(super) fn stop_change(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        if self.modification(id).is_none() {
+            return;
+        }
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        if let Some(timer) = session.timer.take() {
+            ctx.cancel_timer(timer);
+        }
+        if let Some(policy) = session.policy.as_deref_mut() {
+            policy.abort();
+        }
+    }
+
+    /// Gives a change up, unless the PCF wants another one since. If somebody may have followed
+    /// it, both are told how the session was before.
+    fn keep_terms(
+        &mut self,
+        id: SmContextRef,
+        reason: ChangeFailure,
+        is_unsure: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(modification) = self.modification(id) else {
+            return;
+        };
+        self.stop_change(id, ctx);
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        let (supi, number) = (session.supi, session.session);
+        let Some(policy) = session.policy.as_deref_mut() else {
+            return;
+        };
+        ctx.emit(|| Event::DataSessionNotChanged {
+            supi,
+            session: number,
+            reason,
+        });
+        if policy.wanted == modification.terms {
+            // If even what the session had before is refused, nothing helps.
+            policy.is_unsure = is_unsure && modification.terms != policy.terms;
+            policy.wanted = policy.terms;
+        }
+        self.apply_policy(id, ctx);
+    }
+
+    /// T3591 expired (TS 24.501 §6.3.2.5 a).
+    pub(super) fn change_is_late(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(mut modification) = self.modification(id) else {
+            return;
+        };
+        modification.expiries += 1;
+        if modification.expiries < LAST_EXPIRY {
+            return self.send_change(id, modification, ctx);
+        }
+        // The change starts again when the phone is back, or when the PCF decides anew.
+        self.stop_change(id, ctx);
+        if let Some(session) = self.data_sessions.contexts.get(&id) {
+            let (supi, session) = (session.supi, session.session);
+            ctx.emit(|| Event::DataSessionNotChanged {
+                supi,
+                session,
+                reason: ChangeFailure::Silence,
+            });
+        }
+    }
+}
+
+/// What a gNB needs to set the session up from now on.
+fn with_terms(for_gnb: &Transfer, terms: &Terms) -> Option<Transfer> {
+    let uplink = SetupRequestTransfer::decode(&for_gnb.0).ok()?.uplink;
+    rules::setup_request(terms, uplink).encode().ok()
+}
