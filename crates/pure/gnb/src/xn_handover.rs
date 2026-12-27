@@ -207,6 +207,7 @@ impl Gnb {
             uplink: data.uplink,
             session_type: data.session_type,
             flows: data.flows.clone(),
+            forwarding: Vec::new(),
         });
         let no_limit = Ambr {
             downlink: BitRate::MAX,
@@ -432,6 +433,7 @@ impl Gnb {
                         failed_flows: failed
                             .map(|(flow, cause)| (flow, Some(on_xn(cause))))
                             .collect(),
+                        forwarding: None,
                     });
                 }
                 Err(cause) => {

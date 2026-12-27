@@ -326,6 +326,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
                 uplink,
                 session_type,
                 flows,
+                forwarding: Vec::new(),
             }],
             rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
         },

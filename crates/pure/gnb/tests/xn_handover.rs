@@ -209,6 +209,7 @@ fn ready(source_id: u32) -> HandoverRequestAcknowledge {
             session: session(5),
             flows: vec![Qfi::new(1).unwrap()],
             failed_flows: Vec::new(),
+            forwarding: None,
         }]),
         not_admitted: None,
         container: Some(command(9)),
