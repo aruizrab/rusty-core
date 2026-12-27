@@ -316,6 +316,13 @@ impl SecurityContext {
         self.next_received.previous()
     }
 
+    /// The count of the last message that this side sent. The phone derives `K_gNB` from it, right
+    /// after it sent one of the messages that [`last_received`](Self::last_received) names.
+    #[must_use]
+    pub fn last_sent(&self) -> Option<NasCount> {
+        self.next_sent.previous()
+    }
+
     /// Whether one of the counters gets close to its end. The network should then
     /// authenticate the phone again, because new keys start to count at zero
     /// (TS 24.501 §4.4.3.5).

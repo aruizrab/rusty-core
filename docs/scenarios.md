@@ -275,7 +275,7 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a host in the data network |
-| `replay`, `flood`, `malformed`, `wrong_keys` | [misbehaves](#misbehaving-phones) |
+| `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 Those about a data session have more keys, all optional:
 
@@ -327,6 +327,7 @@ A phone can also do what no honest one does. Try
 | `flood` | requests to be registered, each on a new connection, without ever answering |
 | `malformed` | messages with random damage or of random octets, most of them with valid protection (but then never a request to leave), and such packets if it has a data session |
 | `wrong_keys` | messages that make sense, but are protected with keys that the core does not have |
+| `take_over` | claims that it comes from another gNB, to get the connection of a phone that is [handed over](#movement) at this moment. It tries every identity that the gNB can have given such a phone, but does not have its key |
 
 | Key | Says | If absent |
 |---|---|---|
@@ -524,6 +525,9 @@ minute. So a phone can stay for up to a minute after the other gNB works again. 
 session of the phone is opened or closed.
 
 <a id="xn"></a>
+
+The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
+§6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.
 
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
 out, give a gNB the key `xn` with those that it connects to, or `xn: []` for none. Both gNBs have to want the

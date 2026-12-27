@@ -62,6 +62,11 @@
           "const": "wrong_keys",
           "description": "The phone misbehaves: it protects messages with keys that the core does not have.",
           "type": "string"
+        },
+        {
+          "const": "take_over",
+          "description": "The phone misbehaves: it says that it comes from another gNB, to take over the connection of\na phone that does.",
+          "type": "string"
         }
       ]
     },

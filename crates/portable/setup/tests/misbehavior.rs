@@ -156,11 +156,16 @@ fn wrong_keys_do_no_harm() {
     does_no_harm_at_any_time("wrong_keys, count: 1000, every: 20ms");
 }
 
+#[test]
+fn claims_to_come_from_another_gnb_do_no_harm() {
+    does_no_harm_at_any_time("take_over, count: 1000, every: 20ms");
+}
+
 /// The answers to its last messages must not end its new registration, also if it sends them at
 /// the very moment when it has to register, or if another command comes first.
 #[test]
 fn a_phone_that_is_interrupted_is_served() {
-    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
         let endless = format!("{misbehavior}, count: 10000, every: 20ms");
         does_no_harm(&[
             (900, "register"),
@@ -182,7 +187,7 @@ fn a_phone_that_is_interrupted_is_served() {
 fn an_answer_that_misbehavior_can_lose_is_not_expected() {
     let start = [(900, "register"), (2000, "open_session"), (3000, "ping")];
     let mut lost = 0;
-    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
         let misbehavior = format!("{misbehavior}, count: 5, every: 1ms");
         for later in [false, true] {
             let at = 5000 + u32::from(later);

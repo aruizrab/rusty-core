@@ -6,8 +6,10 @@ use core::{fmt, time::Duration};
 use rusty_core_codec::{
     gtpu,
     ngap::{
-        self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+        self, Cause, ChainingCount, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId,
+        RrcEstablishmentCause,
     },
+    rrc::HandoverCommand,
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -93,9 +95,15 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
-    /// The phone comes from another gNB, which gave it this identity. It stands for the end of a
+    /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
-    Arrive(u16),
+    Arrive {
+        /// The identity that the phone got for this.
+        identity: u16,
+        /// Shows that it has the key for this gNB, see
+        /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
+        code: [u8; 4],
+    },
     /// The phone has no connection, and listens for pages with this identity from now on. There
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
     /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
@@ -118,7 +126,7 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
-            | Self::Arrive(_)
+            | Self::Arrive { .. }
             | Self::Listen(_)
             | Self::StopListening(_)
             | Self::Release => self.clone(),
@@ -161,13 +169,18 @@ pub enum Downlink {
     HandOver {
         /// The gNB.
         to: NodeId,
-        /// How that one recognizes the phone.
-        identity: u16,
+        /// What that one says to the phone: how it recognizes it, and from which key the phone
+        /// makes the next one.
+        command: HandoverCommand,
         /// The sessions that do not move, because the core or the other gNB did not take them. They
         /// stay open, but the phone has to ask for their user plane there.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         without: Vec<PduSessionId>,
     },
+    /// The phone has new keys for the core. From now on, the key that it shares with the gNB comes
+    /// from those, with this count. It stands for a reconfiguration with sync in the same cell
+    /// (TS 33.501 §6.9.2.3.2, §6.9.4.4), after which the phone has nothing to say here.
+    NewKey(ChainingCount),
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).
     Arrived,
@@ -188,6 +201,7 @@ impl HideKeys for Downlink {
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::HandOver { .. }
+            | Self::NewKey(_)
             | Self::Arrived
             | Self::Page(_)
             | Self::Release

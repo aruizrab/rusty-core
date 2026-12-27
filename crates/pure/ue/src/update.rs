@@ -228,6 +228,9 @@ impl Phone {
             let Some(octets) = protected else {
                 return self.registers_anew(registered, ctx);
             };
+            if let Some(keys) = registered.session.keys() {
+                self.connects_with(&keys.context);
+            }
             let connect = Uplink::Connect {
                 cause: RrcEstablishmentCause::MoSignalling,
                 s_tmsi: may_name_amf.then(|| guti.s_tmsi()),

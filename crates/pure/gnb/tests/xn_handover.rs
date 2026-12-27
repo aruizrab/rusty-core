@@ -8,13 +8,14 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    AMF, Bench, Did, OTHER_GNB, PHONE, THIRD_GNB, amf_id, config, connect, downlink_nas, good,
-    handover_request, session, set_up, uplink, wanted, with_unknown_element,
+    AMF, Bench, Did, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, amf_id, arrive_with, config,
+    connect, downlink_nas, good, handover_request, session, set_up, uplink, wanted,
+    with_unknown_element,
     xn::{
         BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
-        arrived, arrived_at, command, connect_over_xn, connected, connected_with, done_there,
-        is_switched, not_connected, radio, ready, sent_away, sent_away_from, switch_request,
-        switched, unexpected, with_session, with_session_on, xn,
+        arrive, arrived, arrived_at, command, connect_over_xn, connected, connected_with,
+        done_there, for_phone, is_switched, not_connected, radio, ready, sent_away, sent_away_from,
+        switch_request, switched, unexpected, with_session, with_session_on, xn,
     },
 };
 use rusty_core_codec::{
@@ -166,7 +167,7 @@ fn a_session_can_stay_behind() {
     let done = xn(&mut bench, OTHER_GNB, ready(1));
     let downlink = Downlink::HandOver {
         to: OTHER_GNB,
-        identity: 9,
+        command: for_phone(9),
         without: vec![session(6)],
     };
     assert_eq!(done[0], Did::ToPhone(PHONE, downlink));
@@ -423,7 +424,8 @@ fn a_new_key_of_the_amf_is_used_at_once() {
         has_new_key: true,
         ..switched()
     };
-    bench.amf(answer);
+    let new_key = Downlink::NewKey(3.try_into().unwrap());
+    assert_eq!(bench.amf(answer)[0], Did::ToPhone(PHONE, new_key));
     let better = Uplink::HearsBetter(THIRD_GNB);
     let request = request(&bench.phone(PHONE, better), THIRD_GNB);
     let [here, there] = [1, 3].map(|pci| TargetCell::new(pci, 632_628).unwrap());
@@ -493,7 +495,7 @@ fn a_phone_that_the_core_does_not_reach_here_is_released() {
     more.session = session(6);
     request.context.sessions.push(more);
     xn(&mut bench, OTHER_GNB, request);
-    bench.phone(PHONE, Uplink::Arrive(1));
+    bench.phone(PHONE, arrive(1));
     let mut answer = switched();
     answer.switched.as_mut().unwrap()[0].session = session(6);
     answer.released = Some(not_switched);
@@ -520,7 +522,7 @@ fn a_phone_that_does_not_come_is_forgotten() {
     // §8.2.3.4.
     assert_eq!(xn(&mut bench, OTHER_GNB, cancel.clone()), []);
     assert_eq!(
-        bench.phone(PHONE, Uplink::Arrive(identity)),
+        bench.phone(PHONE, arrive(identity)),
         [Did::ToPhone(PHONE, Downlink::Release), unexpected(PHONE)]
     );
     assert_eq!(bench.run_until(after(60)), []);
@@ -612,7 +614,7 @@ fn a_request_of_the_amf_does_not_replace_one_over_xn() {
     let cause = ngap::CauseRadioNetwork::InconsistentRemoteUeNgapId;
     let cause = HandoverCause::N2(ngap::Cause::RadioNetwork(cause));
     assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
-    assert_eq!(bench.phone(PHONE, Uplink::Arrive(identity)).len(), 4);
+    assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 4);
 }
 
 fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::HandoverRequest {
@@ -748,6 +750,22 @@ fn a_phone_between_two_gnbs_is_not_quiet() {
     assert_ne!(bench.run_until(after(4)), []);
 }
 
+/// TS 33.501 §6.9.2.3.2: the old gNB made the key.
+#[test]
+fn a_phone_without_the_key_does_not_get_the_connection() {
+    let mut bench = connected();
+    let identity = accept(&mut bench);
+    let wrong = key::KGnb::from_bytes([0xAC; 32]);
+    assert_eq!(
+        bench.phone(OTHER_PHONE, arrive_with(identity, &wrong)),
+        [
+            Did::ToPhone(OTHER_PHONE, Downlink::Release),
+            unexpected(OTHER_PHONE)
+        ]
+    );
+    assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 4);
+}
+
 /// The answer and the cancellation got lost, so this gNB still waits for the first try.
 #[test]
 fn a_new_request_for_a_phone_replaces_the_one_before() {
@@ -766,7 +784,7 @@ fn a_new_request_for_a_phone_replaces_the_one_before() {
     let command = answer.container.as_ref().unwrap();
     let new = rrc::HandoverCommand::decode(&command.0).unwrap().identity;
     assert_ne!(new, old);
-    assert_eq!(bench.phone(PHONE, Uplink::Arrive(new)).len(), 4);
+    assert_eq!(bench.phone(PHONE, arrive(new)).len(), 4);
     // Now it is here.
     let another = HandoverRequest {
         source_id: UeXnapId(11),
@@ -805,7 +823,7 @@ fn a_phone_can_come_back_at_once() {
     assert_eq!(bench.gnb().known_phones(), 1);
     let command = answer.container.as_ref().unwrap();
     let command = rrc::HandoverCommand::decode(&command.0).unwrap();
-    let done = bench.phone(PHONE, Uplink::Arrive(command.identity));
+    let done = bench.phone(PHONE, arrive(command.identity));
     assert_eq!(done.len(), 4);
 }
 
@@ -835,7 +853,7 @@ fn only_a_newer_try_of_the_same_gnb_replaces_the_one_before() {
         let cause = HandoverCause::Xn(radio(cause));
         assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
     }
-    assert_eq!(bench.phone(PHONE, Uplink::Arrive(identity)).len(), 4);
+    assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 4);
 }
 
 /// Only the setup makes sure that the other gNB is who it says.
@@ -942,7 +960,7 @@ fn the_smf_hears_which_sessions_do_not_work_here() {
         )),
     };
     assert_eq!(answer.not_admitted, Some(vec![refused]));
-    let done = bench.phone(PHONE, Uplink::Arrive(1));
+    let done = bench.phone(PHONE, arrive(1));
     let Did::ToAmf(ngap::Message::PathSwitchRequest(request)) = &done[1] else {
         panic!("{done:?}");
     };

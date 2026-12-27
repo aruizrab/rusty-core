@@ -256,6 +256,9 @@ enum ActionWord {
     Malformed,
     /// The phone misbehaves: it protects messages with keys that the core does not have.
     WrongKeys,
+    /// The phone misbehaves: it says that it comes from another gNB, to take over the connection of
+    /// a phone that does.
+    TakeOver,
 }
 
 impl ActionWord {
@@ -265,6 +268,7 @@ impl ActionWord {
             Self::Flood => MisbehaviorKind::Flood,
             Self::Malformed => MisbehaviorKind::Malformed,
             Self::WrongKeys => MisbehaviorKind::WrongKeys,
+            Self::TakeOver => MisbehaviorKind::TakeOver,
             Self::Register
             | Self::Deregister
             | Self::SwitchOff
@@ -624,7 +628,7 @@ impl StepFile {
         let session_type = (self.session_type.as_ref()).map(|found| found.referenced);
         let dnn = self.dnn.as_ref().map(|dnn| dnn.referenced);
         let misbehaves = action.misbehavior().is_some();
-        let misbehaviors = "`replay`, `flood`, `malformed` and `wrong_keys`";
+        let misbehaviors = "`replay`, `flood`, `malformed`, `wrong_keys` and `take_over`";
         let count = self.count.as_ref().map(|count| count.referenced);
         let every = self.every.as_ref().map(|every| every.referenced);
         for (key, found, allowed, only) in [
@@ -690,6 +694,7 @@ impl StepFile {
             ActionWord::Flood => self.misbehavior(MisbehaviorKind::Flood),
             ActionWord::Malformed => self.misbehavior(MisbehaviorKind::Malformed),
             ActionWord::WrongKeys => self.misbehavior(MisbehaviorKind::WrongKeys),
+            ActionWord::TakeOver => self.misbehavior(MisbehaviorKind::TakeOver),
         }
     }
 }
@@ -979,7 +984,8 @@ impl File {
                 | ActionWord::Replay
                 | ActionWord::Flood
                 | ActionWord::Malformed
-                | ActionWord::WrongKeys => None,
+                | ActionWord::WrongKeys
+                | ActionWord::TakeOver => None,
             };
             if let Some(problem) = problem {
                 problems.add(step.action.referenced, problem);
