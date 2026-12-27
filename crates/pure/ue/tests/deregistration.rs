@@ -359,7 +359,7 @@ fn answers_the_network_while_it_waits() {
     };
     let res_star = expected.res_star;
     let answered = [
-        Did::Said(AuthenticationResponse { res_star }.into()),
+        Did::Said(AuthenticationResponse::ResStar(res_star).into()),
         Did::Reported(Event::NetworkAuthenticated),
     ];
     assert_eq!(bench.protected(challenge), answered);
@@ -398,7 +398,7 @@ fn a_leaving_phone_does_not_trust_every_network() {
     let untrusted = [Did::Reported(Event::Untrusted)];
     assert_eq!(bench.plain(DeregistrationAccept), untrusted);
     let rejected = [gone(Departure::AuthenticationRejected)];
-    assert_eq!(bench.protected(AuthenticationReject), rejected);
+    assert_eq!(bench.protected(AuthenticationReject::default()), rejected);
     assert!(!has_keys(&mut bench));
 
     // Challenges with a wrong key.

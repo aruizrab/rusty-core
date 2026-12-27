@@ -12,7 +12,8 @@ use rusty_core_codec::{
         Request, RequestId, Response, Resynchronization, SupiOrSuci,
         nudm::{
             AccessData, Allowed, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error,
-            GenerateAuthData, GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
+            GenerateAuthData, GetAccessData, GetSessionData, HomeVector, RegisterAmf, RegisterSmf,
+            SessionData, Vector,
         },
     },
     session::{SessionType, SscMode},
@@ -28,8 +29,8 @@ use rusty_core_types::{
     Supi,
 };
 use rusty_core_udm::{
-    Authentication, Event, HomeNetworkKey, Message, SequenceNumber, ServingSmf, SubscribedSlices,
-    Subscriber, Timer, Udm,
+    Authentication, Event, HomeNetworkKey, Message, Method, SequenceNumber, ServingSmf,
+    SubscribedSlices, Subscriber, Timer, Udm,
 };
 
 const UDM: NodeId = NodeId::new(1, 0);
@@ -47,6 +48,7 @@ fn network(plmn: &str) -> ServingNetworkName {
 fn subscriber(sqn: u64) -> Subscriber {
     Subscriber {
         authentication: Authentication {
+            method: Method::FiveGAka,
             k: K::from_bytes([0xab; 16]),
             opc: Opc::from_bytes([0xcd; 16]),
             sqn: sqn.try_into().unwrap(),
@@ -279,6 +281,22 @@ fn does_not_repeat_an_identity_that_the_request_had() {
     assert_eq!(result.unwrap().supi, None);
 }
 
+fn five_g_aka(result: Result<AuthData, Error>) -> HomeVector {
+    match result.unwrap().vector {
+        Vector::FiveGAka(vector) => vector,
+        Vector::EapAkaPrime(vector) => panic!("EAP: {vector:?}"),
+    }
+}
+
+#[test]
+fn each_subscriber_has_its_method() {
+    let mut eap = subscriber(0);
+    eap.authentication.method = Method::EapAkaPrime;
+    let mut network = Network::new(eap);
+    let (result, _) = network.generate(SupiOrSuci::Supi(supi()));
+    assert!(matches!(result.unwrap().vector, Vector::EapAkaPrime(_)));
+}
+
 #[test]
 fn every_challenge_is_new() {
     let mut network = Network::new(subscriber(0));
@@ -286,7 +304,7 @@ fn every_challenge_is_new() {
     assert_eq!(u64::from(network.sqn()), 33);
     let (second, _) = network.generate(SupiOrSuci::Supi(supi()));
     assert_eq!(u64::from(network.sqn()), 66);
-    let (first, second) = (first.unwrap().vector, second.unwrap().vector);
+    let (first, second) = (five_g_aka(first), five_g_aka(second));
     assert_ne!(first.challenge.rand, second.challenge.rand);
     assert_ne!(first.challenge.autn, second.challenge.autn);
 }

@@ -1,7 +1,7 @@
 //! What the UDM offers (TS 29.503):
 //!
 //! - `Nudm_UEAuthentication` (§5.4), with which the AUSF gets what it needs to
-//!   authenticate a phone. Only 5G-AKA is supported, so no type names the method.
+//!   authenticate a phone, with 5G-AKA or with EAP-AKA'.
 //! - `Nudm_UEContextManagement` (§5.3), with which an AMF says that it serves a
 //!   phone, and an SMF that it serves a data session.
 //! - `Nudm_SubscriberDataManagement` (§5.2), with which it learns what the phone
@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_crypto::key::{KAusf, ResStar, exposed};
+use rusty_core_crypto::key::{CkPrime, IkPrime, KAusf, Res, ResStar, exposed};
 use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssai, Supi};
 use serde::{Deserialize, Serialize};
@@ -58,7 +58,7 @@ pub enum Message {
 }
 
 impl HideKeys for Message {
-    /// Also hides XRES*, the answer that proves who a phone is.
+    /// Also hides XRES* and XRES, the answers that prove who a phone is.
     #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
     fn without_keys(&self) -> Self {
         let mut copy = self.clone();
@@ -69,16 +69,34 @@ impl HideKeys for Message {
                 result:
                     Ok(AuthData {
                         vector:
-                            HomeVector {
+                            Vector::FiveGAka(HomeVector {
                                 challenge: _,
                                 xres_star,
                                 k_ausf,
-                            },
+                            }),
                         supi: _,
                     }),
             }) => {
                 *xres_star = ResStar::left_out();
                 *k_ausf = KAusf::left_out();
+            }
+            Self::GenerateAuthDataResponse(Response {
+                id: _,
+                result:
+                    Ok(AuthData {
+                        vector:
+                            Vector::EapAkaPrime(EapVector {
+                                challenge: _,
+                                xres,
+                                ck_prime,
+                                ik_prime,
+                            }),
+                        supi: _,
+                    }),
+            }) => {
+                *xres = Res::left_out();
+                *ck_prime = CkPrime::left_out();
+                *ik_prime = IkPrime::left_out();
             }
             Self::GenerateAuthData(Request {
                 id: _,
@@ -206,9 +224,36 @@ impl Operation for GenerateAuthData {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthData {
     /// The vector.
-    pub vector: HomeVector,
+    pub vector: Vector,
     /// Who the phone is, if the request had a SUCI.
     pub supi: Option<Supi>,
+}
+
+/// What authenticates a phone once. Its kind says which method the home network chose
+/// (TS 33.501 §6.1.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Vector {
+    /// For 5G-AKA.
+    FiveGAka(HomeVector),
+    /// For EAP-AKA'.
+    EapAkaPrime(EapVector),
+}
+
+/// The transformed authentication vector AV', `AvEapAkaPrime` (TS 29.503 §6.3.6.2.4). It must
+/// not leave the home network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EapVector {
+    /// What the phone has to answer.
+    pub challenge: Challenge,
+    /// XRES, the right answer.
+    #[serde(with = "exposed")]
+    pub xres: Res,
+    /// CK', which the phone derives too.
+    #[serde(with = "exposed")]
+    pub ck_prime: CkPrime,
+    /// IK', which the phone derives too.
+    #[serde(with = "exposed")]
+    pub ik_prime: IkPrime,
 }
 
 /// The 5G home environment authentication vector, `Av5GHeAka`. It must not leave

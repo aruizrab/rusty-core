@@ -5,6 +5,8 @@
 //! - [`nas`]: what a phone and the AMF say to each other (TS 24.501), and how it is
 //!   protected with the algorithms of `rusty-core-crypto`. [`nas::sm`] is what a
 //!   phone and the SMF say to each other through the AMF.
+//! - [`eap`]: what a phone and the AUSF say to each other with EAP-AKA' (RFC 5448), inside of
+//!   the messages of [`nas`] and [`sbi`].
 //! - [`sbi`]: what core functions ask each other (TS 29.5xx).
 //! - [`pfcp`]: what the SMF and the UPF say to each other (TS 29.244).
 //! - [`rrc`]: the little that gNBs tell each other about the radio of a phone that moves
@@ -38,6 +40,7 @@
 extern crate alloc;
 
 pub mod damage;
+pub mod eap;
 pub mod gtpu;
 pub mod icmp;
 pub mod load;

@@ -151,7 +151,7 @@ fn conceals_its_identity_anew_when_it_starts_over() {
     let (mut bench, _) = secured();
     bench.protected(accept());
     let second = suci(&bench.protected(ASKS));
-    bench.protected(AuthenticationReject);
+    bench.protected(AuthenticationReject::default());
     assert_ne!(suci(&bench.register()), second);
 }
 

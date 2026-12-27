@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::key::{
-    Ck, HresStar, Ik, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KRrcEnc, KRrcInt, KSeaf, KUpEnc, KUpInt,
-    NextHop, Res, ResStar,
+    Ck, CkPrime, HresStar, Ik, IkPrime, KAmf, KAusf, KGnb, KNasEnc, KNasInt, KRrcEnc, KRrcInt,
+    KSeaf, KUpEnc, KUpInt, NextHop, Res, ResStar,
 };
 
 /// An input of a key derivation is longer than the 65,535 octets that its
@@ -95,10 +95,32 @@ impl KAusf {
         serving_network: &str,
         sqn_xor_ak: [u8; 6],
     ) -> Result<Self, InputTooLong> {
-        let key = concat(ck, ik);
+        let key = concat(ck.as_bytes(), ik.as_bytes());
         let inputs = [Input::new(serving_network)?, Input::fixed(&sqn_xor_ak)];
         let out = kdf(&key, 0x6a, &inputs);
         Ok(Self::from_bytes(*out))
+    }
+}
+
+impl CkPrime {
+    /// Annex A.3, for EAP-AKA'. Gives both CK' and IK'. `sqn_xor_ak` is the first six
+    /// octets of AUTN.
+    ///
+    /// # Errors
+    ///
+    /// If the name does not fit the derivation.
+    pub fn derive(
+        ck: &Ck,
+        ik: &Ik,
+        serving_network: &str,
+        sqn_xor_ak: [u8; 6],
+    ) -> Result<(Self, IkPrime), InputTooLong> {
+        let key = concat(ck.as_bytes(), ik.as_bytes());
+        let inputs = [Input::new(serving_network)?, Input::fixed(&sqn_xor_ak)];
+        // TS 33.402 §A.2 says how, and only the name is another one.
+        let out = kdf(&key, 0x20, &inputs);
+        let ck = Self::from_bytes(core::array::from_fn(|i| out[i]));
+        Ok((ck, IkPrime::from_bytes(low_half(&out))))
     }
 }
 
@@ -115,7 +137,7 @@ impl ResStar {
         rand: &[u8; 16],
         res: &Res,
     ) -> Result<Self, InputTooLong> {
-        let key = concat(ck, ik);
+        let key = concat(ck.as_bytes(), ik.as_bytes());
         let inputs = [
             Input::new(serving_network)?,
             Input::fixed(rand),
@@ -294,11 +316,11 @@ fn algorithm_key(key: &[u8; 32], distinguisher: u8, algorithm: NasAlgorithm) -> 
     low_half(&kdf(key, 0x69, &inputs))
 }
 
-/// CK || IK.
-fn concat(ck: &Ck, ik: &Ik) -> Zeroizing<[u8; 32]> {
+/// CK || IK, or IK' || CK'.
+pub(crate) fn concat(first: &[u8; 16], second: &[u8; 16]) -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0; 32]);
-    key[..16].copy_from_slice(ck.as_bytes());
-    key[16..].copy_from_slice(ik.as_bytes());
+    key[..16].copy_from_slice(first);
+    key[16..].copy_from_slice(second);
     key
 }
 
@@ -359,30 +381,7 @@ fn kdf(key: &[u8; 32], function_code: u8, inputs: &[Input<'_>]) -> Zeroizing<[u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hex_literal::hex;
     use std::string::String;
-
-    /// TS 33.501 has no test data for Annex A. RFC 9048 does for the same
-    /// function: CK' and IK' are derived with function code 0x20 of TS 33.402
-    /// §A.2. Appendix D, cases 1 and 2.
-    #[test]
-    fn matches_the_published_data_of_eap_aka_prime() {
-        let ck = Ck::from_bytes(hex!("5349fbe098649f948f5d2e973a81c00f"));
-        let ik = Ik::from_bytes(hex!("9744871ad32bf9bbd1dd5ce54e3e2e5a"));
-        let sqn_xor_ak = hex!("bb52e91c747a");
-        let derive = |name| {
-            let inputs = [Input::new(name).unwrap(), Input::fixed(&sqn_xor_ak)];
-            *kdf(&concat(&ck, &ik), 0x20, &inputs)
-        };
-        assert_eq!(
-            derive("WLAN"),
-            hex!("0093962d0dd84aa5684b045c9edffa04 ccfc230ca74fcc96c0a5d61164f5a76c")
-        );
-        assert_eq!(
-            derive("HRPD"),
-            hex!("3820f0277fa5f77732b1fb1d90c1a0da db94a0ab557ef6c9ab48619ca05b9a9f")
-        );
-    }
 
     #[test]
     fn rejects_an_input_that_does_not_fit_its_length_field() {

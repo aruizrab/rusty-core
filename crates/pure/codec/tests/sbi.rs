@@ -7,24 +7,25 @@
 )]
 
 use rusty_core_codec::{
+    eap,
     nas::NasContainer,
     ngap::Transfer,
     sbi::{
         Challenge, Request, RequestId, Response, Resynchronization,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
-        nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation},
+        nausf::{self, Answer, AuthCtxId, Authentication, Confirm, Confirmation, EapStep, Method},
         nsmf::{
             self, CreateError, CreateSmContext, Error, FromGnb, NotifySmContextStatus,
             ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
         },
         nudm::{
-            self, Allowed, AuthData, DefaultQos, DeregisterAmf, DeregisterSmf, GetSessionData,
-            HomeVector, RegisterSmf, SessionData,
+            self, Allowed, AuthData, DefaultQos, DeregisterAmf, DeregisterSmf, EapVector,
+            GetSessionData, HomeVector, RegisterSmf, SessionData, Vector,
         },
     },
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
-use rusty_core_crypto::key::{HresStar, KAusf, KSeaf, ResStar};
+use rusty_core_crypto::key::{CkPrime, HresStar, IkPrime, KAusf, KSeaf, Res, ResStar};
 use rusty_core_node::HideKeys;
 use serde::{Deserialize, Serialize};
 
@@ -42,10 +43,19 @@ fn messages() -> (Vec<nausf::Message>, Vec<nudm::Message>) {
         xres_star: ResStar::from_bytes([0xab; 16]),
         k_ausf: KAusf::from_bytes([0xab; 32]),
     };
-    let authentication = Authentication {
-        context: AuthCtxId(5),
+    let eap_vector = EapVector {
+        challenge: CHALLENGE,
+        xres: Res::from_bytes([0xab; 8]),
+        ck_prime: CkPrime::from_bytes([0xab; 16]),
+        ik_prime: IkPrime::from_bytes([0xab; 16]),
+    };
+    let method = Method::FiveGAka {
         challenge: CHALLENGE,
         hxres_star: HresStar::from_bytes([0xab; 16]),
+    };
+    let authentication = Authentication {
+        context: AuthCtxId(5),
+        method,
     };
     let confirm = Confirm {
         context: AuthCtxId(5),
@@ -68,14 +78,26 @@ fn messages() -> (Vec<nausf::Message>, Vec<nudm::Message>) {
             id: ID,
             result: Ok(success),
         }),
-    ];
-    let nudm = vec![nudm::Message::GenerateAuthDataResponse(Response {
-        id: ID,
-        result: Ok(AuthData {
-            vector,
-            supi: Some(supi),
+        nausf::Message::ContinueEapResponse(Response {
+            id: ID,
+            result: Ok(EapStep::Success {
+                packet: eap::success(1),
+                k_seaf: KSeaf::from_bytes([0xab; 32]),
+                supi: Some(supi),
+            }),
         }),
-    })];
+    ];
+    let nudm = [Vector::FiveGAka(vector), Vector::EapAkaPrime(eap_vector)];
+    let nudm = nudm.into_iter().map(|vector| {
+        nudm::Message::GenerateAuthDataResponse(Response {
+            id: ID,
+            result: Ok(AuthData {
+                vector,
+                supi: Some(supi),
+            }),
+        })
+    });
+    let nudm = nudm.collect();
     (nausf, nudm)
 }
 
@@ -103,6 +125,32 @@ fn keys_are_saved_and_can_be_left_out() {
     let (nausf, nudm) = messages();
     check(nausf);
     check(nudm);
+}
+
+/// EAP packets cross the radio in the clear, so nothing is left out of them.
+#[test]
+fn eap_packets_are_saved_and_stay() {
+    let context = AuthCtxId(5);
+    let packet = eap::failure_notification(1);
+    let go_on = |packet| Request {
+        id: ID,
+        operation: nausf::ContinueEap { context, packet },
+    };
+    let method = Method::Eap(packet.clone());
+    let start = Authentication { context, method };
+    let result = Ok(start);
+    for message in [
+        nausf::Message::AuthenticateResponse(Response { id: ID, result }),
+        nausf::Message::ContinueEap(go_on(None)),
+        nausf::Message::ContinueEap(go_on(Some(packet.clone()))),
+        nausf::Message::ContinueEapResponse(go_on(None).respond(Ok(EapStep::Request(packet)))),
+        nausf::Message::ContinueEapResponse(go_on(None).respond(Ok(EapStep::Failure(None)))),
+    ] {
+        let saved = serde_json::to_string(&message).unwrap();
+        let read: nausf::Message = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read, message);
+        assert_eq!(message.without_keys(), message);
+    }
 }
 
 /// Everything that an AMF and an SMF ask for a data session.
