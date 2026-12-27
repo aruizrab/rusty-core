@@ -29,12 +29,20 @@ pub struct Error {
     pub message: String,
 }
 
+/// The most octets of a message. gRPC sends it in a header, which clients expect to be short, and
+/// it can repeat what somebody asked for.
+const MAX_OCTETS: usize = 4000;
+
 impl Error {
-    pub(crate) const fn new(code: Code, message: String) -> Self {
+    pub(crate) fn new(code: Code, mut message: String) -> Self {
+        if message.len() > MAX_OCTETS {
+            message.truncate(message.floor_char_boundary(MAX_OCTETS));
+            message.push_str("...");
+        }
         Self { code, message }
     }
 
-    pub(crate) const fn invalid(message: String) -> Self {
+    pub(crate) fn invalid(message: String) -> Self {
         Self::new(Code::InvalidArgument, message)
     }
 }

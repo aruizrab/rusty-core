@@ -18,7 +18,8 @@ impl Words {
     /// is what each word is.
     pub(crate) fn new(what: &str, words: Vec<String>) -> Result<Self, Error> {
         if words.len() > MAX_WORDS {
-            let message = format!("this asks for more than {MAX_WORDS} of: {what}");
+            let message =
+                format!("a list in the filter has more than {MAX_WORDS} entries, each a {what}");
             return Err(Error::invalid(message));
         }
         if words.iter().any(|word| word.len() > MAX_OCTETS) {

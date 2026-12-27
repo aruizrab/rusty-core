@@ -446,8 +446,28 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     let steps = "  - {at: 0s, phone: x, do: ping}\n".repeat(150);
     let wrong = PING.replace("timeline:\n", &format!("timeline:\n{steps}"));
     let error = create(&mut control, &wrong).unwrap_err();
-    assert_eq!(error.message.lines().count(), 102, "{error}");
-    assert!(error.message.ends_with("\nand 50 more"), "{error}");
+    assert_eq!(error.message.lines().count(), 52, "{error}");
+    assert!(error.message.ends_with("\nand 100 more"), "{error}");
+}
+
+#[test]
+fn errors_are_short_and_say_what_is_wrong() {
+    let mut control = Control::default();
+    let long = "é".repeat(1 << 20);
+    let error = get(&mut control, &long).unwrap_err();
+    assert_eq!(error.code, Code::NotFound);
+    assert!((3990..=4010).contains(&error.message.len()), "{error}");
+    assert!(error.message.ends_with("é..."), "{error}");
+    let error = control.call(&long, &[]).unwrap_err();
+    assert!(error.message.len() < 4010, "{error}");
+
+    let error = control.call("StreamEvents", &[]).unwrap_err();
+    assert!(error.message.contains("answers with a stream"), "{error}");
+    let error = control.subscribe("Hello", &[]).unwrap_err();
+    assert!(error.message.contains("no stream"), "{error}");
+    let run = create(&mut control, PING).unwrap().run;
+    let error = play(&mut control, &run, Some(5e-324), None).unwrap_err();
+    assert!(error.message.contains("a speed of 5e-324 is"), "{error}");
 }
 
 #[test]

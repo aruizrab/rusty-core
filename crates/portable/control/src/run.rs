@@ -35,7 +35,7 @@ struct Play {
 /// How many events take as long as one input. It usually leads to two or three.
 const EVENTS_PER_INPUT: u64 = 10;
 /// Nobody reads more of them at once.
-const MAX_PROBLEMS: usize = 100;
+const MAX_PROBLEMS: usize = 50;
 
 impl Run {
     pub(crate) fn new(yaml: &str, limits: &Limits) -> Result<Self, Error> {
@@ -79,7 +79,7 @@ impl Run {
         let speed = speed.map(|speed| {
             let allowed = Speed::new(speed).filter(|_| (0.001..=1000.0).contains(&speed));
             allowed.ok_or_else(|| {
-                Error::invalid(format!("a speed of {speed} is not from 0.001 to 1000"))
+                Error::invalid(format!("a speed of {speed:?} is not from 0.001 to 1000"))
             })
         });
         let speed = speed.transpose()?;

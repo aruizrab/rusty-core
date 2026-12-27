@@ -344,10 +344,14 @@ fn decode<M: Message + Default>(request: &[u8]) -> Result<M, Error> {
 }
 
 fn unknown_method(method: &str) -> Error {
-    Error::new(
-        Code::Unimplemented,
-        format!("there is no method {method:?}"),
-    )
+    let message = if Control::is_stream(method) {
+        format!("{method} answers with a stream, so it needs another kind of call")
+    } else if Unary::named(method).is_some() {
+        format!("{method} has one answer and no stream, so it needs another kind of call")
+    } else {
+        format!("there is no method {method:?}")
+    };
+    Error::new(Code::Unimplemented, message)
 }
 
 fn no_such_run(run: &str) -> Error {
