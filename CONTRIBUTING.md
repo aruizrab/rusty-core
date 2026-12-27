@@ -72,6 +72,7 @@ scripts/check-layers-tests.sh # After changing a rule.
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
+scripts/check-browser.sh      # The same, and Chrome or Chromium.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
