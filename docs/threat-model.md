@@ -50,13 +50,15 @@ this had [another review](https://github.com/aruizrab/rusty-core/issues/396) and
 
 | Interface | What goes in and out | Described in |
 |---|---|---|
-| Command line | `sim`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run) |
+| Command line | `sim`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
+| Snapshot file of `play` | One JSON file, which holds a scenario and a place in its run, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
 | N1, N2, N3, N4, N6 and Xn of `sim` | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only in programs that were built with `run`. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in programs that were built with `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
+| Measurements for Prometheus (TCP 9464) | Only in programs that were built with `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine | [run.md](run.md#prometheus) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
 | Container image | Only built by users themselves. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
 
@@ -64,12 +66,10 @@ this had [another review](https://github.com/aruizrab/rusty-core/issues/396) and
 
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
-| Measurements for Prometheus | Outside simulators connect to the core | Whoever reaches the port | Local machine only unless configured otherwise, and no identities ([#310](https://github.com/aruizrab/rusty-core/issues/310)) |
 | N2 (SCTP 38412) and N3 (UDP 2152) in released programs | Outside simulators connect to the core | Whoever reaches the port, or whoever has an address on the list of gNBs | The network around it. Encryption is [left to the operator](run.md#who-may-attach) |
 | Recordings opened in the console | A saved run opens in the browser | Whoever made the recording | [#299](https://github.com/aruizrab/rusty-core/issues/299) |
 | Published container image | Outside simulators connect to the core | | Signed provenance ([#460](https://github.com/aruizrab/rusty-core/issues/460)) |
 | Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
-| Snapshot files | A live core runs in the browser | Whoever made the snapshot | Holds a scenario and a place in its run, no state of nodes, so it can do no more than a scenario ([ADR 17](adr/0017-snapshots.md)). All test keys follow from the seed in it, so it is as secret as its scenario ([#51](https://github.com/aruizrab/rusty-core/issues/51)) |
 | Core on the landing page | A live core runs in the browser | The visitor, for themselves | The browser's sandbox |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
@@ -129,6 +129,7 @@ missing.
 | Another operator's network asks for data of subscribers that are not there, or claims to be a third one | Medium | **High** | Not built yet. TS 33.501 §5.9.3.2 asks the edge to check who sends, and to limit how much | **[#286](https://github.com/aruizrab/rusty-core/issues/286)** |
 | Someone reads or forges what the core exchanges with a 4G network or an IMS | Medium | **High** | Not built yet. TS 33.501 §9.5 asks for protection, unless the place is physically secure | **[#288](https://github.com/aruizrab/rusty-core/issues/288)**, **[#287](https://github.com/aruizrab/rusty-core/issues/287)** |
 | SCTP is flooded or its packets forged | Medium | Medium | Not in use yet. In our own SCTP a stranger costs no memory until it returns a signed cookie, and everything a peer can make us keep has a limit. Fuzzed on each pull request. The code that opens the sockets stops reading while too much waits for the core, and with the kernel's SCTP a slow peer has a buffer of its own. For a normal user, the right to open raw sockets is in effect only while they are opened. Whoever can read the packets can forge them | |
+| Someone reads the measurements, or keeps Prometheus from getting them | Medium | Low | They hold numbers and slices, but no identities. The program answers 16 at a time, for at most 5 seconds each, and takes only 8 KiB from each. So a flood keeps others out, but costs little. A website in a browser on the same machine could read them if it makes its name lead there | |
 
 ### The control API, browsers and agents
 

@@ -65,6 +65,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `repeatable` | `false` if radios outside took part. Then `scenario` and `seed` are missing. Otherwise this key is |
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
+| `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
+| `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`) |
 | `files` | Length in octets and SHA-256 of each file |
 
@@ -278,6 +280,8 @@ A name is made of `fivegs`, what is measured, and the name of the measurement in
 `fivegs_amffunction_rm_reginitreq_total`. [Open5GS](https://open5gs.org) does it the same way.
 A counter goes on over the whole run, so ask for the `rate` or `increase` of it. Labels are `node`, and
 `snssai` for the slice or `cause`.
+
+A core in real time also [answers Prometheus while it runs](run.md#prometheus).
 
 The format wants all values of a measurement together, so the program keeps them in memory until the
 run ends. That is nothing with an interval of 1 second. With one of 1 ms, it takes about 1 MiB for

@@ -26,6 +26,8 @@ A run fails if, at the end:
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for.
 
+[`play`](playing.md) runs a scenario step by step or in real time instead.
+
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
 
