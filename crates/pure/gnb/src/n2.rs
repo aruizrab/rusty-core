@@ -13,8 +13,8 @@ use rusty_core_codec::ngap::{
 };
 
 use crate::{
-    Ctx, Downlink, Event, Gnb, Message, ReleaseReason, Setup, connections::Connection,
-    context::Context, release::listed,
+    Ctx, Downlink, Event, Gnb, HandoverCause, Message, ReleaseReason, Setup,
+    connections::Connection, context::Context, release::listed,
 };
 
 /// The numbers of a phone, as far as a message has them.
@@ -28,10 +28,19 @@ impl Gnb {
         let Received { message, ignored } = match Ngap::decode(octets) {
             Ok(received) => received,
             Err(error) => {
-                if let Some(answer) = error.answer() {
+                let answer = error.answer();
+                let refusal = match &answer {
+                    Some(Ngap::HandoverFailure(failure)) => failure.cause,
+                    _ => None,
+                };
+                if let Some(answer) = answer {
                     self.send_n2(answer, ctx);
                 }
                 ctx.emit(|| Event::Undecodable(error));
+                if let Some(cause) = refusal {
+                    let cause = HandoverCause::N2(cause);
+                    ctx.emit(|| Event::PhoneNotTaken { cause });
+                }
                 return;
             }
         };
