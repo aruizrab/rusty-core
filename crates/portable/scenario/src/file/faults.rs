@@ -9,7 +9,7 @@ use serde_saphyr::{Location, Spanned};
 use super::{File, Percent, Problems, Time, Word, present, without_default};
 use crate::{
     Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name,
-    faults::{DATA_NETWORK, FUNCTIONS, NSSF},
+    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
 /// Something that goes wrong on purpose.
@@ -23,8 +23,8 @@ pub(super) struct FaultFile {
     #[serde(rename = "do")]
     #[schemars(with = "FaultWord")]
     kind: Spanned<Word<FaultWord>>,
-    /// The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB. The gNB
-    /// of `disconnect`.
+    /// The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB. The
+    /// gNB of `disconnect`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     node: Option<Spanned<Name>>,
@@ -33,7 +33,7 @@ pub(super) struct FaultFile {
     #[schemars(with = "FaultInterface", transform = without_default)]
     interface: Option<Spanned<Word<FaultInterface>>>,
     /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,
-    /// `nssf` or `internet`. Any if absent.
+    /// `nssf`, `pcf` or `internet`. Any if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     from: Option<Spanned<Name>>,
@@ -109,6 +109,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
             Other("udm"),
             Other("smf"),
             Other(NSSF),
+            Other(PCF),
         ],
     }
 }
@@ -311,8 +312,14 @@ impl File {
     }
 
     fn has_function(&self, name: &Name) -> bool {
-        let is_nssf = self.network.nssf.is_some() && name.as_str() == NSSF;
-        is_nssf || FUNCTIONS.contains(&name.as_str())
+        self.functions().any(|function| function == name.as_str())
+    }
+
+    /// The names of the functions in this run.
+    fn functions(&self) -> impl Iterator<Item = &'static str> {
+        let nssf = self.network.nssf.as_ref().map(|_| NSSF);
+        let pcf = self.network.pcf.as_ref().map(|_| PCF);
+        FUNCTIONS.into_iter().chain(nssf).chain(pcf)
     }
 
     fn kind_of(&self, name: &Name) -> Option<Kind> {
@@ -322,8 +329,7 @@ impl File {
         if self.phones.contains_key(name) || self.group_of(name).is_some() {
             return Some(Kind::Phone);
         }
-        let nssf = self.network.nssf.as_ref().map(|_| NSSF);
-        let mut others = FUNCTIONS.into_iter().chain(nssf).chain([DATA_NETWORK]);
+        let mut others = self.functions().chain([DATA_NETWORK]);
         others
             .find(|other| *other == name.as_str())
             .map(Kind::Other)

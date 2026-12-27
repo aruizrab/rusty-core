@@ -202,6 +202,7 @@ enum NodeKind {
   // What makes the steps of the scenario happen. It is not a part of the network.
   NODE_KIND_TIMELINE = 9;
   NODE_KIND_NSSF = 10;
+  NODE_KIND_PCF = 11;
 }
 
 message Node {

@@ -35,8 +35,8 @@ and its last line names what would be wrong without faults.
 **Not everything can be simulated so far.** `sim` refuses the following, rather
 than leave it out:
 
-- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or `nssf` if there is one, or a
-  gNB and a phone with the same name. The output could not tell them apart.
+- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or `nssf` or `pcf` if there is
+  one, or a gNB and a phone with the same name. The output could not tell them apart.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
@@ -219,6 +219,45 @@ A phone opens its data sessions in one slice: its default if it gets that one, o
 If this slice has an outage at any time, a run does not fail because the phone is not registered, has no data session,
 or gets no answer to a ping. [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before,
 during and after an outage.
+
+### Policies that change
+
+By default, a data session may do what the `subscriber` or its slice says. With `pcf` in the section `network`, the
+SMF asks a policy control function (PCF, TS 29.512) about each data session. Its operator can change the answer for a
+slice during the run, also for the data sessions that are open:
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1", "2"]
+  pcf:
+    changes:
+      - {slice: "2", from: 3s, until: 7s, uplink: 1Mbps, downlink: 5Mbps}
+      - {slice: "1", from: 5s, five_qi: 8}
+```
+
+| Key of a change | Says | If absent |
+|---|---|---|
+| `slice` | The slice whose data sessions change, one of the network | Required |
+| `from` | When the change starts | Required |
+| `until` | When it ends | It stays |
+| `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
+| `downlink` | The most that it may receive | As before |
+| `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
+
+A change needs at least one of the last three. The changes of one slice may not overlap, but one can start when another
+ends. `pcf: {}` is a PCF without changes. Data sessions then may do the same as without one.
+
+- A data session that opens during a change has it from the start.
+- The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
+  `PolicyReverted` of the PCF, `SessionChanged` of the phone and `DataSessionChanged` of the SMF.
+- The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
+- The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
+  of its slice.
+- **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
+  alike.
+
+[`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
 ## Steps
 
@@ -560,7 +599,7 @@ has a time (`at`) and says what goes wrong (`do`):
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf` or a gNB for
+`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB for
 `restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
 too, which only the gNBs learn. The other four have these keys:
 
@@ -592,8 +631,8 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers the outages. Messages that were on their way still reach it, except on
-  an association that is lost. A phone only learns that its gNB restarted when it uses its
+  The NSSF also remembers the outages. The PCF also remembers the changes and which data sessions are open. Messages that
+  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
   connection the next time.
 
 ## Protection of signaling

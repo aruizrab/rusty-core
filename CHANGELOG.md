@@ -109,6 +109,10 @@ says how a new section is made.
 - When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
   went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
   the AMF are new.
+- A policy control function (PCF) can decide how much data sessions may send and receive, and how they are treated.
+  With the new key [`pcf`](docs/scenarios.md#policies-that-change) in the scenario, that changes during a run, also
+  for open data sessions. In the events of a run, the interface `npcf`, the node `pcf`, `SessionChanged` of a phone,
+  and `DataSessionChanged` and `DataSessionNotChanged` of the SMF are new.
 - gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,

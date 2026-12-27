@@ -78,6 +78,18 @@
 //!  │── back, as above ─>
 //! ```
 //!
+//! With a PCF, the SMF asks it what a session may do before the UPF learns of the session (TS 23.502
+//! §4.3.2.2.1, step 7b). If the PCF decides anew, the session changes (§4.3.3.2). A phone without a
+//! connection is not called for that, but learns it when it uses the session again. Nothing changes while the session does something else, such as a
+//! handover, and only the last decision counts then.
+//!
+//! ```text
+//! phone, gNB          AMF                 SMF            PCF            UPF
+//!  │                   │                  │<─ UpdateNotify│              │
+//!  │<─ command ────────│<─ N1N2Transfer ──│               │              │
+//!  │── confirmed ─────>│── Update ───────>│── Session Modification ─────>│
+//! ```
+//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.
@@ -136,7 +148,8 @@ use serde::{Deserialize, Serialize};
 use association::Association;
 use data_sessions::DataSessions;
 pub use interface::{
-    Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation, Timer,
+    ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
+    Timer,
 };
 pub use policy::{DataNetwork, SharedAddresses};
 pub use pool::{AddressRange, InvalidRange};
@@ -153,6 +166,8 @@ pub struct Config {
     pub upfs: BTreeSet<NodeId>,
     /// Knows what phones may do.
     pub udm: NodeId,
+    /// Decides what sessions may do. Without one, that is what the subscription says.
+    pub pcf: Option<NodeId>,
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
@@ -336,6 +351,7 @@ impl Node for Smf {
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),
+                Message::Npcf(message) => self.receive_npcf(from, message, ctx),
                 Message::Nudm(message) => self.receive_nudm(from, message, ctx),
             },
             Input::Timer(timer) => match timer {
