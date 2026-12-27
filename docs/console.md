@@ -47,5 +47,6 @@ If radios outside took part, as with [`run`](run.md), the table does not name th
 
 Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
 console first asks for a part of it: a span of time, or some phones over the whole run. The list of
-a phone is then the same as in the whole run, and the causes of its events are there too. To find phones, the console reads all of the run,
-which works for up to 16 million events.
+a phone is then the same as in the whole run, with the causes of its events and what these led to directly. To find phones, the console
+reads all of the run, which works for up to 16 million events. Where something can be outside of the open part, such as the arrival
+of a message, the details of an event say so.

@@ -85,6 +85,12 @@ function Event({ run, row }: { run: Run; row: number }) {
             <dd class="bad">Never, in this recording</dd>
           </>
         )}
+        {arrival === OUTSIDE && (
+          <>
+            <dt>Arrives</dt>
+            <dd>Not in the part that is open</dd>
+          </>
+        )}
         {procedure && (
           <>
             <dt>Procedure</dt>
@@ -198,11 +204,11 @@ function Causes({ run, row }: { run: Run; row: number }) {
 }
 
 function Effects({ run, row }: { run: Run; row: number }) {
-  const { rows, more } = useMemo(() => effectsOf(run, row, 30), [run, row]);
+  const { rows, more, isComplete } = useMemo(() => effectsOf(run, row, 30), [run, row]);
   return (
     <section>
       <h3>What it led to</h3>
-      {rows.length === 0 && <p>Nothing.</p>}
+      {rows.length === 0 && isComplete && <p>Nothing.</p>}
       <ul class="steps">
         {rows.map((step) => (
           <li key={step}>
@@ -211,6 +217,7 @@ function Effects({ run, row }: { run: Run; row: number }) {
         ))}
       </ul>
       {more > 0 && <p class="soft">And {count(more, "other event")}.</p>}
+      {!isComplete && <p class="soft">There can be more outside of the part that is open.</p>}
     </section>
   );
 }

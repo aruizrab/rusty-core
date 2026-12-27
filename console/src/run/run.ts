@@ -70,10 +70,17 @@ export interface Run extends Table {
   phone: Int32Array;
   /** A number into `PROCEDURES`. */
   procedure: Int8Array;
-  /** For a message that was sent, the row in which it arrived first. For what happened to it, the row in which it was sent. */
+  /**
+   * For a message that was sent, the row in which it arrived first, or `OUTSIDE` if it could have
+   * arrived after the open part. For what happened to it, the row in which it was sent.
+   */
   message: Int32Array;
   /** 1 for messages that arrived and led to nothing. */
   idle: Uint8Array;
+  /** If there is more of the run after the last row. */
+  goesOn: boolean;
+  /** The phones whose events are all here, if the others were left out. */
+  only?: ReadonlySet<number>;
 }
 
 /** Numbers for texts that repeat. */

@@ -97,7 +97,8 @@ export async function load(
   );
   if (table.count === 0) throw new Error("There is no event in this part of the run.");
   const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
-  const run = derive(table.finish(), earlier);
+  const goesOn = isCut || (part.span !== undefined && part.span.to < source.end);
+  const run = derive(table.finish(), earlier, goesOn);
   await nameByNumber(run, source, earlier);
   if (!part.phones) return { run, isCut, notes };
 

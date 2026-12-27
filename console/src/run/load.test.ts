@@ -5,7 +5,7 @@ import { PROCEDURES } from "./derive.ts";
 import type { Dataset } from "./files.ts";
 import { load, open } from "./load.ts";
 import type { Run } from "./run.ts";
-import { neverArrived } from "./view.ts";
+import { effectsOf, lostBefore, neverArrived } from "./view.ts";
 
 const file = async (name: string) =>
   new File([await readFile(new URL(`../../example/${name}`, import.meta.url))], name);
@@ -152,6 +152,9 @@ describe("a part of a run", () => {
           return own(from).map((row) => [
             ...[from.id[row], id(from.cause[row] as number), id(from.label[row] as number)],
             ...[id(from.message[row] as number), from.procedure[row], from.idle[row], from.place[row]],
+            ...effectsOf(from, row, 1000).rows.map(id),
+            ...lostBefore(from, row).map(id),
+            effectsOf(from, row, 0).isComplete,
           ]);
         };
         assert.deepEqual(said(run), said(whole));
@@ -165,6 +168,27 @@ describe("a part of a run", () => {
           ),
         );
       }
+    }
+  });
+
+  test("does not take a message for lost that could arrive after it", async () => {
+    const { source, run: whole } = await read({ parquet });
+    const never = new Set(rows(whole, (row) => neverArrived(whole, row)).map((row) => whole.id[row]));
+    assert.ok(never.size > 0);
+    const check = ({ run }: { run: Run }) => {
+      const lost = rows(run, (row) => neverArrived(run, row)).map((row) => run.id[row]);
+      assert.deepEqual(
+        lost.filter((id) => !never.has(id)),
+        [],
+      );
+      return lost.length;
+    };
+    // The delay of a message begins in it.
+    assert.equal(check(await load(source, { span: { from: 7e9, to: 20e9 } }, () => {})), 0);
+    assert.equal(check(await load(source, { span: { from: 0, to: 20e9 } }, () => {})), 1);
+    for (let limit = 7; limit < whole.count; limit += 37) {
+      check(await load(source, {}, () => {}, limit));
+      check(await load(source, { phones: ["phone-1"] }, () => {}, limit));
     }
   });
 

@@ -1,6 +1,6 @@
 // What of a run is on the screen: the filters, the silences, and why something happened.
 import { PROCEDURES } from "./derive.ts";
-import { kindNumber as kinds, NONE, type Run } from "./run.ts";
+import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "./run.ts";
 
 /** What messages and other events can be filtered by. The services of the core are one interface each, and count as one here. */
 export const GROUPS = [
@@ -228,7 +228,7 @@ export function causesOf(run: Run, row: number): { rows: number[]; isComplete: b
 }
 
 /** What an event led to directly. */
-export function effectsOf(run: Run, row: number, most: number): { rows: number[]; more: number } {
+export function effectsOf(run: Run, row: number, most: number): { rows: number[]; more: number; isComplete: boolean } {
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;
   const isFolded = arrival >= 0 && withoutArrival(run, arrival) === row;
   const rows: number[] = [];
@@ -240,7 +240,13 @@ export function effectsOf(run: Run, row: number, most: number): { rows: number[]
     if (rows.length < most) rows.push(next);
     else more += 1;
   }
-  return { rows, more };
+  const isLeftOut = run.only !== undefined && !run.only.has(run.phone[row] as number);
+  // Only timers and messages take time. All else follows at the time of its cause.
+  const isPending =
+    run.message[row] === OUTSIDE ||
+    (run.kind[row] === kinds.timer_set && rows.length === 0) ||
+    run.time[row] === run.time[run.count - 1];
+  return { rows, more, isComplete: !isLeftOut && !(run.goesOn && isPending) };
 }
 
 /** For a timer that ran out: the messages that were sent when it was set and never arrived. Usually it waited for their answer. */

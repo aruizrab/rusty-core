@@ -1,6 +1,6 @@
 // What follows from the table without being in it: which node is a phone, which phone an event of
 // the core is about, which procedure it belongs to, and what became of each message.
-import { kindNumber as kinds, NONE, type Phone, type Role, type Run, type Table } from "./run.ts";
+import { kindNumber as kinds, NONE, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
 import type { Glimpse } from "./source.ts";
 
 /** What messages are for. The console works this out from names and causes. The dataset does not say it. */
@@ -50,10 +50,10 @@ const BEGINS: Record<string, Procedure> = {
   "command Misbehave": "Misbehavior",
 };
 
-export function derive(table: Table, earlier = new Glimpses()): Run {
+export function derive(table: Table, earlier = new Glimpses(), goesOn = false): Run {
   const roles = rolesOf(table, earlier);
   const phone = phonesOf(table, roles);
-  const message = messagesOf(table);
+  const message = messagesOf(table, goesOn);
   return {
     ...table,
     roles,
@@ -63,6 +63,7 @@ export function derive(table: Table, earlier = new Glimpses()): Run {
     idle: idleOf(table, message),
     procedure: proceduresOf(table, roles, phone),
     phones: listPhones(table, roles, phone),
+    goesOn,
   };
 }
 
@@ -206,8 +207,10 @@ function proceduresOf(table: Table, roles: Role[], phone: Int32Array): Int8Array
   return found;
 }
 
-function messagesOf({ count, kind, cause }: Table): Int32Array {
+function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean): Int32Array {
   const message = new Int32Array(count).fill(NONE);
+  const isGone = new Uint8Array(count);
+  const dropped = names.indexOf("Dropped");
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.received && kind[row] !== kinds.lost && kind[row] !== kinds.fault) continue;
     const from = cause[row] as number;
@@ -216,6 +219,11 @@ function messagesOf({ count, kind, cause }: Table): Int32Array {
     const sent = kind[from] === kinds.sent ? from : kind[from] === kinds.fault ? (message[from] as number) : NONE;
     message[row] = sent;
     if (sent !== NONE && kind[row] === kinds.received && message[sent] === NONE) message[sent] = row;
+    const ends = kind[row] === kinds.lost || (kind[row] === kinds.fault && name[row] === dropped);
+    if (sent !== NONE && ends) isGone[sent] = 1;
+  }
+  for (let row = 0; goesOn && row < count; row++) {
+    if (kind[row] === kinds.sent && message[row] === NONE && !isGone[row]) message[row] = OUTSIDE;
   }
   return message;
 }
