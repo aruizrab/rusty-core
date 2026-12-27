@@ -24,4 +24,5 @@
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
 - [Releasing](releasing.md): how versions and downloads are made.
-- [Style](style/README.md): colors, type and the banner.
+- [Landing page](landing-page.md): how the page is built, tested and published.
+- [Style](style/README.md): colors, type, fonts and the banner.

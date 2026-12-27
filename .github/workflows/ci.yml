@@ -155,6 +155,7 @@ jobs:
             jq -er '.packages[] | select(.name == "wasm-bindgen").version')
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: scripts/check-browser.sh # Uses the Chrome of the runner.
+      - run: scripts/check-site.sh
 
   scale:
     name: Speed and memory with 100,000 phones
