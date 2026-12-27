@@ -124,14 +124,6 @@ impl Body for Counted {
             Ok(frame)
         }))
     }
-
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
-    }
 }
 
 /// The body of an answer, which counts until the client has it.

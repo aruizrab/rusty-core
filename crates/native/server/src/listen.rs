@@ -380,6 +380,18 @@ mod tests {
             .map(|_| String::from_utf8(start.to_vec()).unwrap())
     }
 
+    /// Neither shows in what clients get: one ends connections whose client is gone without a
+    /// word, the other sends small answers without a delay.
+    #[tokio::test]
+    async fn connections_are_prepared() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).await;
+        let (connection, _) = listener.accept().await.unwrap();
+        prepare(&connection);
+        assert!(connection.nodelay().unwrap());
+        assert!(SockRef::from(&connection).keepalive().unwrap());
+    }
+
     #[tokio::test]
     async fn strangers_cannot_hold_the_connections() {
         let address = start(LIMITS).await;
@@ -768,12 +780,17 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_does_not_wait_forever_for_its_client() {
-        let mut client = TcpStream::connect(start(LIMITS).await).await.unwrap();
+        let limits = Limits {
+            time_to_answer: Duration::from_secs(3),
+            ..LIMITS
+        };
+        let mut client = TcpStream::connect(start(limits).await).await.unwrap();
         // The server may not send a body.
         let hello = [start_of_http2(0), hello_of_http2(1, TOKEN, JSON)].concat();
         client.write_all(&hello).await.unwrap();
         let mut frames = Vec::new();
-        let read = timeout(LONG, client.read_to_end(&mut frames)).await;
+        // The server looks more often than the time is long.
+        let read = timeout(limits.time_to_answer * 3, client.read_to_end(&mut frames)).await;
         read.expect("it hangs up").unwrap();
         let headers = frames.windows(9).any(|it| it[3..] == [1, 4, 0, 0, 0, 1]);
         assert!(headers, "{frames:?}");

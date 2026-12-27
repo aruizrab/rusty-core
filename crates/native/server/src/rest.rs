@@ -542,6 +542,36 @@ mod tests {
     use crate::budget::Budget;
 
     #[test]
+    fn fields_from_the_query_have_their_kind() {
+        let routes = Routes::new(1, 1);
+        let path = "/v1alpha1/runs/run-1/events";
+        let (route, _) = routes.find(&Method::GET, path).ok().unwrap();
+        let add = |name: &str, value: &'static str| {
+            let mut message = Map::new();
+            add(&mut message, &route.method.input(), name, value.into()).map(|()| message.into())
+        };
+        for (name, value, expected) in [
+            ("stop_at_newest", "true", json!({ "stop_at_newest": true })),
+            (
+                "stop_at_newest",
+                "false",
+                json!({ "stop_at_newest": false }),
+            ),
+            ("after", "5", json!({ "after": "5" })),
+            (
+                "filter.kinds",
+                "sent",
+                json!({ "filter": { "kinds": ["sent"] } }),
+            ),
+        ] {
+            let message: Value = add(name, value).unwrap();
+            assert_eq!(message, expected);
+        }
+        let refused = add("filter", "x").unwrap_err();
+        assert!(refused.message().contains("after a dot"), "{refused}");
+    }
+
+    #[test]
     fn translated_answers_count() {
         let routes = Routes::new(1, 1);
         let (route, _) = routes.find(&Method::GET, "/v1alpha1/hello").ok().unwrap();

@@ -171,7 +171,8 @@ mod tests {
         }
         assert!(Token::new("x".repeat(MAX_TOKEN + 1)).is_err());
         let token = Token::new(long.clone()).expect("it is long enough");
-        assert!(!format!("{token:?}").contains(&long));
+        assert_eq!(format!("{token:?}"), "Token(..)");
+        assert!(InvalidToken.to_string().contains("32 to 1024 letters"));
     }
 
     #[test]

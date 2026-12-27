@@ -184,12 +184,8 @@ fn run_with(
             let is_up = || start.elapsed() >= end;
             let (answered, is_left) = Waiting::check_all(&mut waiting, &control, is_up);
             expected += answered;
-            let wait = match pause {
-                _ if is_left => Some(Duration::ZERO),
-                Some(Duration::ZERO) if expected > 0 => Some(end.saturating_sub(start.elapsed())),
-                pause => pause,
-            };
-            let first = match wait {
+            let left = end.saturating_sub(start.elapsed());
+            let first = match pause_for_calls(pause, is_left, expected, left) {
                 Some(Duration::ZERO) => commands.try_recv().ok(),
                 Some(wait) => match commands.recv_timeout(wait) {
                     Ok(command) => Some(command),
@@ -214,6 +210,20 @@ fn run_with(
                 break;
             }
         }
+    }
+}
+
+/// How long to wait for the next call, without a limit if nothing else is to be done.
+const fn pause_for_calls(
+    pause: Option<Duration>,
+    is_left: bool,
+    expected: usize,
+    left: Duration,
+) -> Option<Duration> {
+    match pause {
+        _ if is_left => Some(Duration::ZERO),
+        Some(Duration::ZERO) if expected > 0 => Some(left),
+        pause => pause,
     }
 }
 
@@ -355,6 +365,11 @@ mod tests {
             (0, false)
         );
         assert_eq!(waiting.len(), 1);
+        // Nobody is left if the time is up after the last, or the thread would never rest.
+        assert_eq!(
+            Waiting::check_all(&mut waiting, &control, || true),
+            (0, false)
+        );
         // Whoever has gone is forgotten, also while nothing happens in the run.
         drop(answers);
         Waiting::check_all(&mut waiting, &control, || false);
@@ -463,10 +478,42 @@ mod tests {
         assert_eq!(second[0].state(), v1alpha1::RunState::Playing);
     }
 
+    #[test]
+    fn the_thread_rests_unless_there_is_something_to_do() {
+        let (none, soon) = (Duration::ZERO, Duration::from_secs(1));
+        // All runs are paused, or the next event is not due yet.
+        for pause in [None, Some(soon)] {
+            assert_eq!(pause_for_calls(pause, false, 0, LONG), pause);
+            assert_eq!(pause_for_calls(pause, false, 1, LONG), pause);
+        }
+        // A run at full speed only waits for readers.
+        assert_eq!(pause_for_calls(Some(none), false, 0, LONG), Some(none));
+        assert_eq!(pause_for_calls(Some(none), false, 1, LONG), Some(LONG));
+        // A stream had no turn yet.
+        assert_eq!(pause_for_calls(None, true, 1, LONG), Some(none));
+    }
+
+    #[tokio::test]
+    async fn runs_use_all_of_their_turn() {
+        let (control, (core, commands)) = (playing(), connect());
+        let (answer, answered) = oneshot::channel();
+        let run = "run-1".to_owned();
+        let get = request(&v1alpha1::GetRunRequest { run });
+        let get = Command::Call("GetRun".to_owned(), get, answer);
+        core.commands.send(get).unwrap();
+        let thread = std::thread::spawn(move || run_with(control, &commands, LONG, Duration::ZERO));
+        let run = answered.await.unwrap().unwrap();
+        let run = v1alpha1::Run::decode(&*run).unwrap();
+        assert_eq!(run.state(), v1alpha1::RunState::Ended);
+        core.stop();
+        thread.join().unwrap();
+    }
+
     #[tokio::test]
     async fn a_run_at_full_speed_waits_for_who_reads_on() {
         let (core, thread, mut events) = play(LONG).await;
         let before = state(&core).await;
+        assert_eq!(before.state(), v1alpha1::RunState::Playing);
         events.next().await.unwrap().unwrap();
         assert_eq!(state(&core).await, before);
         core.stop();
