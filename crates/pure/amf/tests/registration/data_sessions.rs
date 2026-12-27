@@ -34,6 +34,7 @@ use crate::{
     network::*,
     recovery::{age, offer_new_keys, protected},
     service,
+    update::changed,
 };
 
 pub(crate) const FIRST: SmContextRef = SmContextRef(1);
@@ -1420,12 +1421,50 @@ fn a_connection_can_end_while_a_phone_with_old_keys_registers_anew() {
     let request = wants_to_send(&network);
     network.disconnect();
     let log = network.connect_in(1, phone.protect_initial(request).unwrap());
-    assert_eq!(activations(&log.smf).len(), 2);
+    let asked = activations(&log.smf);
+    assert_eq!(asked.len(), 2);
     let request = returning(&network);
     let log = network.uplink(protected(&mut phone, request));
     assert_eq!(log.ausf.len(), 1);
+    // The gNB does not get this one any more, so its SMF hears of it at once (issue #414).
+    let log = answer_update(&mut network, &asked[0], Ok(activated(5)));
+    assert_eq!((log.n2, suspended(&log.smf)), (vec![], vec![FIRST]));
     let log = network.disconnect();
-    assert_eq!(suspended(&log.smf), [FIRST, SECOND]);
+    assert_eq!(suspended(&log.smf), [SECOND]);
+}
+
+/// Issue #414.
+#[test]
+fn a_refused_user_plane_is_not_taken_down_while_a_phone_registers_anew() {
+    let (mut network, mut phone) = with_sessions();
+    age(&mut network, &mut phone, (1 << 24) - 1000);
+    let request = wants_to_send(&network);
+    network.disconnect();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let asked = activations(&log.smf);
+    let request = returning(&network);
+    network.uplink(protected(&mut phone, request));
+    answer_update(&mut network, &asked[0], REFUSED).assert_silent();
+}
+
+/// The phone gave its service request up for the update, so it gets no answer to that (TS 24.501
+/// §5.6.1.7, case d). Its sessions stay, so the gNB still gets them.
+#[test]
+fn user_planes_come_back_after_an_update_of_the_registration() {
+    let (mut network, mut phone, asked) = waiting();
+    let request = changed(&network, None);
+    network.uplink(protected(&mut phone, request));
+    for (asked, number) in asked.iter().zip([5, 6]) {
+        let log = answer_update(&mut network, asked, Ok(activated(number)));
+        assert_eq!((log.n2, log.smf), (vec![], vec![]));
+    }
+    let log = network.uplink(protected(&mut phone, RegistrationComplete));
+    let [first, second] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert_set_up_again(first, 5);
+    assert_set_up_again(second, 6);
+    assert_eq!(log.smf, []);
 }
 
 /// The SMF takes the tunnel down that it answers with, so the new gNB must not get it.
