@@ -53,6 +53,7 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.n6, N6::default());
     assert_eq!(found.n6.access, Access::Simulated);
     assert_eq!(found.gnbs, None);
+    assert_eq!(found.metrics, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
     assert!(!found.capture.real_identities);
@@ -104,6 +105,35 @@ capture: {interfaces: [n4, n2, n3], measure_every: 10s, real_identities: true}
         "000001/24 192.0.2.10 192.0.2.11 2001:db8::10",
     ];
     assert_eq!(gnbs.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn prometheus_can_ask_only_where_the_configuration_says() {
+    let parse = |metrics: &str| Configuration::parse(&format!("{SMALL}metrics: {metrics}\n"));
+    for (metrics, expected) in [
+        ("{}", "127.0.0.5:9464"),
+        ("{port: 80}", "127.0.0.5:80"),
+        ("{address: 0.0.0.0}", "0.0.0.0:9464"),
+        ("{address: '::1', port: 9091}", "[::1]:9091"),
+        ("{address: '::ffff:192.0.2.1'}", "192.0.2.1:9464"),
+    ] {
+        let found = parse(metrics).unwrap().metrics.unwrap();
+        assert_eq!(found.to_string(), expected);
+    }
+    let expected = [
+        "6:20: 224.0.0.1 is not the address of one machine",
+        "6:37: Prometheus needs to know the port, so 0 is not possible",
+    ];
+    assert_eq!(problems(parse("{address: 224.0.0.1, port: 0}")), expected);
+    for wrong in [
+        "",
+        "9464",
+        "{port: 65536}",
+        "{address: localhost}",
+        "{path: /x}",
+    ] {
+        assert_eq!(problems(parse(wrong)).len(), 1, "{wrong}");
+    }
 }
 
 #[test]
@@ -350,7 +380,7 @@ fn the_documented_files_are_valid() {
     let blocks = blocks
         .iter()
         .map(|block| block.split("```").next().unwrap());
-    let [small, whole, keys] = blocks.collect::<Vec<_>>()[..] else {
+    let [small, whole, prometheus, keys] = blocks.collect::<Vec<_>>()[..] else {
         panic!("there are other examples now");
     };
     let small = Configuration::parse(small).unwrap();
@@ -359,6 +389,9 @@ fn the_documented_files_are_valid() {
     let keys = keys.replacen("...", OPC, 1);
     assert_eq!(KeyFile::parse(&keys, &whole).unwrap().subscribers.len(), 1);
     // What the longer one spells out are the defaults.
+    let metrics = whole.metrics.take().unwrap().to_string();
+    assert_eq!(metrics, "127.0.0.5:9464");
+    assert!(prometheus.contains(&metrics));
     whole.slices.pop();
     whole.capture.interfaces.clear();
     assert_eq!(whole.n6.access, Access::Sockets);

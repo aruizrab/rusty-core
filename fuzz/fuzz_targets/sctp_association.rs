@@ -29,6 +29,12 @@ const PEER_PORT: u16 = 9487;
 const PEER_TAG: u32 = 7;
 const PEER_FIRST: u32 = u32::MAX - 3;
 const MAX_MESSAGE: usize = 5000;
+/// How many packets one packet can cause at most: some answers, and a burst for each of the
+/// 8 addresses that a peer can have.
+const MAX_SENT: usize = 8 + 8 * 4;
+/// How often a packet with several chunks has them. More than [`MAX_SENT`], so that a limit is
+/// needed for every chunk that gets an answer.
+const REPEATS: usize = 50;
 
 struct Run {
     endpoint: Endpoint,
@@ -177,8 +183,23 @@ impl Run {
             _ => {
                 let packet = packet_of::packet_of(content);
                 let packet = Packet::decode(&packet).expect("the checksum is right");
-                for chunk in packet.chunks() {
-                    self.receive(&chunk, from);
+                let mut chunks: Vec<_> = packet.chunks().collect();
+                if kind & 0x10 != 0 {
+                    // Numbers count from the first one of the endpoint, or none would fit.
+                    for chunk in &mut chunks {
+                        if let Chunk::Sack(Sack { cumulative, .. })
+                        | Chunk::Shutdown { cumulative } = chunk
+                        {
+                            *cumulative = cumulative.wrapping_add(own_first);
+                        }
+                    }
+                    // A step is short, so only repeated chunks can be more than the limit.
+                    let count = if kind & 0x20 != 0 { REPEATS } else { 1 };
+                    self.receive_together(&vec![chunks; count].concat(), from);
+                } else {
+                    for chunk in &chunks {
+                        self.receive(chunk, from);
+                    }
                 }
             }
         }
@@ -186,11 +207,28 @@ impl Run {
 
     /// Passes the endpoint a packet with one chunk.
     fn receive(&mut self, chunk: &Chunk<'_>, from: usize) {
-        let tag = match (chunk, self.own) {
-            (Chunk::Init(_), _) => 0,
-            (_, Some((tag, _))) => tag,
+        self.receive_together(std::slice::from_ref(chunk), from);
+    }
+
+    /// Passes the endpoint a packet with some chunks.
+    fn receive_together(&mut self, chunks: &[Chunk<'_>], from: usize) {
+        let tag = match (chunks.first(), self.own) {
+            (Some(Chunk::Init(_)), _) => 0,
+            (Some(_), Some((tag, _))) => tag,
             _ => return,
         };
+        let mut packet = Builder::new(PEER_PORT, OWN_PORT, tag);
+        for chunk in chunks {
+            self.note(chunk);
+            packet.push(chunk);
+        }
+        let packet = packet.finish();
+        let sent = self.call(|endpoint, ctx| endpoint.receive(PEER[from], OWN[from], &packet, ctx));
+        assert!(sent <= MAX_SENT, "{sent} packets for one");
+    }
+
+    /// Remembers what a chunk says about the addresses of the peer.
+    fn note(&mut self, chunk: &Chunk<'_>) {
         match chunk {
             Chunk::Init(init) | Chunk::InitAck(init) => {
                 let parameters = Parameter::list(init.parameters);
@@ -205,11 +243,10 @@ impl Run {
             }
             _ => {}
         }
-        let packet = Builder::new(PEER_PORT, OWN_PORT, tag).with(chunk).finish();
-        self.call(|endpoint, ctx| endpoint.receive(PEER[from], OWN[from], &packet, ctx));
     }
 
-    fn call(&mut self, call: impl FnOnce(&mut Endpoint, &mut Ctx<'_>)) {
+    /// Returns how many packets the endpoint sent.
+    fn call(&mut self, call: impl FnOnce(&mut Endpoint, &mut Ctx<'_>)) -> usize {
         let mut actions = Vec::new();
         let mut ctx = Ctx {
             now: self.now,
@@ -217,9 +254,13 @@ impl Run {
             actions: &mut actions,
         };
         call(&mut self.endpoint, &mut ctx);
+        let mut sent = 0;
         for action in actions {
             match action {
-                Action::Send(datagram) => self.look_at(&datagram),
+                Action::Send(datagram) => {
+                    sent += 1;
+                    self.look_at(&datagram);
+                }
                 Action::Report(Event::Opened { association, .. }) => {
                     self.association = Some(association);
                 }
@@ -229,6 +270,7 @@ impl Run {
                 Action::Report(_) => {}
             }
         }
+        sent
     }
 
     /// Everything that goes out has to be valid.

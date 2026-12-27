@@ -107,7 +107,7 @@ impl Endpoint {
     ///
     /// # Errors
     ///
-    /// If there is no address, or something in `config` is out of range.
+    /// If there is no address or one is there twice, or something in `config` is out of range.
     pub fn new(
         addresses: Vec<IpAddr>,
         port: u16,
@@ -115,7 +115,11 @@ impl Endpoint {
         rng: &mut dyn Rng,
     ) -> Result<Self, InvalidConfig> {
         config.check()?;
-        if addresses.is_empty() || !addresses.iter().all(is_host) {
+        let different: BTreeSet<_> = addresses.iter().collect();
+        if addresses.is_empty()
+            || different.len() < addresses.len()
+            || !addresses.iter().all(is_host)
+        {
             return Err(InvalidConfig::Address);
         }
         if port == 0 {
