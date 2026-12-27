@@ -4,6 +4,7 @@ import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
+import { type Point, pinch } from "./fingers.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { MarkOf, Now, nameAt, Struck, Wire } from "./marks.tsx";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
@@ -25,7 +26,7 @@ export interface NetworkProps {
   /** The event of which the causes are lit while nothing plays. */
   chosen?: number | undefined;
   onChoose?: (row: number) => void;
-  /** On a page with more than this, the wheel scrolls the page and does not zoom. */
+  /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
   isPart?: boolean;
 }
 
@@ -105,31 +106,62 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
     const listen = (event: WheelEvent) => wheel.current(event);
     // Preact adds passive listeners, which cannot keep the page from scrolling.
     element?.addEventListener("wheel", listen, { passive: false });
-    return () => element?.removeEventListener("wheel", listen);
+    // Two fingers are for the network, also where one scrolls the page.
+    const keep = (event: TouchEvent) => {
+      if (event.touches.length > 1 && event.cancelable) event.preventDefault();
+    };
+    element?.addEventListener("touchmove", keep, { passive: false });
+    return () => {
+      element?.removeEventListener("wheel", listen);
+      element?.removeEventListener("touchmove", keep);
+    };
   }, []);
 
-  const drag = useRef<{ key: string | undefined; x: number; y: number; isMoving: boolean } | undefined>(undefined);
+  /** Where each finger is, or the mouse while its button is down. */
+  const pointers = useRef(new Map<number, Point>());
+  const drag = useRef<{ key: string | undefined; from: Point; isMoving: boolean } | undefined>(undefined);
+  const wasDragged = useRef(false);
   const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || pointers.current.size > 1) return;
+    const from = { x: event.clientX, y: event.clientY };
+    pointers.current.set(event.pointerId, from);
     const key = (event.target as Element).closest<SVGElement>("[data-mark]")?.dataset.mark;
-    drag.current = { key, x: event.clientX, y: event.clientY, isMoving: false };
+    // A second finger moves the view with the first one, and no mark.
+    drag.current =
+      pointers.current.size > 1 ? { key: undefined, from, isMoving: true } : { key, from, isMoving: false };
   };
   const onPointerMove = (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
-    const from = drag.current;
-    if (!from) return;
-    const x = event.clientX - from.x;
-    const y = event.clientY - from.y;
+    const before = pointers.current.get(event.pointerId);
+    if (!drag.current || !before) return;
+    const now = { x: event.clientX, y: event.clientY };
+    const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
+    if (other) {
+      pointers.current.set(event.pointerId, now);
+      const { left, top } = event.currentTarget.getBoundingClientRect();
+      const { x, y, by } = pinch(other, before, now);
+      pan(x, y);
+      zoom(by, (other.x + now.x) / 2 - left, (other.y + now.y) / 2 - top);
+      return;
+    }
+    const { key, from, isMoving } = drag.current;
+    const x = now.x - from.x;
+    const y = now.y - from.y;
     // Less than this is a click that trembled.
-    if (!from.isMoving && Math.hypot(x, y) < 5) return;
-    if (!from.isMoving) event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { ...from, x: event.clientX, y: event.clientY, isMoving: true };
-    if (from.key === undefined) pan(x, y);
-    else move(from.key, x, y);
+    if (!isMoving && Math.hypot(x, y) < 5) return;
+    // This is about to scroll the page.
+    if (!isMoving && isPart && event.pointerType === "touch" && Math.abs(y) > Math.abs(x)) return;
+    if (!isMoving) event.currentTarget.setPointerCapture(event.pointerId);
+    pointers.current.set(event.pointerId, now);
+    drag.current = { key, from: now, isMoving: true };
+    if (key === undefined) pan(x, y);
+    else move(key, x, y);
   };
-  const wasDragged = useRef(false);
-  const onPointerUp = () => {
+  const onPointerUp = (event: PointerEvent) => {
+    if (!pointers.current.delete(event.pointerId)) return;
     wasDragged.current = drag.current?.isMoving ?? false;
-    drag.current = undefined;
+    const [left] = pointers.current.values();
+    // The finger that stays goes on from where it is.
+    drag.current = left && { key: undefined, from: left, isMoving: true };
   };
   const select = (key: string | undefined) => {
     if (wasDragged.current) wasDragged.current = false;
@@ -181,7 +213,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
       {/* biome-ignore lint/a11y/useSemanticElements: There is no fieldset in SVG. */}
       <svg
         ref={box}
-        class={`sheet${lit ? " lit" : ""}${isFar ? " far" : ""}`}
+        class={`sheet${lit ? " lit" : ""}${isFar ? " far" : ""}${isPart ? " part" : ""}`}
         style={{ "--words": `${words}px` }}
         tabindex={0}
         role="group"
@@ -189,9 +221,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => {
-          drag.current = undefined;
-        }}
+        onPointerCancel={onPointerUp}
         onClick={(event) => {
           if (!(event.target as Element).closest("[data-mark], [data-strike]")) select(undefined);
         }}

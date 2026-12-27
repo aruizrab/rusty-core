@@ -84,6 +84,10 @@
   user-select: none;
 }
 
+.sheet.part {
+  touch-action: pan-y;
+}
+
 .sheet:active {
   cursor: grabbing;
 }
@@ -524,6 +528,10 @@
   .canvas button,
   .player :is(button, select, input) {
     min-height: 44px;
+  }
+
+  .player input[type="range"] {
+    height: 44px;
   }
 
   .tools button {
