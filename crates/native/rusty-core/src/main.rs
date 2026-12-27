@@ -65,6 +65,10 @@ see https://github.com/aruizrab/rusty-core/blob/main/docs/run.md";
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    if words.first() != Some(&Some("run")) {
+        end_on_signals();
+    }
     let result = match words[..] {
         [Some("sim"), _] => simulate(Path::new(&args[1]), None),
         [Some("sim"), _, _] => simulate(Path::new(&args[1]), Some(Path::new(&args[2]))),
@@ -99,6 +103,22 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("{message}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Linux ignores a signal to the first process of a container if the process does not say what to
+/// do. So this does what happens elsewhere, and exits with the status that shells give for it.
+#[cfg(all(feature = "run", target_os = "linux"))]
+fn end_on_signals() {
+    if std::process::id() != 1 {
+        return;
+    }
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        let always = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let result = signal_hook::flag::register_conditional_shutdown(signal, 128 + signal, always);
+        if let Err(error) = result {
+            eprintln!("warning: Ctrl+C will not end this: {error}");
         }
     }
 }

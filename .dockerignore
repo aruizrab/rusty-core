@@ -1,0 +1,4 @@
+# The rest is needed: Cargo reads all crates, and Git tells the program its commit.
+/target
+/fuzz/target
+/runs
