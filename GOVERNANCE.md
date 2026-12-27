@@ -24,7 +24,7 @@ An agent may merge a pull request, its own included, when all of this is true:
 - the `ci` and `pr-policy` checks passed on its latest commit, the latest run of
   every other check there passed or was skipped, and the branch is up to date
   with `main`;
-- once the repository is public, both CodeQL jobs ran on that commit and the
+- once the repository is public, every CodeQL job ran on that commit and the
   pull request adds no code scanning alert that `main` does not have;
 - the latest [independent review](docs/review.md) is a `PASS` that covers that
   commit and was posted by the maintainer's account, which agents use. Anyone can

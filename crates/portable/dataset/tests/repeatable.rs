@@ -20,8 +20,14 @@ use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use sha2::{Digest, Sha256};
 
-/// Uses every node of the core, and records everything that a scenario can.
-const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+/// Uses every node of the core, and records everything that a scenario can, also the events in
+/// both formats. `scripts/check-repeatable.sh` makes the same change.
+fn ping() -> String {
+    let yaml = include_str!("../../../../scenarios/one-ping.yaml");
+    let changed = yaml.replace("\ncapture:\n", "\ncapture:\n  tables: [parquet, jsonl]\n");
+    assert_ne!(changed, yaml);
+    changed
+}
 
 /// Writes every event as a line.
 #[derive(Default)]
@@ -129,7 +135,7 @@ fn first_difference(expected: &str, actual: &str) -> Option<String> {
 )]
 fn expected(actual: &str) -> String {
     let Some(path) = std::env::var_os("RUN_LOG") else {
-        return run(PING);
+        return run(&ping());
     };
     if !std::fs::exists(&path).unwrap() {
         std::fs::write(&path, actual).unwrap();
@@ -146,7 +152,7 @@ fn expected(_: &str) -> String {
 #[cfg_attr(not(target_family = "wasm"), test)]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_ping_gives_the_same_bytes_again() {
-    let actual = run(PING);
+    let actual = run(&ping());
     if let Some(difference) = first_difference(&expected(&actual), &actual) {
         panic!("{difference}");
     }
@@ -157,8 +163,8 @@ fn a_ping_gives_the_same_bytes_again() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn a_difference_names_the_first_event() {
-    let expected = run(PING);
-    let actual = run(&PING.replace("seed: 1", "seed: 2"));
+    let expected = run(&ping());
+    let actual = run(&ping().replace("seed: 1", "seed: 2"));
 
     let difference = first_difference(&expected, &actual).expect("another seed, another run");
 
@@ -177,8 +183,8 @@ fn a_difference_names_the_first_event() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn a_difference_in_a_file_names_the_file() {
-    let expected = run(PING);
-    let actual = run(&format!("{PING}# The end.\n"));
+    let expected = run(&ping());
+    let actual = run(&format!("{}# The end.\n", ping()));
 
     let difference = first_difference(&expected, &actual).expect("another file");
 

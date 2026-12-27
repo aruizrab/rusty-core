@@ -40,7 +40,7 @@ n2: {addresses: [192.0.2.2, 198.51.100.2]}
 n3: {address: 192.0.2.2}
 gnbs: [{id: 000001/24, addresses: [192.0.2.1]}]
 metrics: {}
-capture: {interfaces: [n2, n3, n4]}
+capture: {interfaces: [n2, n3, n4], tables: [parquet, jsonl]}
 ";
 const K: &str = "00112233445566778899aabbccddeeff";
 const OPC: &str = "63bfa50ee6523365ff14c1f45f88737d";

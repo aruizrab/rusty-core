@@ -133,7 +133,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `groups` | [Groups](#groups) of phones that are alike. Can be absent |
 | `timeline` | What each phone in `phones` does and when |
 | `faults` | What goes [wrong](#faults) on purpose, by name. Can be absent |
-| `capture` | Interfaces to record, whether to export the test keys and to add a [decrypted copy](datasets.md#encrypted-messages) of N1, and how often to [measure](datasets.md#measurements) |
+| `capture` | Interfaces to record, whether to export the test keys, whether to add a [decrypted copy](datasets.md#encrypted-messages) of N1, how often to [measure](datasets.md#measurements), and in which [formats](datasets.md#events) to write the events |
 | `stop` | When the run ends |
 
 Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
@@ -613,7 +613,7 @@ which would leave signaling open to changes, cannot be chosen.
 
 The hash identifies what a scenario means. It stays the same when you change:
 
-- formatting, comments or the order of keys, names, slices and interfaces;
+- formatting, comments or the order of keys, names, slices, interfaces and formats;
 - how a time is written, such as `1s` or `1000ms`;
 - whether a default is spelled out.
 
