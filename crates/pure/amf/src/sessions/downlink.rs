@@ -95,6 +95,10 @@ impl Amf {
             (Some(mut route), Ok(context)) => {
                 route.state = State::Known(context);
                 self.sessions.insert(supi, session, route);
+                // The phone can have lost the slice while the SMF made the context.
+                if let Some(id) = self.phones.id_of(supi) {
+                    self.end_if_slice_is_lost(id, supi, session, ctx);
+                }
             }
             (Some(_), Err(error)) => {
                 self.sessions.remove(supi, session);

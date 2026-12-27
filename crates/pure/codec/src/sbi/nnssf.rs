@@ -179,10 +179,11 @@ impl Operation for Notify {
     type Error = Error;
 }
 
-/// Why the function refuses, from TS 29.531 §6.1.7.3 and TS 29.500 §5.2.7.2.
+/// Why the function refuses, from TS 29.531 §6.1.7.3 and §6.2.7.3, and TS 29.500 §5.2.7.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Error {
-    /// `SNSSAI_NOT_SUPPORTED`: there is no slice for the phone.
+    /// `SNSSAI_NOT_SUPPORTED`: there is no slice for the phone, or an AMF named one that the network
+    /// does not have.
     SnssaiNotSupported,
     /// `MANDATORY_IE_INCORRECT`: for example, an area of another network.
     MandatoryIeIncorrect,

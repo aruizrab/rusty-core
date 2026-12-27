@@ -32,6 +32,12 @@ pub(crate) fn refused(
     refused.collect()
 }
 
+/// The slices that a phone may use somewhere in the network.
+pub(crate) fn in_network(subscribed: &SubscribedSlices, of_network: &[Snssai]) -> BTreeSet<Snssai> {
+    let slices = subscribed.iter();
+    slices.filter(|slice| of_network.contains(slice)).collect()
+}
+
 /// The slice of a data session for which the phone names none (TS 24.501 §5.4.5.2.3 a).
 /// If several come into question, the first one is our choice.
 ///

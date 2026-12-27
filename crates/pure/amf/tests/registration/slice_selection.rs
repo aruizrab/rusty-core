@@ -8,7 +8,7 @@ use rusty_core_codec::{
         GmmCause, RefusedSlice, RegistrationComplete, RegistrationReject, RegistrationRequest,
         SecurityContext, SecurityModeComplete, SliceRefusal,
     },
-    ngap::NgSetupRequest,
+    ngap::{self, NgSetupRequest},
     sbi::{
         Request, RequestId, SubscribedSlices,
         nnssf::{
@@ -25,7 +25,7 @@ use crate::{network::*, recovery::protected, update::changed};
 /// Longer than the AMF waits for another function.
 const FOREVER: Duration = Duration::from_secs(120);
 
-fn network() -> Network {
+pub(crate) fn network() -> Network {
     Network::with_nssf(NasAlgorithm::Aes, None, Some(NSSF))
 }
 
@@ -33,7 +33,7 @@ fn own_set() -> AmfSet {
     "999-70-01-001".parse().unwrap()
 }
 
-fn there(areas: &[(u32, &[&str])]) -> Vec<AreaSlices> {
+pub(crate) fn there(areas: &[(u32, &[&str])]) -> Vec<AreaSlices> {
     let areas = areas.iter().map(|(area, texts)| AreaSlices {
         area: location(*area).tai,
         slices: slices(texts),
@@ -41,12 +41,12 @@ fn there(areas: &[(u32, &[&str])]) -> Vec<AreaSlices> {
     areas.collect()
 }
 
-fn refused(slice: &str, reason: SliceRefusal) -> RefusedSlice {
+pub(crate) fn refused(slice: &str, reason: SliceRefusal) -> RefusedSlice {
     let slice = slice.parse().unwrap();
     RefusedSlice { slice, reason }
 }
 
-fn selected(allowed: &[&str]) -> SelectedSlices {
+pub(crate) fn selected(allowed: &[&str]) -> SelectedSlices {
     SelectedSlices {
         allowed: slices(allowed),
         not_in_network: vec![],
@@ -56,24 +56,25 @@ fn selected(allowed: &[&str]) -> SelectedSlices {
 }
 
 impl Network {
-    fn nssf_says(&mut self, message: nnssf::Message) -> Log {
+    pub(crate) fn nssf_says(&mut self, message: nnssf::Message) -> Log {
         self.send(NSSF, Sent::Nnssf(message))
     }
 
     /// The NSSF says on its own what there is now.
-    fn notify(&mut self, authorized: Vec<AreaSlices>) -> Log {
+    pub(crate) fn notify(&mut self, authorized: Vec<AreaSlices>) -> Log {
         let operation = Notify { authorized };
         let id = RequestId(3);
-        let log = self.nssf_says(nnssf::Message::Notify(Request { id, operation }));
-        let [nnssf::Message::NotifyResponse(response)] = &log.nssf[..] else {
-            panic!("unexpected {:?}", log.nssf);
+        let mut log = self.nssf_says(nnssf::Message::Notify(Request { id, operation }));
+        let answers = core::mem::take(&mut log.nssf);
+        let [nnssf::Message::NotifyResponse(response)] = &answers[..] else {
+            panic!("unexpected {answers:?}");
         };
         assert_eq!((response.id, &response.result), (id, &Ok(())));
         log
     }
 
     /// The phone has said that it uses its keys, and asked for these slices.
-    fn ask_for(&mut self, phone: &mut SecurityContext, requested: &[&str]) -> Log {
+    pub(crate) fn ask_for(&mut self, phone: &mut SecurityContext, requested: &[&str]) -> Log {
         let complete = if requested.is_empty() {
             SecurityModeComplete::default()
         } else {
@@ -82,7 +83,7 @@ impl Network {
         self.finish(phone, complete)
     }
 
-    fn select(&mut self, asked: &Log, result: Result<SelectedSlices, Error>) -> Log {
+    pub(crate) fn select(&mut self, asked: &Log, result: Result<SelectedSlices, Error>) -> Log {
         self.nssf_says(nnssf::Message::SelectSlicesResponse(
             question(asked).respond(result),
         ))
@@ -99,7 +100,7 @@ fn question(asked: &Log) -> &Request<SelectSlices> {
 }
 
 /// What the AMF says about itself once a gNB is there.
-fn reported(log: &Log) -> (&Request<UpdateAvailability>, &Request<Subscribe>) {
+pub(crate) fn reported(log: &Log) -> (&Request<UpdateAvailability>, &Request<Subscribe>) {
     match &log.nssf[..] {
         [
             nnssf::Message::UpdateAvailability(update),
@@ -326,6 +327,38 @@ fn an_update_takes_slices_that_went_away() {
     assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
     let expected = [refused("2", SliceRefusal::NotInArea)];
     assert_eq!(accept.refused_slices, expected);
+}
+
+/// Also if its next setup fails. If no gNB is left, there is nothing to say.
+#[test]
+fn the_slices_of_a_lost_gnb_are_gone() {
+    let refused = setup(1, "001-01");
+    let mut unreadable = ngap::Message::from(gnb()).encode().unwrap();
+    // The type of the first element, which is the identity of the gNB.
+    unreadable[8] = 0xff;
+    let losses: [&dyn Fn(&mut Network) -> Log; 3] = [
+        &|network| network.send(GNB, Sent::N2Lost),
+        &|network| network.n2(refused.clone()),
+        &|network| network.send(GNB, Sent::N2(unreadable.clone())),
+    ];
+    for lose in losses {
+        let mut network = network();
+        let mut gnb = gnb();
+        gnb.tracking_areas[1].plmns[0].slices = slices(&["3"]);
+        let log = network.n2(gnb);
+        let both = there(&[(1, &["1", "2", "3"]), (2, &["2", "3"])]);
+        assert_eq!(reported(&log).0.operation.supported, both);
+
+        let log = lose(&mut network);
+        assert_eq!(network.amf().gnb(GNB), None);
+        let (update, subscribe) = reported(&log);
+        let left = there(&[(1, &["1", "2", "3"]), (2, &["2"])]);
+        assert_eq!(update.operation.supported, left);
+        assert_eq!(subscribe.operation.areas.len(), 2);
+
+        assert_eq!(lose(&mut network).nssf, [], "it is gone already");
+        network.send(OTHER_GNB, Sent::N2Lost).assert_silent();
+    }
 }
 
 #[test]

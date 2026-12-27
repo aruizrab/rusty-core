@@ -26,6 +26,8 @@ use crate::{
 pub(crate) enum Update {
     /// The phone asks as soon as nothing else goes on.
     Needed,
+    /// The network wants to be asked, but only after it has ended the connection (§5.4.4.3).
+    AfterRelease,
     /// The network has not answered yet.
     Asking {
         /// T3510. It stops while T3520 runs.
@@ -58,9 +60,28 @@ impl Registered {
         match self.update.as_deref_mut() {
             Some(Update::Asking { again, .. }) => *again = true,
             // The next attempt says it.
-            Some(Update::Needed | Update::Pausing(_)) => {}
+            Some(Update::Needed | Update::AfterRelease | Update::Pausing(_)) => {}
             None => self.update = Some(Box::new(Update::Needed)),
         }
+    }
+
+    /// The network wants an update in a new connection, and nothing else before that.
+    pub(crate) fn needs_update_after_release(&mut self, ctx: &mut Ctx<'_>) {
+        if self.is_updating() {
+            // The network has not seen the request yet. The answer to it can be out of date.
+            return self.needs_update();
+        }
+        if let Some(update) = self.update.replace(Box::new(Update::AfterRelease)) {
+            update.stop(ctx);
+        }
+    }
+
+    /// Whether the phone has to update its registration before it asks for a service.
+    pub(crate) fn has_to_update_first(&self) -> bool {
+        matches!(
+            self.update.as_deref(),
+            Some(Update::AfterRelease | Update::Asking { .. })
+        )
     }
 
     /// Whether the phone waits for the answer to an update.
@@ -97,7 +118,13 @@ impl Phone {
         mut registered: Registered,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let is_needed = matches!(registered.update.as_deref(), Some(Update::Needed));
+        let (is_needed, may_name_amf) = match registered.update.as_deref() {
+            Some(Update::Needed) => (true, true),
+            // Another AMF may have to answer, so the gNB must not learn who knows the phone
+            // (TS 23.502 §4.2.4.2, step 4).
+            Some(Update::AfterRelease) => (!registered.connected, false),
+            _ => (false, true),
+        };
         if !is_needed || registered.is_asking() || registered.may_not_update() {
             return State::Registered(registered);
         }
@@ -129,7 +156,7 @@ impl Phone {
             };
             let connect = Uplink::Connect {
                 cause: RrcEstablishmentCause::MoSignalling,
-                s_tmsi: Some(guti.s_tmsi()),
+                s_tmsi: may_name_amf.then(|| guti.s_tmsi()),
                 nas: octets.into(),
             };
             self.send_signaling(connect, ctx);

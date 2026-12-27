@@ -13,12 +13,12 @@ use rusty_core_node::Ctx;
 
 use crate::{Amf, Event, Failure, Timer, handover, paging, phones::Step};
 
-/// T3522, T3550, T3560 and T3570 (TS 24.501 §10.2).
+/// T3522, T3550, T3555, T3560 and T3570 (TS 24.501 §10.2).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// At this expiry the AMF gives up, instead of sending its message again
-/// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.5.1.2.8 c and
+/// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.4.4.6 a, §5.5.1.2.8 c and
 /// §5.5.2.3.5 a). For what it tells a gNB, this is our choice.
-const LAST_EXPIRY: u8 = 5;
+pub(crate) const LAST_EXPIRY: u8 = 5;
 /// How long the AUSF or the UDM may take. Our choice: longer than the AUSF waits for
 /// the UDM, and shorter than a phone waits for the AMF (T3510).
 const FUNCTION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,11 +43,12 @@ impl Timer {
         })
     }
 
-    const fn duration(self) -> Duration {
+    pub(crate) const fn duration(self) -> Duration {
         match self {
             Self::Identity(_) | Self::Authentication(_) | Self::Accept(_) | Self::Removal(_) => {
                 PHONE_TIMEOUT
             }
+            Self::Configuration(_) => PHONE_TIMEOUT,
             Self::Function(_) => FUNCTION_TIMEOUT,
             Self::Release(_) => RELEASE_TIMEOUT,
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
@@ -71,10 +72,15 @@ impl Amf {
             if !is_registered {
                 self.stop_moving(id, ctx);
             }
+            // New keys do not change what the phone was told. All else does.
+            if !may_wait || matches!(step, Step::Accepted { .. }) {
+                self.stop_slice_change(id, ctx);
+            }
             self.phones.set_step(id, step);
             if is_registered {
                 let held = self.phones.take_held(id);
                 self.deliver_again(id, held, ctx);
+                self.update_slices(id, ctx);
             } else if !may_wait {
                 let held = self.phones.take_held(id);
                 self.deliver_held(held, ctx);
@@ -99,6 +105,7 @@ impl Amf {
 
     pub(crate) fn expired(&mut self, timer: Timer, ctx: &mut Ctx<'_, Self>) {
         let id = match timer {
+            Timer::Configuration(id) => return self.configuration_expired(id, ctx),
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
             Timer::Handover(id) => return self.handover_expired(id, ctx),
             Timer::Identity(id)
@@ -142,7 +149,7 @@ impl Amf {
                 _ => self.forget(id, ctx),
             },
             // The connection does not wait for these.
-            Timer::Paging(_) | Timer::Handover(_) => {}
+            Timer::Paging(_) | Timer::Handover(_) | Timer::Configuration(_) => {}
         }
     }
 

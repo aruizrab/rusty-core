@@ -16,7 +16,7 @@ use rusty_core_codec::{
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{HideKeys, NodeId, Time};
 use rusty_core_radio::{Level, Position};
-use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi};
+use rusty_core_types::{Dnn, Guti, PduSessionId, Qfi, STmsi, Snssai};
 use serde::{Deserialize, Serialize};
 
 /// What a phone receives and sends.
@@ -356,6 +356,9 @@ pub enum Event {
     },
     /// The phone may not use these slices, for which it asked.
     SlicesRefused(Vec<RefusedSlice>),
+    /// The network changed the slices that the phone may use to these. Without any, the phone
+    /// registers again once the network has ended the connection.
+    SlicesChanged(Vec<Snssai>),
     /// The registration ended without success.
     RegistrationFailed(Failure),
     /// The phone will register again by itself.
