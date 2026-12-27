@@ -264,7 +264,7 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
     assert_eq!(log.measured[0].2, EAST);
 }
 
-/// TS 24.501 §5.6.1.1, case d: the new gNB did not take the session, so the phone asks for it.
+/// TS 24.501 §5.6.1.1, case e: the new gNB did not take the session, so the phone asks for it.
 #[test]
 fn asks_for_a_session_that_did_not_move_with_it() {
     for without in [vec![], vec![id(1)]] {

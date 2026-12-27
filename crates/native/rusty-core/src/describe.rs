@@ -626,12 +626,13 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session, reason, ..
         } => {
             let reason = match reason {
-                smf::NotForwarded::Busy => "could not be asked for a tunnel",
-                smf::NotForwarded::TooSlow => "was too slow to make a tunnel",
-                smf::NotForwarded::Refused => "refused to make a tunnel",
+                smf::NotForwarded::Busy => "the UPF could not be asked for a tunnel",
+                smf::NotForwarded::TooSlow => "the UPF was too slow to make a tunnel",
+                smf::NotForwarded::Refused => "the UPF refused to make a tunnel",
+                smf::NotForwarded::Unusable => "the address for them cannot be used",
             };
             format!(
-                "moves session {session} of a phone without the packets on their way, because the UPF {reason}"
+                "moves session {session} of a phone without the packets on their way, because {reason}"
             )
         }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),

@@ -181,6 +181,8 @@ pub enum NotForwarded {
     TooSlow,
     /// The UPF refused to make the tunnel.
     Refused,
+    /// The new gNB or the UPF named no address that can be used.
+    Unusable,
 }
 
 /// What the SMF reports about itself.
