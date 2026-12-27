@@ -65,8 +65,9 @@ impl Undone {
 /// What has to be remembered of a run.
 #[derive(Default)]
 pub(crate) struct Seen {
-    /// The steps that were given, and how often, by time and by who was told.
-    given: BTreeMap<(Time, NodeId), u64>,
+    /// When the last step was given, and how many were given then. The timeline gives its steps in
+    /// the order of their times, so this says which were given without keeping each of them.
+    given: Option<(Time, u64)>,
     /// The numbers of the faults that struck something.
     struck: BTreeSet<u32>,
     /// The ends of an N2 association that has carried something since it was last cut.
@@ -80,9 +81,10 @@ pub(crate) struct Seen {
 impl Seen {
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
-            EventKind::Sent { to, .. } if event.node == TIMELINE => {
-                *self.given.entry((event.time, *to)).or_default() += 1;
-            }
+            EventKind::Sent { .. } if event.node == TIMELINE => match &mut self.given {
+                Some((time, count)) if *time == event.time => *count += 1,
+                _ => self.given = Some((event.time, 1)),
+            },
             EventKind::Sent { to, message } if matches!(message.with_keys(), Message::N2(_)) => {
                 self.associated.extend([event.node, *to]);
             }
@@ -178,15 +180,25 @@ impl Seen {
     fn steps(&self, end: &Simulation, names: &BTreeMap<NodeId, String>) -> Check {
         let mut problems = Found::default();
         let mut notes = Found::default();
-        let mut given = self.given.clone();
+        // Steps of the same time are given in the order in which the simulation has them.
+        let (last, mut left) = self
+            .given
+            .map_or((None, 0), |(time, count)| (Some(time), count));
         for (at, node, command) in end.steps() {
-            match given.get_mut(&(at, node)) {
-                Some(left) if *left > 0 => *left -= 1,
-                _ => problems.add(|| {
+            let ran = match last {
+                Some(last) if at == last && left > 0 => {
+                    left -= 1;
+                    true
+                }
+                Some(last) => at < last,
+                None => false,
+            };
+            if !ran {
+                problems.add(|| {
                     let node = node_name(names, node);
                     let step = command.step_name();
                     format!("the step `{step}` for {node} at {at} s never ran")
-                }),
+                });
             }
         }
         let has_faults = !end.faults.is_empty();

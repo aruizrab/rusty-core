@@ -185,8 +185,9 @@ fn record(
         let file = File::create_new(directory.join(name))?;
         Ok(BufWriter::with_capacity(1 << 16, file))
     };
-    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
-    let mut recorder = Recorder::new(scenario, yaml, &names, &addresses, create)?;
+    // Borrowed, because a copy would count as memory of the recording.
+    let (names, addresses) = (&simulation.names, &simulation.addresses);
+    let mut recorder = Recorder::new(scenario, yaml, names, addresses, create)?;
     simulation.sim.run_until(end(), &mut recorder);
     recorder.finish(Some(simulation))?;
     Ok(())
