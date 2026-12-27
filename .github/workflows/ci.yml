@@ -177,6 +177,19 @@ jobs:
           path: history/scale.jsonl
           overwrite: true # If someone runs the job again.
 
+  container:
+    name: Container image, also with UERANSIM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-image.sh
+      - run: scripts/check-compose.sh
+
   unused:
     name: Architecture rules, unused dependencies and files
     runs-on: ubuntu-24.04
@@ -235,7 +248,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [rust, codec, sctp, repeatable, scale, unused, dependencies, workflows]
+    needs: [rust, codec, sctp, repeatable, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
