@@ -65,6 +65,9 @@ impl Gnb {
             Ngap::PduSessionResourceSetupRequest(request) => {
                 self.set_up_sessions(request, ignored, ctx);
             }
+            Ngap::PduSessionResourceModifyRequest(request) => {
+                self.modify_sessions(request, ignored, ctx);
+            }
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
             }

@@ -423,10 +423,10 @@ fn session_message_faults() {
         }
     }
     for (message, fault, body) in [
-        // The type that the network uses to ask for a change of the session.
+        // The type with which the network refuses a change that a phone asked for.
         (
-            "2E0501CB",
-            F::UnknownType(0xCB),
+            "2E0501CA",
+            F::UnknownType(0xCA),
             sm::Status {
                 cause: SmCause::MessageTypeNotImplemented,
             }
@@ -434,8 +434,8 @@ fn session_message_faults() {
         ),
         // The same, with an unknown element that must be understood.
         (
-            "2E0501CB 00",
-            F::UnknownType(0xCB),
+            "2E0501CA 00",
+            F::UnknownType(0xCA),
             sm::Status {
                 cause: SmCause::MessageTypeNotImplemented,
             }
@@ -686,7 +686,7 @@ fn the_header_of_a_session_message_comes_first() {
         // Without a session (TS 24.501 §7.3.2, phone, a).
         ("2E0001C2", None, status(unknown)),
         ("2E0001D3", None, status(unknown)),
-        ("2E0001CB", None, status(unknown)),
+        ("2E0001CB 0E0100", None, status(unknown)),
         ("2E0001D6", None, status(content)),
         // The network starts these, so they can come without a transaction.
         (
@@ -699,7 +699,10 @@ fn the_header_of_a_session_message_comes_first() {
             ),
             status(unknown),
         ),
-        ("2E0500CB", status(unknown), status(unknown)),
+        ("2E0500CB 0E0100", status(content), status(unknown)),
+        // The answers to that.
+        ("2E0500CC 0E0100", status(unknown), status(content)),
+        ("2E0500CD", status(unknown), status(content)),
         ("2E0500D6", status(content), status(content)),
         // An authentication has none (TS 24.501 §7.3.1, phone, d, and network, b).
         ("2E0501C5", status(transaction), status(unknown)),

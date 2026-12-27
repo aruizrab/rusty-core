@@ -43,6 +43,12 @@ status=$(docker inspect --format '{{.State.ExitCode}}' "$container")
 [[ $status == 143 ]] || fail "docker stop ends a simulation with status $status"
 docker rm "$container" >/dev/null
 
+# Until https://github.com/aruizrab/rusty-core/issues/369 is done, released programs lack the command.
+if [[ $# -gt 0 && $(docker run --rm "$image" --help) != *"rusty-core run "* ]]; then
+  echo "the image is fine, with $size octets, but without the command run"
+  exit 0
+fi
+
 cat >"$work/core.yaml" <<'END'
 format: 1
 network: {plmn: 999-70, slices: [1]}

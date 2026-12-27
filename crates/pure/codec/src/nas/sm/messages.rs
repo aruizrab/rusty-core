@@ -10,8 +10,8 @@ use rusty_core_types::{Dnn, PduSessionId, Snssai};
 use wire::GsmMessage as Wire;
 
 use super::{
-    DecodeError, EncodeError, Fault, FlowDescription, IntegrityRates, PduAddress, QosRule, SmCause,
-    SscModes, Transaction,
+    DecodeError, EncodeError, Fault, FlowChange, FlowDescription, IntegrityRates, PduAddress,
+    QosRule, SmCause, SscModes, Transaction,
     elements::{
         address_from_wire, address_to_wire, ambr_from_wire, ambr_to_wire, back_off_from_wire,
         back_off_to_wire, rates_from_wire, rates_to_wire, session_type_from_wire,
@@ -19,7 +19,10 @@ use super::{
         ssc_modes_to_wire,
     },
     error::Header,
-    qos::{check_flows, flows_from_wire, flows_to_wire, rules_from_wire, rules_to_wire},
+    qos::{
+        change_flows, changes_from_wire, changes_to_wire, check_flows, flows_from_wire,
+        flows_to_wire, rules_from_wire, rules_to_wire,
+    },
 };
 use crate::{
     nas::{
@@ -119,6 +122,12 @@ bodies! {
         for Phone;
     EstablishmentReject is PduSessionEstablishmentReject = Message::ESTABLISHMENT_REJECT,
         for Phone;
+    ModificationCommand is PduSessionModificationCommand = Message::MODIFICATION_COMMAND,
+        for Phone;
+    ModificationComplete is PduSessionModificationComplete = Message::MODIFICATION_COMPLETE,
+        for Network;
+    ModificationCommandReject is PduSessionModificationCommandReject =
+        Message::MODIFICATION_COMMAND_REJECT, for Network;
     ReleaseRequest is PduSessionReleaseRequest = Message::RELEASE_REQUEST, for Network;
     ReleaseReject is PduSessionReleaseReject = Message::RELEASE_REJECT, for Phone;
     ReleaseCommand is PduSessionReleaseCommand = Message::RELEASE_COMMAND, for Phone;
@@ -131,6 +140,9 @@ impl Message {
     pub(super) const ESTABLISHMENT_REQUEST: u8 = 193;
     pub(super) const ESTABLISHMENT_ACCEPT: u8 = 194;
     pub(super) const ESTABLISHMENT_REJECT: u8 = 195;
+    pub(super) const MODIFICATION_COMMAND: u8 = 203;
+    pub(super) const MODIFICATION_COMPLETE: u8 = 204;
+    pub(super) const MODIFICATION_COMMAND_REJECT: u8 = 205;
     pub(super) const RELEASE_REQUEST: u8 = 209;
     pub(super) const RELEASE_REJECT: u8 = 210;
     pub(super) const RELEASE_COMMAND: u8 = 211;
@@ -142,9 +154,6 @@ impl Message {
     pub(super) const AUTHENTICATION_RESULT: u8 = 199;
     pub(super) const MODIFICATION_REQUEST: u8 = 201;
     pub(super) const MODIFICATION_REJECT: u8 = 202;
-    pub(super) const MODIFICATION_COMMAND: u8 = 203;
-    pub(super) const MODIFICATION_COMPLETE: u8 = 204;
-    pub(super) const MODIFICATION_COMMAND_REJECT: u8 = 205;
 
     /// Decodes a message, which must take up all the octets.
     ///
@@ -379,6 +388,84 @@ impl Convert for EstablishmentReject {
     }
 }
 
+/// The network changes a session (TS 24.501 §8.3.9).
+///
+/// Changes of the rules that sort packets into flows are not implemented. A command with
+/// some is refused with a cause for phones that cannot have more rules (§6.3.2.4). See
+/// [`change`](Self::change) for another deviation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModificationCommand {
+    /// Why, if there is something to say.
+    pub cause: Option<SmCause>,
+    /// The most that the flows without a guaranteed rate may use together from now on, if
+    /// that changes. It has the same limits as in an [`EstablishmentAccept`].
+    pub ambr: Option<Ambr>,
+    /// What happens to the descriptions of flows, in this order.
+    pub flows: Vec<FlowChange>,
+}
+
+impl ModificationCommand {
+    /// The descriptions that a session has after the change, if it had these rules and
+    /// `flows` before.
+    ///
+    /// A phone that has a session of unstructured data refuses a flow besides the default one.
+    /// By §6.3.2.4 a, case 16, it should accept it and then ask to delete it, but it cannot
+    /// ask for a change yet (issue #158).
+    ///
+    /// # Errors
+    ///
+    /// If the phone has to refuse the command (§6.3.2.4), with the cause for that.
+    pub fn change(
+        &self,
+        rules: &[QosRule],
+        flows: &[FlowDescription],
+        session_type: SessionType,
+    ) -> Result<Vec<FlowDescription>, SmCause> {
+        change_flows(&self.flows, rules, flows, session_type)
+    }
+}
+
+impl Convert for ModificationCommand {
+    type Wire = wire::PduSessionModificationCommand;
+
+    fn from_wire(wire: Self::Wire) -> Result<Self, Fault> {
+        if wire.authorized_qos_rules.is_some() {
+            return Err(Fault::RuleChange);
+        }
+        Ok(Self {
+            cause: (wire.fgsm_cause).map(|cause| SmCause::from_code_for_phone(cause.value)),
+            // A faulty optional element counts as absent (§7.7.1).
+            ambr: (wire.session_ambr.as_ref()).and_then(|ambr| ambr_from_wire(ambr).ok()),
+            flows: (wire.authorized_qos_flow_descriptions.as_ref())
+                .map_or(Ok(Vec::new()), changes_from_wire)?,
+        })
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        let mut wire = Self::Wire::new();
+        wire.fgsm_cause = self.cause.map(cause_to_wire);
+        wire.session_ambr = self.ambr.map(ambr_to_wire).transpose()?;
+        wire.authorized_qos_flow_descriptions = changes_to_wire(&self.flows)?;
+        Ok(wire)
+    }
+}
+
+/// The phone changed a session as the network wanted (TS 24.501 §8.3.10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModificationComplete;
+
+impl Convert for ModificationComplete {
+    type Wire = wire::PduSessionModificationComplete;
+
+    fn from_wire(_: Self::Wire) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
+        Ok(Self::Wire::new())
+    }
+}
+
 /// The network releases a session (TS 24.501 §8.3.14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseCommand {
@@ -434,6 +521,8 @@ macro_rules! cause_messages {
 cause_messages! {
     /// The network does not release a session (TS 24.501 §8.3.13).
     ReleaseReject is PduSessionReleaseReject, from_code_for_phone;
+    /// The phone leaves a session as it was (TS 24.501 §8.3.11).
+    ModificationCommandReject is PduSessionModificationCommandReject, from_code_for_network;
     /// Reports an error, in either direction (TS 24.501 §8.3.16). An unknown cause
     /// is read as the network does, because the message does not say who sent it.
     Status is GsmStatus, from_code_for_network;
