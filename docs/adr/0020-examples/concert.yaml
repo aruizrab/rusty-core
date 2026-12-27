@@ -34,6 +34,7 @@ groups:
     gnbs: [stadium, town]
     open_session_after: 1s
     device: smartphone
+    real_packets: "1%"
     mobility: {model: still, area: {from: {x: 750, y: -50}, to: {x: 1050, y: 250}}}
   residents:
     count: 2000
@@ -41,6 +42,7 @@ groups:
     gnbs: [town, stadium]
     open_session_after: 1s
     device: smartphone
+    real_packets: "1%"
     mobility:
       model: random_waypoint
       area: {from: {x: -500, y: -500}, to: {x: 1000, y: 500}}

@@ -34,7 +34,7 @@ The words after `do` and their keys grow with the issues that build them. The fo
 | Key | The step begins |
 |---|---|
 | `at` | at this time since the start of the run |
-| `after` | when this other step is over: the last one has begun its part, and `for`, if there is one, has passed. Also if it was undone |
+| `after` | when this other step is over, see below |
 | `with` | when this other step begins |
 | `each_after` | for each one on its own, when its own part of that step is over. Those who did that step do this one, so `who` is absent |
 | `when` | when an event happens for the first time, or with `nth: 3` in it for the third time. It looks from the start of the run, or from when `at`, `after` or `with` says |
@@ -44,6 +44,10 @@ The words after `do` and their keys grow with the issues that build them. The fo
 A step has exactly one of `at`, `after`, `with` and `each_after`. `when` can come instead, or in addition to the first
 three.
 
+- **A step is over when the time that the file gives it has passed**: all of `over`, `stages` and rounds, and then
+  `for`. Or when it was undone. When the last member really began does not matter, so one more phone does not move the
+  steps that follow. Only `gap` is different: a queue is over when its last one has begun, so a longer queue takes
+  longer.
 - **`when` describes a row of the [event tables](../datasets.md#events)** with the names of their columns: `kind`
   (`sent`, `received` or `reported`), `name`, `node`, `peer` and `interface`. Who sees something in a dataset can wait
   for it in the next run. `node` and `peer` can also name a group, which means any of its members. What the tables
@@ -103,13 +107,18 @@ three.
 
 - **`for` undoes a step** after this time, for everyone from when they began: a gNB that failed starts again, a slice
   comes back, a phone that vanished registers again if it was registered before. Without it, what the step did stays.
-  If another step has changed the same thing meanwhile, that one counts, and nothing is undone. Words that change
-  nothing lasting, such as `ping`, don't have it.
+  If another step has changed the same thing meanwhile, that one counts, and nothing is undone. It is for `vanish`,
+  `change_traffic`, `switch_on`, `switch_off`, `fail`, `disconnect`, `weaken`, the words for links, `withdraw_slice`,
+  `change_policy` and `keep_online`.
+- **`restart` and `disconnect` are over at once**, as today: a node that restarts is back at the same moment, and a
+  gNB that loses its link sets it up again by itself. With `for`, `disconnect` keeps the link away for that time.
+  `fail` is the word for a node that stays away.
 - **`undo` ends another step** as `for` does, but at a moment of its own, such as when something happens. Whoever has
   not begun that step yet does not do it any more, and it does not repeat again.
 - **`fault` says whether the step is a fault**, `true` or `false`. If absent, the word decides: `fail`, `restart`,
   `disconnect`, `weaken`, the four words for links and the misbehavior of phones are faults, and others are not. So a
-  planned restart need not count as one, and a wrong setting can.
+  planned restart need not count as one, and a wrong setting can. [Below](#what-the-recording-says) is what that
+  changes in the recording.
 - **`groups` say what phones are, and the timeline what happens to them.** So `arrival` goes away.
   `open_session_after`, `traffic`, `device` and `mobility` stay, because they are what a phone does by itself, now
   each time that it registers. Listed phones can have them too, and `gnbs` instead of `gnb`.
@@ -122,11 +131,14 @@ three.
 | `over` | each at a random time of its own before this much has passed |
 | `gap` | one after the other in the order of their numbers, with this time in between |
 | `stages` | in parts: `[{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]`. `share` or `count` says how many have done it by then, so it has to rise. `wait` is the time since the stage before began. Each stage can spread by `over` or `gap` |
-| `every`, `times` | again and again: the whole step repeats after this time, so often or until the run ends. `over`, `for` and the range of the start may not be longer than `every` |
+| `every`, `times` | again and again: the whole step repeats after this time, so often or until the run ends. The range of the start, `over` or the whole queue of `gap`, and `for` together may not be longer than `every`, so that rounds don't overlap |
 
 `stages` and `every` exclude each other, and a change of an average has only `every`, for example each day.
 `each_after` works with `over` and `every`, but not with `gap` and `stages`, because everyone has a start of their
 own.
+
+A phone that misbehaves sends one message in each round. As today, it reports that once and not in each round, and a
+later step that makes it `register`, `deregister`, `switch_off` or misbehave in another way ends its rounds.
 
 ### Averages
 
@@ -151,8 +163,8 @@ gNBs.
   do.
 - **The newest average counts** until the end of the run. `average: "0%"` sends everybody away.
 - **A phone can still misbehave.** After that, it registers again, because its average wants it there.
-- **A gNB that fails by `abrupt` is labelled as a fault**, each time. A phone that vanishes is not, because that is
-  everyday life.
+- **A gNB that fails by `abrupt` is labelled as a fault**, each time, although `keep_online` is none. A phone that
+  vanishes is not, because that is everyday life.
 - **`ramp` is not `over`.** `over` spreads who begins when. `ramp` changes a value little by little, also that of
   `weaken`.
 
@@ -169,7 +181,9 @@ the step and is the same for everybody in it. With `every`, each round draws ane
   it, and names of steps count for the hash of the scenario, as those of faults do today.
 - **Conditions see only the events of the simulation**, never the real clock. So the same scenario, seed and version
   still give the same bytes.
-- What nodes do to each other through the shared core can still change, as today.
+- **What a member does on its own does not depend on how many others there are**, unless the file asks for something about
+  all of them: an average as a number, an exact `count`, or a queue with `gap`. What nodes do to each other through the
+  shared core can still change, as today.
 
 ### What the recording says
 
@@ -178,8 +192,14 @@ the step and is the same for everybody in it. With `every`, each round draws ane
   members do has this row as its cause.
 - **The `step` row has no cause itself.** Otherwise, everything that waits for a fault, such as the way home of the
   audience, would get the label of that fault, although only the file wanted it.
-- **Labels stay as they are** ([ADR 13](0013-event-tables.md)), and a `step` row that is a fault counts like a `fault`
-  row.
+- **Labels still come from causes alone** ([ADR 13](0013-event-tables.md)), but the file has a say in where they
+  begin. A label leads to one of three kinds of rows:
+  - the `fault` row of what a fault did to a message or node, as today. Each abrupt failure of a gNB with an average
+    writes one too
+  - the `Misbehaves` row of a phone, as today, unless its step has `fault: false`
+  - the `step` row of any other step that is a fault, such as a wrong setting
+- **With `fault: false`, no row of kind `fault` is written.** What the step does to a message or node, such as
+  `Restarted`, is then a row of kind `step`, with the same `name` and `data`, and starts no label.
 
 ### What `validate` refuses
 
@@ -239,12 +259,13 @@ write instead. Every old file can be written in the new form:
 |---|---|
 | `- {at: 1s, phone: phone-1, do: register}` | `join: {at: 1s, who: phone-1, do: register}` |
 | Order in the list, for steps at the same moment | `with` or `after`, or else the order of their names |
-| `count` of `flood` and the like | `times` |
+| `count: 500` of `flood` and the like | `times: 500`, and `every: 100ms` if there was no `every` |
 | `arrival: {start: 1s, pattern: together}` of a group | `join: {at: 1s, who: sensors, do: register}` |
 | `pattern: steady, every: 1s` | `gap: 1s` |
 | `pattern: random, within: 30s` | `over: 30s` |
 | `faults: {crash: {at: 30s, do: restart, node: amf}}` | `crash: {at: 30s, who: amf, do: restart}` |
-| `interface`, `from` and `to` of a fault | The same in `who` |
+| `cut: {at: 20s, do: disconnect, node: gnb-2}` | `cut: {at: 20s, who: gnb-2, do: disconnect}`, with the same effect |
+| `lossy: {at: 5s, for: 10s, do: drop, interface: n2, to: amf, chance: "10%"}` | `lossy: {at: 5s, for: 10s, who: {interface: n2, to: amf}, do: drop, chance: "10%"}` |
 | `nssf: {outages: [{slice: "2", from: 3s, until: 7s}]}` | `nssf: {}`, and `away: {at: 3s, for: 4s, who: nssf, do: withdraw_slice, slice: "2"}` |
 | `pcf: {changes: […]}` | `pcf: {}`, and steps with `do: change_policy` |
 
@@ -271,7 +292,7 @@ expect:
 ```
 
 ```yaml
-# A power cut in one district. Its gNBs and phones vanish, and all come back together.
+# A power cut in one district. Its gNBs and phones vanish at the same moment. The gNBs are back first, and then all phones together.
 timeline:
   life:       {at: 0s, who: residents, do: keep_online, average: "60%", stay: 1h}
   dark:       {at: {from: 1h, to: 2h}, who: {at_gnb: district}, do: vanish, for: 10m}
