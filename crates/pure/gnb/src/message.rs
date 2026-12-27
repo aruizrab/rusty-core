@@ -408,6 +408,8 @@ pub enum Event {
     /// A UPF sent a packet that cannot be read. It was answered if the specification asks
     /// for that.
     UnreadableTunnelPacket(gtpu::DecodeError),
+    /// The UPF sends nothing more in this tunnel, because the phone has moved to another gNB.
+    TunnelEnded(Teid),
     /// The UPF does not know this tunnel, in which the gNB sent it a packet.
     TunnelLost(Teid),
 }
