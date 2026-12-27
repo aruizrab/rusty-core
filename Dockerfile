@@ -4,6 +4,9 @@ FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e
 WORKDIR /source
 COPY . .
 # rust-toolchain.toml decides the version of Rust. If the image above has another one, rustup gets the right one.
+# The memory allocator is C, which needs a compiler for musl.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends musl-tools
 # A static program for the architecture of the machine that builds. Rust brings what it links with.
 RUN rustup target add "$(uname -m)-unknown-linux-musl" \
   && cargo build --release --locked --package rusty-core --features run --target "$(uname -m)-unknown-linux-musl"

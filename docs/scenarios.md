@@ -84,6 +84,34 @@ cargo run -- validate scenarios/one-phone.yaml
 
 This prints the hash, or each problem with its line and column.
 
+### Many at once
+
+`batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
+
+```sh
+cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
+```
+
+| Option | Says | If absent |
+|---|---|---|
+| `--seeds` | The first and the last seed, or only one | Each file runs once, with its own seed |
+| `--jobs` | How many runs go on at the same time | As many as there are processors |
+| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7` | Nothing is recorded |
+
+It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
+The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
+
+- **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
+  recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,
+  `seed` has to be a plain number in the file.
+- **A run that fails does not stop the others.** That is also true for a file that cannot be read or is not
+  valid, and for a bug that ends a run. But the system ends all of them if the memory runs out. Each run needs as much
+  [memory](performance.md) as alone, so use `--jobs` if they are large.
+- **Nothing is overwritten.** A run whose directory exists already fails. So the same `--record` with other
+  seeds adds to what is there. After an interrupt, delete the directories without a `manifest.json`, which were cut
+  short, before you run the rest again.
+- **Runs are called like their files**, so two files in one list need different names.
+
 ## Format
 
 Start from [`one-phone.yaml`](../scenarios/one-phone.yaml).

@@ -55,7 +55,8 @@ pub(crate) struct File {
     format: Spanned<u32>,
     /// Start of every random stream. The same scenario, seed and version give
     /// the same bytes.
-    seed: u64,
+    #[schemars(with = "u64")]
+    seed: Spanned<u64>,
     /// The core network.
     network: NetworkFile,
     /// How well phones hear the gNBs. Needed for groups that move.
@@ -395,6 +396,35 @@ where
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
     read::<File>(yaml).map_err(|problem| vec![problem])?.check()
+}
+
+/// Reads a scenario with another seed. The text is the same file with this seed in it.
+pub(crate) fn parse_with_seed(yaml: &str, seed: u64) -> Result<(String, Scenario), Vec<Problem>> {
+    let file = read::<File>(yaml).map_err(|problem| vec![problem])?;
+    let at = file.seed.referenced;
+    let mut scenario = file.check()?;
+    scenario.seed = seed;
+    let changed = replace(yaml, at, &seed.to_string());
+    // With an alias or an anchor, there would be more to change than this number.
+    let is_right = |changed: &String| parse(changed).is_ok_and(|found| found == scenario);
+    if let Some(changed) = changed.filter(is_right) {
+        return Ok((changed, scenario));
+    }
+    let message = "another seed cannot be put here. Write it as a plain number";
+    Err(vec![Problem {
+        line: at.line().max(1),
+        column: at.column().max(1),
+        message: message.to_owned(),
+    }])
+}
+
+/// The text with something else at one place.
+fn replace(text: &str, at: Location, with: &str) -> Option<String> {
+    let start = usize::try_from(at.span().byte_offset()?).ok()?;
+    let length = usize::try_from(at.span().byte_len()?).ok()?;
+    let before = text.get(..start)?;
+    let after = text.get(start.checked_add(length)?..)?;
+    Some([before, with, after].concat())
 }
 
 /// Reads a file without looking for contradictions. Fails at the first thing that it does not
@@ -892,7 +922,7 @@ impl File {
         let faults = faults.filter_map(|(name, fault)| Some((name, fault.into_fault(stop)?)));
         Scenario {
             format: self.format.value,
-            seed: self.seed,
+            seed: self.seed.value,
             network: Network {
                 plmn: self.network.plmn,
                 slices,
