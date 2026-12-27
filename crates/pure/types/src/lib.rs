@@ -11,6 +11,7 @@
 //! | [`Supi`] | `imsi-999700000000001` | TS 29.571 §5.3 |
 //! | [`Suci`] | `suci-0-999-70-0-0-0-0000000001` | TS 29.571 §5.3 |
 //! | [`AmfId`] | `010041` | TS 29.571 §5.3 |
+//! | [`AmfSet`] | `999-70-01-001` | TS 29.531 §6.1.6.2.2 |
 //! | [`Guami`] | `999-70-010041` | this crate |
 //! | [`Guti`] | `5g-guti-9997001004100000001` | TS 29.518 §A.2 |
 //! | [`STmsi`] | `004100000001` | this crate |
@@ -63,7 +64,7 @@ mod tests;
 mod text;
 mod user_plane;
 
-pub use amf::{AmfId, Guami, Guti, STmsi, Tmsi};
+pub use amf::{AmfId, AmfSet, Guami, Guti, STmsi, Tmsi};
 pub use area::{GnbId, Tac, Tai};
 pub use error::InvalidIdentifier;
 pub use network_name::ServingNetworkName;

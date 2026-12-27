@@ -146,9 +146,9 @@ impl Amf {
         // The handover ended since.
         let (Ok(Updated { gnb, .. }) | Err(UpdateError { gnb, .. })) = &mut result;
         gnb.take_if(|command| is_about_move(command));
-        // The SMF was told since that the connection ended for which this gNB information was.
+        // The connection for which this was can have ended since, or the gNB has the session.
         if let Ok(Updated { gnb, .. }) = &mut result
-            && !self.is_activating(supi, response.id)
+            && !self.needs_set_up(supi, response.id)
         {
             gnb.take_if(|command| matches!(command, ToGnb::SetUp(_)));
         }
@@ -372,6 +372,18 @@ impl Amf {
         {
             return Err(namf::Error::ContextNotFound);
         }
+        if self.sets_up_again(id, delivery) {
+            // The SMF does not know that the gNB has it, or may have it.
+            self.release_at_gnb(id, session, ctx);
+            if let Some(radio) = self.phones.radio(id) {
+                let next = Delivery {
+                    asked_by: None,
+                    ..delivery.clone()
+                };
+                radio.set_up_next(session, next);
+            }
+            return Ok(Transferred::Initiated);
+        }
         let nas = match &delivery.nas {
             Some(payload) => Some(
                 self.wrap(id, delivery, payload, ctx)
@@ -436,9 +448,17 @@ impl Amf {
             return Err(namf::Error::SystemFailure);
         }
         if let Some(radio) = self.phones.radio(id) {
-            radio.told(session, task, Client::Smf(*owner));
+            radio.told(session, task, Client::Smf(*owner), ctx.now());
         }
         Ok(Transferred::Initiated)
+    }
+
+    /// Whether the gNB has to set a session up that it has already, or may have.
+    fn sets_up_again(&mut self, id: AmfUeNgapId, delivery: &Delivery) -> bool {
+        let sets_up =
+            matches!(&delivery.gnb, Some(part) if matches!(part.command, ToGnb::SetUp(_)));
+        let radio = self.phones.radio(id);
+        sets_up && radio.is_some_and(|radio| radio.is_set_up(delivery.session))
     }
 
     /// Puts a session message in one of the AMF (TS 24.501 §5.4.5.3.2 a and e).

@@ -1948,6 +1948,7 @@ dependencies = [
  "rusty-core-dataset",
  "rusty-core-gnb",
  "rusty-core-node",
+ "rusty-core-nssf",
  "rusty-core-playback",
  "rusty-core-scenario",
  "rusty-core-sctp",
@@ -2107,6 +2108,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-nssf"
+version = "0.2.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rusty-core-playback"
 version = "0.2.0"
 dependencies = [
@@ -2196,6 +2209,7 @@ dependencies = [
  "rusty-core-data-network",
  "rusty-core-gnb",
  "rusty-core-node",
+ "rusty-core-nssf",
  "rusty-core-radio",
  "rusty-core-scenario",
  "rusty-core-sim",

@@ -69,6 +69,7 @@ const fn kind(node: &AnyNode) -> api::NodeKind {
         AnyNode::Amf(_) => api::NodeKind::Amf,
         AnyNode::Ausf(_) => api::NodeKind::Ausf,
         AnyNode::Udm(_) => api::NodeKind::Udm,
+        AnyNode::Nssf(_) => api::NodeKind::Nssf,
         AnyNode::Smf(_) => api::NodeKind::Smf,
         AnyNode::Upf(_) => api::NodeKind::Upf,
         AnyNode::DataNetwork(_) => api::NodeKind::DataNetwork,
@@ -95,6 +96,7 @@ fn describe(simulation: &Simulation, id: NodeId, node: &AnyNode) -> api::Node {
         AnyNode::Phone(phone) => Some(api::node::State::Phone(phone_state(simulation, phone))),
         AnyNode::Ausf(_)
         | AnyNode::Udm(_)
+        | AnyNode::Nssf(_)
         | AnyNode::Smf(_)
         | AnyNode::DataNetwork(_)
         | AnyNode::Timeline(_) => None,
