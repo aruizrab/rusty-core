@@ -1,0 +1,82 @@
+# The core in a browser
+
+A page can run the whole core: the same code as the command line, compiled to WebAssembly, in a
+[Web Worker](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API). It needs no server beyond one that
+serves files, and nothing leaves the browser. It runs simulations only, because browsers have no raw sockets.
+
+## Build it
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130 --locked # The version of wasm-bindgen in Cargo.lock.
+scripts/build-browser.sh target/browser
+```
+
+The directory then has all that a page needs: `core.js`, which the page imports, `worker.js`, and the core with
+the code that loads it. Keep them together and serve them from the origin of the page, with the type
+`application/wasm` for the file that ends in `.wasm`.
+
+## Use it
+
+```js
+import { Core, CoreError } from "./core.js";
+
+const core = new Core();
+const run = Run.decode(await core.call("CreateRun", CreateRunRequest.encode({ scenario }).finish()));
+await core.call("Play", PlayRequest.encode({ run: run.run, speed: 1 }).finish());
+for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encode({ run: run.run }).finish())) {
+  show(StreamEventsResponse.decode(answer).events);
+}
+```
+
+- **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
+  for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
+  and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
+  make from the definition. Here it is that of ts-proto.
+- **Errors** are a `CoreError`, whose `code` is the number of a
+  [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
+  memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
+  Then make a new one.
+- **A stream** gets its next answer when the page asks for it. Leave the loop to end it, or give `stream` an
+  [`AbortSignal`](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal) as `{ signal }`, which also ends one that waits.
+  One that is dropped without either stays in the core until `close()`.
+- **`core.close()`** ends the core with all its runs.
+
+A dataset is recorded separately, by running the scenario again in another worker. It has the same bytes, because runs
+are [reproducible](architecture.md), so a live core does not have to record anything in advance:
+
+```js
+const { checksum, file } = await Core.record({ scenario }, { signal }); // Or { snapshot }, up to its place.
+link.href = URL.createObjectURL(file);
+link.download = "dataset.tar";
+```
+
+`file` is a tar archive with the files that [Datasets](datasets.md) describes, except `host.json`. `checksum` is the one
+that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
+
+If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
+control API never returns them.
+
+A recording has no limit for the phones or the length of the scenario, unlike a live core. It ends when the memory of
+WebAssembly or the storage of the browser is full, so be careful with scenarios of strangers.
+
+## How large a run can be
+
+Measured on 27 December 2026 in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
+and use it like smartphones for up to a minute:
+
+| What | Measured | Limit in CI |
+| --- | --- | --- |
+| Download, compressed with Brotli | 1.6 MB | 1.7 MB |
+| From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
+| 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
+| Slowest answer to another call meanwhile | 0.06 s | 0.3 s |
+| Longest time in which the page could do nothing | 0.02 s | 0.15 s |
+| Recording the same run, about 4 GB | 34 s | 120 s |
+| 60 seconds of 10,000 phones, as fast as possible | 59 s | None |
+
+So 10,000 phones, the most that the control API accepts, are just about possible in real time. For recordings, 2,000 busy phones are
+a practical limit: 10,000 give 19 GB. WebAssembly can use 4 GB of memory. Files of a dataset leave it while they
+grow, and the browser keeps them, on the disk if they are large.
+
+`scripts/check-browser.sh` measures all but the last line, and compares the files of a dataset with those of the command line.
+The limits are in `crates/portable/browser/tests/limits.json`.
