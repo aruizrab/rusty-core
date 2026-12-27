@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use parquet::basic::{Compression, Encoding};
 use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int64Type};
+use parquet::errors::ParquetError;
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{DEFAULT_CREATED_BY, EnabledStatistics, WriterProperties};
 use parquet::file::writer::{SerializedFileWriter, SerializedRowGroupWriter};
@@ -125,7 +126,7 @@ impl<W: Write + Send> ParquetTable<W> {
     pub(super) fn add(&mut self, row: &Row<'_>) -> io::Result<()> {
         self.rows.add(row);
         if self.rows.id.present.len() >= MAX_ROWS || self.rows.content >= MAX_CONTENT {
-            self.write_rows()?;
+            self.write_rows().map_err(as_it_was)?;
         }
         Ok(())
     }
@@ -133,9 +134,10 @@ impl<W: Write + Send> ParquetTable<W> {
     /// Writes what is left and the end of the file.
     pub(super) fn finish(mut self) -> io::Result<W> {
         if !self.rows.id.present.is_empty() {
-            self.write_rows()?;
+            self.write_rows().map_err(as_it_was)?;
         }
-        Ok(self.file.into_inner()?)
+        let file = self.file.into_inner();
+        file.map_err(|error| as_it_was(error.into()))
     }
 
     fn write_rows(&mut self) -> io::Result<()> {
@@ -174,6 +176,19 @@ impl<W: Write + Send> ParquetTable<W> {
         group.close()?;
         *content = 0;
         Ok(())
+    }
+}
+
+/// The error of the file itself, without what the crate wraps around it, so that people read the
+/// same as when any other file cannot be written.
+fn as_it_was(error: io::Error) -> io::Error {
+    match error.downcast() {
+        Ok(ParquetError::External(cause)) => match cause.downcast() {
+            Ok(cause) => *cause,
+            Err(cause) => io::Error::other(cause),
+        },
+        Ok(error) => error.into(),
+        Err(error) => error,
     }
 }
 

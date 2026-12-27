@@ -68,6 +68,7 @@ impl HideKeys for Message {
                         gnb: _,
                         user_plane: _,
                         handover: _,
+                        release: _,
                     },
             })
             | Self::UpdateSmContextResponse(Response {
@@ -162,6 +163,8 @@ pub struct UpdateSmContext {
     pub user_plane: Option<UserPlaneState>,
     /// How far a handover over N2 is, `hoState`.
     pub handover: Option<HandoverState>,
+    /// The SMF has to release the session, and why, `release` and `cause`.
+    pub release: Option<ReleaseCause>,
 }
 
 /// The state of the tunnel between the gNB and the UPF, `UpCnxState` (TS 29.502
@@ -190,6 +193,14 @@ pub enum HandoverState {
     Completed,
     /// The phone stays at the old gNB.
     Cancelled,
+}
+
+/// Why the AMF wants to have a session released, some of the values of `Cause` (TS 29.502
+/// §6.1.6.3.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReleaseCause {
+    /// The phone may not use the slice any more (TS 29.502 §5.2.2.3.12).
+    SliceNotAvailable,
 }
 
 impl Operation for UpdateSmContext {

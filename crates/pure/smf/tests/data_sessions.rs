@@ -37,8 +37,8 @@ use rusty_core_codec::{
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
-            ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
-            UserPlaneState,
+            ReleaseCause, ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
+            Updated, UserPlaneState,
         },
         nudm::{self, Allowed, DefaultQos, SessionData},
     },
@@ -338,6 +338,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: None,
+            release: None,
         };
         self.send_update(amf, operation);
     }
@@ -352,6 +353,19 @@ impl Core {
         self.change_user_plane(context, UserPlaneState::Activating);
     }
 
+    /// The phone may not use the slice of the session any more.
+    fn lose_slice(&mut self, context: SmContextRef) {
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb: None,
+            user_plane: None,
+            handover: None,
+            release: Some(ReleaseCause::SliceNotAvailable),
+        };
+        self.send_update(AMF, operation);
+    }
+
     fn change_user_plane(&mut self, context: SmContextRef, to: UserPlaneState) {
         let operation = UpdateSmContext {
             context,
@@ -359,6 +373,7 @@ impl Core {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+            release: None,
         };
         self.send_update(AMF, operation);
     }
@@ -376,6 +391,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: Some(to),
+            release: None,
         };
         self.send_update(AMF, operation);
         self.updated().0
@@ -1756,6 +1772,62 @@ fn the_amf_ends_a_session() {
     core.assert_nothing_is_left();
 }
 
+/// TS 23.502 §4.3.4.2, step 1f: the AMF does not let the phone use the slice any more.
+#[test]
+fn the_amf_has_a_session_released() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.lose_slice(context);
+    let (answer, sent) = core.updated();
+    assert_eq!(sent, []);
+    let answer = answer.unwrap();
+    let command = ReleaseCommand {
+        cause: SmCause::RegularDeactivation,
+        back_off: None,
+    };
+    assert_eq!(read(answer.nas.as_ref()), (None, command.into()));
+    release_command(answer.gnb.as_ref());
+    assert_eq!(core.network.sessions_of_upf(), []);
+
+    // Again, which changes nothing.
+    let ignored = (Ok(Updated::default()), vec![]);
+    core.lose_slice(context);
+    assert_eq!(core.updated(), ignored);
+    assert_eq!(core.gnb_says(context, gnb_released()), ignored);
+    let (_, sent) = core.phone_says(context, None, ReleaseComplete { cause: None });
+    assert_ended(&sent, context, true);
+    assert_eq!(core.reported(), [released(1)]);
+    core.assert_nothing_is_left();
+}
+
+/// The phone does not have the session yet, so it gets a refusal.
+#[test]
+fn the_amf_has_a_session_released_that_is_being_set_up() {
+    let refusal = SmCause::RequestRejectedUnspecified;
+    let done = Ok(Updated::default());
+    // The UPF has not answered.
+    let mut core = Core::new();
+    core.network.fate = Box::new(|from, _| vec![SECONDS * u32::from(from == UPF)]);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let context = core.created().unwrap();
+    core.lose_slice(context);
+    let (answer, mut sent) = core.updated();
+    assert_eq!((answer, sent.len()), (done.clone(), 2));
+    let transfer = transfer_in(sent.remove(0));
+    assert_eq!(read(transfer.operation.nas.as_ref()), reject(refusal));
+
+    // The phone is registering.
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Err(namf::Error::RegistrationOngoing));
+    core.lose_slice(context);
+    let (answer, mut sent) = core.updated();
+    assert_eq!((answer, sent.len()), (done, 2));
+    let transfer = transfer_in(sent.remove(0));
+    assert_eq!(read(transfer.operation.nas.as_ref()), reject(refusal));
+}
+
 /// The phone lost its session and uses the number again (TS 24.501 §6.4.1.7 c).
 #[test]
 fn a_new_session_replaces_one_with_the_same_number() {
@@ -2643,6 +2715,7 @@ fn a_session_without_a_tunnel_does_not_move() {
         gnb: None,
         user_plane: None,
         handover: Some(HandoverState::Cancelled),
+        release: None,
     };
     core.send_update(AMF, operation);
     let error = core.updated().0.unwrap_err().error;

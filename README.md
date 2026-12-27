@@ -29,7 +29,7 @@ research, machine learning on network data, and tests.
 - **The same run every time.** The same scenario, seed and version give the same bytes. Time is virtual, so
   a run does not wait for the clock.
 - **Datasets, not just logs.** [A recorded run](docs/datasets.md) has captures of N1, N2, N3 and N4 as the scenario asks,
-  every event as Parquet and JSONL, measurements named after TS 28.552, and checksums.
+  every event as Parquet, JSONL or both, measurements named after TS 28.552, and checksums.
 - **Faults with labels.** [Scenarios](docs/scenarios.md#faults) can delay, drop or damage messages, and have phones that
   misbehave. The tables [label what follows from a fault](docs/datasets.md#labels), for training and judging detectors.
 - **Large runs.** 100,000 phones on 50 gNBs register and open a data session in

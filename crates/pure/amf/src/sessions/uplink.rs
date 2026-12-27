@@ -10,8 +10,8 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId,
         nsmf::{
-            self, CreateSmContext, FromGnb, HandoverState, ReleaseSmContext, UpdateSmContext,
-            UserPlaneState,
+            self, CreateSmContext, FromGnb, HandoverState, ReleaseCause, ReleaseSmContext,
+            UpdateSmContext, UserPlaneState,
         },
     },
 };
@@ -59,7 +59,9 @@ impl Amf {
                 // not get the new one (TS 24.501 §5.4.5.2.5 a) 12).
                 self.give_up_session(id, supi, session, ctx);
                 let slice = slice.unwrap_or(registration.default_slice);
-                let choice = self.config.smfs.get(&slice).filter(|_| is_allowed);
+                // The phone may not know yet that the slice went away.
+                let is_there = is_allowed && !self.is_slice_away(id, slice);
+                let choice = self.config.smfs.get(&slice).filter(|_| is_there);
                 let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
                     return self.send_back(id, supi, session, payload, ctx);
                 };
@@ -199,6 +201,7 @@ impl Amf {
             gnb,
             user_plane: None,
             handover: None,
+            release: None,
         };
         self.send_update(owner.smf, supi, session, operation, ctx)
     }
@@ -255,8 +258,29 @@ impl Amf {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+            release: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
+    }
+
+    /// Asks the SMF of a session to release it, which tells the phone and the gNB.
+    pub(crate) fn ask_for_release(
+        &mut self,
+        owner: Owner,
+        supi: Supi,
+        session: PduSessionId,
+        cause: ReleaseCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let operation = UpdateSmContext {
+            context: owner.context,
+            nas: None,
+            gnb: None,
+            user_plane: None,
+            handover: None,
+            release: Some(cause),
+        };
+        self.send_update(owner.smf, supi, session, operation, ctx);
     }
 
     /// Tells the SMF of a session how far a handover is. Returns the number of the question, if
@@ -277,6 +301,7 @@ impl Amf {
             gnb,
             user_plane: None,
             handover: Some(state),
+            release: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }
