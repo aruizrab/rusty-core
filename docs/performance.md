@@ -111,8 +111,8 @@ Phones that send much make a recording large, because every packet is in the eve
 | Nothing | 2.3 to 2.6 s | | | 12 MiB |
 | Parquet | 6.1 to 6.2 s | 0.11 GB | | 42 MiB |
 | Parquet, N2, N3 and N4 | 7.9 to 8.1 s | 0.11 GB | 0.80 GB | 42 MiB |
-| JSONL, N2, N3 and N4 | 10.9 to 11.2 s | 5.09 GB | 0.80 GB | 12 MiB |
-| Both, N2, N3 and N4, the default for events | 14.5 to 15.3 s | 5.20 GB | 0.80 GB | 43 MiB |
+| JSONL, N2, N3 and N4 | 10.9 to 11.2 s | 5.10 GB | 0.80 GB | 12 MiB |
+| Both, N2, N3 and N4, the default for events | 14.5 to 15.3 s | 5.21 GB | 0.80 GB | 43 MiB |
 
 So [`tables: [parquet]`](datasets.md#events) saves 85% of the space and almost half of the time here. Every packet is in the
 events three times, because three nodes send it on its way, and JSONL has each of its octets as two digits. The data
