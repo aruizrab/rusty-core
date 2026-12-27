@@ -25,6 +25,10 @@ expects, 1 if the run or the file failed, and 2 for wrong usage. With faults it 
 wrong. Then the last lines say what would be wrong without them. Take the scenario in `scenarios/` that is closest to
 the change, copy it to `$out`, and change the copy. [scenarios.md](../../../docs/scenarios.md) describes the format.
 
+`play`, `restore` and `fork` take commands from standard input, so a script can use them too:
+`printf 'to 1.5\nsave %s/s.json\nend\n' "$out" | "$core" play scenarios/one-ping.yaml`. See
+[playing.md](../../../docs/playing.md).
+
 ## 2. Look at what it did
 
 Read the lines, not only the exit status. Is each one true, in order, and clear to somebody who did not write it?
