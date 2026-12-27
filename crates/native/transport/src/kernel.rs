@@ -15,14 +15,14 @@ use std::time::Duration;
 
 use lksctp::{
     AssocChange, AssocChangeState, AssocId, AssocInfo, EventType, Family, InitParams, Notification,
-    PeerAddrChangeState, PeerAddrParams, Ppid, RcvInfo, RecvMsg, RtoInfo, SackInfo, SctpSocket,
-    SendFlags, SendInfo, SppFlags, Style,
+    PeerAddrChangeState, PeerAddrParams, PeerAddrState, Ppid, RcvInfo, RecvMsg, RtoInfo, SackInfo,
+    SctpSocket, SendFlags, SendInfo, SppFlags, Style,
 };
 use rustix::io::Errno;
 use rusty_core_sctp::{AssociationId, CloseReason, Config, Event, Message, SendError};
 
-use crate::Settings;
 use crate::shared::{Backend, PATIENCE, Shared, State, spawn};
+use crate::{Report, Settings};
 
 /// How long sending may wait for room. The kernel cannot do without, and rounds it up to its
 /// next tick, at most 10 ms.
@@ -238,7 +238,7 @@ pub(crate) fn accept(shared: &Arc<Shared>, generation: u32, listener: &Listener)
     }
 }
 
-/// Puts an association into use. Returns whether that worked.
+/// Puts an association into use. Returns whether the user has to hear of it.
 fn add(shared: &Arc<Shared>, state: &mut State, generation: u32, socket: SctpSocket) -> bool {
     let Backend::Kernel(kernel) = &mut state.backend else {
         return false;
@@ -252,6 +252,13 @@ fn add(shared: &Arc<Shared>, state: &mut State, generation: u32, socket: SctpSoc
     let Some(peer) = status.primary.address else {
         return false;
     };
+    // The peer connected from an address that it has. But where `addip_enable` is on, it can make
+    // the kernel prefer another one (RFC 5061 §4.2.4), which counts only once it has answered there.
+    if status.primary.state == PeerAddrState::Unconfirmed {
+        abort(&socket);
+        state.report(Report::Unproven(peer.ip().to_canonical()));
+        return true;
+    }
     if kernel.links.len() >= shared.settings.config.max_associations {
         abort(&socket);
         return false;

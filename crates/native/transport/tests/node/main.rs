@@ -106,7 +106,12 @@ fn peers_come_and_go(name: &str, ours: &[&str], its: &[&str], has_module: bool, 
     let line = lab.wait_for_line("PathChanged");
     assert!(line.contains("reachable: true"), "{line}");
 
-    // And then disappears.
+    // And then disappears, while the core waits for an acknowledgement. Without one to wait for, it
+    // would only notice after many heartbeats.
+    lab.deaf_to.extend(its.iter().map(|address| ip(address)));
+    lab.forget_packets();
+    lab.waiting.push_back((id, message(0, b"the last one")));
+    lab.wait_until("an answer that gets lost", Lab::has_lost_data);
     lab.down.extend(ours.iter().map(|address| ip(address)));
     let line = lab.wait_for_line("Closed");
     assert!(line.contains("Unreachable"), "{line}");
@@ -341,4 +346,22 @@ fn the_choice_can_be_forced() {
     let id = lab.connect(&ITS_V4[..1]);
     lab.waiting.push_back((id, message(0, &vec![0; 100_000])));
     lab.wait_for_line("the message is too long");
+}
+
+/// In the tests of `rusty-core run`, `over_the_sctp_of_the_kernel_nobody_pretends_to_be_on_the_list`
+/// shows that the user hears of it.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn a_peer_cannot_pretend_to_have_an_address() {
+    let mut lab = start("pretends", &OUR_V4, true);
+    lab.vm.run("echo 1 >/proc/sys/net/sctp/addip_enable");
+    lab.vm.run(&format!("{} &", echo("kernel", &ITS_V4)));
+    lab.wait_for_line(KERNEL);
+    lab.pretend("192.0.2.9", "192.0.2.7");
+    lab.wait_for_line("Unproven 192.0.2.7");
+
+    // The next one is the first association that the core hears of.
+    lab.connect(&ITS_V4[..1]);
+    let line = lab.wait_for_line("Opened");
+    assert!(line.contains(OUR_V4[0]), "{line}");
 }
