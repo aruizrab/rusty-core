@@ -78,6 +78,8 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 *of_phone = of_phone.plus(amount);
                 totals.lost += amount.packets;
             }
+            // Only a fault keeps a phone from coming, so this explains nothing in a run without.
+            totals.lost += gnb.lost_before_arrival().packets;
         }
     }
     for (id, node) in sim.nodes() {
@@ -440,12 +442,16 @@ mod tests {
         assert!(failed.contains(&expected), "{failed:?}");
     }
 
-    /// An answer from the data network arrives just when the phone has left.
+    /// Answers from the data network arrive when the phone has left already.
     #[test]
     fn a_packet_that_a_handover_lost_is_no_failure() {
         let moving = include_str!("../../../../scenarios/moving-phones.yaml");
         let steady = "traffic: {every: 100ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}\n    mobility:\n      model: path";
         let yaml = moving.replace("mobility:\n      model: path", steady);
+        // Over Xn, the old gNB passes it on.
+        let yaml = yaml.replace("position:", "xn: []\n    position:");
+        let yaml =
+            format!("{yaml}\nfaults: {{slow: {{at: 0s, do: delay, by: 50ms, interface: n2}}}}");
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut out = Vec::new();
         let failed = run(

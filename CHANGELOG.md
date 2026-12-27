@@ -58,6 +58,9 @@ says how a new section is made.
 - gNBs that are connected over Xn hand phones over directly, and the core hears of it afterwards.
   `HandoverRequested` of a gNB says in `path` whether it asked over `Xn` or `N2`. New are its event
   `PathSwitched`, and `HandedOver` and `PathNotSwitched` as the `reason` of `PhoneReleased`.
+- Packets that reach the old gNB of a phone go on to the new one if the two are connected over Xn, so none get
+  lost there. The new capture `xn-u.pcapng` holds them, and in the events of a run they are on `xn`.
+  `TunnelNotEnded` of a gNB and the message `XnU` are new.
 - A dataset says for each interval and gNB how many handovers were prepared, agreed to and carried out, why
   others failed, and how long phones were on their way, with the names of
   [TS 28.552](docs/datasets.md#measurements).

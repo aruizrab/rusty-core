@@ -74,11 +74,12 @@ impl Gnb {
         Ok((*upf.ok_or(DropReason::NoRoute)?, datagram))
     }
 
-    /// A UPF sent something on N3.
-    pub(crate) fn receive_from_upf(
+    /// A UPF or another gNB sent something in a tunnel, or about one.
+    pub(crate) fn receive_in_tunnel(
         &mut self,
-        upf: NodeId,
-        datagram: &TunnelDatagram,
+        link: Link,
+        from: NodeId,
+        datagram: TunnelDatagram,
         ctx: &mut Ctx<'_>,
     ) {
         let packet = match Packet::decode(&datagram.octets) {
@@ -86,105 +87,177 @@ impl Gnb {
             Err(error) => {
                 ctx.emit(|| Event::UnreadableTunnelPacket(error));
                 if let Some(answer) = error.answer(0) {
-                    send_about_tunnels(upf, &answer, ctx);
+                    send_about_tunnels((link, from), &answer, ctx);
                 }
                 return;
             }
         };
         match packet.message {
-            gtpu::Message::Data(octets) => {
-                let inner = IpPacket {
-                    octets: Vec::from(octets),
-                    stands_for: datagram.stands_for,
+            gtpu::Message::Data(_) | gtpu::Message::EndMarker => {
+                let Some(downlink) = self.downlink(link, packet.teid) else {
+                    self.refuse_packet((link, from), &packet, ctx);
+                    return;
                 };
-                self.receive_for_phone(upf, packet.teid, packet.container, inner, ctx);
+                let is_early = match link {
+                    Link::N3 => self.forwards.has_to_wait(downlink),
+                    Link::Xn => self.is_coming(downlink),
+                };
+                if is_early {
+                    self.keep((link, downlink), (from, datagram), ctx);
+                } else if packet.message == gtpu::Message::EndMarker {
+                    self.end_tunnel(link, downlink, (&packet, &datagram), ctx);
+                } else {
+                    self.receive_for_phone(downlink, &packet, &datagram, ctx);
+                }
             }
             gtpu::Message::EchoRequest => {
                 let answer = Packet {
                     teid: Teid(0),
-                    // Always there, unless the UPF makes a mistake (TS 29.281 §5.1).
+                    // Always there, unless the sender makes a mistake (TS 29.281 §5.1).
                     sequence: Some(packet.sequence.unwrap_or(0)),
                     container: None,
                     message: gtpu::Message::EchoResponse,
                 };
-                send_about_tunnels(upf, &answer, ctx);
+                send_about_tunnels((link, from), &answer, ctx);
             }
-            gtpu::Message::ErrorIndication { teid, .. } => ctx.emit(|| Event::TunnelLost(teid)),
-            // Ignored if the tunnel is gone (TS 29.281 §7.3.2.1).
-            gtpu::Message::EndMarker => {
-                if self.sessions.of_tunnel(packet.teid).is_some() {
-                    ctx.emit(|| Event::TunnelEnded(packet.teid));
+            gtpu::Message::ErrorIndication { teid, .. } => {
+                if link == Link::N3 || self.forwards.lose_tunnel(from, teid, ctx) {
+                    ctx.emit(|| Event::TunnelLost(teid));
                 }
             }
             gtpu::Message::EchoResponse | gtpu::Message::SupportedExtensionHeaders(_) => {
-                ctx.emit(|| Event::Unexpected { from: upf });
+                ctx.emit(|| Event::Unexpected { from });
             }
         }
     }
 
-    fn receive_for_phone(
+    /// The tunnel from the UPF of the session that a packet is for, which may have gone to another
+    /// gNB.
+    fn downlink(&self, link: Link, tunnel: Teid) -> Option<Teid> {
+        match link {
+            Link::N3 => {
+                let is_known = self.sessions.of_tunnel(tunnel).is_some();
+                (is_known || self.forwards.is_away(tunnel)).then_some(tunnel)
+            }
+            Link::Xn => self.forwards.downlink_of(tunnel),
+        }
+    }
+
+    /// Whether the phone of this tunnel is still on its way here.
+    fn is_coming(&self, downlink: Teid) -> bool {
+        let receiver = self.sessions.of_tunnel(downlink);
+        receiver.is_some_and(|(id, _)| self.handovers.is_coming(id))
+    }
+
+    /// Nothing more comes in a tunnel.
+    fn end_tunnel(
         &mut self,
-        upf: NodeId,
-        teid: Teid,
-        container: Option<PduSessionContainer>,
-        packet: IpPacket,
+        link: Link,
+        downlink: Teid,
+        (packet, datagram): (&Packet<'_>, &TunnelDatagram),
         ctx: &mut Ctx<'_>,
     ) {
-        let receiver = self.sessions.of_tunnel(teid);
-        let phone = receiver.and_then(|(ran_id, _)| self.connections.of_ran_id(ran_id)?.phone);
-        if receiver.is_some_and(|(id, _)| phone.is_none() || self.handovers.has_left(id)) {
-            if let Some(phone) = phone {
-                let lost = self.lost_between_gnbs.entry(phone).or_default();
-                *lost = lost.plus(packet.amount());
+        ctx.emit(|| Event::TunnelEnded(packet.teid));
+        match link {
+            Link::N3 => {
+                self.forward(downlink, packet, datagram, ctx);
+                self.stop_forwarding(downlink, ctx);
             }
-            ctx.emit(|| Event::PacketDropped(DropReason::BetweenGnbs));
+            Link::Xn => self.let_through(downlink, ctx),
+        }
+    }
+
+    /// Something came in a tunnel that does not exist.
+    fn refuse_packet(&self, from: (Link, NodeId), packet: &Packet<'_>, ctx: &mut Ctx<'_>) {
+        // Ignored if the tunnel is gone (TS 29.281 §7.3.2.1).
+        if packet.message == gtpu::Message::EndMarker {
             return;
         }
-        let receiver = receiver.and_then(|(ran_id, id)| {
-            let mut sessions = self.sessions.of(ran_id);
-            let (_, session) = sessions.find(|(other, _)| *other == id)?;
-            Some((phone?, ran_id, id, session))
-        });
-        let Some((phone, ran_id, id, session)) = receiver else {
-            ctx.emit(|| Event::PacketDropped(DropReason::UnknownTunnel));
-            // Silent if the packet names no tunnel (TS 29.281 §7.3.1).
-            if teid != Teid(0) {
-                let answer = Packet {
-                    teid: Teid(0),
-                    // It means nothing here (TS 29.281 §5.1), but has to be there.
-                    sequence: Some(0),
-                    container: None,
-                    message: gtpu::Message::ErrorIndication {
-                        teid,
-                        address: IpAddr::V4(self.config.n3_address),
-                    },
-                };
-                send_about_tunnels(upf, &answer, ctx);
+        ctx.emit(|| Event::PacketDropped(DropReason::UnknownTunnel));
+        // Silent if the packet names no tunnel (TS 29.281 §7.3.1).
+        if packet.teid != Teid(0) {
+            let answer = Packet {
+                teid: Teid(0),
+                // It means nothing here (TS 29.281 §5.1), but has to be there.
+                sequence: Some(0),
+                container: None,
+                message: gtpu::Message::ErrorIndication {
+                    teid: packet.teid,
+                    address: IpAddr::V4(self.config.n3_address),
+                },
+            };
+            send_about_tunnels(from, &answer, ctx);
+        }
+    }
+
+    /// A packet for the phone of this tunnel, whose turn it is.
+    fn receive_for_phone(
+        &mut self,
+        downlink: Teid,
+        packet: &Packet<'_>,
+        datagram: &TunnelDatagram,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let gtpu::Message::Data(octets) = packet.message else {
+            return;
+        };
+        let inner = IpPacket {
+            octets: Vec::from(octets),
+            stands_for: datagram.stands_for,
+        };
+        if self.forwards.is_away(downlink) {
+            if let Some(phone) = self.forward(downlink, packet, datagram, ctx) {
+                self.lose_between_gnbs(Some(phone), inner.amount(), ctx);
             }
+            return;
+        }
+        let Some((ran_id, session)) = self.sessions.of_tunnel(downlink) else {
+            return;
+        };
+        let phone = self.connections.of_ran_id(ran_id).and_then(|it| it.phone);
+        let Some(phone) = phone.filter(|_| !self.handovers.has_left(ran_id)) else {
+            self.lose_between_gnbs(phone, inner.amount(), ctx);
             return;
         };
         // Without its flow, the gNB cannot know how to treat it on the radio.
+        let data = self.sessions.get(ran_id, session);
         let is_known = matches!(
-            container,
-            Some(PduSessionContainer::Downlink(about)) if session.has_flow(about.qfi)
+            (packet.container, data),
+            (Some(PduSessionContainer::Downlink(about)), Some(data)) if data.has_flow(about.qfi)
         );
         if !is_known {
             ctx.emit(|| Event::PacketDropped(DropReason::UnknownFlow));
             return;
         }
         let downlink = Downlink::Data {
-            session: id,
-            packet,
+            session,
+            packet: inner,
         };
         ctx.send(phone, Message::Downlink(downlink));
         self.use_connection(ran_id, ctx);
     }
 }
 
+/// Where tunnels go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// To a UPF.
+    N3,
+    /// To another gNB.
+    Xn,
+}
+
 /// Sends a message that is not about user packets.
-fn send_about_tunnels(upf: NodeId, packet: &Packet<'_>, ctx: &mut Ctx<'_>) {
+fn send_about_tunnels((link, to): (Link, NodeId), packet: &Packet<'_>, ctx: &mut Ctx<'_>) {
     // The gNB fills in every field that the encoder checks.
     if let Ok(octets) = packet.encode() {
-        ctx.send(upf, Message::N3(TunnelDatagram::new(octets)));
+        let datagram = TunnelDatagram::new(octets);
+        ctx.send(
+            to,
+            match link {
+                Link::N3 => Message::N3(datagram),
+                Link::Xn => Message::XnU(datagram),
+            },
+        );
     }
 }

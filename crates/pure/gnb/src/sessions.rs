@@ -19,7 +19,7 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Downlink, Event, Gnb, Message};
+use crate::{Ctx, Downlink, Event, Gnb, Message, forwarding::Forwards};
 
 /// What a gNB knows about a data session of a connected phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,11 +51,12 @@ pub(crate) struct DataSessions {
 impl DataSessions {
     /// The number for a new tunnel, which no other one has. They count up, so that late packets
     /// of an ended session do not reach another one soon. Zero is not allowed (TS 29.281 §5.1).
-    fn new_tunnel(&mut self) -> Teid {
+    pub(crate) fn new_tunnel(&mut self, forwards: &Forwards) -> Teid {
         loop {
             self.last_tunnel = self.last_tunnel.wrapping_add(1);
             let tunnel = Teid(self.last_tunnel);
-            if tunnel != Teid(0) && !self.tunnels.contains_key(&tunnel) {
+            let is_used = self.tunnels.contains_key(&tunnel) || forwards.uses(tunnel);
+            if tunnel != Teid(0) && !is_used {
                 return tunnel;
             }
         }
@@ -75,8 +76,8 @@ impl DataSessions {
         self.tunnels.get(&tunnel).copied()
     }
 
-    fn has(&self, phone: RanUeNgapId, id: PduSessionId) -> bool {
-        self.of(phone).any(|(other, _)| other == id)
+    pub(crate) fn get(&self, phone: RanUeNgapId, id: PduSessionId) -> Option<&DataSession> {
+        self.by_phone.get(&phone)?.get(&id)
     }
 
     fn insert(&mut self, phone: RanUeNgapId, id: PduSessionId, session: DataSession) {
@@ -248,7 +249,7 @@ impl Gnb {
                         CauseRadioNetwork::NgIntraSystemHandoverTriggered
                     }))
                 }
-                Some(_) if !is_single || self.sessions.has(ran_ue_id, session) => {
+                Some(_) if !is_single || self.sessions.get(ran_ue_id, session).is_some() => {
                     Err(failure(CauseRadioNetwork::MultiplePduSessionIdInstances))
                 }
                 Some(phone) => self.set_up_session(phone, ran_ue_id, wanted, ctx),
@@ -327,7 +328,7 @@ impl Gnb {
             flows,
             failed_flows,
         } = check(wanted)?;
-        let downlink = self.sessions.new_tunnel();
+        let downlink = self.sessions.new_tunnel(&self.forwards);
         let admitted = Admitted {
             downlink: Tunnel {
                 address: TunnelAddress::V4(self.config.n3_address),
@@ -371,7 +372,7 @@ impl Gnb {
         }
         let mut released = Vec::new();
         for session in sessions {
-            let was_there = self.sessions.remove(ran_ue_id, session);
+            let was_there = self.remove_session(ran_ue_id, session, ctx);
             if let (true, Some(phone)) = (was_there, connection.phone) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
             }
@@ -398,11 +399,11 @@ mod tests {
     #[test]
     fn tunnels_wrap_around_and_skip_zero_and_those_in_use() {
         let mut sessions = DataSessions::default();
-        assert_eq!(sessions.new_tunnel(), Teid(1));
+        assert_eq!(sessions.new_tunnel(&Forwards::default()), Teid(1));
         let used = (RanUeNgapId(0), PduSessionId::new(1).unwrap());
         sessions.tunnels.insert(Teid(1), used);
         sessions.last_tunnel = u32::MAX - 1;
-        assert_eq!(sessions.new_tunnel(), Teid(u32::MAX));
-        assert_eq!(sessions.new_tunnel(), Teid(2));
+        assert_eq!(sessions.new_tunnel(&Forwards::default()), Teid(u32::MAX));
+        assert_eq!(sessions.new_tunnel(&Forwards::default()), Teid(2));
     }
 }

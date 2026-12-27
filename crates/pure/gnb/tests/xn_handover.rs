@@ -8,167 +8,36 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    AMF, Bench, Did, GNB, OTHER_GNB, PHONE, THIRD_GNB, amf_id, config, connect, downlink_nas, good,
-    handover_request, neighbor, session, set_up, setup_response, uplink, wanted,
-    with_unknown_element,
+    AMF, Bench, Did, OTHER_GNB, PHONE, THIRD_GNB, amf_id, config, connect, downlink_nas, good,
+    handover_request, session, set_up, uplink, wanted, with_unknown_element,
+    xn::{
+        BETTER, CAPABILITIES, FIRST_KEY, FROM_GNB, HERE, NEXT_HOP, THERE, about, accept, after,
+        arrived, arrived_at, command, connect_over_xn, connected, connected_with, done_there,
+        is_switched, not_connected, radio, ready, sent_away, sent_away_from, switch_request,
+        switched, unexpected, with_session, with_session_on, xn,
+    },
 };
 use rusty_core_codec::{
     ngap::{
-        self, ChainingCount, HandoverPreparationFailure as RefusedByAmf,
-        InitialContextSetupRequest, KGnb, ListedSession, PathNotSwitchedTransfer,
-        PathSwitchRequest, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
-        PathSwitchTransfer, PathSwitchedTransfer, PlmnSupport, RanUeNgapId, SecurityContext,
-        SessionItem, SetupFailureTransfer, SupportedTa, Transfer, Tunnel, TunnelAddress,
-        UeContextReleaseRequest, UeSecurityCapabilities, UserLocation,
+        self, ChainingCount, HandoverPreparationFailure as RefusedByAmf, KGnb, ListedSession,
+        PathNotSwitchedTransfer, PathSwitchRequestAcknowledge, PathSwitchRequestFailure,
+        PathSwitchedTransfer, SecurityContext, SessionItem, SetupFailureTransfer, Transfer, Tunnel,
+        TunnelAddress, UeContextReleaseRequest, UeSecurityCapabilities,
     },
     rrc,
     session::{Ambr, BitRate},
     xnap::{
-        self, AdmittedSession, AmfRegion, Cause, CauseProtocol, CauseRadioNetwork, HandoverCancel,
-        HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, RefusedSession,
-        Sender, TrackingAreas, UeContextRelease, UeXnapId, XnSetupRequest, XnSetupResponse,
+        self, Cause, CauseProtocol, CauseRadioNetwork, HandoverCancel, HandoverPreparationFailure,
+        HandoverRequest, HandoverRequestAcknowledge, RefusedSession, UeContextRelease, UeXnapId,
+        XnSetupRequest,
     },
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Cell, Config, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor,
-    ReleaseReason, Uplink,
+    Downlink, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Uplink,
 };
-use rusty_core_node::{NodeId, Time};
-use rusty_core_sim::Sim;
-use rusty_core_types::{GnbId, Qfi, Tai, Teid};
-
-const HERE: RanUeNgapId = RanUeNgapId(0);
-const BETTER: Uplink = Uplink::HearsBetter(OTHER_GNB);
-/// The number that the other gNB gives the phone.
-const THERE: UeXnapId = UeXnapId(40);
-const FIRST_KEY: [u8; 32] = [0xAB; 32];
-const NEXT_HOP: [u8; 32] = [0xCD; 32];
-const CAPABILITIES: UeSecurityCapabilities = UeSecurityCapabilities {
-    nr_encryption: 0xC000,
-    nr_integrity: 0xC000,
-    eutra_encryption: 0,
-    eutra_integrity: 0,
-};
-
-fn after(seconds: u64) -> Time {
-    Time::ZERO.after(Duration::from_secs(seconds))
-}
-
-const fn radio(cause: CauseRadioNetwork) -> Cause {
-    Cause::RadioNetwork(cause)
-}
-
-/// Another gNB, the second or third in the network.
-fn other(number: u16) -> Neighbor {
-    Neighbor {
-        id: GnbId::new(number.into(), 24).unwrap(),
-        cell: Cell {
-            pci: number,
-            arfcn: 632_628,
-        },
-        has_xn: true,
-        ..neighbor()
-    }
-}
-
-/// This gNB is connected to two others and to the AMF.
-fn connected() -> Bench {
-    connected_with(None)
-}
-
-fn connected_with(inactivity_timer: Option<Duration>) -> Bench {
-    let mut bench = not_connected(inactivity_timer);
-    for node in [OTHER_GNB, THIRD_GNB] {
-        connect_over_xn(&mut bench, node);
-    }
-    bench
-}
-
-/// The other gNBs have not answered yet.
-fn not_connected(inactivity_timer: Option<Duration>) -> Bench {
-    let config = Config {
-        neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, other(3))].into(),
-        inactivity_timer,
-        ..config()
-    };
-    let gnb = Gnb::new(config).unwrap();
-    let mut sim = Sim::new(1);
-    sim.insert(GNB, gnb, Time::ZERO).unwrap();
-    let mut bench = Bench(sim);
-    bench.run_until(Time::ZERO);
-    bench.amf(setup_response());
-    bench
-}
-
-fn connect_over_xn(bench: &mut Bench, node: NodeId) {
-    let number = if node == OTHER_GNB { 2 } else { 3 };
-    let (gnb, tracking_areas, amf_regions) = about(number);
-    let response = XnSetupResponse {
-        gnb,
-        tracking_areas,
-        diagnostics: None,
-        amf_regions: Some(amf_regions),
-    };
-    xn(bench, node, response);
-    assert!(bench.gnb().has_xn_with(node));
-}
-
-fn about(number: u32) -> (Sender, TrackingAreas, Vec<AmfRegion>) {
-    let config = config();
-    let gnb = Sender(ngap::GlobalGnbId {
-        plmn: config.plmn,
-        gnb: GnbId::new(number, 24).unwrap(),
-    });
-    let plmns = vec![PlmnSupport {
-        plmn: config.plmn,
-        slices: config.slices,
-    }];
-    let area = SupportedTa {
-        tac: config.tracking_area,
-        plmns,
-    };
-    let region = AmfRegion {
-        plmn: config.plmn,
-        region: 1,
-    };
-    (gnb, TrackingAreas(vec![area]), vec![region])
-}
-
-fn xn(bench: &mut Bench, from: NodeId, message: impl Into<xnap::Message>) -> Vec<Did> {
-    let octets = message.into().encode().unwrap();
-    bench.send(from, Message::Xn(octets))
-}
-
-/// The gNB has a phone with a key, without a session.
-fn with_key(mut bench: Bench) -> Bench {
-    bench.phone(PHONE, connect());
-    bench.amf(downlink_nas(7, 0));
-    bench.amf(InitialContextSetupRequest {
-        amf_ue_id: amf_id(7),
-        ran_ue_id: HERE,
-        guami: "999-70-010041".parse().unwrap(),
-        allowed_slices: config().slices,
-        security_capabilities: CAPABILITIES,
-        key: KGnb::from_bytes(FIRST_KEY),
-        nas: None,
-    });
-    bench
-}
-
-fn with_session() -> Bench {
-    with_session_on(connected())
-}
-
-fn with_session_on(bench: Bench) -> Bench {
-    let mut bench = with_key(bench);
-    bench.amf(set_up(vec![good(5)]));
-    bench
-}
-
-const fn unexpected(from: NodeId) -> Did {
-    Did::Reported(Event::Unexpected { from })
-}
+use rusty_core_node::NodeId;
+use rusty_core_types::{GnbId, Teid};
 
 const fn requested(to: NodeId) -> Did {
     Did::Reported(Event::HandoverRequested {
@@ -189,39 +58,6 @@ fn request(done: &[Did], to: NodeId) -> HandoverRequest {
     };
     assert_eq!((*gnb, report), (to, &requested(to)));
     request.clone()
-}
-
-/// What the phone has to be told to go to the other gNB.
-fn command(identity: u16) -> Transfer {
-    let command = rrc::HandoverCommand {
-        identity,
-        chaining_count: 0.try_into().unwrap(),
-        has_new_key: false,
-    };
-    Transfer(command.encode().to_vec())
-}
-
-fn ready(source_id: u32) -> HandoverRequestAcknowledge {
-    HandoverRequestAcknowledge {
-        source_id: UeXnapId(source_id),
-        target_id: THERE,
-        admitted: Some(vec![AdmittedSession {
-            session: session(5),
-            flows: vec![Qfi::new(1).unwrap()],
-            failed_flows: Vec::new(),
-            forwarding: None,
-        }]),
-        not_admitted: None,
-        container: Some(command(9)),
-        diagnostics: None,
-    }
-}
-
-const fn done_there(source_id: u32) -> UeContextRelease {
-    UeContextRelease {
-        source_id: UeXnapId(source_id),
-        target_id: THERE,
-    }
 }
 
 fn cancel(source_id: u32, target_id: Option<UeXnapId>, cause: CauseRadioNetwork) -> Did {
@@ -256,25 +92,6 @@ fn release_request(cause: ngap::CauseRadioNetwork) -> Did {
         cause: Some(ngap::Cause::RadioNetwork(cause)),
     };
     Did::ToAmf(request.into())
-}
-
-/// The phone was told to go. Its try has the number 1.
-fn sent_away() -> Bench {
-    sent_away_from(with_session())
-}
-
-fn sent_away_from(mut bench: Bench) -> Bench {
-    bench.phone(PHONE, BETTER);
-    let done = xn(&mut bench, OTHER_GNB, ready(1));
-    let (phone, to, identity) = (PHONE, OTHER_GNB, 9);
-    assert_eq!(
-        done,
-        [
-            Did::ToPhone(PHONE, Downlink::HandOver { to, identity }),
-            Did::Reported(Event::PhoneSentAway { phone, to }),
-        ]
-    );
-    bench
 }
 
 /// TS 33.501 §6.9.2.3.2: without a key of the AMF for the next gNB, the new key comes from the old.
@@ -511,122 +328,6 @@ fn what_the_amf_says_about_handovers_is_not_about_one_over_xn() {
     assert_eq!(xn(&mut bench, OTHER_GNB, ready(1)).len(), 2);
 }
 
-/// The answer of a gNB to [`handover_request`], and the identity that the phone has to show.
-fn accept(bench: &mut Bench) -> u16 {
-    let done = xn(bench, OTHER_GNB, handover_request());
-    let [
-        Did::ToGnb(OTHER_GNB, xnap::Message::HandoverRequestAcknowledge(answer)),
-        report,
-    ] = &done[..]
-    else {
-        panic!("{done:?}");
-    };
-    let (source_id, target_id) = (UeXnapId(9), UeXnapId(0));
-    let container = answer.container.clone();
-    let expected = HandoverRequestAcknowledge {
-        source_id,
-        target_id,
-        container: container.clone(),
-        ..ready(9)
-    };
-    assert_eq!(answer, &expected);
-    assert_eq!(
-        report,
-        &Did::Reported(Event::PhoneExpected { ran_ue_id: HERE })
-    );
-    let command = rrc::HandoverCommand::decode(&container.unwrap().0).unwrap();
-    assert!(!command.has_new_key);
-    command.identity
-}
-
-fn switch_request() -> Did {
-    let config = config();
-    let transfer = PathSwitchTransfer {
-        downlink: Tunnel {
-            address: TunnelAddress::V4(config.n3_address),
-            teid: Teid(1),
-        },
-        flows: vec![Qfi::new(1).unwrap()],
-    };
-    let request = PathSwitchRequest {
-        ran_ue_id: HERE,
-        amf_ue_id: amf_id(7),
-        location: Some(UserLocation {
-            cell_plmn: config.plmn,
-            cell: handover_request().target.cell,
-            tai: Tai {
-                plmn: config.plmn,
-                tac: config.tracking_area,
-            },
-            time_stamp: None,
-        }),
-        security_capabilities: Some(CAPABILITIES),
-        sessions: vec![SessionItem {
-            session: session(5),
-            transfer: transfer.encode().unwrap(),
-        }],
-        failed: None,
-    };
-    Did::ToAmf(request.into())
-}
-
-fn switched() -> PathSwitchRequestAcknowledge {
-    let transfer = PathSwitchedTransfer { uplink: None };
-    PathSwitchRequestAcknowledge {
-        amf_ue_id: amf_id(7),
-        ran_ue_id: HERE,
-        security_capabilities: None,
-        security_context: SecurityContext {
-            chaining_count: 3.try_into().unwrap(),
-            next_hop: KGnb::from_bytes(NEXT_HOP),
-        },
-        has_new_key: false,
-        switched: Some(vec![SessionItem {
-            session: session(5),
-            transfer: transfer.encode().unwrap(),
-        }]),
-        released: None,
-        allowed_slices: config().slices,
-        diagnostics: None,
-    }
-}
-
-/// The phone has arrived from the other gNB, and the AMF was asked.
-fn arrived() -> Bench {
-    arrived_at(connected())
-}
-
-fn arrived_at(mut bench: Bench) -> Bench {
-    let identity = accept(&mut bench);
-    bench.save_and_load();
-    let (phone, session) = (PHONE, session(5));
-    assert_eq!(
-        bench.phone(PHONE, Uplink::Arrive(identity)),
-        [
-            Did::ToPhone(PHONE, Downlink::Arrived),
-            switch_request(),
-            Did::Reported(Event::PhoneArrived {
-                phone,
-                ran_ue_id: HERE
-            }),
-            Did::Reported(Event::SessionSetUp { phone, session }),
-        ]
-    );
-    bench.save_and_load();
-    bench
-}
-
-fn is_switched() -> [Did; 2] {
-    let release = UeContextRelease {
-        source_id: UeXnapId(9),
-        target_id: UeXnapId(0),
-    };
-    [
-        Did::ToGnb(OTHER_GNB, release.into()),
-        Did::Reported(Event::PathSwitched { phone: PHONE }),
-    ]
-}
-
 /// TS 38.413 §8.4.4.2, and TS 33.501 §6.9.2.3.2 for the keys.
 #[test]
 fn a_phone_that_arrives_gets_its_packets_here() {
@@ -650,7 +351,10 @@ fn a_phone_that_arrives_gets_its_packets_here() {
     answer.security_capabilities = Some(capabilities);
     assert_eq!(bench.amf(answer.clone()), is_switched());
     assert_eq!(bench.amf(answer), [unexpected(AMF)]);
-    assert_eq!(bench.run_until(after(60)), []);
+    // The old gNB says nothing about packets.
+    let done = bench.run_until(after(60));
+    let not_ended = Event::TunnelNotEnded(FROM_GNB);
+    assert_eq!(done, [Did::Reported(not_ended)]);
     bench.save_and_load();
 
     // The next gNB gets a key that this one cannot make from its own.
