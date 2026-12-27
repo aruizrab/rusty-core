@@ -26,7 +26,7 @@ use tokio::task::spawn_blocking;
 use tonic::body::Body;
 use tonic::{Code, Status};
 
-use crate::budget::Counted;
+use crate::budget::{Counted, Held};
 use crate::core::{Core, Request};
 use crate::listen::MAX_REQUEST;
 
@@ -281,10 +281,8 @@ async fn try_answer(
     if !route.method.is_server_streaming() {
         let answer = core.call(name, message).await?;
         let octets = answer.len();
-        let work = move || to_json(&output, &answer);
-        let mut answer = routes.calls.translate(octets, work).await?;
-        answer.push(b'\n');
-        held.add(answer.len());
+        let work = move || to_counted_json(&held, &output, &answer);
+        let answer = routes.calls.translate(octets, work).await?;
         return Ok(respond(StatusCode::OK, JSON, answer.into()));
     }
     let answers = core.stream(name, message).await?;
@@ -431,6 +429,21 @@ fn add(
     Ok(())
 }
 
+/// The answer to a call that is no stream, which counts from now on.
+fn to_counted_json(
+    held: &Held,
+    descriptor: &MessageDescriptor,
+    message: &[u8],
+) -> Result<Vec<u8>, Status> {
+    // JSON is several times as long. Many answers can have come before the first of them is
+    // translated, so what all calls hold has to be looked at again.
+    held.check()?;
+    let mut answer = to_json(descriptor, message)?;
+    answer.push(b'\n');
+    held.add(answer.len());
+    Ok(answer)
+}
+
 fn to_json(descriptor: &MessageDescriptor, message: &[u8]) -> Result<Vec<u8>, Status> {
     let internal = |error: &dyn std::fmt::Display| {
         Status::internal(format!("the answer does not fit the definition: {error}"))
@@ -509,4 +522,27 @@ fn respond_with(status: StatusCode, content: HeaderValue, body: Body) -> Respons
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::Budget;
+
+    #[test]
+    fn translated_answers_count() {
+        let routes = Routes::new(1, 1);
+        let (route, _) = routes.find(&Method::GET, "/v1alpha1/hello").ok().unwrap();
+        let output = route.method.output();
+        let connection = Arc::default();
+        let budget = Budget::new(100_000);
+        let other = budget.start(&connection, 0).unwrap();
+        let held = budget.start(&connection, 0).unwrap();
+        let before = held.octets();
+        let answer = to_counted_json(&held, &output, b"").unwrap();
+        assert_eq!(held.octets(), before + answer.len());
+        other.add(100_000);
+        let refused = to_counted_json(&held, &output, b"").unwrap_err();
+        assert_eq!(refused.code(), Code::ResourceExhausted);
+    }
 }
