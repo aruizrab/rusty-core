@@ -5,8 +5,10 @@ Date: 2026-12-27. Status: accepted.
 ## Context
 
 The console shows saved runs, a core in the same page, one on the user's machine and one in a cluster
-([goals](../goals.md#a-saved-run-opens-in-the-browser)). Its main screen is a canvas of the network, on which messages
-travel ([#552](https://github.com/aruizrab/rusty-core/issues/552)). The landing page shows a small version of that canvas.
+([goals](../goals.md#a-saved-run-opens-in-the-browser)). For a live core, it draws a map of the network
+([#67](https://github.com/aruizrab/rusty-core/issues/67)). Playing a saved run on such a canvas, also on the landing page, is a proposal
+that waits for the maintainer ([#552](https://github.com/aruizrab/rusty-core/issues/552)). This ADR says how a canvas is drawn, not
+where one is shown.
 [ADR 18](0018-control-api.md) settles the contract: one protobuf definition, answered with octets, with only unary and
 server-streaming calls. What is open is how the console is built, how it draws, and how it reaches a core.
 
@@ -21,20 +23,22 @@ each event.
   and built by [esbuild](https://esbuild.github.io). It is designed for a laptop. Reading still works at 390 pixels wide.
 - **The canvas is SVG, drawn by our own code**, without a graph library. At most 300 elements are drawn one by one. Above
   that, phones are only shown as groups, from which one can be picked. The canvas and its playback do not depend on the
-  rest of the console, so the landing page can use them alone.
+  rest of the console, so another page can use them alone.
 - **Everything on the screen comes from one store of events, and the view has a place of its own in it.** A saved run
   fills the store once, and a live core goes on filling it. The view can then stop, go back and step while the core
   runs on, also with a core in real time. Pausing the core itself is another action, which only a simulation offers.
 - **A worker holds the events**, as typed arrays with one column each. It reads Parquet with
   [hyparquet](https://github.com/hyparam/hyparquet) if the dataset has it, and JSONL otherwise. Octets and `data` of a
   saved run are read from the file when an event is chosen. For JSONL, the worker remembers where each line starts.
-- **The store has a limit**, about 4 million events. A larger saved run is refused with a message before it loads, unless a
-  core can filter it. With a live core, the oldest events go, and the view shows a gap, as when the core itself dropped some.
+- **The store has a limit**, about 4 million events. Of a larger saved run, the user opens a part, such as a span of time or
+  some phones ([#59](https://github.com/aruizrab/rusty-core/issues/59)). With a live core, the oldest events go, and the view
+  shows a gap, as when the core itself dropped some.
 - **[Protobuf-ES](https://github.com/bufbuild/protobuf-es) makes the messages from `control.proto`** while the console is
   built, with the program `buf` from npm. The generated code is not in the repository.
 - **One client interface has two transports.** It has two functions: one call with one answer, and one stream. To a core in
-  a Web Worker it passes the octets of protobuf on. To a core on a server it speaks REST, made from the annotations in
-  the definition, which Protobuf-ES keeps. What a core can do comes only from its first answer, never from the transport.
+  a Web Worker it passes the octets of protobuf on. To a core on a server it speaks REST, made from the annotations that
+  [#542](https://github.com/aruizrab/rusty-core/pull/542) adds to the definition, and which
+  Protobuf-ES keeps. What a core can do comes only from its first answer, never from the transport.
 - **Decoded fields come from our codec, compiled to wasm** on its own, without the rest of the core. That is 0.2 MB
   compressed. The strength of a cell's signal on the canvas comes from the crate `radio` in the same way, so no formula of
   3GPP is written twice.
@@ -71,5 +75,9 @@ each event.
 - **WebGL.** Draws many thousands of elements. Nobody can read that many, so groups are the better answer.
 - **[ts-proto](https://github.com/stephenh/ts-proto) instead of Protobuf-ES.** Its messages are plain objects without a
   library. We tried Protobuf-ES, which gives the REST transport what it needs, and saw no reason to go on looking.
+- **The `parquet` crate as wasm instead of hyparquet.** We write our files with it, and it already builds for the browser
+  ([ADR 13](0013-event-tables.md)). But hyparquet reads single groups of rows straight from a file on disk, in little
+  code, and we would have to write that part ourselves. We did not measure the crate. Either way, the file may come from a
+  stranger ([#299](https://github.com/aruizrab/rusty-core/issues/299)).
 - **[DuckDB](https://duckdb.org) in the browser.** It would allow SQL over a run, but is far larger than the rest of the
   console together. It can be added later for that purpose.
