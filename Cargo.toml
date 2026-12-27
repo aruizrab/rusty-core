@@ -11,14 +11,14 @@ license = "Apache-2.0"
 repository = "https://github.com/aruizrab/rusty-core"
 publish = false
 
+# After changing a feature here or a profile below, see `env` in .github/workflows/ci.yml
+# about the cache.
 [workspace.dependencies]
 rand_chacha = { version = "0.10.1", default-features = false }
 rand_core = { version = "0.10.0", default-features = false }
 rusty-core-node = { path = "crates/pure/node" }
 serde = { version = "1.0.230", default-features = false, features = ["alloc", "derive"] }
 serde_json = "1.0.157"
-
-# After changing a profile, see `env` in .github/workflows/ci.yml about the cache.
 
 # Less to link, and `target` takes about half the disk once the tests are built.
 # Backtraces still name file and line. For a debugger that shows variables, set

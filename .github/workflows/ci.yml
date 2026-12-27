@@ -17,8 +17,8 @@ env:
   CARGO_TERM_COLOR: always
   # rust-cache does not look at the root Cargo.toml. After a change there of how dependencies
   # are built, such as a profile or a feature, it restores builds that Cargo cannot use, in
-  # every run until Cargo.lock changes. So set RUST_CACHE_GENERATION: 1 here in the same pull
-  # request, or raise it: names that start with RUST are part of the key.
+  # every run until something else changes its key. So set RUST_CACHE_GENERATION: 1 here in
+  # the same pull request, or raise it: names that start with RUST are part of the key.
 
 jobs:
   rust:
