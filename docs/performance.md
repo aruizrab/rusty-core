@@ -165,9 +165,10 @@ all phones share them, and more connections do not make it faster. Threads that 
 Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
 (Intel Xeon). A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and was not measured.
 
-If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can become very slow.
-The program asks for 4 MiB. Many machines allow only 208 KiB, and then a single phone fell to 3 to 6 Mbit/s. This
-allows more:
+If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
+less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
+this machine, because Linux gives twice of what is asked for. With 64 KiB they were not. If a phone is far slower than you expect,
+allow more:
 
 ```sh
 sudo sysctl net.core.rmem_max=4194304
