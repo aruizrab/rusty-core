@@ -37,6 +37,22 @@ The look comes from [`docs/style`](style/README.md). The numbers on the page are
 [Speed and memory](performance.md). What works is what `main` can do, so it can be ahead of the last release and of the
 goals that are complete. Change both when they change.
 
+## The second design
+
+`site-forge/` is another design of the same page, for the maintainer to compare. It is not published. The name of the project
+is a plate of metal in 3D whose O is the core, and it opens into the live network. Build it with
+`scripts/build-site-forge.sh <directory>`, and open it in the same way. It uses `control.js`, `run.js`, `faults.js` and
+`network.yaml` of `site/`.
+
+| File | Does |
+|---|---|
+| `main.js`, `play.js` | Connect the parts with the buttons, and play the steps |
+| `scene.js`, `meshes.js`, `shaders.js` | Draw the 3D scene with WebGL 2, without a library |
+| `pictures.js` | Draws the discs, the tape of messages and the 100,000 dots |
+| `letters.js`, `build/letters.py` | The letters of the name as triangles, and what makes them |
+
+`?quality=1` draws one point per pixel. Without it, the page draws as many as the device can do.
+
 ## Publish it
 
 The workflow [`pages.yml`](../.github/workflows/pages.yml) publishes the page after every change of `main`, to
