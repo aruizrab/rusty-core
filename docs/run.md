@@ -22,6 +22,11 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
 20 MiB larger because some of it is written only at the end, and the core goes on and says so.
 
+If the machine has more than one processor, a thread of its own writes the recording, so the core hardly gets slower.
+Up to about 60 MiB of events can wait for it, for example while the disk is busy. If more come, the core does not wait:
+events are missing in the recording, the program says so once, and [`missing`](datasets.md#repeat-a-run) in the manifest
+says which. Measurements are never missing. With one processor, the core records by itself and gets slower instead.
+
 The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
 interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
 what gNBs do. After the second, or when the program ends, a line says how many more there would have been. A recording

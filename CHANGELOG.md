@@ -12,6 +12,9 @@ says how a new section is made.
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
   `run`. `[jsonl]` alone works as well.
+- On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
+  40% less time. If `run` gets more events than it can record, it goes on without waiting, and the new key
+  [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which are not there.
 - `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of

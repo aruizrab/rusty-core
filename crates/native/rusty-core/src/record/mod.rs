@@ -1,33 +1,85 @@
 //! Records a run in a directory.
 
+mod beside;
+
 use std::env::consts;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::Recorder;
-use rusty_core_node::Observer;
+use rusty_core_dataset::{Missing, Recorder};
+use rusty_core_node::{Observer, RunEvent};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde::Serialize;
 
+pub(crate) use beside::Behind;
+use beside::Beside;
+
 /// A run that is being recorded.
-pub(crate) struct Recording<'a> {
+pub(crate) struct Recording {
     directory: PathBuf,
     /// The directories above it that were made for it, from the outside to the inside.
     above: Vec<PathBuf>,
-    recorder: Recorder<'a, BufWriter<Counted>, Create>,
+    /// `None` only while it changes.
+    place: Option<Place>,
+    /// Whether events are missing.
+    has_gaps: bool,
+}
+
+/// Where the events of a run become files.
+#[expect(clippy::large_enum_variant, reason = "a run has only one")]
+enum Place {
+    /// On the thread of the run.
+    Here(Keeper),
+    Beside(Beside),
+}
+
+/// Turns the events of a run into files, until these are as large as they may get.
+struct Keeper {
+    recorder: Option<FileRecorder>,
+    directory: PathBuf,
     started_at: SystemTime,
     started: Instant,
     /// How many octets its files have so far.
-    #[cfg_attr(
-        not(all(feature = "run", target_os = "linux")),
-        expect(dead_code, reason = "only a run in real time can have any length")
-    )]
     size: Arc<AtomicU64>,
+    limit: Option<u64>,
+    /// What completing it gave, if it is complete because it was full.
+    full: Option<io::Result<String>>,
+}
+
+type FileRecorder = Recorder<BufWriter<Counted>, Create>;
+
+/// How to record.
+pub(crate) struct Options {
+    pub(crate) readers: Readers,
+    /// How many octets the files may have before the recording ends.
+    pub(crate) limit: Option<u64>,
+    /// To record on another thread, and what to do if that is too slow.
+    pub(crate) beside: Option<Behind>,
+}
+
+impl Options {
+    /// For a simulation, of which so many go on at the same time.
+    pub(crate) fn simulation(jobs: usize) -> Self {
+        // A second thread needs a processor that has nothing else to do.
+        let is_idle = processors() / 2 >= jobs;
+        Self {
+            readers: Readers::Usual,
+            limit: None,
+            beside: is_idle.then_some(Behind::Wait),
+        }
+    }
+}
+
+/// How many processors this program can use.
+pub(crate) fn processors() -> usize {
+    thread::available_parallelism().map_or(1, NonZeroUsize::get)
 }
 
 /// A file that adds what is written to it to the size of the recording.
@@ -66,7 +118,7 @@ const BUFFER: usize = 1 << 16;
 const ATTEMPTS: u32 = 10;
 
 /// Creates a file of a dataset.
-pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<Counted>>>;
+pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<Counted>> + Send>;
 
 /// Creates a directory, which must not exist yet, and those above it that are missing. Returns
 /// these, from the outside to the inside. `make` creates one directory.
@@ -114,18 +166,21 @@ fn remove_empty(directories: &[PathBuf]) {
 }
 
 /// Records a simulation in a new directory while `run` runs it, and returns what that returned
-/// and the checksum. `yaml` is the text of the scenario.
+/// and the checksum. `yaml` is the text of the scenario, and `jobs` how many simulations go on at
+/// the same time.
 pub(crate) fn record<T>(
     directory: &Path,
     scenario: &Scenario,
     yaml: &str,
+    jobs: usize,
     simulation: &mut Simulation,
-    run: impl FnOnce(&mut Simulation, &mut Recording<'_>) -> T,
+    run: impl FnOnce(&mut Simulation, &mut Recording) -> T,
 ) -> Result<(T, String), String> {
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
-    let new = |create| Recorder::new(scenario, yaml, &names, &addresses, create);
-    let mut recording = Recording::start(directory, Readers::Usual, new).map_err(cannot_record)?;
+    let new = |create| Recorder::new(scenario, yaml, names, addresses, create);
+    let mut recording =
+        Recording::start(directory, &Options::simulation(jobs), new).map_err(cannot_record)?;
     let result = run(simulation, &mut recording);
     let checksum = recording.finish().map_err(cannot_record)?;
     Ok((result, checksum))
@@ -160,16 +215,21 @@ fn parents(directory: &Path) -> impl Iterator<Item = &Path> {
     parents.filter(|parent| !parent.as_os_str().is_empty())
 }
 
-impl<'a> Recording<'a> {
+impl Recording {
     /// Creates the directory, which must not exist yet, so that no run is ever
     /// overwritten or mixed with another.
     ///
     /// `new` starts the recorder, which creates its files through what it is given.
     pub(crate) fn start(
         directory: &Path,
-        readers: Readers,
-        new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<Counted>, Create>>,
+        options: &Options,
+        new: impl FnOnce(Create) -> io::Result<FileRecorder>,
     ) -> io::Result<Self> {
+        let Options {
+            readers,
+            limit,
+            beside,
+        } = *options;
         let above = create(directory, |it| {
             // Those above are of the user, and may hold other things.
             let readers = if it == directory {
@@ -188,8 +248,23 @@ impl<'a> Recording<'a> {
             let size = Arc::clone(&sum);
             Ok(BufWriter::with_capacity(BUFFER, Counted { file, size }))
         });
-        let recorder = match new(create) {
-            Ok(recorder) => recorder,
+        let place = new(create).and_then(|recorder| {
+            let keeper = Keeper {
+                recorder: Some(recorder),
+                directory: directory.clone(),
+                started_at: SystemTime::now(),
+                started: Instant::now(),
+                size,
+                limit,
+                full: None,
+            };
+            match beside {
+                None => Ok(Place::Here(keeper)),
+                Some(behind) => Beside::start(keeper, behind).map(Place::Beside),
+            }
+        });
+        let place = match place {
+            Ok(place) => place,
             Err(error) => {
                 // What cannot be removed either is not worse than the first problem.
                 if fs::remove_dir_all(&directory).is_ok() {
@@ -199,54 +274,142 @@ impl<'a> Recording<'a> {
             }
         };
         Ok(Self {
-            recorder,
             directory,
             above,
-            started_at: SystemTime::now(),
-            started: Instant::now(),
-            size,
+            place: Some(place),
+            has_gaps: false,
         })
     }
 
     /// What has to watch the run.
     pub(crate) fn observer(&mut self) -> impl Observer<AnyNode> {
-        &mut self.recorder
+        self
     }
 
-    /// The recorder, to tell it about the run.
-    pub(crate) fn recorder(&mut self) -> &mut Recorder<'a, BufWriter<Counted>, Create> {
-        &mut self.recorder
+    /// Records what was seen so far, unless that is happening already.
+    pub(crate) fn flush(&mut self) {
+        if let Some(Place::Beside(beside)) = &mut self.place {
+            beside.flush();
+        }
     }
 
-    /// What went wrong, if anything did. Nothing is recorded after that.
-    pub(crate) fn problem(&self) -> Option<&io::Error> {
-        self.recorder.problem()
+    /// Waits until everything is recorded that was seen so far. The rest is then recorded on this
+    /// thread.
+    fn keeper(&mut self) -> Option<&mut Keeper> {
+        self.place = self.place.take().map(|place| match place {
+            Place::Beside(beside) => Place::Here(beside.into_keeper()),
+            Place::Here(keeper) => Place::Here(keeper),
+        });
+        match &mut self.place {
+            Some(Place::Here(keeper)) => Some(keeper),
+            _ => None,
+        }
     }
 
-    /// How many octets its files have so far, with what is written at the end and grows with the
-    /// run. Up to 16 MiB of rows for the event table in Parquet, and little else, are not counted.
+    /// The same, but only if it takes no time, because nothing more is recorded.
+    fn ended_keeper(&mut self) -> Option<&mut Keeper> {
+        match &self.place {
+            Some(Place::Beside(beside)) if !beside.has_ended() => None,
+            _ => self.keeper().filter(|keeper| !keeper.is_open()),
+        }
+    }
+
+    /// The recorder, to tell it about the run once that has ended.
+    pub(crate) fn recorder(&mut self) -> Option<&mut FileRecorder> {
+        self.keeper()?.recorder.as_mut()
+    }
+
+    /// What went wrong, if anything did. Nothing is recorded after that. It can take a moment
+    /// until this knows.
+    pub(crate) fn problem(&mut self) -> Option<&io::Error> {
+        self.ended_keeper()?.recorder.as_ref()?.problem()
+    }
+
+    /// Whether the files were as large as they may get, and what completing them gave then.
     #[cfg(all(feature = "run", target_os = "linux"))]
-    pub(crate) fn size(&self) -> u64 {
-        self.size.load(Ordering::Relaxed) + self.recorder.waiting()
+    pub(crate) fn take_full(&mut self) -> Option<io::Result<String>> {
+        self.ended_keeper()?.full.take()
+    }
+
+    /// Whether events are missing, because they came too fast.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    pub(crate) const fn has_gaps(&self) -> bool {
+        self.has_gaps
     }
 
     /// Removes the directory, which has nothing but what was recorded, and those that were made for
     /// it.
-    pub(crate) fn abandon(self) -> io::Result<()> {
-        let Self {
-            recorder,
-            directory,
-            above,
-            ..
-        } = self;
-        drop(recorder);
-        fs::remove_dir_all(directory)?;
-        remove_empty(&above);
+    pub(crate) fn abandon(mut self) -> io::Result<()> {
+        drop(self.keeper().map(|keeper| keeper.recorder.take()));
+        fs::remove_dir_all(self.directory)?;
+        remove_empty(&self.above);
         Ok(())
     }
 
     /// Completes the directory and returns the checksum of the dataset.
-    pub(crate) fn finish(self) -> io::Result<String> {
+    pub(crate) fn finish(mut self) -> io::Result<String> {
+        let gone = || io::Error::other("it is complete already");
+        self.keeper().map_or_else(|| Err(gone()), Keeper::finish)
+    }
+}
+
+impl Observer<AnyNode> for &mut Recording {
+    fn wants_events(&self) -> bool {
+        match &self.place {
+            Some(Place::Here(keeper)) => keeper.is_open(),
+            Some(Place::Beside(beside)) => beside.wants_events(),
+            None => false,
+        }
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match &mut self.place {
+            Some(Place::Here(keeper)) => keeper.event(event),
+            Some(Place::Beside(beside)) => {
+                self.has_gaps |= !beside.event(event);
+            }
+            None => {}
+        }
+    }
+}
+
+impl Keeper {
+    /// Whether it records what comes next.
+    fn is_open(&self) -> bool {
+        let recorder = self.recorder.as_ref();
+        recorder.is_some_and(|recorder| recorder.problem().is_none())
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.event(event);
+            if self.is_full() {
+                self.full = Some(self.finish());
+            }
+        }
+    }
+
+    fn missed(&mut self, missing: Missing) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.missed(missing);
+        }
+    }
+
+    /// Whether its files have as many octets as they may, with what is written at the end and grows
+    /// with the run. Up to 16 MiB of rows for the event table in Parquet, and little else, are not
+    /// counted.
+    fn is_full(&self) -> bool {
+        self.limit.is_some_and(|limit| {
+            let size = self.size.load(Ordering::Relaxed);
+            let recorder = self.recorder.as_ref();
+            recorder.is_some_and(|it| it.problem().is_none() && size + it.waiting() >= limit)
+        })
+    }
+
+    /// Completes the files, unless that has happened already.
+    fn finish(&mut self) -> io::Result<String> {
+        let recorder = self.recorder.take();
+        let recorder = recorder.ok_or_else(|| io::Error::other("it is complete already"))?;
         let since_1970 = self.started_at.duration_since(UNIX_EPOCH);
         let host = Host {
             started_at: since_1970.map_or(0, |time| time.as_secs()),
@@ -256,7 +419,7 @@ impl<'a> Recording<'a> {
         };
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
-        Ok(self.recorder.finish()?.checksum)
+        Ok(recorder.finish()?.checksum)
     }
 }
 

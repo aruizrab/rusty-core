@@ -66,7 +66,7 @@ fn record(playback: &Playback, play: impl FnOnce(&mut dyn Observer<AnyNode>)) ->
     let addresses = playback.simulation().addresses.clone();
     let create = |_: &str| Ok(Vec::new());
     let (scenario, yaml) = (playback.scenario(), playback.yaml());
-    let mut recorder = Recorder::new(scenario, yaml, &names, &addresses, create).unwrap();
+    let mut recorder = Recorder::new(scenario, yaml, names, addresses, create).unwrap();
     play(&mut recorder);
     recorder.finish().unwrap()
 }

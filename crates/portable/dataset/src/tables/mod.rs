@@ -179,6 +179,40 @@ impl Rows {
     }
 }
 
+/// Knows which messages a [`Recorder`](crate::Recorder) reads, for somebody who copies events to give
+/// them to it later. Has to see all events that it gets, in their order.
+///
+/// A message is in the row of its sending. The row of its arrival only has its name, which [`Rows`]
+/// remembers, so nobody has to copy it twice.
+#[derive(Default)]
+pub struct Needed {
+    /// The last event that is missing.
+    missing: Option<EventId>,
+    /// Whether a fault struck, which can change a message on its way.
+    has_faults: bool,
+}
+
+impl Needed {
+    /// Whether the recorder reads the message of this event. If not, any other can take its place.
+    pub fn message(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
+        match event.kind {
+            EventKind::Input(Input::Message { .. }) | EventKind::Lost(Input::Message { .. }) => {
+                self.has_faults || event.cause <= self.missing
+            }
+            EventKind::Fault { .. } => {
+                self.has_faults = true;
+                true
+            }
+            _ => true,
+        }
+    }
+
+    /// Events up to this one are missing, so nobody knows what was sent in them.
+    pub const fn missed(&mut self, last: EventId) {
+        self.missing = Some(last);
+    }
+}
+
 /// The files with the events, in each format that is wanted.
 pub(crate) struct Tables<W: Write + Send> {
     rows: Rows,
@@ -220,6 +254,12 @@ impl<W: Write + Send> Tables<W> {
             parquet.add(&row)?;
         }
         Ok(())
+    }
+
+    /// Events are missing. Messages under way may have arrived in them, and must not be remembered
+    /// forever. The names of the others are found out again when they arrive.
+    pub(crate) fn missed(&mut self) {
+        self.rows.under_way.clear();
     }
 
     /// How many octets the files get only at the end, besides rows that wait.

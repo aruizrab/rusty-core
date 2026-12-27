@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
@@ -20,12 +21,12 @@ use rusty_core_crypto::{
     Direction, NasCount,
     key::{KAmf, KGnb, KNasEnc, KNasInt},
 };
-use rusty_core_dataset::{Dataset, Recorder, VERSION};
+use rusty_core_dataset::{Dataset, Missing, Needed, Recorder, VERSION};
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, SimKeys, Simulation, Timer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
@@ -46,8 +47,8 @@ fn record(yaml: &str, watch: impl Observer<AnyNode>) -> Dataset<Vec<u8>> {
     let recorder = Recorder::new(
         &scenario,
         yaml,
-        &simulation.names,
-        &simulation.addresses,
+        simulation.names.clone(),
+        simulation.addresses.clone(),
         |_| Ok(Vec::new()),
     );
     let mut observers = (recorder.expect("memory can be written"), watch);
@@ -1081,8 +1082,8 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
         let result = Recorder::new(
             &scenario,
             &yaml,
-            &simulation.names,
-            &simulation.addresses,
+            simulation.names.clone(),
+            simulation.addresses.clone(),
             create,
         )
         .and_then(|mut recorder| {
@@ -1101,4 +1102,91 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
         let has_manifest = created.borrow().iter().any(|name| name == "manifest.json");
         assert_eq!(has_manifest, space >= before_manifest, "{space}");
     }
+}
+
+/// Records copies of the events without the messages that nobody needs, and leaves out some events.
+struct Copies<R> {
+    recorder: R,
+    needed: Needed,
+    left_out: Range<u64>,
+    missing: Option<Missing>,
+}
+
+impl<F: FnMut(&str) -> io::Result<Vec<u8>>> Observer<AnyNode> for Copies<Recorder<Vec<u8>, F>> {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if self.left_out.contains(&event.id.as_u64()) {
+            match &mut self.missing {
+                Some(missing) => missing.add(event),
+                None => self.missing = Some(Missing::new(event)),
+            }
+            return;
+        }
+        if let Some(missing) = self.missing.take() {
+            self.needed.missed(missing.last_event());
+            self.recorder.missed(missing);
+        }
+        let is_needed = self.needed.message(event);
+        let copy = event.to_owned_with(|message| {
+            if is_needed {
+                message.clone()
+            } else {
+                Message::N2Lost
+            }
+        });
+        self.recorder.event(&copy.get());
+    }
+}
+
+fn record_copies(yaml: &str, left_out: Range<u64>) -> Dataset<Vec<u8>> {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+    let recorder = Recorder::new(&scenario, yaml, names, addresses, |_| Ok(Vec::new()));
+    let mut copies = Copies {
+        recorder: recorder.unwrap(),
+        needed: Needed::default(),
+        left_out,
+        missing: None,
+    };
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut copies);
+    copies.recorder.finish().unwrap()
+}
+
+/// If a fault struck a message, the row of its arrival needs it.
+#[test]
+fn copies_of_events_give_the_same_dataset() {
+    let traffic = include_str!("../../../../scenarios/traffic.yaml");
+    let moving = include_str!("../../../../scenarios/moving-phones.yaml");
+    for yaml in [REGISTRATION, PING, FAULTS, MISBEHAVIOR, traffic, moving] {
+        let copied = record_copies(yaml, 0..0).checksum;
+        assert_eq!(copied, record(yaml, ()).checksum, "{yaml}");
+    }
+}
+
+/// What was under way at the time still gets its name when it arrives.
+#[test]
+fn the_dataset_says_which_events_are_missing() {
+    let yaml = with_tables(PING, "jsonl");
+    let all = jsonl_rows(&record(&yaml, ()));
+    let count = all.len();
+    for (first, last) in [(20, 21), (30, 60), (100, 140)] {
+        let ids = |row: &Value| row["id"].as_u64().unwrap();
+        let left_out = ids(&all[first])..ids(&all[last]) + 1;
+        let dataset = record_copies(&yaml, left_out);
+        let mut expected = all.clone();
+        expected.drain(first..=last);
+        assert_eq!(jsonl_rows(&dataset), expected);
+        let missing = json!([{
+            "first_event": all[first]["id"],
+            "last_event": all[last]["id"],
+            "events": last - first + 1,
+            "from_ns": all[first]["time_ns"],
+            "until_ns": all[last]["time_ns"],
+        }]);
+        assert_eq!(json(&dataset, "manifest.json")["missing"], missing);
+        assert!(last < count);
+    }
+    let whole = record(&yaml, ());
+    assert_eq!(json(&whole, "manifest.json")["missing"], Value::Null);
 }

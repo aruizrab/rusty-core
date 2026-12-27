@@ -44,6 +44,9 @@ macro_rules! usage_of_run {
     };
 }
 
+/// The stack of each thread that runs or records a simulation. The main thread usually has as much.
+const STACK: usize = 8 << 20;
+
 const USAGE: &str = concat!(
     "\
 Usage:
@@ -152,10 +155,10 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     };
 
     // A run that did not end as it should is worth keeping too.
-    let run = |simulation: &mut _, recording: &mut record::Recording<'_>| {
+    let run = |simulation: &mut _, recording: &mut record::Recording| {
         print_run(path, &scenario, simulation, recording.observer())
     };
-    let (result, checksum) = record::record(directory, &scenario, &yaml, &mut simulation, run)?;
+    let (result, checksum) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
     let place = directory.display();
     let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
     result.and(printed)

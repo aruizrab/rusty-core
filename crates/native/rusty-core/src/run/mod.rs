@@ -1,6 +1,6 @@
 //! Runs the core on the clock, with real sockets for the radios outside.
 //!
-//! One thread runs all functions (ADR 15). Others only read the sockets.
+//! One thread runs all functions (ADR 15). Others only read the sockets and write the recording.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -27,7 +27,7 @@ use rusty_core_smf as smf;
 use rusty_core_transport::{Choice, Report, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::record::{Readers, Recording};
+use crate::record::{self, Behind, Options, Readers, Recording};
 use randomness::System;
 
 mod brevity;
@@ -108,8 +108,22 @@ pub(crate) fn run(
     let (names, addresses) = (core.names.clone(), core.addresses.clone());
     let start = |directory| {
         let subscribers = subscribers.iter().copied();
-        let new = |create| Recorder::live(&parsed, &yaml, subscribers, &names, &addresses, create);
-        let recording = Recording::start(directory, Readers::OnlyUser, new);
+        let new = |create| {
+            Recorder::live(
+                &parsed,
+                &yaml,
+                subscribers,
+                names.clone(),
+                addresses.clone(),
+                create,
+            )
+        };
+        let options = Options {
+            readers: Readers::OnlyUser,
+            limit: Some(parsed.capture.size_limit),
+            beside: (record::processors() > 1).then_some(Behind::Skip),
+        };
+        let recording = Recording::start(directory, &options, new);
         let recording = recording.map_err(|error| cannot_record(directory, &error))?;
         Ok::<_, String>((directory, recording))
     };
@@ -120,6 +134,7 @@ pub(crate) fn run(
         page: page.as_ref().map(|page| (page, CurrentMetrics::default())),
         names: &names,
         size_limit: parsed.capture.size_limit,
+        has_warned_of_gap: false,
         has_warned: false,
         failure: None,
     };
@@ -150,7 +165,7 @@ fn cannot_record(directory: &Path, error: &io::Error) -> String {
 struct Observers<'a, W> {
     printer: Brief<'a, W>,
     /// With its directory.
-    recording: Option<(&'a Path, Recording<'a>)>,
+    recording: Option<(&'a Path, Recording)>,
     /// Has to know which phone has which address.
     gateway: Option<&'a Gateway>,
     /// What Prometheus gets, and what it is made from.
@@ -158,6 +173,8 @@ struct Observers<'a, W> {
     names: &'a BTreeMap<NodeId, String>,
     /// How many octets the files of the recording may have.
     size_limit: u64,
+    /// Whether the user knows that events are missing.
+    has_warned_of_gap: bool,
     /// Whether the user knows that recording has failed.
     has_warned: bool,
     /// Why the recording could not be completed when it was full.
@@ -181,7 +198,6 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
         }
         if let Some((_, recording)) = &mut self.recording {
             recording.observer().event(event);
-            self.end_full_recording();
         }
     }
 }
@@ -196,30 +212,40 @@ impl<W: Write> Observers<'_, W> {
         {
             page.show(text);
         }
-        if !self.has_warned
-            && let Some((directory, recording)) = &self.recording
-            && let Some(problem) = recording.problem()
-        {
-            self.has_warned = true;
+        if let Some((directory, recording)) = &mut self.recording {
             let directory = directory.display();
-            warn(format_args!(
-                "nothing more is recorded in {directory}: {problem}"
-            ));
+            recording.flush();
+            if !self.has_warned
+                && let Some(problem) = recording.problem()
+            {
+                self.has_warned = true;
+                warn(format_args!(
+                    "nothing more is recorded in {directory}: {problem}"
+                ));
+            }
+            if !self.has_warned_of_gap && recording.has_gaps() {
+                self.has_warned_of_gap = true;
+                warn(format_args!(
+                    "events are missing in {directory}, because this machine cannot record them as \
+                     fast as they come. The core goes on, and the manifest says which"
+                ));
+            }
         }
+        self.end_full_recording();
         self.printer.flush().map_err(crate::cannot_write_output)
     }
 
-    /// Completes the recording if it is as large as it may get, so that nobody can fill the disk.
+    /// Says so if the recording was as large as it may get, and so is complete.
     fn end_full_recording(&mut self) {
-        let is_full = |(_, recording): &mut (&Path, Recording<'_>)| {
-            recording.problem().is_none() && recording.size() >= self.size_limit
+        let Some((place, recording)) = &mut self.recording else {
+            return;
         };
-        let Some((place, recording)) = self.recording.take_if(is_full) else {
+        let Some(result) = recording.take_full() else {
             return;
         };
         let directory = place.display();
         let limit = self.size_limit >> 20;
-        match recording.finish() {
+        match result {
             Ok(checksum) => warn(format_args!(
                 "the recording in {directory}, sha256:{checksum}, has reached {limit} MiB and ends \
                  here, but the core goes on. For a longer one, raise size_limit_mib"
@@ -231,6 +257,7 @@ impl<W: Write> Observers<'_, W> {
                 self.failure = Some(cannot_record(place, &error));
             }
         }
+        self.recording = None;
     }
 
     /// Completes the recording, unless that has happened already.
@@ -619,6 +646,7 @@ mod tests {
             page: None,
             names: &names,
             size_limit: 0,
+            has_warned_of_gap: false,
             has_warned: false,
             failure: None,
         };
@@ -666,24 +694,30 @@ mod tests {
 
     #[test]
     fn a_flood_ends_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit(FLOOD, 0, true);
+        for beside in [None, Some(Behind::Skip)] {
+            ends_at_its_limit(FLOOD, 0, true, beside);
+        }
     }
 
     /// As on a disk that is full at the end. The core goes on, and the program says it when it ends.
     #[test]
     fn a_full_recording_that_cannot_be_completed_is_an_error_at_the_end() {
-        ends_at_its_limit(FLOOD, 1, false);
+        for beside in [None, Some(Behind::Skip)] {
+            ends_at_its_limit(FLOOD, 1, false, beside);
+        }
     }
 
     /// They are only written at the end, but count from the start.
     #[test]
     fn measurements_end_a_recording_and_the_core_goes_on() {
-        ends_at_its_limit("measure_every: 1ms", 10, true);
+        for beside in [None, Some(Behind::Skip)] {
+            ends_at_its_limit("measure_every: 1ms", 10, true, beside);
+        }
     }
 
     /// Between two packets of a flood pass so many milliseconds. It cannot be completed if its
     /// directory is gone.
-    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool) {
+    fn ends_at_its_limit(capture: &str, pause: u64, can_complete: bool, beside: Option<Behind>) {
         let yaml = format!(
             "format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n\
              capture: {{{capture}, size_limit_mib: 1}}\n"
@@ -692,10 +726,19 @@ mod tests {
         let secrets = KeyFile::parse(KEYS, &parsed).unwrap();
         let mut core = LiveCore::new(&parsed, &secrets, System::default(), 0).unwrap();
         let (names, addresses) = (core.names.clone(), core.addresses.clone());
-        let directory =
-            std::env::temp_dir().join(format!("rusty-core-limit-{pause}-{}", process::id()));
-        let new = |create| Recorder::live(&parsed, &yaml, [], &names, &addresses, create);
-        let recording = Recording::start(&directory, Readers::OnlyUser, new).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "rusty-core-limit-{pause}-{}-{}",
+            beside.is_some(),
+            process::id()
+        ));
+        let options = Options {
+            readers: Readers::OnlyUser,
+            limit: Some(parsed.capture.size_limit),
+            beside,
+        };
+        let new =
+            |create| Recorder::live(&parsed, &yaml, [], names.clone(), addresses.clone(), create);
+        let recording = Recording::start(&directory, &options, new).unwrap();
         let rights = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(rights & 0o777, 0o700);
         let mut printed = Vec::new();
@@ -706,6 +749,7 @@ mod tests {
             page: None,
             names: &names,
             size_limit: parsed.capture.size_limit,
+            has_warned_of_gap: false,
             has_warned: false,
             failure: None,
         };
@@ -719,7 +763,8 @@ mod tests {
         let mut sent = 0;
         while observers.recording.is_some() {
             sent += 1;
-            assert!(sent < 10_000);
+            // On its own thread, it can take longer until it is full.
+            assert!(sent < 10_000 || beside.is_some() && sent < 1_000_000);
             let message = Message::N3(TunnelDatagram::new(packet.to_vec()));
             core.sim.send(peer, UPF, message, &mut observers);
             let next = core.sim.now().after(Duration::from_millis(pause));

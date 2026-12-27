@@ -7,11 +7,13 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,12 +21,13 @@ use std::time::{Duration, Instant};
 use rustix::net::{AddressFamily, Protocol, RecvFlags, SendFlags, SocketFlags, SocketType};
 use rusty_core_codec::gtpu::{Message as Tunneled, Packet};
 use rusty_core_codec::traffic::TunnelDatagram;
-use rusty_core_node::Time;
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{Configuration, KeyFile};
-use rusty_core_sctp::{Config, Ctx, Endpoint};
-use rusty_core_setup::{AMF, AnyNode, Between, Message, UPF};
+use rusty_core_sctp::{AssociationId, Config, Ctx, Endpoint, Event};
+use rusty_core_setup::{AMF, AnyNode, Between, Event as Report, Message, Timer, UPF};
 use rusty_core_sim::{Outbound, Sim};
 use rusty_core_ue::Command as Order;
+use serde_json::Value;
 use smoltcp::iface::{Config as StackConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{CongestionControl, Socket, SocketBuffer};
@@ -36,7 +39,7 @@ mod common;
 mod radio;
 
 use common::{AMF_PORT, GNB_PORT, Host, message};
-use radio::GNB;
+use radio::{GNB, PHONE};
 
 const CORE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 5);
 const RADIO: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -60,35 +63,53 @@ impl Drop for Core {
 
 /// A radio with a phone, connected to the core by real sockets.
 struct Radio {
+    own: Ipv4Addr,
+    changed: Changed,
     gnb: Host,
     n2: OwnedFd,
     n3: UdpSocket,
     sim: Sim<AnyNode, Between>,
     started: Instant,
-    /// How many messages of the AMF the radio has.
-    taken: usize,
+    /// The association with the AMF, once it is open.
+    opened: Option<AssociationId>,
     /// The last that the phone sent on N3.
     last: Option<Vec<u8>>,
 }
 
+/// The phones that reported something.
+#[derive(Default)]
+struct Changed(Vec<NodeId>);
+
+impl Observer<AnyNode> for Changed {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Report>) {
+        if let EventKind::Reported(Report::Phone(_)) = event.kind {
+            self.0.push(event.node);
+        }
+    }
+}
+
 impl Radio {
-    fn new(configuration: &str) -> Self {
+    fn new(configuration: &str, keys: &str, own: Ipv4Addr) -> Self {
         let configuration = Configuration::parse(configuration).unwrap();
-        let keys = KeyFile::parse(KEYS, &configuration).unwrap();
+        let keys = KeyFile::parse(keys, &configuration).unwrap();
         let sctp = std::num::NonZeroU32::new(132).map(Protocol::from_raw);
         let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
         let n2 = rustix::net::socket_with(AddressFamily::INET, SocketType::RAW, flags, sctp);
         let n2 = n2.expect("needs root");
-        rustix::net::bind(&n2, &SocketAddrV4::new(RADIO, 0)).unwrap();
-        let n3 = UdpSocket::bind((RADIO, 2152)).unwrap();
+        rustix::net::bind(&n2, &SocketAddrV4::new(own, 0)).unwrap();
+        // The core answers many phones faster than this radio reads.
+        rustix::net::sockopt::set_socket_recv_buffer_size(&n2, 4 * 1024 * 1024).unwrap();
+        let n3 = UdpSocket::bind((own, 2152)).unwrap();
         n3.set_nonblocking(true).unwrap();
         let mut radio = Self {
-            gnb: Host::new(&[&RADIO.to_string()], GNB_PORT, Config::default(), 1),
+            gnb: Host::new(&[&own.to_string()], GNB_PORT, Config::default(), 1),
+            own,
+            changed: Changed::default(),
             n2,
             n3,
-            sim: radio::radio(&configuration, &keys, SUPI, RADIO),
+            sim: radio::radio(&configuration, &keys, SUPI, own),
             started: Instant::now(),
-            taken: 0,
+            opened: None,
             last: None,
         };
         radio
@@ -112,28 +133,29 @@ impl Radio {
         let mut buffer = vec![0; 65_535];
         while let Ok((length, _)) = rustix::net::recv(&self.n2, &mut buffer, RecvFlags::empty()) {
             // The header of IPv4 has no options.
-            let own = IpAddr::from(RADIO);
+            let own = IpAddr::from(self.own);
             if buffer[12..16] == CORE.octets() {
                 let octets = &buffer[20..length];
                 self.call(|endpoint, ctx| endpoint.receive(CORE.into(), own, octets, ctx));
             }
         }
         self.call(Endpoint::expire);
-        let Some(id) = self.gnb.opened() else {
+        self.opened = self.opened.or_else(|| self.gnb.opened());
+        let Some(id) = self.opened else {
             return; // The gNB speaks first, and nobody would hear it.
         };
-        let messages = self.gnb.messages();
-        for message in &messages[self.taken..] {
-            let message = Message::N2(message.payload.clone());
-            self.sim.send(AMF, GNB, message, &mut ());
+        for event in std::mem::take(&mut self.gnb.events) {
+            if let Event::Received { message, .. } = event {
+                let message = Message::N2(message.payload);
+                self.sim.send(AMF, GNB, message, &mut ());
+            }
         }
-        self.taken = messages.len();
         while let Ok(length) = self.n3.recv(&mut buffer) {
             let datagram = TunnelDatagram::new(buffer[..length].to_vec());
             self.sim.send(UPF, GNB, Message::N3(datagram), &mut ());
         }
         let now = Time::ZERO.after(self.started.elapsed());
-        self.sim.run_until(now, &mut ());
+        self.sim.run_until(now, &mut self.changed);
         for Outbound { message: out, .. } in self.sim.take_outbound() {
             match out {
                 Message::N2(octets) => {
@@ -268,10 +290,57 @@ fn measure(
     f64::from(u32::try_from(octets / 1000).unwrap()) * 8.0 / 1000.0 / LONG.as_secs_f64()
 }
 
+fn variable(name: &str, usual: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| usual.to_owned())
+}
+
+/// Starts the core in a new directory. It records there if `RECORD` is `yes`.
+fn start(configuration: &str, keys: &str) -> (Core, PathBuf) {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("speed");
+    if directory.exists() {
+        std::fs::remove_dir_all(&directory).unwrap(); // Of a test that failed.
+    }
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("core.yaml"), configuration).unwrap();
+    let mut private = std::fs::OpenOptions::new();
+    let private = private.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = private.open(directory.join("keys.yaml")).unwrap();
+    file.write_all(keys.as_bytes()).unwrap();
+    let recording = (variable("RECORD", "no") == "yes").then_some("recording");
+    let core = Command::new(variable("PROGRAM", env!("CARGO_BIN_EXE_rusty-core")))
+        .args(["run", "core.yaml", "keys.yaml"])
+        .args(recording)
+        .current_dir(&directory)
+        .stdout(Stdio::null())
+        .spawn();
+    let core = Core(core.unwrap());
+    thread::sleep(Duration::from_secs(1));
+    (core, directory)
+}
+
+/// Ends the core in order, and says how much of the recording is missing, if there is one.
+fn stop(mut core: Core, directory: &Path) {
+    let id = core.0.id().to_string();
+    let told = Command::new("kill").args(["-INT", &id]).status().unwrap();
+    assert!(told.success() && core.0.wait().unwrap().success());
+    if let Ok(manifest) = std::fs::read(directory.join("recording/manifest.json")) {
+        let manifest: Value = serde_json::from_slice(&manifest).unwrap();
+        let gaps = manifest["missing"].as_array().cloned().unwrap_or_default();
+        let missing = gaps.iter().filter_map(|gap| gap["events"].as_u64());
+        let missing: u64 = missing.sum();
+        let last = gaps.last().map(|gap| gap["last_event"].clone());
+        println!(
+            "{missing} events are missing in {} gaps, the last at {last:?}",
+            gaps.len()
+        );
+    }
+    // It belongs to root, so `cargo clean` of the user could not remove it.
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 #[ignore = "measures the speed, as root"]
 fn tcp_of_a_phone() {
-    let variable = |name, usual: &str| std::env::var(name).unwrap_or_else(|_| usual.to_owned());
     let access = variable("ACCESS", "access: sockets");
     let host: Ipv4Addr = variable("HOST", "127.0.0.9").parse().unwrap();
     let configuration = format!(
@@ -280,24 +349,12 @@ network: {{plmn: 999-70, slices: [1]}}
 n2: {{sctp: user_space}}
 gnbs: [{{id: 000001/24, addresses: [{RADIO}]}}]
 n6: {{{access}, allow: [{host}]}}
-"
+{}
+",
+        variable("CAPTURE", "")
     );
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("speed");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(directory.join("core.yaml"), &configuration).unwrap();
-    let mut private = std::fs::OpenOptions::new();
-    let private = private.write(true).create(true).truncate(true).mode(0o600);
-    let mut file = private.open(directory.join("keys.yaml")).unwrap();
-    file.write_all(KEYS.as_bytes()).unwrap();
-    let core = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
-        .args(["run", "core.yaml", "keys.yaml"])
-        .current_dir(&directory)
-        .stdout(Stdio::null())
-        .spawn();
-    let core = Core(core.unwrap());
-    thread::sleep(Duration::from_secs(1));
-
-    let mut radio = Radio::new(&configuration);
+    let (core, directory) = start(&configuration, KEYS);
+    let mut radio = Radio::new(&configuration, KEYS, RADIO);
     let phone = |radio: &Radio| radio::phone(&radio.sim).clone();
     radio.repeat(&Order::Register, |radio| phone(radio).is_registered());
     radio.repeat(&radio::open_session(), |radio| {
@@ -361,13 +418,122 @@ n6: {{{access}, allow: [{host}]}}
         "to the phone: {down:.0} Mbit/s, processor {:.0}%",
         share(between, after)
     );
-    // It belongs to root, so `cargo clean` of the user could not remove it.
-    std::fs::remove_dir_all(directory).unwrap();
+    stop(core, &directory);
+}
+
+/// How many phones can register and open a data session, `PHONES` within `WITHIN` seconds.
+#[test]
+#[ignore = "measures the speed, as root"]
+fn many_phones() {
+    let count: u32 = variable("PHONES", "1000").parse().unwrap();
+    let within: u32 = variable("WITHIN", "10").parse().unwrap();
+    let configuration = format!(
+        "format: 1
+network: {{plmn: 999-70, slices: [1]}}
+n2: {{sctp: user_space}}
+{}
+",
+        variable("CAPTURE", "")
+    );
+    let mut keys = "format: 1
+home_network: [{id: 1, profile: b, private_key: \
+                f1ab1074477ebcc7f554ea1c5fc368b1616730155e0041ac447d6301975fecda}]
+subscribers:
+"
+    .to_owned();
+    let supi = |number| format!("imsi-99970{number:010}");
+    for number in 1..=count {
+        let supi = supi(number);
+        let key = "k: 00112233445566778899aabbccddeeff, opc: 63bfa50ee6523365ff14c1f45f88737d";
+        writeln!(keys, "  - {{supi: {supi}, {key}}}").unwrap();
+    }
+    let (core, directory) = start(&configuration, &keys);
+    let mut radio = Radio::new(&configuration, &keys, RADIO);
+    let configuration = Configuration::parse(&configuration).unwrap();
+    let parsed = KeyFile::parse(&keys, &configuration).unwrap();
+    let id = |number| NodeId::new(PHONE.group(), number);
+    for number in 2..=count {
+        let supi = supi(number).parse().unwrap();
+        radio::add_phone(&mut radio.sim, id(number), &configuration, &parsed, supi);
+    }
+    let pause = Duration::from_millis(1);
+    let ready = Instant::now();
+    while ready.elapsed() < Duration::from_secs(2) {
+        radio.step();
+        thread::sleep(pause);
+    }
+
+    let before = (processor_time(&core), functions_time(&core));
+    let started = Instant::now();
+    // When each was told to register, and how long it took until it had a session.
+    let mut told = BTreeMap::new();
+    let mut took = Vec::new();
+    let mut asked = BTreeSet::new();
+    let mut slowest_step = Duration::ZERO;
+    while took.len() < count as usize && started.elapsed() < Duration::from_secs(60) {
+        let step = Instant::now();
+        let millis = u32::try_from(started.elapsed().as_millis()).unwrap();
+        let each_second = count.checked_div(within);
+        let due = each_second.map_or(count, |phones| millis.saturating_mul(phones) / 1000);
+        // It takes a phone a moment to conceal its identity, and the radio has other things to do too.
+        let next = u32::try_from(told.len()).unwrap() + 1;
+        for number in next..=due.min(count).min(next + 20) {
+            let phone = id(number);
+            told.insert(phone, Instant::now());
+            radio
+                .sim
+                .send(phone, phone, Order::Register.into(), &mut ());
+        }
+        radio.step();
+        for phone in std::mem::take(&mut radio.changed.0) {
+            let Some(AnyNode::Phone(state)) = radio.sim.node(phone) else {
+                continue;
+            };
+            if state.data_sessions().count() == 1 {
+                if let Some(told) = told.get(&phone)
+                    && asked.remove(&phone)
+                {
+                    took.push(told.elapsed());
+                }
+            } else if state.is_registered() && !asked.contains(&phone) {
+                asked.insert(phone);
+                let order = radio::open_session().into();
+                radio.sim.send(phone, phone, order, &mut ());
+            }
+        }
+        slowest_step = slowest_step.max(step.elapsed());
+        thread::sleep(pause);
+    }
+    let all = started.elapsed();
+    let used = processor_time(&core).saturating_sub(before.0);
+    let functions = functions_time(&core).saturating_sub(before.1);
+    took.sort_unstable();
+    let at = |share: usize| took.get(took.len() * share / 100).copied();
+    println!(
+        "{} of {count} phones have a session after {all:.1?}. It took them {:.0?} (median), \
+         {:.0?} (99%), {:.0?} (all). Processor time of the core: {used:.1?}, \
+         {functions:.1?} of it for its functions. The radio stopped for \
+         {slowest_step:.0?} at most.",
+        took.len(),
+        at(50).unwrap_or_default(),
+        at(99).unwrap_or_default(),
+        took.last().copied().unwrap_or_default(),
+    );
+    stop(core, &directory);
 }
 
 /// How long the core has used processors, of which there are more than one.
 fn processor_time(core: &Core) -> Duration {
-    let path = format!("/proc/{}/stat", core.0.id());
+    time_in(&format!("/proc/{}/stat", core.0.id()))
+}
+
+/// The same for the thread with all functions of the core.
+fn functions_time(core: &Core) -> Duration {
+    let id = core.0.id();
+    time_in(&format!("/proc/{id}/task/{id}/stat"))
+}
+
+fn time_in(path: &str) -> Duration {
     let line = std::fs::read_to_string(path).unwrap();
     // The 14th and 15th, in hundredths of a second (proc(5)). The name is the second.
     let after_name = line.rsplit_once(')').unwrap().1;

@@ -65,13 +65,13 @@ pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
 }
 
 type Create = Box<dyn FnMut(&str) -> io::Result<Shared>>;
-type Memory<'a> = Recorder<'a, Shared, Create>;
+type Memory = Recorder<Shared, Create>;
 
 /// `start` is the run before anything happened, and `play` returns it at the end.
 fn record(
     start: &Playback,
     take: &Function,
-    play: impl FnOnce(&mut Memory<'_>, &Files<'_>) -> Result<Playback, JsValue>,
+    play: impl FnOnce(&mut Memory, &Files<'_>) -> Result<Playback, JsValue>,
 ) -> Result<String, JsValue> {
     let simulation = start.simulation();
     let files = Files {
@@ -85,11 +85,11 @@ fn record(
         contents.insert(name.to_owned(), file.clone());
         Ok(file)
     });
-    let mut recorder: Memory<'_> = Recorder::new(
+    let mut recorder: Memory = Recorder::new(
         start.scenario(),
         start.yaml(),
-        &simulation.names,
-        &simulation.addresses,
+        simulation.names.clone(),
+        simulation.addresses.clone(),
         create,
     )
     .map_err(internal)?;
