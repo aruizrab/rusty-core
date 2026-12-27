@@ -166,7 +166,11 @@ impl Smf {
         {
             // The timer goes on.
             if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
-                session.stage = Stage::Authorizing { create, terms };
+                session.stage = Stage::Authorizing {
+                    create,
+                    terms,
+                    newer: None,
+                };
             }
             return;
         }

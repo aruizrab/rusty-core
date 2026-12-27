@@ -349,6 +349,44 @@ fn the_udm_and_the_pcf_share_the_time() {
     );
 }
 
+/// The PCF decides twice, and the first decision, which is its answer, arrives last.
+#[test]
+fn a_change_can_overtake_the_answer() {
+    let mut core = with_pcf();
+    let request = core.asked();
+    let context = request.operation.notify;
+    assert_eq!(core.want(context, rule(20, 8)), []);
+    let unusable = UpdateNotify {
+        policy: reference(),
+        context,
+        decision: rule(20, 1),
+    };
+    let refused = Err(npcf::Error::RulePermanentError);
+    assert_eq!(core.notify(unusable), (refused, vec![]));
+    core.decide(&request, Ok(rule(50, 9)));
+    core.sent();
+    assert_eq!(limit(&core), 20);
+}
+
+/// What it said about another policy does not count.
+#[test]
+fn a_change_of_another_policy_does_not_overtake_the_answer() {
+    let mut core = with_pcf();
+    let request = core.asked();
+    let other = UpdateNotify {
+        policy: SmPolicyRef {
+            number: 6,
+            ..reference()
+        },
+        context: request.operation.notify,
+        decision: rule(20, 8),
+    };
+    assert_eq!(core.notify(other), (Ok(()), vec![]));
+    core.decide(&request, Ok(rule(50, 9)));
+    core.sent();
+    assert_eq!(limit(&core), 50);
+}
+
 /// The session ends before the PCF has decided.
 #[test]
 fn nobody_waits_for_the_pcf_after_the_end() {

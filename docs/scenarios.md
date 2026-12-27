@@ -252,6 +252,8 @@ ends. `pcf: {}` is a PCF without changes. Data sessions then may do the same as 
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
   `PolicyReverted` of the PCF, `SessionChanged` of the phone and `DataSessionChanged` of the SMF.
 - The core does not call a phone without a connection for this. The data session changes when the phone uses it again.
+- The PCF tells the SMF once. If a fault loses that message, the data session keeps what it has until the next change
+  of its slice.
 - **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
   alike.
 
@@ -619,8 +621,8 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers the outages, and the PCF the changes. Messages that were on their way still reach it, except on
-  an association that is lost. A phone only learns that its gNB restarted when it uses its
+  The NSSF also remembers the outages. The PCF also remembers the changes and which data sessions are open. Messages that
+  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
   connection the next time.
 
 ## Protection of signaling

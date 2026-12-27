@@ -24,6 +24,7 @@
 //! - It does not know subscribers, and has no UDR to ask.
 //! - It decides nothing for the AMF, such as a limit for the whole phone (TS 29.507).
 //! - An SMF that refuses a change is not asked again. The session stays as it is.
+//! - It tells the SMF of a change once, and does not notice if that is lost (#625).
 
 #![no_std]
 

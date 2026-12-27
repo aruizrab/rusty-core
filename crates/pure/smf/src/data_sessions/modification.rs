@@ -169,7 +169,12 @@ impl Smf {
         let Some(session) = session else {
             return;
         };
-        let Stage::Authorizing { create, terms } = session.stage else {
+        let Stage::Authorizing {
+            create,
+            terms,
+            newer,
+        } = session.stage
+        else {
             return;
         };
         let terms = match result {
@@ -177,7 +182,8 @@ impl Smf {
                 reference,
                 decision,
             }) => {
-                let decided = terms.with(decision);
+                let newer = newer.filter(|(policy, _)| *policy == reference);
+                let decided = terms.with(newer.map_or(decision, |(_, decision)| decision));
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
                 let policy = Policy::new(reference, decided.unwrap_or(terms));
                 session.policy = Some(Box::new(policy));
@@ -189,10 +195,17 @@ impl Smf {
     }
 
     /// The PCF decided anew. The SMF does that at once, or when the session allows it (TS 29.512
-    /// §4.2.3.2, note).
+    /// §4.2.3.2, note). That can arrive before the answer to its question, on which it then waits.
     fn policy_changed(&mut self, update: &UpdateNotify) -> Result<(), npcf::Error> {
         let session = self.data_sessions.contexts.get_mut(&update.context);
-        let policy = session.and_then(|session| session.policy.as_deref_mut());
+        let session = session.ok_or(npcf::Error::ContextNotFound)?;
+        if let Stage::Authorizing { terms, newer, .. } = &mut session.stage {
+            let decided = terms.with(update.decision);
+            decided.ok_or(npcf::Error::RulePermanentError)?;
+            *newer = Some((update.policy, update.decision));
+            return Ok(());
+        }
+        let policy = session.policy.as_deref_mut();
         let policy = policy.filter(|policy| policy.reference == update.policy);
         let policy = policy.ok_or(npcf::Error::ContextNotFound)?;
         let wanted = policy.wanted.with(update.decision);

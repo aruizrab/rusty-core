@@ -174,6 +174,20 @@ fn the_lowest_and_highest_rates_reach_the_phone() {
     }
 }
 
+/// The sessions of slice 2 change at 3.5 and 7.5 seconds. One opens just before that, and the answer
+/// of the PCF is on its way for longer than the change.
+#[test]
+fn a_change_can_overtake_the_answer_to_a_new_session() {
+    let late =
+        "\nfaults: {late: {at: 0s, for: 3490ms, do: delay, by: 1s, interface: sbi, from: pcf}}\n";
+    let mut run = Run::new(&format!("{EXAMPLE}{late}"));
+    run.until(7);
+    let low = run.limits().into_iter().filter(|it| *it == (1_000, 5_000));
+    assert_eq!(low.count(), 5);
+    run.until(10);
+    assert_eq!(run.limits(), [(50_000, 100_000); 7]);
+}
+
 #[test]
 fn a_pcf_that_restarts_forgets_nothing() {
     let restart = "\nfaults: {again: {at: 5s, do: restart, node: pcf}}\n";
