@@ -14,13 +14,9 @@ mod lab;
 #[path = "../../../../pure/sctp/tests/kernel/vm.rs"]
 mod vm;
 
-use std::net::IpAddr;
-
-use common::{AMF_PORT, GNB_PORT, Host, chunks, init, ip, message, millis, names};
+use common::{AMF_PORT, GNB_PORT, Host, ip, message};
 use lab::{ITS_V4, ITS_V6, Lab, OUR_V4, OUR_V6, config};
-use rusty_core_sctp::packet::{Builder, Chunk, Parameter, ParameterKind};
-use rusty_core_sctp::{CloseReason, Config, Datagram};
-use vm::{IpPacket, Output, SCTP};
+use rusty_core_sctp::{CloseReason, Config};
 
 const OURS: &str = "using our own SCTP in user space, because ";
 const KERNEL: &str = "using the SCTP of the kernel, because ";
@@ -347,29 +343,7 @@ fn the_choice_can_be_forced() {
     lab.wait_for_line("the message is too long");
 }
 
-/// Sends one chunk to the core from an address that is not ours, and returns the answer.
-fn ask(lab: &mut Lab, from: IpAddr, tag: u32, chunk: &Chunk<'_>) -> [Datagram; 1] {
-    lab.vm.send(&IpPacket {
-        protocol: SCTP,
-        from,
-        to: ip(ITS_V4[0]),
-        octets: Builder::new(GNB_PORT, AMF_PORT, tag).with(chunk).finish(),
-    });
-    loop {
-        if let Output::Packet(packet) = lab.vm.output.recv_timeout(millis(20_000)).unwrap()
-            && packet.to == from
-        {
-            return [Datagram {
-                source: None,
-                destination: from,
-                octets: packet.octets,
-            }];
-        }
-    }
-}
-
-/// A peer can name other addresses, and where the machine has `addip_enable`, it can also ask to
-/// use one of them first (RFC 5061 §4.2.4). That must not get it past a list of allowed peers.
+/// The test of the same name for `rusty-core run` shows that the user hears of it.
 #[test]
 #[ignore = "needs a virtual machine"]
 fn a_peer_cannot_pretend_to_have_an_address() {
@@ -377,27 +351,10 @@ fn a_peer_cannot_pretend_to_have_an_address() {
     lab.vm.run("echo 1 >/proc/sys/net/sctp/addip_enable");
     lab.vm.run(&format!("{} &", echo("kernel", &ITS_V4)));
     lab.wait_for_line(KERNEL);
+    lab.pretend("192.0.2.9", "192.0.2.7");
+    lab.wait_for_line("Unproven 192.0.2.7");
 
-    let (own, other) = (ip("192.0.2.9"), ip("192.0.2.7"));
-    let mut parameters = Vec::new();
-    Parameter::write_address(&mut parameters, other);
-    // Set Primary Address: its type, its length, a number for the answer, and the address.
-    parameters.extend([0xC0, 0x04, 0, 16, 0, 0, 0, 1]);
-    Parameter::write_address(&mut parameters, other);
-    let answer = ask(&mut lab, own, 0, &Chunk::Init(init(&parameters)));
-    let Some(Chunk::InitAck(init_ack)) = chunks(&answer).next() else {
-        panic!("{:?}", names(&answer));
-    };
-    let cookie = Parameter::list(init_ack.parameters).find_map(|it| match it.kind {
-        ParameterKind::Cookie(cookie) => Some(cookie),
-        _ => None,
-    });
-    let cookie = Chunk::CookieEcho(cookie.unwrap());
-    let answer = ask(&mut lab, own, init_ack.tag, &cookie);
-    assert_eq!(names(&answer), ["COOKIE ACK"]);
-    lab.down = vec![own, other];
-
-    // The next one is the first that the core hears of.
+    // The next one is the first association that the core hears of.
     lab.connect(&ITS_V4[..1]);
     let line = lab.wait_for_line("Opened");
     assert!(line.contains(OUR_V4[0]), "{line}");

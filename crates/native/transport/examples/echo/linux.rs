@@ -42,6 +42,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         let pause = (!waiting.is_empty()).then_some(Duration::from_millis(5));
         match transport.next(pause) {
             Some(Report::Status(status)) => println!("{status}"),
+            Some(Report::Unproven(address)) => println!("Unproven {address}"),
             Some(Report::Event(Event::Received {
                 association,
                 message,

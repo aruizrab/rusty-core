@@ -24,7 +24,7 @@ use rusty_core_setup::{
 };
 use rusty_core_sim::{Outbound, Sim};
 use rusty_core_smf as smf;
-use rusty_core_transport::{Choice, Report, Settings, Transport};
+use rusty_core_transport::{Choice, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::record::{Readers, Recording};
@@ -309,6 +309,7 @@ fn serve(
             complaints.lost_on_n6 += content.lost_on_n6;
             complaints.on_n3.take(&mut content.strangers);
             complaints.on_n2.take(&mut connections.strangers);
+            complaints.unproven.take(&mut connections.unproven);
             for (interface, text) in complaints.report(started.elapsed()) {
                 observers.printer.note(interface, &text, sim.now());
             }
@@ -316,11 +317,7 @@ fn serve(
                 observers.printer.note("n6", &text, sim.now());
             }
             for report in content.n2 {
-                let news = match report {
-                    Report::Status(status) => vec![News::Note(status.to_string())],
-                    Report::Event(event) => connections.handle(event),
-                };
-                tell(sim, news, observers);
+                tell(sim, connections.take(report), observers);
             }
             for (from, octets) in content.n3 {
                 tunnels.received(from, &octets);

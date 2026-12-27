@@ -59,5 +59,5 @@ its addresses one by one, and "any address" is not possible.
 
 With the kernel's SCTP and `net.sctp.addip_enable=1`, which is off by default, a radio can ask to be reached first at
 another address than the one it connects from. The core does not know yet whether that address belongs to the radio, so
-it refuses the connection. Otherwise a stranger could name an address from the
+it refuses the connection, and the log says so. Otherwise a stranger could name an address from the
 [list of allowed gNBs](run.md#who-may-attach).
