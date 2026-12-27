@@ -80,6 +80,7 @@ pub(crate) fn smf(
     address: Ipv4Addr,
     upf: NodeId,
     udm: NodeId,
+    pcf: Option<NodeId>,
     epoch: Timestamp,
 ) -> Smf {
     let networks = slices.iter().zip(0..).map(|(slice, number)| {
@@ -107,6 +108,7 @@ pub(crate) fn smf(
         address,
         upfs: [upf].into(),
         udm,
+        pcf,
         networks: networks.collect(),
         epoch,
     })

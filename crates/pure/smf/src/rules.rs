@@ -1,25 +1,30 @@
-//! What the UPF, the gNB and the phone are told about a new session. It has one flow, for
-//! all packets.
+//! What the UPF, the gNB and the phone are told about a session. It has one flow, for all
+//! packets.
 
 use alloc::{vec, vec::Vec};
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     nas::sm::{
-        self as nas, EstablishmentAccept, FlowDescription, Matches, PacketFilter, PduAddress,
-        QosRule,
+        self as nas, EstablishmentAccept, FlowChange, FlowDescription, Matches,
+        ModificationCommand, PacketFilter, PduAddress, QosRule,
     },
-    ngap::{self, QosFlow, SetupRequestTransfer, SetupResponseTransfer, TunnelAddress},
+    ngap::{
+        self, ModifyRequestTransfer, QosFlow, SetupRequestTransfer, SetupResponseTransfer,
+        TunnelAddress,
+    },
     pfcp::{
         Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreatedPdr,
         DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
         LocalTunnel, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
         Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, RemoveFar, RemovePdr,
         SessionModificationRequest, SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
+        UpdateQer,
     },
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_types::{Dnn, Qfi, Snssai};
+use serde::{Deserialize, Serialize};
 
 use crate::{NewSession, policy::Terms};
 
@@ -45,7 +50,7 @@ const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
 const LIMITS: QerId = QerId(1);
 
 /// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
-/// [`Downlink::Towards`] says where the gNB is.
+/// [`PlaneChange::Towards`] says where the gNB is.
 pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession {
     let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
     let phone = |direction| {
@@ -125,15 +130,19 @@ fn limits(ambr: Ambr) -> CreateQer {
             uplink_open: true,
             downlink_open: true,
         },
-        maximum: Some(BitRates {
-            uplink: ambr.uplink.get().div_ceil(1000),
-            downlink: ambr.downlink.get().div_ceil(1000),
-        }),
+        maximum: Some(maximum(ambr)),
         guaranteed: None,
         qfi: Some(FLOW),
         reflective: None,
         paging_policy: None,
         averaging_window: None,
+    }
+}
+
+fn maximum(ambr: Ambr) -> BitRates {
+    BitRates {
+        uplink: ambr.uplink.get().div_ceil(1000),
+        downlink: ambr.downlink.get().div_ceil(1000),
     }
 }
 
@@ -173,50 +182,74 @@ pub(crate) fn gnb_tunnel(
     })
 }
 
-/// Has the UPF send packets for the phone to the gNB. With `ends_old`, the UPF tells the gNB
-/// before that one that nothing more comes there (TS 23.501 §5.8.2.9.1).
-pub(crate) fn towards(gnb: Tunnel, ends_old: bool) -> SessionModificationRequest {
-    let flags = if ends_old {
-        ModificationFlags::SNDEM
-    } else {
-        ModificationFlags::default()
-    };
-    SessionModificationRequest {
-        update_fars: vec![UpdateFar {
-            id: DOWNLINK.1,
-            action: Some(ApplyAction::FORW),
-            forwarding: Some(UpdateForwardingParameters {
-                destination: Some(DestinationInterface::Access),
-                network: None,
-                outer_header: Some(OuterHeaderCreation(gnb)),
-                transport_level_marking: None,
-                flags,
-            }),
-            bar: None,
-        }],
-        ..SessionModificationRequest::default()
-    }
+/// What the UPF has to do in another way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum PlaneChange {
+    /// Send packets for the phone to the gNB. If the second value is true, tell the gNB before that
+    /// one that nothing more comes there (TS 23.501 §5.8.2.9.1).
+    Towards(Tunnel, bool),
+    /// Keep packets for the phone and report them, because no gNB takes them (TS 23.502 §4.2.6,
+    /// step 6a).
+    TowardsNobody,
+    /// The same, but without the packets that wait already (TS 29.244 §8.2.31).
+    GiveUpWaiting,
+    /// Keep to these limits (TS 23.502 §4.3.3.2, step 12a).
+    Limits(Ambr),
 }
 
-/// Has the UPF keep packets for the phone and report them, because no gNB takes them (TS 23.502
-/// §4.2.6, step 6a).
-pub(crate) fn towards_nobody() -> SessionModificationRequest {
-    SessionModificationRequest {
-        update_fars: vec![UpdateFar {
-            id: DOWNLINK.1,
-            action: Some(ApplyAction::BUFF | ApplyAction::NOCP),
-            forwarding: None,
-            bar: None,
-        }],
-        ..SessionModificationRequest::default()
-    }
-}
-
-/// The same, but without the packets that wait already (TS 29.244 §8.2.31).
-pub(crate) fn give_up_waiting() -> SessionModificationRequest {
-    SessionModificationRequest {
-        flags: ModificationFlags::DROBU,
-        ..towards_nobody()
+impl From<PlaneChange> for SessionModificationRequest {
+    fn from(change: PlaneChange) -> Self {
+        let far = |action, forwarding| {
+            vec![UpdateFar {
+                id: DOWNLINK.1,
+                action: Some(action),
+                forwarding,
+                bar: None,
+            }]
+        };
+        let keep = || far(ApplyAction::BUFF | ApplyAction::NOCP, None);
+        match change {
+            PlaneChange::Towards(gnb, ends_old) => Self {
+                update_fars: far(
+                    ApplyAction::FORW,
+                    Some(UpdateForwardingParameters {
+                        destination: Some(DestinationInterface::Access),
+                        network: None,
+                        outer_header: Some(OuterHeaderCreation(gnb)),
+                        transport_level_marking: None,
+                        flags: if ends_old {
+                            ModificationFlags::SNDEM
+                        } else {
+                            ModificationFlags::default()
+                        },
+                    }),
+                ),
+                ..Self::default()
+            },
+            PlaneChange::TowardsNobody => Self {
+                update_fars: keep(),
+                ..Self::default()
+            },
+            PlaneChange::GiveUpWaiting => Self {
+                flags: ModificationFlags::DROBU,
+                update_fars: keep(),
+                ..Self::default()
+            },
+            PlaneChange::Limits(ambr) => Self {
+                update_qers: vec![UpdateQer {
+                    id: LIMITS,
+                    correlation: None,
+                    gate: None,
+                    maximum: Some(maximum(ambr)),
+                    guaranteed: None,
+                    qfi: None,
+                    reflective: None,
+                    paging_policy: None,
+                    averaging_window: None,
+                }],
+                ..Self::default()
+            },
+        }
     }
 }
 
@@ -305,11 +338,15 @@ pub(crate) fn accept(
         address: Some(PduAddress::V4(address)),
         slice: Some(slice),
         // The number of the flow is not its 5QI.
-        flows: vec![FlowDescription {
-            flow: FLOW,
-            five_qi: terms.qos.five_qi,
-        }],
+        flows: vec![description(terms)],
         dnn: Some(dnn),
+    }
+}
+
+const fn description(terms: &Terms) -> FlowDescription {
+    FlowDescription {
+        flow: FLOW,
+        five_qi: terms.qos.five_qi,
     }
 }
 
@@ -319,10 +356,32 @@ pub(crate) fn setup_request(terms: &Terms, uplink: ngap::Tunnel) -> SetupRequest
         ambr: Some(terms.ambr),
         uplink,
         session_type: SessionType::Ipv4,
-        flows: vec![QosFlow {
-            id: FLOW,
-            five_qi: terms.qos.five_qi,
-            arp: terms.qos.arp,
-        }],
+        flows: vec![flow(terms)],
+    }
+}
+
+const fn flow(terms: &Terms) -> QosFlow {
+    QosFlow {
+        id: FLOW,
+        five_qi: terms.qos.five_qi,
+        arp: terms.qos.arp,
+    }
+}
+
+/// The same for a change of the session (TS 38.413 §9.3.4.3).
+pub(crate) fn modify_request(terms: &Terms) -> ModifyRequestTransfer {
+    ModifyRequestTransfer {
+        ambr: Some(terms.ambr),
+        flows: vec![flow(terms)],
+    }
+}
+
+/// What the phone is told about a change (TS 24.501 §6.3.2.2). It says all that can change, so
+/// that it does not matter what the phone knew before.
+pub(crate) fn modification_command(terms: &Terms) -> ModificationCommand {
+    ModificationCommand {
+        cause: None,
+        ambr: Some(terms.ambr),
+        flows: vec![FlowChange::Modify(description(terms))],
     }
 }

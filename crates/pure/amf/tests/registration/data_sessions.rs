@@ -11,9 +11,10 @@ use rusty_core_codec::{
         SecurityContext, UlNasTransport,
     },
     ngap::{
-        self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceReleaseCommand,
-        PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
-        SessionItem, Transfer, UeContextReleaseRequest,
+        self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceModifyResponse,
+        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem, Transfer,
+        UeContextReleaseRequest,
     },
     sbi::{
         Request, RequestId, Response,
@@ -799,6 +800,70 @@ fn the_smf_only_hears_of_the_tunnel_that_the_gnb_has() {
     let [before, after] = heard;
     assert!(before > 100, "{before}");
     assert_eq!(after, 500);
+}
+
+/// Has the gNB change a session, which it has not answered yet.
+fn modify(network: &mut Network, number: u8) {
+    let log = transfer(network, SMF, number, ToGnb::Modify(Transfer(vec![4])));
+    assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceModifyRequest(_)]
+    ));
+}
+
+fn gnb_modified(network: &mut Network, modified: &[u8], failed: &[u8]) -> Log {
+    network.n2(PduSessionResourceModifyResponse {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        modified: items(modified),
+        failed: items(failed),
+        location: None,
+        diagnostics: None,
+    })
+}
+
+/// TS 23.502 §4.3.3.2, steps 6 and 7.
+#[test]
+fn the_smf_learns_whether_the_gnb_changed_a_session() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    offer(&mut network, 5);
+    gnb_set_up(&mut network, &[5], &[]);
+    let transfer = Transfer(vec![5]);
+    modify(&mut network, 5);
+    let log = gnb_modified(&mut network, &[5], &[]);
+    let expected = from_gnb(FIRST, FromGnb::Modified(transfer.clone()));
+    assert_eq!(update(&log.smf).operation, expected);
+    modify(&mut network, 5);
+    let log = gnb_modified(&mut network, &[], &[5]);
+    let expected = from_gnb(FIRST, FromGnb::NotModified(transfer));
+    assert_eq!(update(&log.smf).operation, expected);
+
+    // Nobody asked for this.
+    let log = gnb_modified(&mut network, &[5], &[]);
+    log.assert_silent();
+    assert_eq!(log.reported, [Event::Ignored]);
+}
+
+/// A change says nothing about whether the gNB has the session, also if it fails.
+#[test]
+fn a_changed_session_is_still_released() {
+    for (is_there, has_answered) in [(true, false), (true, true), (false, false)] {
+        let (mut network, mut phone) = registered();
+        open(&mut network, &mut phone, 5, FIRST);
+        if is_there {
+            offer(&mut network, 5);
+            gnb_set_up(&mut network, &[5], &[]);
+        }
+        modify(&mut network, 5);
+        if has_answered {
+            gnb_modified(&mut network, &[], &[5]);
+        }
+        let log = say(&mut network, &mut phone, wish(5));
+        let expected = is_there.then(|| own_release(&network, 5));
+        assert_eq!(log.n2, Vec::from_iter(expected));
+    }
 }
 
 /// An answer that the gNB left out does not hold up the later ones.

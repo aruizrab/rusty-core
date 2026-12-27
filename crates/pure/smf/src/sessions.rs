@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Association, Event, Loss, NewSession, NotSent, Operation, Purpose, Smf, Timer,
-    data_sessions::Change,
+    data_sessions::Change, rules::PlaneChange,
 };
 
 /// How long to wait before the UPF is asked again to delete a session. Our choice: PFCP does
@@ -22,20 +22,25 @@ use crate::{
 const DELETE_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
 /// A session that the SMF has in a UPF.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Session {
     pub(crate) upf: NodeId,
     state: State,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum State {
     /// The UPF was asked to create it.
     Establishing { then_delete: bool },
     /// It exists, under this name of the UPF.
     Ready(Seid),
     /// The UPF was asked to change it.
-    Modifying { remote: Seid, then_delete: bool },
+    Modifying {
+        remote: Seid,
+        /// More changes, for after its answer.
+        then_change: Vec<PlaneChange>,
+        then_delete: bool,
+    },
     /// The UPF was asked to delete it. If it refused, it is asked again later.
     Deleting(Seid),
 }
@@ -118,9 +123,31 @@ impl Smf {
             .map_err(NotSent::Invalid)?;
         session.state = State::Modifying {
             remote,
+            then_change: Vec::new(),
             then_delete: false,
         };
         Ok(())
+    }
+
+    /// Asks the UPF to do something in another way, as soon as it has answered what it was asked
+    /// before. The outcome is reported once for all of these changes.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Smf::modify`].
+    pub(crate) fn change_plane(
+        &mut self,
+        id: Seid,
+        change: PlaneChange,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), NotSent> {
+        if let Some(session) = self.sessions.get_mut(&id)
+            && let State::Modifying { then_change, .. } = &mut session.state
+        {
+            then_change.push(change);
+            return Ok(());
+        }
+        self.modify(id, change.into(), ctx)
     }
 
     /// Asks the UPF to change the rules of the tunnel between two gNBs. That does not wait for other
@@ -263,11 +290,14 @@ impl Smf {
         };
         let State::Modifying {
             remote,
+            then_change,
             then_delete,
-        } = session.state
+        } = &mut session.state
         else {
             return;
         };
+        let (remote, then_delete) = (*remote, *then_delete);
+        let then_change = core::mem::take(then_change);
         if response.cause == Cause::SessionContextNotFound {
             return self.lost(id, ctx);
         }
@@ -278,13 +308,26 @@ impl Smf {
                     session: id,
                     created: response.created_pdrs.clone(),
                 });
-                self.user_plane_changed(id, &Change::Modified, ctx);
+                self.change_next(id, then_change, ctx);
             } else {
                 let operation = Operation::Modify;
                 self.refused(id, operation, response.cause, response.failed_rule, ctx);
             }
         }
         self.check_association(upf, response.cause, ctx);
+    }
+
+    /// Goes on with the changes that waited for the answer of the UPF.
+    fn change_next(&mut self, id: Seid, changes: Vec<PlaneChange>, ctx: &mut Ctx<'_, Self>) {
+        if changes.is_empty() {
+            return self.user_plane_changed(id, &Change::Modified, ctx);
+        }
+        for change in changes {
+            // Only the loss of the association prevents it, and that ends the session.
+            if let Err(NotSent::Invalid(error)) = self.change_plane(id, change, ctx) {
+                ctx.emit(|| Event::NotSent(error));
+            }
+        }
     }
 
     pub(crate) fn relay_changed(
@@ -300,7 +343,7 @@ impl Smf {
         };
         let cause = response.cause;
         // If it is being deleted, nobody needs the tunnel any more.
-        let state = self.sessions.get(&id).map(|session| session.state);
+        let state = self.sessions.get(&id).map(|session| &session.state);
         if let Some(State::Ready(_) | State::Modifying { .. }) = state {
             if cause == Cause::SessionContextNotFound {
                 return self.lost(id, ctx);

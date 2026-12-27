@@ -155,7 +155,7 @@ impl Smf {
     fn end_unless_released(&mut self, id: SmContextRef, cause: SmCause, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         match session.map(|session| &session.stage) {
-            Some(Stage::Checking { .. }) => {
+            Some(Stage::Checking { .. } | Stage::Authorizing { .. }) => {
                 let error = nsmf::Error::SystemFailure;
                 self.refuse(id, Refusal::new(error, cause), ctx);
             }
