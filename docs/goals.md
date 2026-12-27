@@ -173,6 +173,26 @@ A scenario can say what must be true, for example that a phone is still register
 - Conditions in a scenario that must be true: [#694](https://github.com/aruizrab/rusty-core/issues/694)
 - A validation report in every dataset, also after a run with faults: [#695](https://github.com/aruizrab/rusty-core/issues/695)
 
+### One file makes many varied datasets
+
+**Achieved when:** One file with ranges gives a thousand different runs that cover the ranges evenly. The runs are made in parts, once on one machine and once as an ordinary Kubernetes job, and both give the same datasets. A part that is stopped midway and repeated gives the same ones again. Where the results are thin, more runs are added.
+
+Instead of fixed values, a file can have ranges, such as 100 to 5,000 phones, 1 to 5 gNBs and 0 to 5% lost packets. Rusty Core makes as many different runs from it as asked for, spread evenly over all the ranges. Each run is a normal scenario file that can be read and repeated alone.
+
+A batch can be split over machines: each one is told which part it does, such as part 3 of 50, and works out its runs from the same file. So no queue or central service is needed, and if a machine dies, only its part is repeated. It runs on any server, or as ordinary Kubernetes jobs with the container image, and needs nothing special from the host.
+
+After each dataset a program of the user can be called, for example to compress it and send it away, and the local copy can be deleted afterwards. A short trial tells how much time, memory and disk the whole batch needs. Storage, passwords and scheduling stay with the user.
+
+Even ranges do not give even results. So after a batch, the results show what really happened, and Rusty Core can add runs where there is too little of something, until there is enough or a limit that the user sets is reached.
+
+- One file with ranges for whatever a scenario can say: [#698](https://github.com/aruizrab/rusty-core/issues/698)
+- Runs spread evenly over the ranges, each a normal scenario: [#701](https://github.com/aruizrab/rusty-core/issues/701)
+- More runs where the results are thin: [#704](https://github.com/aruizrab/rusty-core/issues/704)
+- Parts of a batch on several machines, without a central service: [#699](https://github.com/aruizrab/rusty-core/issues/699)
+- A program of the user after each dataset: [#700](https://github.com/aruizrab/rusty-core/issues/700)
+- A forecast of time, memory and disk: [#702](https://github.com/aruizrab/rusty-core/issues/702)
+- A guide for servers and Kubernetes jobs, which CI tries: [#703](https://github.com/aruizrab/rusty-core/issues/703)
+
 ### Slices and policies change during a run
 
 **Achieved when:** An NSSF chooses slices and a PCF decides policy, and a change of policy reaches open sessions.
