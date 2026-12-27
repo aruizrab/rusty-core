@@ -20,6 +20,8 @@ const nodes = {
 
 /** The scenario without faults, or nothing if it did not load yet. Waiting for it here would stop the whole page. */
 let source;
+/** The request for it, unless it failed. */
+let coming;
 const network = new Network(get("network"), () => show());
 const player = new Player(network, show);
 
@@ -61,9 +63,24 @@ async function loadRecording() {
   return new Run(events);
 }
 
+/** Waits for the scenario, with one request for all who need it. */
+function loadScenario() {
+  coming ??= loadText("./network.yaml").then(
+    (text) => {
+      source = text;
+      show();
+    },
+    (error) => {
+      coming = undefined;
+      throw error;
+    },
+  );
+  return coming;
+}
+
 async function load() {
-  source ??= await loadText("./network.yaml");
-  ({ Core } = await import("./core/core.js"));
+  // If the first request fails only now, there is a second one.
+  [{ Core }] = await Promise.all([import("./core/core.js"), loadScenario().catch(loadScenario)]);
 }
 
 /** Resolves once the visitor gives up waiting for the core. */
@@ -79,13 +96,16 @@ async function start() {
   nodes.origin.textContent = "Loading the core into this page.";
   show();
   const waiting = givenUp();
+  let isWanted = true;
   let live;
   let run;
   try {
     if (new URLSearchParams(location.search).has("recorded")) throw new Error("the address asks for the recording");
-    await load();
-    live = new Core();
     const started = (async () => {
+      await load();
+      // The visitor may have given up in the meantime.
+      if (!isWanted) return;
+      live = new Core();
       const { version } = readHello(await live.call("Hello"));
       const first = await simulate(live, source);
       return { version, first };
@@ -96,6 +116,7 @@ async function start() {
     run = result.first;
     nodes.origin.textContent = `Rusty Core ${result.version} runs in this page. Nothing leaves your browser.`;
   } catch (error) {
+    isWanted = false;
     live?.close();
     run = await loadRecording().catch(() => undefined);
     nodes.origin.textContent = run
@@ -315,7 +336,6 @@ async function record() {
   nodes.dataset.textContent = "Recording the run.";
   try {
     await load();
-    show(); // The scenario may have come only now.
     now = changes;
     const { checksum, file } = await Core.record({ scenario: scenarioNow() });
     if (now !== changes) return;
@@ -377,10 +397,4 @@ network.select({ line: ["gnb-1", "amf"] });
 network.select({ node: "amf" });
 layOut();
 show();
-loadText("./network.yaml").then(
-  (text) => {
-    source ??= text;
-    show();
-  },
-  () => {}, // It is tried again when the core starts.
-);
+loadScenario().catch(() => {}); // It is tried again when it is needed.

@@ -29,9 +29,13 @@ for (const [, target] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
   }
 }
 
-/** Until the page says so, the scenario of /late/ does not come. */
-let letCome;
-const late = new Promise((resolve) => (letCome = resolve));
+/** Files that do not come until page.js says so, by the start of their path. */
+const LATE = {
+  "/late/": "network.yaml", "/later/": "network.yaml", "/refused/": "network.yaml", "/late-core/": "core/core.js",
+};
+const releases = new Map();
+const late = new Map(Object.keys(LATE).map((path) => [path, new Promise((resolve) => releases.set(path, resolve))]));
+let requests = 0;
 
 let refusals = 0;
 const isMissing = new Set();
@@ -40,8 +44,11 @@ const { error, failures = [] } = await openPage({
     if (path === "/") return `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`;
     if (path === "/page.js") return readFile(join(here, "page.js"));
     // Below /without/ is the same page, but without a file of the core, or in a browser without `Promise.withResolvers`.
-    const [, missing, name] = path.match(/^\/(?:site|late|refused|without\/([^/]+))\/(.*)$/) ?? [];
-    if (path === "/late/network.yaml") await late;
+    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|without\/([^/]+))\/(.*)$/) ?? [];
+    const start = path.slice(0, path.indexOf("/", 1) + 1);
+    if (path === start + LATE[start]) await late.get(start);
+    if (path === "/late/network.yaml") requests += 1;
+    if (/^\/late(r|-core)\/core\/worker\.js$/.test(path)) problems.push(`${start} starts the core although nobody waits for it`);
     if (path === "/refused/network.yaml" && refusals++ === 0) throw new Error("not the first time");
     if (missing === "resolvers" && name === "main.js") {
       return `delete Promise.withResolvers;\n${await readFile(join(site, name), "utf8")}`;
@@ -54,10 +61,11 @@ const { error, failures = [] } = await openPage({
       throw error;
     }
   },
-  keep: (path, content) => (path === "/late" ? letCome() : writeFile(join(work, path), content)),
+  keep: (path, content) => (releases.has(path) ? releases.get(path)() : writeFile(join(work, path), content)),
   profile: join(work, "profile"),
 });
 if (error) problems.push(error);
+if (requests !== 1) problems.push(`the page asked ${requests} times for a scenario that came late`);
 problems.push(...failures, ...[...isMissing].map((path) => `the page asked for ${path}, which does not exist`));
 for (const problem of problems) console.error(`error: ${problem}`);
 if (problems.length === 0) console.log("The page works in a browser, and its links lead somewhere.");

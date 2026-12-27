@@ -130,14 +130,38 @@ await open("/site/", 1280, async (find, page) => {
 });
 
 const hasFile = (find) => !find("file").hidden;
-await open("/late/", 800, (find) => check(hasFile(find), "the scenario came, but cannot be saved"), async (find) => {
+const runs = (find) => find("play").textContent === "Pause";
+await open("/late/", 800, async (find) => {
+  check(hasFile(find), "the scenario came, but cannot be saved");
+  await until("the core did not start once the scenario was there", () => runs(find));
+  check(find("origin").textContent.includes("runs in this page"), `it says: ${find("origin").textContent}`);
+}, async (find) => {
   check(!hasFile(find), "a scenario that is not there can be saved");
-  check(!find("play").disabled, "the core cannot be started before the scenario is there");
-  await fetch("/late", { method: "POST" });
+  find("play").click();
+  await fetch("/late/", { method: "POST" });
 });
+
+// Without the scenario or the core for a long time, the visitor gets the recording. What comes later changes nothing.
+await Promise.all(["/later/", "/late-core/"].map((address) => {
+  const release = () => fetch(address, { method: "POST" });
+  const isRecording = (find) => find("origin").textContent.startsWith("This is a recording");
+  return open(address, 800, async (find) => {
+    await release();
+    await pause(500);
+    check(isRecording(find), `${address} says after the recording started: ${find("origin").textContent}`);
+  }, async (find) => {
+    find("play").click();
+    await until(`${address} did not offer its recording`, () => !find("give-up").hidden);
+    find("give-up").click();
+    await until(`${address} did not play its recording`, () => runs(find));
+    check(isRecording(find), `${address} says: ${find("origin").textContent}`);
+    await release();
+  });
+}));
 
 await open("/refused/", 800, (find) => check(hasFile(find), "the scenario of the dataset cannot be saved"), async (find) => {
   find("record").click();
+  await fetch("/refused/", { method: "POST" });
   await until("no dataset was recorded", () => find("dataset").querySelector("a"));
 });
 
