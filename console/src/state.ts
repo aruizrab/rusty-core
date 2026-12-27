@@ -59,7 +59,6 @@ effect(() => {
   const row = player.row.value;
   if (row >= 0) choose(row);
   else if (chosen.peek() !== undefined) trail.value = [];
-
 });
 effect(() => {
   const row = chosen.value;

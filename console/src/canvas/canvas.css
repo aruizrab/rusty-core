@@ -49,7 +49,7 @@
   font: 14px / 1.5 var(--sans);
 }
 
-:where(.network) :is(button, select, input[type="search"]) {
+:where(.network :is(button, select, input[type="search"])) {
   min-height: 32px;
   padding: 2px 12px;
   border: 1px solid var(--edge);
