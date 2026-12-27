@@ -222,6 +222,11 @@ impl<W: Write + Send> Tables<W> {
         Ok(())
     }
 
+    /// How many octets the files get only at the end, besides rows that wait.
+    pub(crate) fn waiting(&self) -> u64 {
+        self.parquet.as_ref().map_or(0, ParquetTable::end)
+    }
+
     /// Completes the files, and returns the one with JSONL first.
     pub(crate) fn finish(self) -> io::Result<(Option<W>, Option<W>)> {
         let jsonl = self.jsonl.map(Lines::finish).transpose()?;

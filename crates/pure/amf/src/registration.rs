@@ -382,6 +382,7 @@ impl Amf {
                 nas::Message::RegistrationComplete(_),
             ) => {
                 self.phones.confirm_tmsi(id);
+                self.slices_confirmed(id);
                 request.registered = None;
                 let guti = registration.guti;
                 let step = Step::Registered {

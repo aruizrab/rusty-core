@@ -2,8 +2,10 @@
 
 use std::env::consts;
 use std::fs::{self, File};
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusty_core_dataset::Recorder;
@@ -17,9 +19,33 @@ pub(crate) struct Recording<'a> {
     directory: PathBuf,
     /// The directories above it that were made for it, from the outside to the inside.
     above: Vec<PathBuf>,
-    recorder: Recorder<'a, BufWriter<File>, Create>,
+    recorder: Recorder<'a, BufWriter<Counted>, Create>,
     started_at: SystemTime,
     started: Instant,
+    /// How many octets its files have so far.
+    #[cfg_attr(
+        not(all(feature = "run", target_os = "linux")),
+        expect(dead_code, reason = "only a run in real time can have any length")
+    )]
+    size: Arc<AtomicU64>,
+}
+
+/// A file that adds what is written to it to the size of the recording.
+pub(crate) struct Counted {
+    file: File,
+    size: Arc<AtomicU64>,
+}
+
+impl Write for Counted {
+    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(octets)?;
+        self.size.fetch_add(written as u64, Ordering::Relaxed);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// The content of `host.json`: what differs between two runs that are otherwise the
@@ -40,7 +66,7 @@ const BUFFER: usize = 1 << 16;
 const ATTEMPTS: u32 = 10;
 
 /// Creates a file of a dataset.
-pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<File>>>;
+pub(crate) type Create = Box<dyn FnMut(&str) -> io::Result<BufWriter<Counted>>>;
 
 /// Creates a directory, which must not exist yet, and those above it that are missing. Returns
 /// these, from the outside to the inside. `make` creates one directory.
@@ -99,10 +125,32 @@ pub(crate) fn record<T>(
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, &names, &addresses, create);
-    let mut recording = Recording::start(directory, new).map_err(cannot_record)?;
+    let mut recording = Recording::start(directory, Readers::Usual, new).map_err(cannot_record)?;
     let result = run(simulation, &mut recording);
     let checksum = recording.finish().map_err(cannot_record)?;
     Ok((result, checksum))
+}
+
+/// Who can read a recording.
+#[derive(Clone, Copy)]
+pub(crate) enum Readers {
+    /// Those that the system of the user lets read new files.
+    Usual,
+    /// Only the user, because it is about people.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    OnlyUser,
+}
+
+/// Creates a directory that only these can open. Nobody else reaches the files in it then.
+fn create_for(readers: Readers, directory: &Path) -> io::Result<()> {
+    match readers {
+        Readers::Usual => fs::create_dir(directory),
+        #[cfg(all(feature = "run", target_os = "linux"))]
+        Readers::OnlyUser => {
+            use std::os::unix::fs::DirBuilderExt as _;
+            fs::DirBuilder::new().mode(0o700).create(directory)
+        }
+    }
 }
 
 /// The directories above this one, from the outside to the inside.
@@ -119,14 +167,26 @@ impl<'a> Recording<'a> {
     /// `new` starts the recorder, which creates its files through what it is given.
     pub(crate) fn start(
         directory: &Path,
-        new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<File>, Create>>,
+        readers: Readers,
+        new: impl FnOnce(Create) -> io::Result<Recorder<'a, BufWriter<Counted>, Create>>,
     ) -> io::Result<Self> {
-        let above = create(directory, |it| fs::create_dir(it))?;
+        let above = create(directory, |it| {
+            // Those above are of the user, and may hold other things.
+            let readers = if it == directory {
+                readers
+            } else {
+                Readers::Usual
+            };
+            create_for(readers, it)
+        })?;
         let directory = directory.to_owned();
         let files = directory.clone();
+        let size = Arc::<AtomicU64>::default();
+        let sum = Arc::clone(&size);
         let create: Create = Box::new(move |name| {
             let file = File::create_new(files.join(name))?;
-            Ok(BufWriter::with_capacity(BUFFER, file))
+            let size = Arc::clone(&sum);
+            Ok(BufWriter::with_capacity(BUFFER, Counted { file, size }))
         });
         let recorder = match new(create) {
             Ok(recorder) => recorder,
@@ -144,6 +204,7 @@ impl<'a> Recording<'a> {
             above,
             started_at: SystemTime::now(),
             started: Instant::now(),
+            size,
         })
     }
 
@@ -153,13 +214,20 @@ impl<'a> Recording<'a> {
     }
 
     /// The recorder, to tell it about the run.
-    pub(crate) fn recorder(&mut self) -> &mut Recorder<'a, BufWriter<File>, Create> {
+    pub(crate) fn recorder(&mut self) -> &mut Recorder<'a, BufWriter<Counted>, Create> {
         &mut self.recorder
     }
 
     /// What went wrong, if anything did. Nothing is recorded after that.
     pub(crate) fn problem(&self) -> Option<&io::Error> {
         self.recorder.problem()
+    }
+
+    /// How many octets its files have so far, with what is written at the end and grows with the
+    /// run. Up to 16 MiB of rows for the event table in Parquet, and little else, are not counted.
+    #[cfg(all(feature = "run", target_os = "linux"))]
+    pub(crate) fn size(&self) -> u64 {
+        self.size.load(Ordering::Relaxed) + self.recorder.waiting()
     }
 
     /// Removes the directory, which has nothing but what was recorded, and those that were made for

@@ -25,7 +25,7 @@ expect() { # name, expected, actual
   echo "ok   $1"
 }
 
-# A gh that only notes what it is asked, and a cargo that only knows the version.
+# A gh that only notes what it is asked.
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" | sed -E 's/ --body-file [^ ]+//' >>"$CALLS"
@@ -36,11 +36,7 @@ case "$1 $2" in
   workflow*) [[ ! -e $CALLS.broken ]] ;;
 esac
 EOF
-cat >"$work/bin/cargo" <<'EOF'
-#!/usr/bin/env bash
-sed -nE 's/^version = "(.*)"$/{"packages": [{"name": "rusty-core", "version": "\1"}]}/p' Cargo.toml
-EOF
-chmod +x "$work/bin/gh" "$work/bin/cargo"
+chmod +x "$work/bin/gh"
 
 package() { printf '[[package]]\nname = "%s"\nversion = "%s"\n' "$1" "$2"; }
 printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
@@ -64,6 +60,10 @@ run() { # script, which leaves main and all tags like the next run finds them
 }
 prepared() { # commit
   if scripts/check-prepared.sh "$1" >/dev/null 2>&1; then echo pass; else echo fail; fi
+}
+released() { # tag, commit
+  : >"$CALLS"
+  if PATH=$work/bin:$PATH scripts/check-release.sh "$1" "$2" 2>"$work/log"; then echo pass; else sed 's/^error: //' "$work/log"; fi
 }
 policy() { # head, author, branch
   if PR_TITLE='chore: release 0.2.0' PR_BODY='' PR_AUTHOR=$2 PR_BRANCH=$3 PR_IS_FORK=false \
@@ -117,11 +117,49 @@ expect "a change under it is noticed" fail "$(
   git checkout -q main)"
 expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
 
-expect "a candidate is tagged and built" "workflow run release.yml --ref v0.2.0-rc.1" \
+expect "a candidate is tagged and built" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0-rc.1" \
   "$(run start-candidate.sh | tail -n 1)"
-expect "candidates are numbered" "workflow run release.yml --ref v0.2.0-rc.2" "$(run start-candidate.sh | tail -n 1)"
+expect "candidates are numbered" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0-rc.2" "$(run start-candidate.sh | tail -n 1)"
 expect "a candidate is what the scripts make" pass "$(prepared v0.2.0-rc.1)"
 expect "a candidate knows its version" 0.2.0-rc.1 "$(git show v0.2.0-rc.1:Cargo.toml | versions)"
+candidate=$(git rev-parse v0.2.0-rc.1)
+expect "a candidate can be released from main" pass "$(released v0.2.0-rc.1 "$candidate")"
+expect "CI has to pass on the commit under it" "api repos/aruizrab/rusty-core/commits/$(git rev-parse main)/check-runs?check_name=ci" \
+  "$(cut -d ' ' -f 1,2 "$CALLS")"
+expect "a tag with another version is refused" "Cargo.toml has version 0.2.0-rc.1, so the tag is v0.2.0-rc.1 and not v0.2.0" \
+  "$(released v0.2.0 "$candidate")"
+expect "a tag that is no version is refused" "'main' is not a tag of a release" "$(released main "$candidate")"
+hidden=$(
+  git checkout -q "$candidate"
+  echo '# more' >>Cargo.toml
+  git commit -q --amend --all --no-edit
+  git rev-parse HEAD
+  git checkout -q main
+)
+expect "a candidate that hides something is refused" "${hidden:0:12} is not what scripts/prepare-release.sh makes of its parent" \
+  "$(released v0.2.0-rc.1 "$hidden" | tail -n 1)"
+
+# Someone who can push makes a branch whose scripts would run a command and call everything
+# prepared, and releases from there. Nothing of it may run, even if a tag looks like main.
+hostile=$(
+  git checkout -q --detach
+  for script in next-version prepare-release; do
+    printf '#!/usr/bin/env bash\ntouch %q\nexec %q "$@"\n' "$work/ran" "$PWD/scripts/$script.sh" >"$work/script"
+    cp "$work/script" "scripts/$script.sh"
+  done
+  git commit -q --all -m 'feat: hide something'
+  sed -i 's/^version = .*/version = "0.2.0-rc.3"/' Cargo.toml
+  echo '## [0.2.0-rc.3] - 2027-01-31' >>CHANGELOG.md
+  git commit -q --all -m 'chore: release 0.2.0-rc.3'
+  git rev-parse HEAD
+  git checkout -q main
+)
+refused="$(git rev-parse "$hostile^") is not on main"
+expect "a candidate from another branch is refused" "$refused" "$(released v0.2.0-rc.3 "$hostile")"
+git tag origin/main "$hostile"
+expect "a tag that looks like main does not help it" "$refused" "$(released v0.2.0-rc.3 "$hostile")"
+git tag -d origin/main >/dev/null
+expect "none of its code ran" no "$([[ -e $work/ran ]] && echo yes || echo no)"
 expect "a candidate leaves main alone" 0.2.0-dev "$(versions <Cargo.toml)"
 
 git merge -q --squash "$release" >/dev/null
@@ -129,8 +167,11 @@ land 'chore: release 0.2.0 (#7)'
 touch "$CALLS.broken"
 expect "a build that does not start is noticed" failed "$(run update-release.sh | head -n 1)"
 rm "$CALLS.broken"
-expect "a merged release is tagged, and built on the next try" "workflow run release.yml --ref v0.2.0" \
+expect "a merged release is tagged, and built on the next try" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0" \
   "$(run update-release.sh | tail -n 1)"
+expect "a merged release can be released from main" pass "$(released v0.2.0 'v0.2.0^{commit}')"
+expect "after that, its candidates cannot" "v0.2.0 is released, so it needs no more candidates" "$(released v0.2.0-rc.1 "$candidate")"
+expect "a changed one cannot" "$changed is not on main" "$(released v0.2.0 "$changed")"
 echo v0.2.0 >"$CALLS.published"
 expect "its tag is on main" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.2.0^{commit}')"
 expect "it is not released twice" "release list --exclude-drafts --limit 100 --json tagName --jq .[].tagName" \
