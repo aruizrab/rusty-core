@@ -3,6 +3,7 @@
 //! Of a message, this shows only its name and length.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::Ipv6Addr;
 
 use rusty_core_amf as amf;
@@ -14,6 +15,7 @@ use rusty_core_codec::{
     pfcp::{self, delivery::Datagram},
     sbi::{Response, namf, nausf, nsmf, nudm},
     traffic::{Amount, IpPacket},
+    xnap,
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
@@ -102,6 +104,13 @@ fn message_name(message: &Message) -> String {
             format!("{name} ({} octets)", octets.len())
         }
         Message::N2Lost => "loss of the N2 association".to_owned(),
+        Message::Xn(octets) => {
+            let name = match xnap::Message::decode(octets) {
+                Ok(received) => received.message.name(),
+                Err(_) => "unreadable XnAP",
+            };
+            format!("{name} ({} octets)", octets.len())
+        }
         Message::Namf(message) => match message {
             namf::Message::N1N2MessageTransfer(_) => "message transfer request",
             namf::Message::N1N2MessageTransferResponse(Response { result: Ok(_), .. }) => {
@@ -586,6 +595,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("was refused by the AMF ({}) and {retry}", reason(*cause))
         }
+        gnb::Event::XnSetUp { .. }
+        | gnb::Event::XnRefused { .. }
+        | gnb::Event::XnNotSetUp { .. }
+        | gnb::Event::XnNotAnswered { .. }
+        | gnb::Event::XnUndecodable { .. }
+        | gnb::Event::ReportedByGnb { .. } => xn_event(event, names),
         gnb::Event::AmfLost => "lost the AMF".to_owned(),
         gnb::Event::Reset { cause } => format!("was reset by the AMF: {}", reason(*cause)),
         gnb::Event::SetupNotAnswered => {
@@ -670,6 +685,39 @@ fn refused_slices(slices: &[RefusedSlice]) -> String {
         format!("slice {} {reason}", refused.slice)
     });
     slices.collect::<Vec<_>>().join(", ")
+}
+
+/// What a gNB reports about its connections to others.
+fn xn_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let name = |id: &NodeId| name(names, *id);
+    match event {
+        gnb::Event::XnSetUp { gnb } => format!("is connected to {} over Xn", name(gnb)),
+        gnb::Event::XnRefused {
+            gnb,
+            cause,
+            retry_after,
+        } => {
+            let reason = xn_reason(*cause);
+            format!(
+                "was turned down by {} on Xn ({reason}) and tries again in {retry_after:?}",
+                name(gnb)
+            )
+        }
+        gnb::Event::XnNotSetUp { gnb, cause } => {
+            format!("turns {} down on Xn: {cause:?}", name(gnb))
+        }
+        gnb::Event::XnNotAnswered { gnb } => {
+            format!("got no answer from {} on Xn and asks again", name(gnb))
+        }
+        gnb::Event::XnUndecodable { gnb, error } => {
+            format!("got a message from {} it cannot read: {error}", name(gnb))
+        }
+        gnb::Event::ReportedByGnb { gnb, cause } => {
+            format!("got an error from {}: {}", name(gnb), xn_reason(*cause))
+        }
+        // Events contain no keys, see `Node::Event`.
+        other => format!("{other:?}"),
+    }
 }
 
 fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<String> {
@@ -791,6 +839,14 @@ fn show(address: PduAddress) -> String {
 }
 
 fn reason(cause: Option<ngap::Cause>) -> String {
+    given(cause)
+}
+
+fn xn_reason(cause: Option<xnap::Cause>) -> String {
+    given(cause)
+}
+
+fn given(cause: Option<impl fmt::Debug>) -> String {
     cause.map_or_else(
         || "no reason given".to_owned(),
         |cause| format!("{cause:?}"),

@@ -5,7 +5,7 @@
 //! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to.
 
 use std::borrow::Borrow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
@@ -94,6 +94,10 @@ pub struct Gnb {
     /// If absent, never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inactivity_timer: Option<Duration>,
+    /// The gNBs to which it is connected over Xn, if both want that. If absent, all that phones
+    /// can go to from here. Only possible if [`Scenario::radio`] is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xn: Option<BTreeSet<Name>>,
     /// Where its antenna is. Every gNB has a place if [`Scenario::radio`] is present, and none
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +337,8 @@ pub enum Interface {
     N3,
     /// Between SMF and UPF.
     N4,
+    /// Between two gNBs.
+    Xn,
 }
 
 /// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.

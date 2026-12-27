@@ -307,6 +307,14 @@ impl GroupFile {
 }
 
 impl File {
+    /// Whether phones can go from one gNB to the other.
+    pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
+        self.groups.values().any(|group| {
+            let has = |name: &Name| group.gnbs.value.iter().any(|gnb| gnb.value == *name);
+            group.mobility.is_some() && has(one) && has(other)
+        })
+    }
+
     pub(super) fn check_groups(&self, problems: &mut Problems) {
         for (name, group) in &self.groups {
             self.check_group(name, group, problems);
