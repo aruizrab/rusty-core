@@ -44,7 +44,7 @@ they can all misread the specification in the same way and still agree with each
 that messages are well formed, not that the behavior is right. Datasets from a core that has never
 talked to anyone else would be hard to trust.
 
-**Without a milestone:** issues that anyone can take at any time and that nothing waits for, such as
+**Without a milestone:** issues that no milestone needs and that anyone can take at any time, such as
 [real radio hardware and phones](https://github.com/aruizrab/rusty-core/issues/289), which needs equipment and perhaps a
 license to transmit. [Gaps that no milestone needs](docs/tracking.md#what-belongs-to-a-goal) are there too.
 
