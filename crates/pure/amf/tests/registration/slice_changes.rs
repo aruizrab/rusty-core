@@ -337,14 +337,20 @@ fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
         command(phone, &only(network, &["1", "2", "3"]));
         confirm(network, phone);
     };
-    for (before, still_wants) in [
-        (connected, true),
-        (gone, true),
-        (in_doubt, true),
-        (left, false),
-        (has_it, false),
+    let both = Some(&["2", "3"][..]);
+    for (before, wanted, asks, given_back) in [
+        (connected, &["2", "3"][..], "3", both),
+        (gone, &["2", "3"], "3", both),
+        (in_doubt, &["2", "3"], "3", both),
+        (left, &["2", "3"], "3", None),
+        (has_it, &["2", "3"], "3", None),
+        // It wants its default slice, or only got that instead.
+        (connected, &["1", "2"], "1", Some(&["1", "2"])),
+        (gone, &["1", "2"], "1", Some(&["1", "2"])),
+        (connected, &["2"], "1", Some(&["2"])),
+        (gone, &["2"], "1", Some(&["2"])),
     ] {
-        let (mut network, mut phone) = registered(&["2", "3"]);
+        let (mut network, mut phone) = registered(wanted);
         command(&mut phone, &only(&mut network, &["1", "3"]));
         before(&mut network, &mut phone);
 
@@ -355,18 +361,18 @@ fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
         log.n2.retain(|sent| !is_release(sent));
         phone = network::phone(NasAlgorithm::Aes);
         phone.open(log.nas()).unwrap();
-        let asked = network.ask_for(&mut phone, &["3"]);
-        let log = network.select(&asked, Ok(selected(&["3"])));
+        let asked = network.ask_for(&mut phone, &[asks]);
+        let log = network.select(&asked, Ok(selected(&[asks])));
         open_accept(&mut phone, &log);
         network
             .uplink(protected(&mut phone, RegistrationComplete))
             .assert_silent();
-        assert_eq!(allowed(&network), slices(&["3"]));
+        assert_eq!(allowed(&network), slices(&[asks]));
 
         let log = only(&mut network, &["1", "2", "3"]);
-        if still_wants {
+        if let Some(given_back) = given_back {
             let command = command(&mut phone, &log);
-            assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+            assert_eq!(command.allowed_slices, Some(slices(given_back)));
         } else {
             log.assert_silent();
         }

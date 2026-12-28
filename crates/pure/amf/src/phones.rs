@@ -1229,7 +1229,8 @@ impl Phones {
     /// Records who a phone is. Returns the connection that the same phone had before.
     ///
     /// Keys that it had elsewhere are of no use any more. Its temporary numbers stay
-    /// until it confirms a new one. What it was refused stays too, because it does not ask for that.
+    /// until it confirms a new one. Its slices stay too, because it does not ask for those that
+    /// it was refused.
     pub(crate) fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
         if self.by_id.get(&id)?.supi == Some(supi) {
             return None;
@@ -1250,13 +1251,11 @@ impl Phones {
                 entitlement.is_in_doubt = true;
             }
         }
-        if let Some(entitlement) = &mut entitlement {
-            let had = profile.map_or_default(|profile| profile.registration.allowed_slices);
-            entitlement.forget(&had);
-        }
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
         phone.numbers = numbers;
+        // Its old slices are only of use with that.
+        phone.profile = profile.filter(|_| entitlement.is_some());
         phone.entitlement = entitlement;
         old
     }

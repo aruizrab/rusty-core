@@ -83,6 +83,7 @@ impl Phone {
             }
             // The registration ends without a word (§5.5.1.2.7 f).
             State::Registering(registration) => {
+                self.slices.left();
                 let (guti, session) = registration.into_session(ctx);
                 if session.is_protected() {
                     return self.ask_to_leave(guti, session, switch_off, ctx);
