@@ -456,6 +456,7 @@ impl Timeline {
             // The steps know that the run is over, and have said what did not happen.
             return found;
         }
+        let is_certain = self.waiting.is_certain();
         let mut coming = BTreeSet::new();
         for (place, happens) in &self.queue {
             match happens {
@@ -469,10 +470,17 @@ impl Timeline {
                 Happens::Next(line) => {
                     let line = self.lines.get(line).filter(|line| !line.undoes);
                     let Some(line) = line else { continue };
-                    // The end of the run may cut short a round of a step that repeats.
+                    // The end of the run may cut short a round of a step that repeats. If steps
+                    // wait for something, `cut_short` has everything after the end.
                     let repeats = self.step(line.step).is_some_and(|it| it.repeat.is_some());
                     let left = line.left.iter().rev();
-                    let left = left.filter(|(at, _)| !(repeats && *at > self.stop));
+                    let left = left.filter(|(at, _)| {
+                        if is_certain {
+                            !repeats || *at <= self.stop
+                        } else {
+                            *at < self.stop
+                        }
+                    });
                     found.extend(left.map(|&(at, node)| (Some(at), line.step, Some(node))));
                 }
                 // The steps that still wait come below. What phones do by themselves is no step,
@@ -490,6 +498,15 @@ impl Timeline {
         found.extend(waiting.map(|step| (None, step, None)));
         found.retain(|(_, step, _)| !self.waiting.is_optional(*step));
         found
+    }
+
+    /// The steps that go on so long that the end of the run cuts them short, although they are not
+    /// optional, and how many times somebody would still have done them. Once the run is over,
+    /// [`Expected`] has them. Nobody says that of a run in which no step waits for something.
+    pub(crate) fn cut_short(&self) -> impl Iterator<Item = (&str, u64)> {
+        let steps = self.cut_short.iter().filter(|_| !self.waiting.is_certain());
+        let steps = steps.filter(|(number, _)| !self.waiting.is_optional(**number));
+        steps.filter_map(|(number, left)| Some((self.step(*number)?.name.step.as_str(), *left)))
     }
 
     pub(crate) fn is_optional(&self, step: u32) -> bool {

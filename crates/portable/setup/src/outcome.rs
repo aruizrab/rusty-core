@@ -32,7 +32,9 @@ impl Simulation {
         let missed = missed.into_iter();
         let missed = missed.map(|(step, why)| format!("step {step} never began, {why}"));
         let short = expected.cut_short.iter();
-        let short = short.map(|(step, left)| format!("step {step} was {}", cut_short(*left)));
+        let short = short.map(|(step, left)| (step.as_str(), *left));
+        let short = short.chain(self.sim.hook().timeline.cut_short());
+        let short = short.map(|(step, left)| format!("step {step} was {}", cut_short(left)));
         short.chain(missed).collect()
     }
 }

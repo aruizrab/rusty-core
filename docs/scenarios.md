@@ -497,7 +497,7 @@ What `do` can say depends on `who`:
 | `at` | At this time since the start of the run, or at a random one in a range, such as `{from: 10s, to: 20s}` |
 | `after` | When another step is over: the last phone of a group had its turn, all rounds of `every` are done, and `for` has passed. Without `for`, the step is over at once, and what it did stays |
 | `with` | Together with another step |
-| `each_after` | For each phone on its own, when its part of another step is over. Not for the steps of `nssf` and `pcf`, where `after` says the same |
+| `each_after` | For each phone on its own, when its part of another step is over. Not for slices that go away and policies that change, where `after` says the same |
 | `when` | When something [happens](#waiting-for-something-to-happen) |
 | `wait` | This much later than the keys above say, or a random time in a range later. Not with `at` alone |
 | `within` | Only if `when` happens before this much has passed |

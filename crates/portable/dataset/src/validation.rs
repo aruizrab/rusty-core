@@ -259,11 +259,11 @@ impl Seen {
         }
         for name in &self.nobody {
             // What strikes is named by the check of faults.
-            let strikes = end
-                .steps
-                .iter()
-                .any(|step| step.interferes && step.name == *name);
-            if !strikes {
+            let mut steps = end.steps.iter().zip(0..);
+            let is_fine = steps.any(|(step, number)| {
+                step.name == *name && (step.interferes || end.is_optional(number))
+            });
+            if !is_fine {
                 problems.add(|| format!("the step `{name}` had nobody to do it"));
             }
         }
