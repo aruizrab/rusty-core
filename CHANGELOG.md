@@ -8,6 +8,27 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real
+time, other programs can control simulated runs, and a run can be paused, saved and continued.
+
+**If you used 0.2.0:** this version reads the same scenario files. They give other runs than before, as with every new
+version. Scripts that read recordings may need changes:
+
+- There is no `events.jsonl` unless you ask for it. The next list begins with how.
+- What belongs to the challenge of 5G-AKA has moved: in `GenerateAuthDataResponse` from `result.Ok.vector` to
+  `result.Ok.vector.FiveGAka`, and in `AuthenticateResponse` from `result.Ok` to `result.Ok.method.FiveGAka`.
+- The reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone, because a phone without a connection now asks for
+  one. If it still cannot send, the reason says what else is missing: mostly `NotRegistered`, `NotOpen` for a data
+  session that is not open, or the new `NoUserPlane` for one without a user plane at that time.
+- The AMF numbers its phones from 1 and not from 0.
+- A gNB answers a phone without a connection with `NoConnection` on the radio, and no longer with `Release`.
+
+**The next version** will need changes in scenario files. It brings `format: 2`, in which everything that happens in a run
+is a step with a name in one `timeline`, and refuses `format: 1`. For each place in an old file, `rusty-core validate`
+will then say what to write instead. [ADR 20](docs/adr/0020-one-timeline.md#files-of-format-1) has the whole list.
+
+Everything that is new or different:
+
 - **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
@@ -30,8 +51,8 @@ says how a new section is made.
   a token. See
   [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
-  [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
-  `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
+  [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge of 5G-AKA in
+  `GenerateAuthDataResponse` and `AuthenticateResponse`, and what is expected as its answer, are now inside of `FiveGAka`.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
 - A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
   phone and why, in the browser and without a server. gNBs with a position and moving phones are on a map, with the average signal
@@ -45,8 +66,8 @@ says how a new section is made.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
   records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
-  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
-  `NotRegistered`.
+  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone, and
+  `NoUserPlane` is new. If a phone cannot send, the reason is now mostly `NotRegistered`, `NotOpen` or `NoUserPlane`.
 - Phones with traffic therefore notice that the AMF restarted, and register again. A scenario with
   lost connections or restarts gives another run than with version 0.2.0.
 - A phone that drops a data session because nobody answers its request to close it tells the AMF
