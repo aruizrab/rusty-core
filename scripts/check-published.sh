@@ -11,7 +11,7 @@ tag=${1:?}
 arch=$(uname -m)
 work=$(mktemp -d)
 server=''
-trap '[[ -z $server ]] || kill "$server"; docker rm --force check-published >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+trap '[[ -z $server ]] || kill "$server" || true; docker rm --force check-published >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 for file in README.md docs/container.md docs/control-api.md docs/quick-start.md; do
   git show "refs/tags/$tag:$file" >"$work/$(basename "$file")"
 done
@@ -43,18 +43,19 @@ control() { # file with the output of the server, name of the server
     sleep 0.1
   done
   block=$(block control-api.md "Try it" 2 | sed "s/^token=[^ ]*/token=$token/; s/curl /curl --fail-with-body /")
+  # The call over gRPC has an empty message. Only a call that worked ends with status 0.
   if ! (cd "$work/$name" && bash -euo pipefail -c "$block") >"$work/answers" ||
-    ! grep --quiet '"phone-1","RegistrationRequest"' "$work/answers"; then
+    ! grep --quiet '"phone-1","RegistrationRequest"' "$work/answers" ||
+    ! printf '\0\0\0\0\0' | curl --silent --show-error --http2-prior-knowledge --data-binary @- \
+      --output /dev/null --dump-header "$work/headers" --header "Authorization: Bearer $token" \
+      --header "Content-Type: application/grpc" --header "TE: trailers" \
+      http://127.0.0.1:5117/rusty_core.control.v1alpha1.ControlService/Hello ||
+    ! grep --quiet '^grpc-status: 0' "$work/headers"; then
     cat "$1" "$work/answers" >&2
+    [[ ! -e $work/headers ]] || cat "$work/headers" >&2
     echo "error: $2 does not answer as docs/control-api.md says" >&2
     exit 1
   fi
-  # An empty message, and only a call that worked ends with status 0.
-  printf '\0\0\0\0\0' | curl --silent --show-error --http2-prior-knowledge --data-binary @- --output /dev/null \
-    --dump-header "$work/headers" --header "Authorization: Bearer $token" \
-    --header "Content-Type: application/grpc" --header "TE: trailers" \
-    http://127.0.0.1:5117/rusty_core.control.v1alpha1.ControlService/Hello
-  grep --quiet '^grpc-status: 0' "$work/headers" || { cat "$work/headers" >&2; exit 1; }
   echo "$2 answers over REST and gRPC"
 }
 
