@@ -63,7 +63,7 @@ fn run(yaml: &str) -> Run {
         assert_eq!(asking.current.take_changed(names), None);
     }
     let waiting = asking.recorder.waiting();
-    let mut files = asking.recorder.finish().unwrap().files;
+    let mut files = asking.recorder.finish(Some(&simulation)).unwrap().files;
     assert_eq!(files["metrics.txt"].len() as u64, waiting);
     let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
     let rows = jsonl
@@ -278,7 +278,7 @@ fn the_end_of_the_event_table_counts_too() {
         });
     }
     let waiting = recorder.waiting();
-    let files = recorder.finish().unwrap().files;
+    let files = recorder.finish(Some(&simulation)).unwrap().files;
     let counted = waiting - files["metrics.txt"].len() as u64;
     // Parquet ends with the length of this part and four letters.
     let table = &files["events.parquet"];

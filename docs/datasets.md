@@ -33,6 +33,7 @@ breaks messages.
 | `n9.pcapng` | The packets of phones in tunnels (GTP-U) from UPF to UPF, and the messages with which these ask whether the other is there | If `interfaces` has `n9` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
+| `validation.json` | Whether the dataset is [valid](#is-the-dataset-valid), and why not | Always |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
@@ -72,6 +73,73 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `missing` | Only if a [core in real time](run.md) with `allow_gaps` did not wait for its recording. A list of gaps, each with the numbers of its first and last event (`first_event`, `last_event`), how many `events` are missing, and the times of these two (`from_ns`, `until_ns`). These events are neither in the tables nor in the captures, and `cause` of others can name them. Measurements in a gap are there, so their totals are right |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
+
+## Is the dataset valid
+
+`validation.json` says whether a recording is complete and whether what its scenario asked for happened.
+`sim` and `play` also print what is wrong, one line for each check that failed, and
+[`batch`](scenarios.md#many-at-once) names the invalid datasets at the end. An invalid dataset is kept, because
+it shows what went wrong. The exit code of these commands does not depend on it.
+
+```json
+{
+  "format": 1,
+  "valid": false,
+  "checks": {
+    "faults": {
+      "result": "failed",
+      "problems": ["fault `late-answers` struck nothing"],
+      "problem_count": 1,
+      "notes": [],
+      "note_count": 0
+    }
+  }
+}
+```
+
+The example leaves out the other checks. `valid` is `false` if any check has the result `failed`. The other
+results are `passed` and `not_checked`. `problems` says why a check failed. `notes` says what differs from the
+scenario without making the dataset invalid. Each list has the first 100, and the count next to it says how
+many there are.
+
+| Check | Fails if |
+|---|---|
+| `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
+| `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a round that the end of the run [cut short](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
+
+What a phone could not do is only a `note` if something that had happened by then can be why:
+
+- A fault had struck, anywhere in the network.
+- The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
+  to replay still counts.
+- Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
+
+A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
+send one.
+
+With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
+should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing always
+make the dataset invalid. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+about them.
+
+[`run`](run.md) has no scenario, so only `recording` is checked.
+
+What the report does not say:
+
+- **That the files are still as they were written.** The checks are made while recording, and do not read the
+  files back. The checksums in `manifest.json` are for that.
+- **That a recording is whole.** A run that was cut short has no report. It also has no manifest, which is how
+  to tell.
+- **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
+  `network_close_session` of a session that does not exist.
+- **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
+  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+- **That a recording of `run` reached the end of the run.** One that ended at its
+  [size limit](run.md) passes, because what it has is complete. Only `run` says that it ended there.
+- **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
+  look for.
 
 ## Events
 
