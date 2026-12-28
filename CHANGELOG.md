@@ -8,6 +8,24 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real
+time, other programs can control simulated runs, and a run can be paused, saved and continued.
+
+**If you used 0.2.0:** this version reads the same scenario files. They give other runs than before, as with every new
+version. Scripts that read recordings may need changes:
+
+- There is no `events.jsonl` unless you ask for it. The next list begins with how.
+- `GenerateAuthDataResponse` and `AuthenticateResponse` have the challenge inside of `method`.
+- The reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now `NotRegistered`.
+- The AMF numbers its phones from 1 and not from 0.
+- A gNB answers a phone without a connection with `NoConnection` on the radio, and no longer with `Release`.
+
+**The next version** will need changes in scenario files. It brings `format: 2`, in which one timeline holds everything
+that happens, and refuses the format of this version. Its messages will say what to write instead.
+[ADR 20](docs/adr/0020-one-timeline.md#files-of-format-1) has the whole list.
+
+Everything that is new or different:
+
 - **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
