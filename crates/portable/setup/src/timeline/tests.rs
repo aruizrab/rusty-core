@@ -9,7 +9,7 @@ use rusty_core_sim::{Action, Hook, Nodes};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{Command, Traffic};
 
-use crate::{AnyNode, Event, Message, Simulation, simulation::phone_node};
+use crate::{AnyNode, Event, Message, Simulation, StepEvent, simulation::phone_node};
 
 const TWO_GROUPS: &str = include_str!("../../../../../scenarios/two-groups.yaml");
 const TRAFFIC: &str = include_str!("../../../../../scenarios/traffic.yaml");
@@ -17,6 +17,9 @@ const TRAFFIC: &str = include_str!("../../../../../scenarios/traffic.yaml");
 /// What happens in the timeline of a scenario.
 struct Run {
     told: Vec<Told>,
+    said: Vec<(Duration, StepEvent)>,
+    /// The steps that restart or disconnect a node, with its name.
+    struck: Vec<(Duration, String)>,
 }
 
 /// Somebody is told something.
@@ -45,7 +48,11 @@ impl Run {
         let simulation = Simulation::new(&scenario).expect("a scenario that can run");
         let mut hook = simulation.sim.hook().clone();
         let end = Time::ZERO.after(scenario.stop.at);
-        let mut run = Self { told: Vec::new() };
+        let mut run = Self {
+            told: Vec::new(),
+            said: Vec::new(),
+            struck: Vec::new(),
+        };
         let mut next_id = EventId::default();
         let mut steps = BTreeMap::new();
         while let Some(now) = hook.next_time().filter(|now| *now < end) {
@@ -56,6 +63,7 @@ impl Run {
                     };
                     let id = next_id.take_next();
                     steps.insert(id, said.step().step.clone());
+                    run.said.push((now.since(Time::ZERO), said));
                     hook.timeline.said(id);
                 }
                 Some(Action::Send {
@@ -74,7 +82,11 @@ impl Run {
                         step: steps[&cause.expect("a step says so")].clone(),
                     });
                 }
-                Some(Action::Strike { .. }) | None => {}
+                Some(Action::Strike { node, .. }) => {
+                    let name = simulation.names[&node].clone();
+                    run.struck.push((now.since(Time::ZERO), name));
+                }
+                None => {}
             }
         }
         run
@@ -86,6 +98,30 @@ impl Run {
         let told = self.told.iter();
         told.filter(|told| told.phone.starts_with(&prefix))
             .collect()
+    }
+
+    /// Who does this step, in this order.
+    fn who(&self, step: &str) -> Vec<&str> {
+        let told = self.told.iter().filter(|told| told.step == step);
+        told.map(|told| &*told.phone).collect()
+    }
+
+    /// When how many did this step, in milliseconds, and in which round and stage.
+    fn rows(&self, step: &str) -> Vec<(u128, u32, u32, Option<usize>)> {
+        let said = self
+            .said
+            .iter()
+            .filter(|(_, said)| said.step().step == step);
+        let rows = said.filter_map(|(at, said)| {
+            let (round, stage, members) = match *said {
+                StepEvent::Began { members, .. } => (1, 1, members),
+                StepEvent::NextRound { round, members, .. } => (round, 1, members),
+                StepEvent::NextStage { stage, members, .. } => (1, stage, Some(members)),
+                StepEvent::Undone(_) => return None,
+            };
+            Some((at.as_millis(), round, stage, members))
+        });
+        rows.collect()
     }
 
     /// When each phone of a group registers, by its number.
@@ -390,4 +426,213 @@ fn changing_one_group_leaves_the_traffic_of_the_others() {
         let changed = Run::new(&TRAFFIC.replace(from, to));
         assert_eq!(changed.traffic("people"), original, "{to}");
     }
+}
+
+/// [`TWO_GROUPS`], in which nobody does anything but these steps, for a minute.
+fn only(steps: &str) -> String {
+    let (before, after) = TWO_GROUPS.split_once("timeline:\n").unwrap();
+    let (_, after) = after.split_once("\n\n").unwrap();
+    format!("{before}timeline:\n{steps}\n\n{after}").replace("at: 10s", "at: 60s")
+}
+
+fn many(count: u32, steps: &str) -> String {
+    let yaml = only(steps).replace("count: 20", &format!("count: {count}"));
+    yaml.replace("imsi-999700000001001", "imsi-999700000009001")
+}
+
+/// With 4,000 phones, 80% are 3,200, give or take 25 (one standard deviation).
+#[test]
+fn a_share_is_a_chance_for_each_phone() {
+    let share = |count: u32, step: &str, share: u32| {
+        let steps =
+            format!("  {step}: {{at: 1s, who: {{of: people, share: \"{share}%\"}}, do: ping}}");
+        let run = Run::new(&many(count, &steps));
+        let who = run.who(step).into_iter().map(str::to_owned);
+        who.collect::<BTreeSet<_>>()
+    };
+    let most = share(4000, "a", 80);
+    assert!((3075..=3325).contains(&most.len()), "{}", most.len());
+    assert_eq!(share(4000, "a", 100).len(), 4000);
+    // A larger share has all of a smaller one.
+    let half = share(4000, "a", 50);
+    assert!(half.is_subset(&most));
+    // The name of a step decides who it is.
+    assert_ne!(share(4000, "b", 50), half);
+
+    // New phones change nothing for the others.
+    let number = |phone: &String| -> u32 { phone["people-".len()..].parse().unwrap() };
+    let mut before = most;
+    before.retain(|phone| number(phone) <= 3000);
+    assert_eq!(share(3000, "a", 80), before);
+}
+
+/// Changing this changes who does what in every run with a share, so do it only on purpose and
+/// say so in the changelog. Computed with `sha256sum`.
+#[test]
+fn a_share_has_the_same_phones_in_every_version() {
+    let steps = "  a: {at: 1s, who: {of: people, share: \"20%\"}, do: ping}";
+    assert_eq!(
+        Run::new(&only(steps)).who("a"),
+        ["people-6", "people-10", "people-14"]
+    );
+}
+
+#[test]
+fn a_count_is_exact() {
+    let count = |count: u32, all: u32| {
+        let steps = format!("  a: {{at: 1s, who: {{of: people, count: {count}}}, do: ping}}");
+        let run = Run::new(&many(all, &steps));
+        let who = run.who("a").into_iter().map(str::to_owned);
+        who.collect::<BTreeSet<_>>()
+    };
+    let seven = count(7, 20);
+    assert_eq!(seven.len(), 7);
+    assert_eq!(count(20, 20).len(), 20);
+    assert!(seven.is_subset(&count(8, 20)));
+    // One more phone takes the place of one other at most.
+    let with_another: Vec<_> = (21..60).map(|all| count(7, all)).collect();
+    let mut before = &seven;
+    for next in &with_another {
+        assert!(before.difference(next).count() <= 1);
+        assert_eq!(next.len(), 7);
+        before = next;
+    }
+    assert_ne!(*before, seven);
+}
+
+#[test]
+fn a_list_queues_in_its_order() {
+    let run = Run::new(&only(
+        "  a: {at: 1s, who: [sensors-2, people-1, sensors-1], do: ping, gap: 1s}\n  \
+         b: {at: 1s, who: [gnb-2, gnb-1], do: disconnect, gap: 500ms}",
+    ));
+    assert_eq!(run.who("a"), ["sensors-2", "people-1", "sensors-1"]);
+    let at: Vec<_> = run.told.iter().map(|told| told.at.as_secs()).collect();
+    assert_eq!(at, [1, 2, 3]);
+    let struck = [(1000, "gnb-2"), (1500, "gnb-1")];
+    let struck = struck.map(|(at, name)| (Duration::from_millis(at), name.to_owned()));
+    assert_eq!(run.struck, struck);
+    assert_eq!(run.rows("b"), [(1000, 1, 1, Some(2))]);
+}
+
+#[test]
+fn a_step_can_choose_by_who_did_another_one() {
+    let run = Run::new(&only(
+        "  a: {at: 1s, who: {of: people, count: 8}, do: ping, over: 1s}\n  \
+         b: {at: 1500ms, who: {step: a}, do: ping}\n  \
+         c: {at: 3s, who: {step: a}, do: ping}\n  \
+         d: {at: 3s, who: {of: [people, sensors-1], except: a}, do: ping}\n  \
+         e: {at: 3s, who: {step: a, except: b, share: \"50%\"}, do: ping}",
+    ));
+    let who = |step| run.who(step).into_iter().collect::<BTreeSet<_>>();
+    let (first, by_then) = (who("a"), who("b"));
+    // Not all of them had begun it by then.
+    assert!(
+        by_then.len() < 8 && by_then.is_subset(&first),
+        "{by_then:?}"
+    );
+    assert!(!by_then.is_empty());
+    assert_eq!(who("c"), first);
+    let others = who("d");
+    assert_eq!(others.len(), 13);
+    assert!(others.contains("sensors-1") && others.is_disjoint(&first));
+    let late: BTreeSet<_> = first.difference(&by_then).copied().collect();
+    assert!(who("e").is_subset(&late));
+}
+
+#[test]
+fn stages_reach_more_and_more() {
+    let run = Run::new(&many(
+        1000,
+        "  a: {at: 1s, who: people, do: ping, stages: [{share: \"1%\"}, \
+         {share: \"10%\", wait: 2s, over: 1s}, {share: \"100%\", wait: 3s, gap: 1ms}]}\n  \
+         b: {at: 1s, who: people, do: ping, stages: [{count: 3}, {count: 10, wait: 1s}]}",
+    ));
+    let rows = run.rows("a");
+    let members: Vec<_> = rows.iter().map(|row| row.3.unwrap()).collect();
+    let [first, second, third] = members[..] else {
+        panic!("{rows:?}")
+    };
+    assert!((1..=20).contains(&first), "{first}");
+    assert!((60..=130).contains(&(first + second)), "{second}");
+    assert_eq!(first + second + third, 1000);
+    let when: Vec<_> = rows.iter().map(|row| (row.0, row.2)).collect();
+    assert_eq!(when, [(1000, 1), (3000, 2), (6000, 3)]);
+    // Everybody does it once.
+    assert_eq!(run.who("a").iter().collect::<BTreeSet<_>>().len(), 1000);
+    assert_eq!(run.who("a").len(), 1000);
+    let at = |place: usize| {
+        let told = run.told.iter().filter(|told| told.step == "a");
+        told.map(|told| told.at).nth(place).unwrap()
+    };
+    assert_eq!(at(first - 1), Duration::from_secs(1));
+    let range = Duration::from_secs(3)..Duration::from_secs(4);
+    assert!(range.contains(&at(first)) && range.contains(&at(first + second - 1)));
+    assert!(at(first) < at(first + second - 1));
+    assert_eq!(at(first + second), Duration::from_secs(6));
+    let queue = Duration::from_millis(u64::try_from(third - 1).unwrap());
+    assert_eq!(at(999), Duration::from_secs(6) + queue);
+
+    let expected = [(1000, 1, 1, Some(3)), (2000, 1, 2, Some(7))];
+    assert_eq!(run.rows("b"), expected);
+    assert_eq!(run.who("b").iter().collect::<BTreeSet<_>>().len(), 10);
+}
+
+#[test]
+fn a_step_repeats_with_the_same_phones() {
+    let run = Run::new(&only(
+        "  a: {at: 1s, who: {of: people, share: \"50%\"}, do: ping, over: 1s, every: 20s}\n  \
+         b: {at: 1s, who: people-1, do: ping, every: 1s, times: 3}\n  \
+         c: {at: 0s, who: gnb-2, do: restart, every: 30s}",
+    ));
+    let rows = run.rows("a");
+    let members = rows[0].3;
+    let expected = [1, 21, 41].iter().zip(1..);
+    let expected = expected.map(|(at, round)| (at * 1000, round, 1, members));
+    assert!(rows.iter().copied().eq(expected), "{rows:?}");
+    let members = members.unwrap();
+    let of_a = run.told.iter().filter(|told| told.step == "a");
+    let of_a: Vec<_> = of_a.map(|told| (&*told.phone, told.at)).collect();
+    let rounds: Vec<BTreeMap<_, _>> = of_a
+        .chunks(members)
+        .map(|round| round.iter().copied().collect())
+        .collect();
+    let [first, second, third] = &rounds[..] else {
+        panic!("{rounds:?}")
+    };
+    assert!(first.keys().eq(second.keys()) && first.keys().eq(third.keys()));
+    // The random times are new in each round.
+    let later = |by| move |at: &Duration| *at + Duration::from_secs(by);
+    assert!(!first.values().map(later(20)).eq(second.values().copied()));
+
+    let when: Vec<_> = run.rows("b").iter().map(|row| (row.0, row.1)).collect();
+    assert_eq!(when, [(1000, 1), (2000, 2), (3000, 3)]);
+    // The run stops at 60 s, before the third.
+    let struck: Vec<_> = run.struck.iter().map(|(at, _)| at.as_secs()).collect();
+    assert_eq!(struck, [0, 30]);
+}
+
+/// A phone that misbehaves does so by itself, so this is one round.
+#[test]
+fn a_phone_is_told_once_to_misbehave() {
+    let run = Run::new(&only(
+        "  a: {at: 1s, who: people, do: flood, every: 1s, times: 3}",
+    ));
+    assert_eq!(run.rows("a"), [(1000, 1, 1, Some(20))]);
+    assert_eq!(run.who("a").len(), 20);
+}
+
+#[test]
+fn what_a_link_suffers_repeats() {
+    let run = Run::new(&only(
+        "  a: {at: 1s, who: {interface: n2}, do: drop, for: 2s, every: 20s}",
+    ));
+    let said: Vec<_> = run
+        .said
+        .iter()
+        .map(|(at, said)| (at.as_secs(), matches!(said, StepEvent::Undone(_))))
+        .collect();
+    let expected = [1, 21, 41].map(|at| [(at, false), (at + 2, true)]);
+    assert_eq!(said, expected.concat());
+    assert_eq!(run.rows("a")[0], (1000, 1, 1, None));
 }

@@ -12,6 +12,10 @@ says how a new section is made.
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
   `run`. `[jsonl]` alone works as well.
+- A [step](docs/scenarios.md#who-does-a-step) of a scenario can be for a list, for a share or number of a group, for the
+  phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
+  again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
+  moment, so a scenario can give another run than before.
 - `compose.yaml` has a profile with PacketRusher too. With it and with the one of UERANSIM, phones now reach a server and
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of

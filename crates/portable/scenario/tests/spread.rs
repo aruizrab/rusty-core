@@ -1,0 +1,577 @@
+//! Tests of who does a step and how it spreads, against `scenarios/two-groups.yaml`, where 20
+//! `people` and 30 `sensors` have two gNBs.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::time::Duration;
+
+use rusty_core_scenario::{Name, Part, Scenario, Spread, Step, What, Who};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
+
+/// The example with these steps, one on each line, before its own.
+fn written(steps: &[&str]) -> String {
+    let steps = steps.iter().map(|step| format!("\n  {step}"));
+    let steps = format!("\ntimeline:{}\n", steps.collect::<String>());
+    EXAMPLE.replacen("\ntimeline:\n", &steps, 1)
+}
+
+/// The step `a`, which has these keys.
+fn step(keys: &str) -> Step {
+    let yaml = written(&[&format!("a: {{{keys}}}")]);
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{keys}: {error:?}"));
+    scenario.timeline["a"].clone()
+}
+
+fn who(keys: &str) -> Who {
+    match step(&format!("at: 9s, do: ping, who: {keys}")).what {
+        What::Phones { who, .. } => who,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn names(names: &[&str]) -> Vec<Name> {
+    names.iter().map(|name| name.parse().unwrap()).collect()
+}
+
+/// Expects these problems, each at the word before it.
+fn rejects(steps: &[&str], expected: &[(&str, &str)]) {
+    let yaml = written(steps);
+    let problems = Scenario::parse(&yaml).expect_err(&format!("{steps:?}"));
+    assert_eq!(problems.len(), expected.len(), "{steps:?}: {problems:?}");
+    for (problem, (word, message)) in problems.iter().zip(expected) {
+        assert_eq!(problem.message, *message, "{steps:?}");
+        let line = usize::try_from(problem.line).unwrap() - 1;
+        let column = usize::try_from(problem.column).unwrap() - 1;
+        let at = &yaml.lines().nth(line).unwrap()[column..];
+        assert!(at.starts_with(word), "{steps:?}: points at {at:?}");
+    }
+}
+
+#[test]
+fn a_step_is_for_one_or_for_several() {
+    assert_eq!(who("people-3").of, names(&["people-3"]));
+    assert_eq!(who("people").of, names(&["people"]));
+    // In the order in which they queue.
+    let several = who("[sensors, people-3]");
+    assert_eq!(several, Who::all_of(names(&["sensors", "people-3"])));
+
+    let gnbs = step("at: 9s, do: disconnect, who: [gnb-2, gnb-1], gap: 100ms");
+    let all = Who::all_of(names(&["gnb-2", "gnb-1"]));
+    assert_eq!(gnbs.what, What::Disconnect(all));
+    assert_eq!(gnbs.spread, Spread::Gap(Duration::from_millis(100)));
+    let both = step("at: 9s, do: restart, who: [amf, gnb-1], over: 500ms");
+    let all = Who::all_of(names(&["amf", "gnb-1"]));
+    assert_eq!(both.what, What::Restart(all));
+}
+
+#[test]
+fn a_step_can_choose_some_of_many() {
+    let share = who("{of: people, share: \"80%\"}");
+    assert_eq!(share.of, names(&["people"]));
+    assert_eq!(share.part, Some(Part::Share(80)));
+    let count = who("{count: 3, of: [people, sensors]}");
+    assert_eq!(count.of, names(&["people", "sensors"]));
+    assert_eq!(count.part, Some(Part::Count(3)));
+
+    let there = who("{at_gnb: gnb-1}");
+    assert_eq!((there.of.len(), there.at_gnb), (0, names(&["gnb-1"])));
+    let there = who("{at_gnb: [gnb-2, gnb-1], of: people, share: \"5%\"}");
+    assert_eq!(there.at_gnb, names(&["gnb-2", "gnb-1"]));
+    assert_eq!(there.of, names(&["people"]));
+
+    let begun = who("{step: sensors-start}");
+    assert_eq!(begun.step, Some("sensors-start".parse().unwrap()));
+    assert_eq!(begun.of, []);
+    let others = who("{of: people, except: people-arrive}");
+    assert_eq!(others.except, Some("people-arrive".parse().unwrap()));
+}
+
+#[test]
+fn a_step_can_have_stages() {
+    let step = step(
+        "at: 3s, who: people, do: flood, stages: [{share: \"1%\"}, \
+         {share: \"10%\", wait: 1s, over: 1s}, {share: \"100%\", wait: 2s, gap: 100ms}]",
+    );
+    let stages = step.stages.iter();
+    let stages: Vec<_> = stages
+        .map(|stage| (stage.until, stage.wait.as_secs(), stage.spread))
+        .collect();
+    let expected = [
+        (Part::Share(1), 0, Spread::Together),
+        (Part::Share(10), 1, Spread::Over(Duration::from_secs(1))),
+        (Part::Share(100), 2, Spread::Gap(Duration::from_millis(100))),
+    ];
+    assert_eq!(stages, expected);
+}
+
+#[test]
+fn every_step_can_repeat() {
+    for (keys, times) in [
+        ("who: people, do: ping, every: 1s", None),
+        ("who: people, do: ping, every: 1s, times: 2", Some(2)),
+        ("who: gnb-1, do: restart, every: 1s", None),
+        ("who: {interface: n2}, do: drop, for: 1s, every: 1s", None),
+    ] {
+        let repeat = step(&format!("at: 5s, {keys}")).repeat;
+        let repeat = repeat.map(|repeat| (repeat.every, repeat.times));
+        assert_eq!(repeat, Some((Duration::from_secs(1), times)), "{keys}");
+    }
+    // Such a phone repeats by itself, so nothing else has to.
+    let misbehaves = step("at: 5s, who: people, do: flood, every: 1s, times: 2");
+    assert_eq!(misbehaves.repeat, None);
+}
+
+#[test]
+fn rejects_names_that_do_not_fit() {
+    for (who, word, message) in [
+        ("[]", "[]", "this list needs at least one name"),
+        (
+            "[people, gnb-1]",
+            "gnb-1",
+            "gnb-1 is no phone or group of phones",
+        ),
+        (
+            "[people, sensors, people]",
+            "people]",
+            "people is already on line 42",
+        ),
+        (
+            "[people-3, people]",
+            "people-3",
+            "people-3 is in one of these groups already",
+        ),
+        (
+            "{of: gnb-1}",
+            "gnb-1",
+            "gnb-1 is no phone or group of phones",
+        ),
+        ("{at_gnb: people}", "people", "there is no gNB named people"),
+        (
+            "{share: \"10%\"}",
+            "{share",
+            "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+        ),
+        (
+            "{}",
+            "{}",
+            "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+        ),
+        (
+            "{step: nothing}",
+            "nothing",
+            "there is no step named nothing",
+        ),
+        (
+            "{step: a}",
+            "a}",
+            "a step cannot ask who has begun it itself",
+        ),
+        (
+            "{step: z}",
+            "z}",
+            "nobody has begun z by then. Steps at the same moment happen in the order of their \
+             names",
+        ),
+        (
+            "{step: cut}",
+            "cut",
+            "nobody who can do this step can have begun cut",
+        ),
+        (
+            "{step: link}",
+            "link",
+            "nobody who can do this step can have begun link",
+        ),
+    ] {
+        let a = format!("a: {{at: 9s, do: ping, who: {who}}}");
+        let others = [
+            "cut: {at: 8s, do: disconnect, who: gnb-1}",
+            "link: {at: 8s, do: drop, who: {interface: n2}}",
+            "z: {at: 9s, do: ping, who: people}",
+        ];
+        let steps = [&[&*a][..], &others].concat();
+        let line = written(&steps)
+            .lines()
+            .position(|line| line.contains("a: {at"));
+        let message = message.replace("line 42", &format!("line {}", line.unwrap() + 1));
+        rejects(&steps, &[(word, &message)]);
+    }
+    // Whoever is left does not matter, so that step can come later.
+    let except = "a: {at: 9s, do: ping, who: {of: people, except: z}}";
+    let z = "z: {at: 9s, do: ping, who: people}";
+    assert!(Scenario::parse(&written(&[except, z])).is_ok());
+}
+
+#[test]
+fn rejects_parts_that_cannot_be() {
+    let one = "there is only one to choose from, who cannot do a share of it";
+    for (who, word, message) in [
+        ("{of: people-1, share: \"50%\"}", "\"50%\"", one),
+        ("{of: [people-1], share: \"50%\"}", "\"50%\"", one),
+        (
+            "{of: people, share: \"0%\"}",
+            "\"0%\"",
+            "`share` has to be more than zero, or nothing happens",
+        ),
+        (
+            "{of: people, count: 0}",
+            "0}",
+            "`count` has to be more than zero, or nothing happens",
+        ),
+        (
+            "{of: people, count: 21}",
+            "21",
+            "there are only 20 to choose from",
+        ),
+        (
+            "{of: people, share: \"5%\", count: 2}",
+            "\"5%\"",
+            "`share` and `count` exclude each other",
+        ),
+    ] {
+        let step = format!("a: {{at: 9s, do: ping, who: {who}}}");
+        rejects(&[&step], &[(word, message)]);
+    }
+    let only = "a: {at: 9s, do: withdraw_slice, slice: 1, who: {of: nssf}}";
+    let message = "this step is for one function, so write its name here";
+    rejects(&[only], &[("{of", message)]);
+    let gnbs = "a: {at: 9s, do: restart, who: {at_gnb: gnb-1}}";
+    let message = "only phones are at a gNB, and this step is not for them";
+    rejects(&[gnbs], &[("gnb-1", message)]);
+}
+
+#[test]
+fn rejects_stages_that_cannot_be() {
+    const RISE: &str = "a stage says how many have done the step by then, so it needs more than \
+                        the one before it";
+    for (stages, word, message) in [
+        ("[]", "[]", "`stages` needs at least one stage"),
+        (
+            "[{share: \"10%\"}, {share: \"10%\", wait: 1s}]",
+            "\"10%\", wait",
+            RISE,
+        ),
+        ("[{count: 4}, {count: 3, wait: 1s}]", "3", RISE),
+        (
+            "[{share: \"10%\"}, {count: 3, wait: 1s}]",
+            "3",
+            "all stages have to use `share`, or all `count`",
+        ),
+        (
+            "[{share: \"10%\", count: 3}]",
+            "\"10%\"",
+            "`share` and `count` exclude each other",
+        ),
+        (
+            "[{count: 1}, {wait: 1s}]",
+            "1s",
+            "this stage needs the key `share` or `count`",
+        ),
+        (
+            "[{count: 1, wait: 1s}]",
+            "1s",
+            "the first stage begins with the step, so it has no `wait`",
+        ),
+        (
+            "[{count: 1}, {count: 2}]",
+            "2",
+            "this stage needs the key `wait`, the time since the one before",
+        ),
+        (
+            "[{count: 2, gap: 1s}, {count: 4, wait: 1s}]",
+            "1s}]",
+            "the stage before is not over by then",
+        ),
+        (
+            "[{share: \"10%\", over: 1100ms}, {share: \"20%\", wait: 1s}]",
+            "1s}]",
+            "the stage before is not over by then",
+        ),
+        (
+            "[{count: 1}, {count: 21, wait: 1s}]",
+            "21",
+            "there are only 20 to choose from",
+        ),
+        (
+            "[{count: 1, gap: 1s, over: 1s}]",
+            "1s, over",
+            "`gap` and `over` exclude each other",
+        ),
+        (
+            "[{count: 1}, {count: 2, wait: 7s}]",
+            "3s",
+            "the run stops before all of these phones have done this",
+        ),
+    ] {
+        let step = format!("a: {{at: 3s, do: flood, who: people, stages: {stages}}}");
+        rejects(&[&step], &[(word, message)]);
+    }
+    for (key, value, instead) in [
+        ("gap", "1ms", true),
+        ("over", "1ms", true),
+        ("every", "1s", false),
+    ] {
+        let step = format!(
+            "a: {{at: 3s, do: flood, who: people, stages: [{{count: 1}}], {key}: {value}}}"
+        );
+        let instead = if instead {
+            ", but each stage can have its own"
+        } else {
+            ""
+        };
+        let message = format!("`stages` and `{key}` exclude each other{instead}");
+        rejects(&[&step], &[(value, &message)]);
+    }
+    let one = "a: {at: 3s, do: flood, who: people-1, stages: [{share: \"50%\"}]}";
+    let message = "there is only one to choose from, who cannot do a share of it";
+    rejects(&[one], &[("\"50%\"", message)]);
+}
+
+#[test]
+fn rejects_rounds_that_cannot_be() {
+    for (keys, word, message) in [
+        (
+            "who: people, do: ping, times: 2",
+            "2}",
+            "`times` needs the key `every`, the time from one to the next",
+        ),
+        (
+            "who: {interface: n2}, do: drop, every: 1s",
+            "1s",
+            "`every` needs the key `for` here, or the first round would never be over",
+        ),
+        (
+            "who: {interface: n2}, do: drop, every: 1s, for: 1001ms",
+            "1s",
+            "`for` cannot take longer than `every`, or rounds would overlap",
+        ),
+        (
+            "who: people, do: ping, every: 1s, over: 2s",
+            "1s",
+            "`over` cannot take longer than `every`, or rounds would overlap",
+        ),
+        (
+            "who: {of: people, count: 3}, do: ping, every: 1s, gap: 501ms",
+            "1s",
+            "the whole queue of `gap` cannot take longer than `every`, or rounds would overlap",
+        ),
+        (
+            "who: people, do: ping, every: 1s, times: 6",
+            "6",
+            "the run stops before the last round of this step. Without `times`, it repeats until \
+             then",
+        ),
+        (
+            "who: people, do: ping, every: 1s, over: 1s, times: 5",
+            "9",
+            "",
+        ),
+        (
+            "who: [gnb-1, gnb-2], do: disconnect, gap: 5s",
+            "5s, who",
+            "the run stops before all of these nodes have done this",
+        ),
+    ] {
+        let step = format!("a: {{at: 5s, {keys}}}");
+        if message.is_empty() {
+            assert!(Scenario::parse(&written(&[&step])).is_ok(), "{keys}");
+        } else {
+            rejects(&[&step], &[(word, message)]);
+        }
+    }
+}
+
+/// Both take slice 3 away, each for 100 ms of a second.
+#[test]
+fn compares_all_rounds_of_steps_for_one_slice() {
+    let with_nssf = |first: &str, second: &str| {
+        let steps = [first, second]
+            .map(|keys| format!("{{{keys}, for: 100ms, who: nssf, do: withdraw_slice, slice: 3}}"));
+        let steps = [format!("a: {}", steps[0]), format!("b: {}", steps[1])];
+        let yaml = written(&steps.each_ref().map(String::as_str));
+        Scenario::parse(&yaml.replacen("network:\n", "network:\n  nssf: {}\n", 1))
+    };
+    for (first, second, fits) in [
+        ("at: 0s, every: 1s", "at: 100ms, every: 1s", true),
+        ("at: 0s, every: 1s", "at: 99ms, every: 1s", false),
+        // They meet after 5 s.
+        ("at: 0s, every: 1s", "at: 200ms, every: 1200ms", false),
+        (
+            "at: 0s, every: 1s, times: 4",
+            "at: 200ms, every: 1200ms",
+            true,
+        ),
+        ("at: 0s, every: 1s", "at: 7050ms", false),
+        ("at: 0s, every: 1s", "at: 7150ms", true),
+    ] {
+        let found = with_nssf(first, second);
+        assert_eq!(found.is_ok(), fits, "{first} and {second}: {found:?}");
+        if let Err(problems) = found {
+            assert!(problems[0].message.contains("already away"), "{problems:?}");
+        }
+    }
+}
+
+/// Only what is wrong for sure is.
+#[test]
+fn checks_the_order_of_steps_that_repeat_or_are_for_some() {
+    let left = "no registration left";
+    for (steps, message) in [
+        // People register between 1 s and 9 s.
+        (&["a: {at: 9s, who: people, do: deregister}"][..], None),
+        // The second round is one too many.
+        (
+            &["a: {at: 9s, who: people, do: deregister, every: 500ms, times: 2}"],
+            Some(left),
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people, do: deregister, every: 400ms}",
+                "b: {at: 9200ms, who: people, do: register, every: 400ms, times: 1}",
+            ],
+            Some(left),
+        ),
+        (
+            &[
+                "a: {at: 6s, who: sensors, do: switch_off, every: 200ms}",
+                "b: {at: 6100ms, who: sensors, do: register, every: 200ms}",
+            ],
+            None,
+        ),
+        // Those who did not leave still can.
+        (
+            &[
+                "a: {at: 9s, who: {of: people, share: \"50%\"}, do: deregister}",
+                "b: {at: 9100ms, who: people, do: deregister}",
+            ],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: {at_gnb: gnb-1}, do: deregister}",
+                "b: {at: 9100ms, who: people, do: deregister}",
+            ],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people, do: deregister, stages: [{share: \"50%\"}]}",
+                "b: {at: 9100ms, who: people, do: deregister}",
+            ],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people, do: deregister, \
+                 stages: [{share: \"50%\"}, {share: \"100%\", wait: 100ms}]}",
+                "b: {at: 9200ms, who: people, do: deregister}",
+            ],
+            Some(left),
+        ),
+        // Whoever does it has no such session.
+        (
+            &["a: {at: 9s, who: {of: people, share: \"5%\"}, do: close_session, session: 5}"],
+            Some("people has no session 5"),
+        ),
+        // Somebody at that gNB may have one.
+        (
+            &["a: {at: 9s, who: {at_gnb: gnb-1}, do: close_session, session: 5}"],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: {at_gnb: gnb-1}, do: open_session, session: 5}",
+                "b: {at: 9100ms, who: people-1, do: close_session, session: 5}",
+            ],
+            None,
+        ),
+        // The first sensor registers at 2 s, and is second in this queue.
+        (
+            &["t: {at: 1500ms, who: [sensors-9, sensors-1], do: deregister, gap: 500ms}"],
+            Some("sensors-9 has no registration"),
+        ),
+    ] {
+        match (Scenario::parse(&written(steps)), message) {
+            (Ok(_), None) => {}
+            (Err(problems), Some(message)) => {
+                assert_eq!(problems.len(), 1, "{steps:?}: {problems:?}");
+                assert!(problems[0].message.contains(message), "{problems:?}");
+            }
+            (found, _) => panic!("{steps:?}: {:?}", found.map(|_| "accepted")),
+        }
+    }
+}
+
+/// None of these may take long either.
+#[test]
+fn survives_steps_that_make_no_sense() {
+    for steps in [
+        &[
+            "a: {at: 9s, do: ping, who: {step: b}}",
+            "b: {at: 9s, do: ping, who: {step: c}}",
+            "c: {at: 9s, do: ping, who: {step: a}}",
+        ][..],
+        &["a: {at: 1ns, do: ping, who: people, every: 1ns, gap: 1ns}"],
+        &["a: {at: 1ns, do: ping, who: people, every: 1000000h, times: 4294967295}"],
+        &["a: {at: 20s, do: ping, who: nobody, every: 0s, times: 0, stages: [{}]}"],
+    ] {
+        let yaml = written(steps);
+        assert!(Scenario::size(&yaml).is_ok(), "{steps:?}");
+        assert!(Scenario::parse(&yaml).is_err(), "{steps:?}");
+    }
+}
+
+#[test]
+fn counts_everything_that_phones_are_told() {
+    let size = |step: &str| {
+        let size = |yaml: &str| Scenario::size(yaml).unwrap().phone_steps;
+        size(&written(&[&format!("a: {{{step}}}")])) - size(EXAMPLE)
+    };
+    for (keys, expected) in [
+        ("at: 5s, do: ping, who: people", 20),
+        ("at: 5s, do: ping, who: [people, sensors-1]", 21),
+        ("at: 5s, do: ping, who: {at_gnb: gnb-1}", 50),
+        ("at: 5s, do: ping, who: {step: sensors-start}", 30),
+        ("at: 5s, do: ping, who: {of: people, count: 3}", 3),
+        ("at: 5s, do: ping, who: people, every: 1s", 100),
+        ("at: 5s, do: ping, who: people, every: 1s, times: 2", 40),
+        // Each opens a session after that.
+        ("at: 5s, do: register, who: {of: people, count: 3}", 6),
+        ("at: 5s, do: flood, who: people, every: 1s", 20),
+        ("at: 5s, do: restart, who: gnb-1, every: 1s", 0),
+    ] {
+        assert_eq!(size(keys), expected, "{keys}");
+    }
+}
+
+#[test]
+fn the_hash_covers_who_does_a_step_and_how() {
+    let hash = |keys: &str| {
+        let yaml = written(&[&format!("a: {{at: 5s, do: ping, {keys}}}")]);
+        Scenario::parse(&yaml).unwrap().hash()
+    };
+    let keys = [
+        "who: people",
+        "who: [people, sensors]",
+        "who: [sensors, people]",
+        "who: {of: people, share: \"5%\"}",
+        "who: {of: people, count: 5}",
+        "who: {of: people, at_gnb: gnb-1}",
+        "who: {of: people, step: people-arrive}",
+        "who: {of: people, except: people-arrive}",
+        "who: people, stages: [{share: \"5%\"}]",
+        "who: people, stages: [{count: 5}]",
+        "who: people, stages: [{count: 5, over: 1s}]",
+        "who: people, every: 1s",
+        "who: people, every: 1s, times: 2",
+    ];
+    let hashes: std::collections::BTreeSet<_> = keys.map(hash).into();
+    assert_eq!(hashes.len(), keys.len());
+    // Another way to write the same.
+    assert_eq!(hash("who: [people]"), hash("who: {of: people}"));
+    assert_eq!(hash("who: people"), hash("who: [people]"));
+}

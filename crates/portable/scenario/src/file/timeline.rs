@@ -1,25 +1,23 @@
 //! The section `timeline` as written.
 
-use std::collections::BTreeMap;
-use std::fmt;
 use std::time::Duration;
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
-use super::order::{self, Planned};
+use super::order;
+use super::spread::{StageFile, check_more_than_zero};
 use super::values::{FiveQiNumber, Rate, TacText};
+use super::who::{Link, WhoFile};
 use super::{
-    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, no_gnb, present,
+    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, present,
     without_default,
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PolicyChange, SessionType, Spread, Step, What, Who, Withdrawal,
+    OpenSession, PolicyChange, Repeat, SessionType, Step, What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
@@ -33,10 +31,10 @@ pub(super) struct StepFile {
     /// Virtual time since the start of the run, such as "250ms".
     #[schemars(with = "Time")]
     pub(super) at: Spanned<Time>,
-    /// Who does it, or to whom it happens: a phone, a group of phones, a gNB or a core function
-    /// by its name, or for `drop`, `delay`, `change` and `duplicate` a link.
+    /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
+    /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link.
     #[schemars(with = "WhoFile")]
-    who: Spanned<WhoFile>,
+    pub(super) who: Spanned<WhoFile>,
     /// What happens.
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
@@ -45,29 +43,34 @@ pub(super) struct StepFile {
     /// ends. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
-    lasts: Option<Spanned<Time>>,
+    pub(super) lasts: Option<Spanned<Time>>,
     /// Whether it counts as a fault, so that the recording marks what follows from it. If absent,
     /// that depends on what it does.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "bool", transform = without_default)]
     fault: Option<bool>,
-    /// The phones of a group do it one after the other, in the order of their numbers, with this
-    /// time in between.
+    /// They do it one after the other, in the order of their numbers, with this time in between.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
-    gap: Option<Spanned<Time>>,
-    /// Each phone does it at a random time of its own before this much has passed.
+    pub(super) gap: Option<Spanned<Time>>,
+    /// Each one does it at a random time of its own before this much has passed.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
-    over: Option<Spanned<Time>>,
-    /// A phone that misbehaves does so again and again, with this time in between.
+    pub(super) over: Option<Spanned<Time>>,
+    /// They do it in these parts, one after the other. Each one says how many have done it by
+    /// then.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Vec<StageFile>", length(min = 1), transform = without_default)]
+    pub(super) stages: Option<Spanned<Vec<StageFile>>>,
+    /// The whole step repeats, with this time from the beginning of one round to that of the
+    /// next.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
-    every: Option<Spanned<Time>>,
-    /// How often it does so. Until the end of the run if absent.
+    pub(super) every: Option<Spanned<Time>>,
+    /// How many rounds there are. Until the end of the run if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u32", range(min = 1), transform = without_default)]
-    times: Option<Spanned<u32>>,
+    pub(super) times: Option<Spanned<u32>>,
     /// Number of the data session that `open_session`, `close_session`,
     /// `network_close_session` or `ping` is about. 1 if absent.
     #[serde(default, deserialize_with = "present")]
@@ -128,61 +131,6 @@ pub(super) struct StepFile {
     five_qi: Option<Spanned<FiveQiNumber>>,
 }
 
-/// Who does a step.
-#[derive(JsonSchema)]
-#[schemars(untagged, rename = "Who")]
-enum WhoFile {
-    /// A name.
-    Named(Name),
-    /// All messages between some nodes.
-    Link(Link),
-}
-
-/// Messages on one interface.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Link {
-    /// The interface that they are on.
-    #[schemars(with = "FaultInterface")]
-    interface: Spanned<Word<FaultInterface>>,
-    /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,
-    /// `nssf`, `pcf` or `internet`. Any if absent.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Name", transform = without_default)]
-    from: Option<Spanned<Name>>,
-    /// Only messages to this node. Any if absent.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Name", transform = without_default)]
-    to: Option<Spanned<Name>>,
-}
-
-/// An untagged enum of Serde would lose the places of what is in it.
-impl<'de> Deserialize<'de> for WhoFile {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct NameOrLink;
-
-        impl<'de> Visitor<'de> for NameOrLink {
-            type Value = WhoFile;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a name in text, or a link such as {interface: n2, to: amf}")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WhoFile, E> {
-                Name::try_from(name.to_owned())
-                    .map(WhoFile::Named)
-                    .map_err(E::custom)
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WhoFile, A::Error> {
-                Link::deserialize(MapAccessDeserializer::new(map)).map(WhoFile::Link)
-            }
-        }
-
-        deserializer.deserialize_any(NameOrLink)
-    }
-}
-
 /// What a step does.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -235,7 +183,7 @@ pub(super) enum ActionWord {
 
 /// Whom a word is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum For {
+pub(super) enum For {
     Phones,
     Links,
     Nodes,
@@ -244,7 +192,7 @@ enum For {
 }
 
 impl ActionWord {
-    const fn is_for(self) -> For {
+    pub(super) const fn is_for(self) -> For {
         match self {
             Self::Register
             | Self::Deregister
@@ -266,7 +214,7 @@ impl ActionWord {
         }
     }
 
-    const fn misbehavior(self) -> Option<MisbehaviorKind> {
+    pub(super) const fn misbehavior(self) -> Option<MisbehaviorKind> {
         Some(match self {
             Self::Replay => MisbehaviorKind::Replay,
             Self::Flood => MisbehaviorKind::Flood,
@@ -317,11 +265,11 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
     }
 }
 
-fn place<T>(found: Option<&Spanned<T>>) -> Option<Location> {
+pub(super) fn place<T>(found: Option<&Spanned<T>>) -> Option<Location> {
     found.map(|found| found.referenced)
 }
 
-fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
+pub(super) fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
     found.map(|time| time.value.0)
 }
 
@@ -330,39 +278,14 @@ impl StepFile {
         self.action.value.0
     }
 
-    /// The phone or group that does it, if it is for them.
-    pub(super) fn phones(&self) -> Option<&Name> {
-        match &self.who.value {
-            WhoFile::Named(name) if self.word().is_for() == For::Phones => Some(name),
-            _ => None,
-        }
-    }
-
     pub(super) fn session(&self) -> PduSessionId {
         let written = self.session.as_ref().map(|session| session.value);
         written.unwrap_or(DEFAULT_SESSION)
     }
 
-    pub(super) fn spread(&self) -> Spread {
-        let gap = time(self.gap.as_ref()).map(Spread::Gap);
-        let over = time(self.over.as_ref()).map(Spread::Over);
-        gap.or(over).unwrap_or_default()
-    }
-
     /// Whether it strikes messages, or restarts or disconnects a node.
     pub(super) fn interferes(&self) -> bool {
         matches!(self.word().is_for(), For::Links | For::Nodes | For::Gnbs)
-    }
-
-    /// When it is undone, or the end of time.
-    fn end(&self) -> Duration {
-        let lasts = time(self.lasts.as_ref()).unwrap_or(Duration::MAX);
-        self.at.value.0.saturating_add(lasts)
-    }
-
-    /// Whether both are there at the same moment at some time.
-    fn overlaps(&self, other: &Self) -> bool {
-        self.at.value.0 < other.end() && other.at.value.0 < self.end()
     }
 
     /// Whether there is a tracking area in which both apply.
@@ -384,33 +307,20 @@ impl StepFile {
             word,
             ActionWord::CloseSession | ActionWord::NetworkCloseSession | ActionWord::Ping
         );
-        let phones = word.is_for() == For::Phones;
+        let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
         let links = word.is_for() == For::Links;
-        let misbehaves = word.misbehavior().is_some();
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
-        let of_phones = "what phones do";
+        let of_many = "what phones do, and to `restart` and `disconnect`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
-        let misbehaviors = "`replay`, `flood`, `malformed` and `wrong_keys`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ending),
-            ("gap", place(self.gap.as_ref()), phones, of_phones),
-            ("over", place(self.over.as_ref()), phones, of_phones),
-            (
-                "every",
-                place(self.every.as_ref()),
-                misbehaves,
-                misbehaviors,
-            ),
-            (
-                "times",
-                place(self.times.as_ref()),
-                misbehaves,
-                misbehaviors,
-            ),
+            ("gap", place(self.gap.as_ref()), many, of_many),
+            ("over", place(self.over.as_ref()), many, of_many),
+            ("stages", place(self.stages.as_ref()), many, of_many),
             (
                 "session",
                 place(self.session.as_ref()),
@@ -488,17 +398,7 @@ impl StepFile {
             let message = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
             problems.add(at, message.to_owned());
         }
-        if word.misbehavior().is_some()
-            && self.every.is_none()
-            && let Some(times) = &self.times
-        {
-            let message = "`times` needs the key `every`, the time from one to the next";
-            problems.add(times.referenced, message.to_owned());
-        }
-        if let (Some(gap), Some(_)) = (&self.gap, &self.over) {
-            let message = "`gap` and `over` exclude each other".to_owned();
-            problems.add(gap.referenced, message);
-        }
+        self.check_spreading_keys(problems);
     }
 
     /// Reports numbers with which the step, or the key itself, would never do anything.
@@ -509,10 +409,7 @@ impl StepFile {
             ("over", &self.over),
             ("every", &self.every),
         ] {
-            if let Some(found) = found.as_ref().filter(|found| found.value.0.is_zero()) {
-                let message = format!("`{key}` has to be more than zero");
-                problems.add(found.referenced, message);
-            }
+            check_more_than_zero(key, found.as_ref(), problems);
         }
         if self.word() == ActionWord::Delay
             && let Some(by) = self.by.as_ref().filter(|by| by.value.0.is_zero())
@@ -537,28 +434,6 @@ impl StepFile {
                 };
                 problems.add(found.referenced, message);
             }
-        }
-    }
-
-    /// Reports times with which not all of `count` phones do it during the run, or not in turns.
-    fn check_spread(&self, count: u32, stop: Duration, problems: &mut Problems) {
-        let longest = self.spread().longest(count);
-        if self.at.value.0 < stop && self.at.value.0.saturating_add(longest) >= stop {
-            let message = "the run stops before all of these phones have done this".to_owned();
-            problems.add(self.at.referenced, message);
-        }
-        let repeats = self.times.as_ref().is_none_or(|times| times.value > 1);
-        let (key, whole) = match self.spread() {
-            Spread::Together => return,
-            Spread::Gap(_) => ("the whole queue of `gap`", longest),
-            Spread::Over(time) => ("`over`", time),
-        };
-        if let Some(every) = self.every.as_ref().filter(|_| repeats)
-            && whole > every.value.0
-            && !every.value.0.is_zero()
-        {
-            let message = format!("{key} cannot take longer than `every`, or rounds would overlap");
-            problems.add(every.referenced, message);
         }
     }
 
@@ -597,10 +472,6 @@ impl StepFile {
     pub(super) fn into_step(self) -> Option<Step> {
         let word = self.word();
         let by = time(self.by.as_ref());
-        let named = match &self.who.value {
-            WhoFile::Named(name) => Some(name.clone()),
-            WhoFile::Link(_) => None,
-        };
         let effect = match word {
             ActionWord::Drop => Some(MessageEffect::Drop),
             ActionWord::Delay => Some(MessageEffect::Delay(by?)),
@@ -608,14 +479,16 @@ impl StepFile {
             ActionWord::Duplicate => Some(MessageEffect::Duplicate(by.unwrap_or_default())),
             _ => None,
         };
+        let action = (word.is_for() == For::Phones).then(|| self.action());
         let (at, lasts) = (self.at.value.0, time(self.lasts.as_ref()));
-        let spread = self.spread();
+        let (spread, repeat) = (self.spread(), self.repeat());
+        let stages = Self::into_stages(self.stages)?;
         let fault = self.fault.unwrap_or_else(|| word.is_fault());
         let slice = self.slice.as_ref().map(|slice| slice.value);
         let what = match word.is_for() {
             For::Phones => What::Phones {
-                who: Who::all_of(vec![named?]),
-                action: self.action(),
+                who: self.who.value.into_who()?,
+                action: action?,
             },
             For::Links => {
                 let WhoFile::Link(link) = self.who.value else {
@@ -631,8 +504,8 @@ impl StepFile {
                     count: self.count.map(|count| count.value),
                 })
             }
-            For::Nodes => What::Restart(Who::all_of(vec![named?])),
-            For::Gnbs => What::Disconnect(Who::all_of(vec![named?])),
+            For::Nodes => What::Restart(self.who.value.into_who()?),
+            For::Gnbs => What::Disconnect(self.who.value.into_who()?),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
                 tracking_areas: self.tracking_areas.map(|areas| {
@@ -652,8 +525,8 @@ impl StepFile {
             lasts,
             fault,
             spread,
-            stages: Vec::new(),
-            repeat: None,
+            stages,
+            repeat,
             what,
         })
     }
@@ -661,7 +534,7 @@ impl StepFile {
 
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
-        for step in self.timeline.values() {
+        for (name, step) in &self.timeline {
             if step.at.value.0 >= self.stop.at.0 {
                 problems.add(
                     step.at.referenced,
@@ -670,89 +543,54 @@ impl File {
             }
             step.check_keys(problems);
             step.check_numbers(problems);
-            self.check_who(step, problems);
+            self.check_who(name, step, problems);
             if let Some(slice) = &step.slice {
                 self.check_slice(slice, problems);
             }
             self.check_areas(step, problems);
-            if let Some(who) = step.phones() {
-                let count = self.groups.get(who).map_or(1, |group| group.count.value);
-                step.check_spread(count, self.stop.at.0, problems);
-                self.check_waits(step, who, count, problems);
-            }
+            self.check_spread(step, problems);
+            self.check_waits(step, problems);
         }
         self.check_slices_taken_twice(problems);
-        self.check_order(problems);
+        order::check(self, problems);
     }
 
     /// Reports phones that would open their data session or send traffic too late.
-    fn check_waits(&self, step: &StepFile, who: &Name, count: u32, problems: &mut Problems) {
-        let group = self.group_of(who);
-        let group = self.groups.get(group.as_ref().unwrap_or(who));
-        let wait = group.and_then(|group| Some((group, group.open_session_after.as_ref()?)));
-        let Some((group, wait)) = wait.filter(|_| step.word() == ActionWord::Register) else {
+    fn check_waits(&self, step: &StepFile, problems: &mut Problems) {
+        if step.word() != ActionWord::Register {
             return;
+        }
+        let last_round = match step.repeat() {
+            Some(Repeat { times: None, .. }) | None => 0,
+            Some(Repeat { times, .. }) => times.unwrap_or(1).saturating_sub(1),
         };
-        let last = step.at.value.0.saturating_add(step.spread().longest(count));
+        let length = step.length(self.most(step)).unwrap_or_default();
+        let last = step.round(last_round).saturating_add(length);
         if last >= self.stop.at.0 {
             // This has been reported already.
             return;
         }
-        let opens = last.saturating_add(wait.value.0);
-        let message = if opens >= self.stop.at.0 {
-            "the run stops before all of these phones open their data sessions"
-        } else if group.sends() && opens >= self.traffic_end() {
-            "not all of these phones can send traffic, because that ends one second before the run"
-        } else {
+        for who in self.members(step).of {
+            let group = self.group_of(who);
+            let group = self.groups.get(group.as_ref().unwrap_or(who));
+            let wait = group.and_then(|group| Some((group, group.open_session_after.as_ref()?)));
+            let Some((group, wait)) = wait else { continue };
+            let opens = last.saturating_add(wait.value.0);
+            let message = if opens >= self.stop.at.0 {
+                "the run stops before all of these phones open their data sessions"
+            } else if group.sends() && opens >= self.traffic_end() {
+                "not all of these phones can send traffic, because that ends one second before the \
+                 run"
+            } else {
+                continue;
+            };
+            problems.add(step.at.referenced, message.to_owned());
             return;
-        };
-        problems.add(step.at.referenced, message.to_owned());
-    }
-
-    /// Reports a step for somebody who does not exist or cannot do it.
-    fn check_who(&self, step: &StepFile, problems: &mut Problems) {
-        let is_for = step.word().is_for();
-        let message = match (&step.who.value, is_for) {
-            (WhoFile::Link(link), For::Links) => {
-                self.check_ends(step, link, problems);
-                return;
-            }
-            (WhoFile::Link(_), _) => "this step is not for a link, so write a name here".to_owned(),
-            (WhoFile::Named(_), For::Links) => {
-                "this step is for a link, such as `{interface: n2, from: amf, to: gnb-1}`"
-                    .to_owned()
-            }
-            (WhoFile::Named(name), _) => {
-                let is_group = self.groups.contains_key(name);
-                let kind = self.kind_of(name);
-                match (is_for, kind) {
-                    (For::Phones, _) if is_group => return,
-                    (For::Phones, Some(Kind::Phone))
-                    | (For::Nodes | For::Gnbs, Some(Kind::Gnb)) => return,
-                    (For::Nodes, Some(Kind::Other(other))) if other != DATA_NETWORK => return,
-                    (For::Function(function), Some(Kind::Other(other))) if other == function => {
-                        return;
-                    }
-                    (For::Phones, None) => format!("there is no phone or group named {name}"),
-                    (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
-                    (For::Nodes, _) => {
-                        format!("{name} is no gNB or core function, so it cannot restart")
-                    }
-                    (For::Gnbs, _) => no_gnb(name),
-                    (For::Function(function), _) if function != name.as_str() => {
-                        format!("only `{function}` can do this")
-                    }
-                    (For::Function(_) | For::Links, _) => {
-                        format!("the network has no {name}, so add `{name}: {{}}` to `network`")
-                    }
-                }
-            }
-        };
-        problems.add(step.who.referenced, message);
+        }
     }
 
     /// Reports senders and receivers that no message of the interface has.
-    fn check_ends(&self, step: &StepFile, link: &Link, problems: &mut Problems) {
+    pub(super) fn check_ends(&self, step: &StepFile, link: &Link, problems: &mut Problems) {
         let interface = link.interface.value.0;
         if interface == FaultInterface::Sbi && step.word() == ActionWord::Change {
             let at = step.action.referenced;
@@ -796,7 +634,7 @@ impl File {
         FUNCTIONS.into_iter().chain(nssf).chain(pcf)
     }
 
-    fn kind_of(&self, name: &Name) -> Option<Kind> {
+    pub(super) fn kind_of(&self, name: &Name) -> Option<Kind> {
         if self.gnbs.contains_key(name) {
             return Some(Kind::Gnb);
         }
@@ -855,7 +693,7 @@ impl File {
                 other.word() == word
                     && other_slice.value == slice.value
                     && other.shares_areas_with(step)
-                    && other.overlaps(step)
+                    && other.overlaps(step, self.stop.at.0)
             });
             if let Some((_, other)) = other {
                 let (slice_id, line) = (slice.value, other.referenced.line());
@@ -872,54 +710,4 @@ impl File {
             }
         }
     }
-
-    /// Reports what a phone cannot do because of its steps before that, such as to leave a
-    /// network in which it is not.
-    fn check_order(&self, problems: &mut Problems) {
-        let mut by_who = BTreeMap::<&Name, Vec<(usize, &StepFile)>>::new();
-        for (number, step) in self.timeline.values().enumerate() {
-            if let Some(who) = step.phones() {
-                by_who.entry(who).or_default().push((number, step));
-            }
-        }
-        // By their place, because a step of a group can be wrong for several who have steps of
-        // their own.
-        let mut found = BTreeMap::new();
-        for (&who, own) in &by_who {
-            let group = self
-                .group_of(who)
-                .filter(|_| !self.phones.contains_key(who));
-            let steps: Vec<_> = match (self.groups.get(who), &group) {
-                (Some(group), _) => planned(own, None, group.count.value).collect(),
-                (None, Some(group)) => {
-                    let position = who.as_phone_of_group().map(|(_, number)| number - 1);
-                    let with_group = by_who.get(group).map_or_default(|steps| &steps[..]);
-                    let with_group = planned(with_group, position, 1);
-                    with_group.chain(planned(own, None, 1)).collect()
-                }
-                (None, None) if self.phones.contains_key(who) => planned(own, None, 1).collect(),
-                // This has been reported already.
-                (None, None) => continue,
-            };
-            let group = self.groups.get(group.as_ref().unwrap_or(who));
-            let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
-            for (at, message) in order::check(who, steps, opens_by_itself) {
-                let place = (at.line(), at.column());
-                found.entry(place).or_insert((at, message));
-            }
-        }
-        for (at, message) in found.into_values() {
-            problems.add(at, message);
-        }
-    }
-}
-
-/// Steps with their numbers, see [`Planned::new`].
-fn planned<'a>(
-    steps: &'a [(usize, &'a StepFile)],
-    position: Option<u32>,
-    count: u32,
-) -> impl Iterator<Item = Planned<'a>> {
-    let steps = steps.iter();
-    steps.map(move |(number, step)| Planned::new(step, *number, position, count))
 }

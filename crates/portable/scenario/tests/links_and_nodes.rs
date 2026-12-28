@@ -177,9 +177,9 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
             format!("`skip` {links}"),
         ),
         (
-            "at: 1s, do: restart, who: gnb-1, over: 9s",
+            "at: 1s, do: drop, who: {interface: n2}, over: 9s",
             "9s",
-            "`over` only belongs to what phones do".into(),
+            "`over` only belongs to what phones do, and to `restart` and `disconnect`".into(),
         ),
     ] {
         rejects(step, word, &message);
@@ -270,8 +270,8 @@ fn rejects_those_who_cannot_be_concerned() {
         (
             "at: 1s, do: ping, who: 7",
             "who: 7",
-            "invalid type: integer `7`, expected a name in text, or a link such as \
-             {interface: n2, to: amf}",
+            "invalid type: integer `7`, expected a name in text, a list of names, a choice such as \
+             {of: fans, share: 80%}, or a link such as {interface: n2, to: amf}",
         ),
         (
             "at: 1s, do: drop, who: {interface: n2, from: gnb-9}",

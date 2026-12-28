@@ -22,12 +22,14 @@ mod groups;
 mod old;
 mod order;
 mod radio;
+mod spread;
 mod timeline;
 mod values;
+mod who;
 
 use groups::GroupFile;
 use radio::{PositionFile, RadioFile};
-use timeline::{ActionWord, StepFile};
+use timeline::{ActionWord, For, StepFile};
 
 pub(crate) const FORMAT: u32 = 2;
 /// The most slices that the subscription of one phone can have. This is our
@@ -403,7 +405,9 @@ pub(crate) fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
         phones: file.phones.len() as u64 + in_groups.sum::<u64>(),
         gnbs: file.gnbs.len(),
         faults: steps.clone().filter(|step| step.interferes()).count(),
-        phone_steps: steps.map(|step| file.phone_steps(step)).sum(),
+        phone_steps: steps
+            .map(|step| file.phone_steps(step))
+            .fold(0, u64::saturating_add),
         listed_gnbs: in_gnbs.chain(of_groups).sum(),
         points: points.max().unwrap_or(0),
         turns: turns.max().unwrap_or(0),
@@ -693,17 +697,28 @@ impl File {
         Ok(self.into_scenario())
     }
 
-    /// How many things this step tells phones, with what they do by themselves after that.
+    /// The most things that this step tells phones, with what they do by themselves after that.
     fn phone_steps(&self, step: &StepFile) -> u64 {
-        let Some(who) = step.phones() else { return 0 };
-        let count = self.groups.get(who).map_or(1, |group| group.count.value);
-        let group = self.group_of(who);
-        let group = self.groups.get(group.as_ref().unwrap_or(who));
-        let opens = group.is_some_and(|group| {
-            step.word() == ActionWord::Register && group.open_session_after.is_some()
-        });
-        let sends = opens && group.is_some_and(GroupFile::sends);
-        u64::from(count) * (1 + u64::from(opens) + u64::from(sends))
+        if step.word().is_for() != For::Phones {
+            return 0;
+        }
+        let registers = step.word() == ActionWord::Register;
+        // How many phones, and how much each of them does.
+        let each = |who: &Name| {
+            let group = self.group_of(who);
+            let group = self.groups.get(group.as_ref().unwrap_or(who));
+            let opens = group.filter(|group| registers && group.open_session_after.is_some());
+            let sends = opens.is_some_and(GroupFile::sends);
+            let own = 1 + u64::from(opens.is_some()) + u64::from(sends);
+            (u64::from(self.count_of(who)), own)
+        };
+        let members = self.members(step).of.into_iter().map(each);
+        let all = members.clone().map(|(count, own)| count * own);
+        let all = all.fold(0, u64::saturating_add);
+        let own = members.map(|(_, own)| own).max().unwrap_or(0);
+        let limit = step.most_members().map(|most| u64::from(most) * own);
+        let round = all.min(limit.unwrap_or(u64::MAX));
+        round.saturating_mul(step.rounds(self.stop.at.0).into())
     }
 
     /// Reports things that have the same name, because a step names only one of them.

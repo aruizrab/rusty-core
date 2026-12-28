@@ -1,49 +1,82 @@
 //! Whether the steps of one phone make sense one after the other.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_types::PduSessionId;
 use serde_saphyr::Location;
 
-use super::DEFAULT_SESSION;
-use super::timeline::{ActionWord, StepFile};
+use super::timeline::{ActionWord, For, StepFile};
+use super::{DEFAULT_SESSION, File, Problems};
 use crate::{Name, Spread};
 
-/// A step of one phone, or of all phones of a group.
-pub(super) struct Planned<'a> {
+/// The most rounds of a step that are looked at one by one. If there are more, anything goes for
+/// the others.
+const MOST_ROUNDS: u32 = 100;
+
+/// Those among all who do a step for whom something is checked: some in a row of the queue.
+#[derive(Clone, Copy)]
+struct Part {
+    /// How many are in front of them.
+    before: u32,
+    count: u32,
+    /// Whether they do it for sure.
+    is_sure: bool,
+    /// Whether the file names them. For others, a step that is wrong can be for somebody else.
+    is_named: bool,
+    /// How many can do the step, if the file says it.
+    most: Option<u32>,
+}
+
+/// A round of a step for one phone, or for all phones of a group.
+struct Planned<'a> {
     step: &'a StepFile,
     /// Its place among the names of all steps.
     number: usize,
     /// The first and the last moment at which it can happen.
     first: Duration,
     last: Duration,
+    is_sure: bool,
+    is_named: bool,
 }
 
 impl<'a> Planned<'a> {
-    /// `position` is the one of the phone, from 0, if this is a step of its group and only this
-    /// phone matters. `count` says how many do the step.
-    pub(super) fn new(
+    /// Every round of the step until the end of the run.
+    fn rounds(
         step: &'a StepFile,
         number: usize,
-        position: Option<u32>,
-        count: u32,
-    ) -> Self {
-        let at = step.at.value.0;
-        let spread = step.spread();
-        let (first, last) = match (spread, position) {
-            (Spread::Gap(gap), Some(position)) => {
-                let own = gap.saturating_mul(position);
-                (own, own)
+        part: Part,
+        end: Duration,
+    ) -> impl Iterator<Item = Self> {
+        let (first, last) = match step.spread() {
+            _ if step.stages.is_some() => (Duration::ZERO, step.length(part.most)),
+            Spread::Gap(gap) => {
+                let first = if part.is_sure { part.before } else { 0 };
+                let last = part.before.saturating_add(part.count.saturating_sub(1));
+                (gap.saturating_mul(first), Some(gap.saturating_mul(last)))
             }
-            _ => (Duration::ZERO, spread.longest(count)),
+            Spread::Together | Spread::Over(_) => (Duration::ZERO, step.length(part.most)),
         };
-        Self {
+        // Without a limit, a stage could have a queue of any length.
+        let last = last.unwrap_or(end);
+        let of_rounds = move |from: u32, to: u32, is_sure| Self {
             step,
             number,
-            first: at.saturating_add(first),
-            last: at.saturating_add(last),
-        }
+            first: step.round(from).saturating_add(first),
+            last: step.round(to).saturating_add(last),
+            is_sure,
+            is_named: part.is_named,
+        };
+        let rounds = step.rounds(end);
+        // Those who may do it or not change nothing for sure, so one entry is enough for them.
+        let single = if part.is_sure {
+            rounds.min(MOST_ROUNDS)
+        } else {
+            0
+        };
+        let rest = (single < rounds).then(|| of_rounds(single, rounds - 1, false));
+        let single = (0..single).map(move |round| of_rounds(round, round, true));
+        single.chain(rest)
     }
 }
 
@@ -59,9 +92,88 @@ struct Possible {
     sessions_of_network: BTreeSet<PduSessionId>,
 }
 
+/// The steps of one phone or group.
+type Steps<'a> = Vec<(usize, &'a StepFile, Part)>;
+
+/// Reports what a phone cannot do because of its steps before that, such as to leave a network in
+/// which it is not.
+pub(super) fn check(file: &File, problems: &mut Problems) {
+    let end = file.stop.at.0;
+    let mut by_who = BTreeMap::<&Name, Steps<'_>>::new();
+    // Steps for whoever is at a gNB.
+    let mut of_any = Vec::new();
+    for (number, step) in file.timeline.values().enumerate() {
+        if step.word().is_for() != For::Phones {
+            continue;
+        }
+        let members = file.members(step);
+        let most = file.most(step);
+        if !members.is_named {
+            let part = Part {
+                before: 0,
+                count: 1,
+                is_sure: false,
+                is_named: false,
+                most,
+            };
+            of_any.push((number, step, part));
+            continue;
+        }
+        let mut before = 0_u32;
+        for who in members.of {
+            let count = file.count_of(who);
+            let part = Part {
+                before,
+                count,
+                is_named: true,
+                is_sure: members.is_sure && step.reaches_all(most.unwrap_or(u32::MAX)),
+                most,
+            };
+            before = before.saturating_add(count);
+            by_who.entry(who).or_default().push((number, step, part));
+        }
+    }
+    // By their place, because a step of a group can be wrong for several who have steps of
+    // their own.
+    let mut found = BTreeMap::new();
+    for (&who, own) in &by_who {
+        let group = file.group_of(who);
+        let is_alone = file.phones.contains_key(who);
+        let mut steps = own.clone();
+        if !is_alone && let Some(group) = &group {
+            let position = who.as_phone_of_group().map_or(0, |(_, number)| number - 1);
+            let with_group = by_who.get(group).into_iter().flatten();
+            steps.extend(with_group.map(|&(number, step, part)| {
+                let before = part.before.saturating_add(position);
+                let part = Part {
+                    before,
+                    count: 1,
+                    ..part
+                };
+                (number, step, part)
+            }));
+        } else if !is_alone && !file.groups.contains_key(who) {
+            // This has been reported already.
+            continue;
+        }
+        steps.extend(&of_any);
+        let steps = steps.into_iter();
+        let steps = steps.flat_map(|(number, step, part)| Planned::rounds(step, number, part, end));
+        let group = file.groups.get(group.as_ref().unwrap_or(who));
+        let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
+        for (at, message) in check_steps(who, steps.collect(), opens_by_itself) {
+            let place = (at.line(), at.column());
+            found.entry(place).or_insert((at, message));
+        }
+    }
+    for (at, message) in found.into_values() {
+        problems.add(at, message);
+    }
+}
+
 /// Finds steps that `who` cannot do because of what comes before them. If the order of two steps
 /// depends on chance, or differs between phones, anything goes for these two.
-pub(super) fn check(
+fn check_steps(
     who: &Name,
     mut steps: Vec<Planned<'_>>,
     opens_by_itself: bool,
@@ -79,8 +191,8 @@ pub(super) fn check(
         if takes_time {
             busy_until = busy_until.max(Some(step.last));
         }
-        let problem = possible.after(who, step.step, is_certain, opens_by_itself);
-        let Some(mut problem) = problem.filter(|_| is_certain) else {
+        let problem = possible.after(who, step, is_certain, opens_by_itself);
+        let Some(mut problem) = problem.filter(|_| is_certain && step.is_named) else {
             continue;
         };
         if next.is_some_and(|next| next.first == step.first) {
@@ -92,14 +204,17 @@ pub(super) fn check(
 }
 
 impl Possible {
-    /// Moves on by one step. What an uncertain one ends stays possible.
+    /// Moves on by one step. If its order is not certain, or not everybody does it, what it ends
+    /// stays possible.
     fn after(
         &mut self,
         who: &Name,
-        step: &StepFile,
-        is_certain: bool,
+        step: &Planned<'_>,
+        is_in_order: bool,
         opens_by_itself: bool,
     ) -> Option<String> {
+        let is_certain = is_in_order && step.is_sure;
+        let step = step.step;
         let session = step.session();
         let no_registration = || format!("{who} has no registration left that this step could end");
         let no_session = || format!("{who} has no session {session} that this step could close");
@@ -133,7 +248,7 @@ impl Possible {
             }
             ActionWord::OpenSession => {
                 // Also if it is open, because the network may have refused or closed it.
-                if self.is_registered || !is_certain {
+                if self.is_registered || !is_in_order {
                     self.sessions.insert(session);
                     self.sessions_of_network.insert(session);
                     return None;
