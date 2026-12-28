@@ -177,8 +177,8 @@ Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic
   once, and fill a fast link behind it that its real packets hardly use.
 - **A part waits as long as its last packet**: all of the time since it came, or the burst if it is cut here, but for
   what a single packet takes alone. So one burst on an empty link can make it full, as its real packets do.
-- **Each part has a `received` row**, with what it waited. All of them have the same cause, the `sent` row of the
-  burst or what happened to it since.
+- **Each part has a `received` row**, with what it waited and its own `stands_for`. All of them have the same cause,
+  the `sent` row of the burst or what happened to it since.
 - **`stands_for` also says how many packets of the burst went before.** A host answers the part with the first one, as
   it answers the first of real packets, and not the others. Without limits, nothing went before, and no row shows it.
 - **If a phone leaves, a part that is not fully sent goes back**, with those behind it. A function that fails loses
