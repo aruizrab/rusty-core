@@ -56,6 +56,7 @@ impl Smf {
             gnb: session.for_gnb.clone().map(ToGnb::SetUp),
             skip_if_idle: false,
             notify: Some(id),
+            recovery_time: self.recovery_time,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         let call = self.tell(session.amf, request, ctx);

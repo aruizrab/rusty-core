@@ -15,7 +15,10 @@ use rusty_core_node::HideKeys;
 use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
-use super::{Challenge, Operation, Request, Response, ResponseTo, Resynchronization, SupiOrSuci};
+use super::{
+    Challenge, Operation, RecoveryTime, Request, Response, ResponseTo, Resynchronization,
+    SupiOrSuci,
+};
 use crate::session::{Ambr, Arp, FiveQi, SessionType, SscMode};
 
 pub use super::slices::{InvalidSlices, SubscribedSlices};
@@ -127,7 +130,12 @@ impl HideKeys for Message {
             })
             | Self::RegisterAmf(Request {
                 id: _,
-                operation: RegisterAmf { supi: _, guami: _ },
+                operation:
+                    RegisterAmf {
+                        supi: _,
+                        guami: _,
+                        recovery_time: _,
+                    },
             })
             | Self::RegisterAmfResponse(Response {
                 id: _,
@@ -135,7 +143,12 @@ impl HideKeys for Message {
             })
             | Self::DeregisterAmf(Request {
                 id: _,
-                operation: DeregisterAmf { supi: _, guami: _ },
+                operation:
+                    DeregisterAmf {
+                        supi: _,
+                        guami: _,
+                        recovery_time: _,
+                    },
             })
             | Self::DeregisterAmfResponse(Response {
                 id: _,
@@ -150,6 +163,7 @@ impl HideKeys for Message {
                         slice: _,
                         dnn: _,
                         plmn: _,
+                        recovery_time: _,
                     },
             })
             | Self::RegisterSmfResponse(Response {
@@ -162,6 +176,7 @@ impl HideKeys for Message {
                     DeregisterSmf {
                         supi: _,
                         session: _,
+                        recovery_time: _,
                     },
             })
             | Self::DeregisterSmfResponse(Response {
@@ -303,6 +318,8 @@ pub struct RegisterAmf {
     pub supi: Supi,
     /// The identity of the AMF.
     pub guami: Guami,
+    /// When the AMF started.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for RegisterAmf {
@@ -320,6 +337,8 @@ pub struct DeregisterAmf {
     pub supi: Supi,
     /// The identity of the AMF.
     pub guami: Guami,
+    /// When the AMF started. The specification has it in the header `3gpp-Sbi-Binding`.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for DeregisterAmf {
@@ -347,6 +366,8 @@ pub struct RegisterSmf {
     pub dnn: Dnn,
     /// The network of the SMF.
     pub plmn: Plmn,
+    /// When the SMF started.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for RegisterSmf {
@@ -363,6 +384,8 @@ pub struct DeregisterSmf {
     pub supi: Supi,
     /// The session.
     pub session: PduSessionId,
+    /// When the SMF started. The specification has it in the header `3gpp-Sbi-Binding`.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for DeregisterSmf {
