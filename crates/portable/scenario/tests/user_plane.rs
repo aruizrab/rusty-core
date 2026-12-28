@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use rusty_core_scenario::{Action, Scenario};
+use rusty_core_scenario::{Action, Scenario, What};
 
 /// Two gNBs with a phone each, a group on both, and a moving one.
 const NETWORK: &str = r#"
@@ -363,9 +363,12 @@ fn a_ping_can_be_for_a_server() {
         "b: {at: 3s, who: many-3, do: ping, server: cache}",
     ];
     let scenario = parse(&network(TWO, &steps));
-    let steps = scenario.every_step();
-    let Action::Ping(ping) = &steps[1].action else {
-        panic!("{steps:?}")
+    let What::Phones {
+        action: Action::Ping(ping),
+        ..
+    } = &scenario.timeline["a"].what
+    else {
+        panic!("{scenario:?}")
     };
     assert_eq!(ping.session.get(), 2);
     assert_eq!(ping.server.as_ref().unwrap().as_str(), "cache");
@@ -404,9 +407,40 @@ fn refuses_a_ping_to_a_server_without_a_way() {
             "cache",
             "`server` only belongs to `ping`, and to groups",
         ),
+        (
+            "who: [ann, bob], do: ping, server: cache",
+            "cache",
+            "no UPF reaches both east and cache",
+        ),
+        // Whoever it is.
+        (
+            "who: {of: [ann, bob], count: 1}, do: ping, server: shop",
+            "shop",
+            "there is no server named shop",
+        ),
+        (
+            "who: {of: [bob, many-2], count: 1}, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both cache and a gNB of these phones",
+        ),
+        (
+            "who: {at_gnb: east}, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both cache and a gNB of these phones",
+        ),
     ] {
         let step = format!("p: {{at: 2s, {step}}}");
         rejects(&network(TWO, &[&step]), &[(at, message)]);
+    }
+    // Those who are chosen may be the others.
+    for who in [
+        "{of: [ann, bob], count: 1}",
+        "{of: many, share: \"50%\"}",
+        "{at_gnb: [west, east]}",
+        "{of: many, at_gnb: west}",
+    ] {
+        let step = format!("p: {{at: 2s, who: {who}, do: ping, server: cache}}");
+        parse(&network(TWO, &[&step]));
     }
     let lines = "upfs: {a: {gnbs: [east]}, b: {servers: [cache]}}\nservers: {cache: {}}";
     parse(&network(lines, &["p: {at: 2s, who: bob, do: ping}"]));

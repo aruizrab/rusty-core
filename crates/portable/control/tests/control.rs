@@ -161,7 +161,7 @@ fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
     let mut simulation = Simulation::new(&scenario).unwrap();
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |_: &str| io::Result::Ok(Vec::new());
-    let mut recorder = Recorder::new(&scenario, yaml, &names, &addresses, new).unwrap();
+    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, new).unwrap();
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut recorder);
     recorder.finish().unwrap().files.remove(name).unwrap()
@@ -511,7 +511,7 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     create(&mut other, &group(16)).unwrap();
     let error = create(&mut other, &group(17)).unwrap_err();
     assert_eq!(error.code, Code::ResourceExhausted, "{error}");
-    let problem = "21 steps of phones, and the limit is 20";
+    let problem = "21 things to do in steps, and the limit is 20";
     assert!(error.message.contains(problem), "{error}");
 
     // Also what is wrong in it does not get longer and longer.

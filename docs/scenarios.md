@@ -358,10 +358,11 @@ timeline:
 | Key | Says | If absent |
 |---|---|---|
 | `at` | When it begins, from the start of the run | Required |
-| `who` | Who does it, or to whom it happens | Required |
+| `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required |
 | `do` | What happens | Required |
 | `for` | After how long it is undone. Only for messages, slices and policies | At the end of the run |
-| `over`, `gap` | How the phones of a group [spread](#many-phones-in-one-step) | All at once |
+| `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
+| `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
 
 What `do` can say depends on `who`:
@@ -434,18 +435,73 @@ that it could not. The same happens if the session is in use already, or if the 
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
 
+### Who does a step
+
+`who` can name one, several or some of many. Try [`crowd.yaml`](../scenarios/crowd.yaml).
+
+| `who` | Means |
+|---|---|
+| `fans-7`, `fans`, `gnb-2` | One phone, a whole group, one gNB |
+| `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
+| `{of: fans, share: "80%"}` | A share of them |
+| `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
+| `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
+| `{step: stream}` | Those who have begun the step `stream` by then |
+| `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
+
+The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
+With `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+`share`, `count` and `except` need one of the other keys.
+
+- **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
+  `count` is exact, unless only the run shows that there are fewer to choose from, such as at a gNB. Then all of them
+  do it, and the run goes on.
+- **The seed and the name of the step decide who it is.** So two steps with the same share are for different phones,
+  and `step` is for the same ones again. If the group gets more phones, a share stays the same except for the new
+  ones. With `count`, a new one can take the place of another.
+- **They are chosen once**, when the step begins, also if it repeats or has stages.
+
+Whether a phone could do what it was told is often up to the run, for example if it is one of a share. The run then
+does not fail because it was not registered or had no data session.
+
 ### Many phones in one step
 
-If `who` is a group, each of its phones does the step. Without another key, all do it at once:
+If a step is for many, all do it at once. One of these keys changes that:
 
 | Key | Says |
 |---|---|
-| `gap` | They do it one after the other, in the order of their numbers, with this time in between |
+| `gap` | They do it one after the other, in the order of the list and their numbers, with this time in between |
 | `over` | Each does it at a random time of its own, before this much has passed. The seed decides |
+| `stages` | They do it in parts, such as a few first and then the others |
 
-`gap` and `over` exclude each other, and the last phone has to be done before the end of the run. If the phones
-[misbehave](#misbehaving-phones) again and again with `every`, neither `over` nor the whole queue of `gap` may take longer
-than that, so that rounds do not overlap.
+```yaml
+timeline:
+  leave:
+    at: 40min
+    who: fans
+    do: deregister
+    stages: [{share: "10%"}, {share: "50%", wait: 2min, over: 1min}, {share: "100%", wait: 2min, gap: 100ms}]
+```
+
+| Key of a stage | Says |
+|---|---|
+| `share` or `count` | How many have done it after this stage, so it has to be more than in the one before. All stages of a step use the same key. If the last one does not reach everybody, the others never do it |
+| `wait` | How long after the stage before this one begins. Required except for the first. The stage before has to be over by then. With a `share` and a `gap`, only its likely length counts, so a long queue can go on into the next stage |
+| `gap` or `over` | How this stage spreads. If absent, all of it at once |
+
+The last one has to be done before the end of the run.
+
+### Steps that repeat
+
+With `every`, the whole step happens again after this time: `every: 15min`. `times` says how often it happens in all,
+and without it, it repeats until the run ends. Each round is for the same ones, and with `over`, each has a new random
+time in it. The end of the run can cut the last round short.
+
+- `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
+  If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
+- Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
+- `stages` and `every` exclude each other.
+- A phone that [misbehaves](#misbehaving-phones) is told so once, and then does its rounds by itself.
 
 ### Misbehaving phones
 

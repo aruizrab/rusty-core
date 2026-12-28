@@ -27,7 +27,7 @@ fn movement(scenario: &Scenario, phone: &str) -> Movement {
     *movement.expect("the phone moves")
 }
 
-/// Where a phone is each second.
+/// Where a phone is each second after it leaves.
 fn places(scenario: &Scenario, phone: &str) -> Vec<Position> {
     let mut route = movement(scenario, phone).route;
     let seconds = (0..30).map(|second| Time::ZERO.after(Duration::from_secs(second)));
@@ -69,13 +69,13 @@ fn reads_the_example() {
 #[test]
 fn a_bus_drives_at_its_speed() {
     let places = places(&parse(EXAMPLE), "bus-3");
-    assert_eq!(places[1], Position { x: 0, y: 3_000 });
-    // It leaves when it registers, and 50 km/h are 13.888 m/s.
+    assert_eq!(places[0], Position { x: 0, y: 3_000 });
+    // 50 km/h are 13.888 m/s.
     let place = Position {
         x: 13_888,
         y: 3_000,
     };
-    assert_eq!(places[11], place);
+    assert_eq!(places[10], place);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::time::Duration;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Message, Simulation};
-use rusty_core_sim::{Action, Hook, Interference, Seed, Sending, Sim, Tampering};
+use rusty_core_sim::{Action, Hook, Interference, Nodes, Seed, Sending, Sim, Tampering};
 use serde::{Deserialize, Serialize};
 
 /// Two phones at two gNBs register, use a data session, lose it, come back, move and leave.
@@ -209,7 +209,7 @@ impl Hook<AnyNode> for Attacker {
         None
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<AnyNode>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<AnyNode>) -> Option<Action<AnyNode>> {
         None
     }
 }

@@ -213,6 +213,39 @@
       ],
       "type": "object"
     },
+    "Choice": {
+      "additionalProperties": false,
+      "description": "Some of many. They are chosen when the step begins, and stay the same if it repeats.",
+      "properties": {
+        "at_gnb": {
+          "$ref": "#/$defs/Names",
+          "description": "Only phones that use one of these gNBs when the step begins."
+        },
+        "count": {
+          "description": "Exactly so many of them. The seed and the name of the step decide which ones.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "except": {
+          "$ref": "#/$defs/Name",
+          "description": "Only those who have not begun this other step."
+        },
+        "of": {
+          "$ref": "#/$defs/Names",
+          "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
+        },
+        "share": {
+          "$ref": "#/$defs/Percent",
+          "description": "The chance of each one to be among them, such as \"80%\". More than zero. The seed and the\nname of the step decide it, for each one alone."
+        },
+        "step": {
+          "$ref": "#/$defs/Name",
+          "description": "Only those who have begun this other step."
+        }
+      },
+      "type": "object"
+    },
     "Ciphering": {
       "description": "Encryption of NAS signaling (TS 33.501 §5.5).",
       "oneOf": [
@@ -619,6 +652,24 @@
       "pattern": "^[a-z0-9-]{1,63}$",
       "type": "string"
     },
+    "Names": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "One phone, group of phones, gNB or core function."
+        },
+        {
+          "description": "All of these. With `gap`, they queue in this order.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "A name, or several."
+    },
     "NetworkFile": {
       "additionalProperties": false,
       "properties": {
@@ -892,6 +943,35 @@
       "pattern": "^0*[1-9][0-9]*(m/s|km/h)$",
       "type": "string"
     },
+    "Stage": {
+      "additionalProperties": false,
+      "description": "One of the parts in which a step happens. It has either `share` or `count`.",
+      "properties": {
+        "count": {
+          "description": "How many have done the step after this stage. More than after the one before.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "gap": {
+          "$ref": "#/$defs/Time",
+          "description": "Those of this stage do it one after the other, with this time in between."
+        },
+        "over": {
+          "$ref": "#/$defs/Time",
+          "description": "Each one does it at a random time of its own before this much has passed."
+        },
+        "share": {
+          "$ref": "#/$defs/Percent",
+          "description": "The share of all who have done the step after this stage, such as \"10%\". More than after\nthe one before."
+        },
+        "wait": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after the stage before it begins. The first one has none."
+        }
+      },
+      "type": "object"
+    },
     "StepFile": {
       "additionalProperties": false,
       "description": "Something that happens.",
@@ -929,7 +1009,7 @@
         },
         "every": {
           "$ref": "#/$defs/Time",
-          "description": "A phone that misbehaves does so again and again, with this time in between."
+          "description": "The whole step repeats, with this time from the beginning of one round to that of the\nnext."
         },
         "fault": {
           "description": "Whether it counts as a fault, so that the recording marks what follows from it. If absent,\nthat depends on what it does.",
@@ -945,11 +1025,11 @@
         },
         "gap": {
           "$ref": "#/$defs/Time",
-          "description": "The phones of a group do it one after the other, in the order of their numbers, with this\ntime in between."
+          "description": "They do it one after the other, in the order of their numbers, with this time in between."
         },
         "over": {
           "$ref": "#/$defs/Time",
-          "description": "Each phone does it at a random time of its own before this much has passed."
+          "description": "Each one does it at a random time of its own before this much has passed."
         },
         "phone_rate": {
           "$ref": "#/$defs/PhoneRate",
@@ -983,8 +1063,16 @@
           "$ref": "#/$defs/SliceText",
           "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
         },
+        "stages": {
+          "description": "They do it in these parts, one after the other. Each one says how many have done it by\nthen.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "times": {
-          "description": "How often it does so. Until the end of the run if absent.",
+          "description": "How many rounds there are. Until the end of the run if absent.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
@@ -1004,7 +1092,7 @@
         },
         "who": {
           "$ref": "#/$defs/Who",
-          "description": "Who does it, or to whom it happens: a phone, a group of phones, a gNB or a core function\nby its name, or for `drop`, `delay`, `change` and `duplicate` a link."
+          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link."
         }
       },
       "required": [
@@ -1180,8 +1268,12 @@
     "Who": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Name",
-          "description": "A name."
+          "$ref": "#/$defs/Names",
+          "description": "These."
+        },
+        {
+          "$ref": "#/$defs/Choice",
+          "description": "Some of them."
         },
         {
           "$ref": "#/$defs/Link",
