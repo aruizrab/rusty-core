@@ -39,6 +39,8 @@ pub(crate) struct Path {
     pub(super) window: Window,
     /// When to give up on what is on its way (T3-rtx).
     pub(super) retransmit_at: Option<Time>,
+    /// Our address that the last data went out from.
+    pub(super) data_source: Option<IpAddr>,
     heartbeat: Heartbeat,
 }
 
@@ -47,7 +49,12 @@ enum Heartbeat {
     /// The next one is sent then, unless the path is used before.
     Next(Time),
     /// Waits for the answer to one.
-    Sent { nonce: u64, at: Time, until: Time },
+    Sent {
+        nonce: u64,
+        source: Option<IpAddr>,
+        at: Time,
+        until: Time,
+    },
 }
 
 impl Path {
@@ -64,6 +71,7 @@ impl Path {
             measuring: None,
             window: Window::new(address, config, now),
             retransmit_at: None,
+            data_source: None,
             // A path that is not confirmed is tested at once (RFC 9260 §5.4).
             heartbeat: Heartbeat::Next(if confirmed {
                 now.after(config.heartbeat_interval + config.initial_timeout)
@@ -101,12 +109,16 @@ impl Path {
         self.timeout = (self.timeout * 2).min(config.max_timeout);
     }
 
-    /// Nothing came back in time.
-    pub(crate) fn failed(&mut self, local: &[IpAddr], config: &Config) {
+    /// Nothing came back in time for what went out from `source`.
+    pub(crate) fn failed(&mut self, source: Option<IpAddr>, local: &[IpAddr], config: &Config) {
         self.back_off(config);
         self.failures = self.failures.saturating_add(1);
         if self.failures > config.max_path_failures {
             self.active = false;
+        }
+        // We have changed to another address since, which this says nothing about.
+        if source != self.source {
+            return;
         }
         // Perhaps another one of our own addresses still works. RFC 9260 §6.4.1 asks for
         // the pair of addresses that differs most.
@@ -174,13 +186,13 @@ impl Path {
         config: &Config,
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        let Heartbeat::Sent { until, .. } = self.heartbeat else {
+        let Heartbeat::Sent { source, until, .. } = self.heartbeat else {
             return false;
         };
         if until > ctx.now {
             return false;
         }
-        self.failed(local, config);
+        self.failed(source, local, config);
         if !self.confirmed && self.active {
             self.heartbeat = Heartbeat::Next(ctx.now); // RFC 9260 §5.4.
         } else {
@@ -194,6 +206,7 @@ impl Path {
         let nonce = ctx.rng.next_u64();
         self.heartbeat = Heartbeat::Sent {
             nonce,
+            source: self.source,
             at: ctx.now,
             until: ctx.now.after(self.timeout),
         };
@@ -304,5 +317,37 @@ impl Index<usize> for Paths {
 impl IndexMut<usize> for Paths {
     fn index_mut(&mut self, path: usize) -> &mut Path {
         &mut self.0[path]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rand_chacha::ChaCha8Rng;
+    use rand_core::SeedableRng;
+
+    use super::*;
+
+    #[test]
+    fn an_unanswered_heartbeat_says_nothing_about_another_address_of_ours() {
+        let own: [IpAddr; 2] = [[192, 0, 2, 2].into(), [198, 51, 100, 2].into()];
+        let config = Config::default();
+        let mut path = Path::new([192, 0, 2, 1].into(), true, &config, Time::ZERO);
+        path.heard(own[0]);
+        let mut ctx = Ctx {
+            now: Time::ZERO,
+            rng: &mut ChaCha8Rng::seed_from_u64(1),
+            actions: &mut Vec::new(),
+        };
+        path.start_heartbeat(&mut ctx);
+        path.failed(Some(own[0]), &own, &config); // Data did not get through either.
+        assert_eq!(path.source, Some(own[1]));
+        ctx.now = path.heartbeat_due();
+        assert!(path.expire_heartbeat(&own, &config, &mut ctx));
+        assert_eq!(path.source, Some(own[1]));
+
+        path.start_heartbeat(&mut ctx);
+        ctx.now = path.heartbeat_due();
+        path.expire_heartbeat(&own, &config, &mut ctx);
+        assert_eq!(path.source, Some(own[0]), "this one came from there");
     }
 }

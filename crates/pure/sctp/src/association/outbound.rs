@@ -500,6 +500,7 @@ impl Outbound {
                     break;
                 }
                 paths[path].window.end_packet();
+                paths[path].data_source = paths[path].source;
                 envelope.send(packet, &paths[path], ctx);
             }
         }
