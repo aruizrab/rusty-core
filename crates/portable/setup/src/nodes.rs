@@ -898,9 +898,17 @@ impl From<ue::Message> for Message {
         match message {
             ue::Message::Command(command) => Self::Command(command),
             ue::Message::Uplink(uplink) => Self::Uplink(match uplink {
-                ue::Uplink::Connect { cause, s_tmsi, nas } => {
-                    Uplink::Connect { cause, s_tmsi, nas }
-                }
+                ue::Uplink::Connect {
+                    cause,
+                    s_tmsi,
+                    nas,
+                    can_use_two,
+                } => Uplink::Connect {
+                    cause,
+                    s_tmsi,
+                    nas,
+                    can_use_two,
+                },
                 ue::Uplink::Nas(nas) => Uplink::Nas(nas),
                 ue::Uplink::Data {
                     session,

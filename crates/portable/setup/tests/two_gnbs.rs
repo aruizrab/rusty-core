@@ -1,15 +1,16 @@
 //! Phones that move and use two gNBs, through the whole core.
 
 use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use rusty_core_gnb::{self as gnb, Command, Gnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_sim::RandomStream;
 use rusty_core_types::PduSessionId;
-use rusty_core_ue::Phone;
+use rusty_core_ue::{self as ue, Phone};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
@@ -112,16 +113,100 @@ fn act(simulation: &mut Simulation, random: &mut RandomStream, found: &mut Seen)
         .send(at, at, gnb::Message::Command(command).into(), found);
 }
 
+/// The phones whose pings were answered, and the gNBs from which the UPF got packets.
+#[derive(Default)]
+struct Pings {
+    answered: BTreeSet<NodeId>,
+    came_from: BTreeSet<NodeId>,
+}
+
+impl Observer<AnyNode> for Pings {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => {
+                self.answered.insert(event.node);
+            }
+            EventKind::Sent { to: UPF, message } => {
+                if let Message::N3(_) = message.without_keys() {
+                    self.came_from.insert(event.node);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// These phones ping a host, and all get an answer. Returns the gNBs that carried the pings.
+fn ping(simulation: &mut Simulation, phones: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let mut pings = Pings::default();
+    for phone in phones {
+        let ping = ue::Command::Ping {
+            session: PduSessionId::new(1).expect("a valid number"),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        };
+        simulation.sim.send(*phone, *phone, ping.into(), &mut pings);
+    }
+    let end = simulation.sim.now().after(Duration::from_millis(100));
+    simulation.sim.run_until(end, &mut pings);
+    assert_eq!(&pings.answered, phones);
+    pings.came_from
+}
+
 fn wait(simulation: &mut Simulation, millis: u64, found: &mut Seen) {
     let end = simulation.sim.now().after(Duration::from_millis(millis));
     simulation.sim.run_until(end, found);
 }
 
+/// What it sends goes through the second gNB, and the answer comes over the first. Once
+/// it is quiet at both, it can go.
+#[test]
+fn a_phone_sends_packets_over_its_second_gnb() {
+    let yaml = EXAMPLE.replace("  middle:\n", "  middle:\n    inactivity_timer: 3s\n");
+    let yaml = yaml.replace("  west:\n", "  west:\n    inactivity_timer: 3s\n");
+    let mut simulation = simulation(&yaml);
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    // This one stays near the gNB in the west.
+    let [bus, west, middle] = ["bus-1", "west", "middle"].map(node);
+    let phone = BTreeSet::from([bus]);
+    wait(&mut simulation, 4000, &mut Seen::default());
+    assert_eq!(ping(&mut simulation, &phone), BTreeSet::from([west]));
+    let command = Command::AddSecond {
+        phone: bus,
+        gnb: middle,
+        sessions: vec![],
+    };
+    let message = gnb::Message::Command(command).into();
+    simulation.sim.send(west, west, message, &mut ());
+    wait(&mut simulation, 100, &mut Seen::default());
+    assert_eq!(ping(&mut simulation, &phone), BTreeSet::from([middle]));
+    let guests = |simulation: &Simulation| {
+        let mut gnbs = gnbs(simulation).into_iter();
+        let (_, gnb) = gnbs.find(|(id, _)| *id == middle).expect("a gNB");
+        gnb.known_guests()
+    };
+    wait(&mut simulation, 2500, &mut Seen::default());
+    assert_eq!(guests(&simulation), 1);
+    wait(&mut simulation, 1500, &mut Seen::default());
+    assert_eq!(guests(&simulation), 0);
+}
+
+fn simulation(yaml: &str) -> Simulation {
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    // No scenario can say yet that its phones can use two gNBs.
+    let state = serde_json::to_string(&simulation.sim).expect("can be saved");
+    let state = state.replace(r#""can_use_two":false"#, r#""can_use_two":true"#);
+    simulation.sim = serde_json::from_str(&state).expect("can be read");
+    simulation
+}
+
 /// Runs a scenario while operators do what they want. Returns how many phones use two gNBs at the
 /// end, when all agree on it.
 fn run(yaml: &str, seed: u64, found: &mut Seen) -> usize {
-    let scenario = Scenario::parse(yaml).expect("a valid scenario");
-    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut simulation = simulation(yaml);
     let mut random = RandomStream::new(seed, NodeId::new(0, 0));
     wait(&mut simulation, 5000, found);
     for _ in 0..600 {
@@ -134,6 +219,9 @@ fn run(yaml: &str, seed: u64, found: &mut Seen) -> usize {
         let [phones, firsts, seconds] = views(&simulation);
         let is_settled = gnbs(&simulation).iter().all(|(_, gnb)| gnb.is_settled());
         if is_settled && phones == firsts && firsts == seconds {
+            let with_two = phones.iter().map(|(phone, ..)| *phone).collect();
+            let seconds: BTreeSet<_> = phones.iter().map(|(_, _, second, _)| *second).collect();
+            assert_eq!(ping(&mut simulation, &with_two), seconds);
             return phones.len();
         }
         wait(&mut simulation, 70, found);

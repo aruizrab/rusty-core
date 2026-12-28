@@ -976,7 +976,7 @@ impl Node for Phone {
                     self.handle_downlink(downlink, ctx);
                 }
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
-                    self.hear_second(&downlink, ctx);
+                    self.hear_second(downlink, ctx);
                 }
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });

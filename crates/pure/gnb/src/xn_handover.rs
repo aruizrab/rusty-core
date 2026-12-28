@@ -223,7 +223,7 @@ impl Gnb {
             chaining_count,
             ambr: context.ambr.unwrap_or(no_limit),
             sessions: sessions.collect(),
-            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
+            rrc: Transfer(rrc::handover_preparation(connection.can_use_two).to_vec()),
         };
         Some((context.guami, for_other))
     }
@@ -336,6 +336,7 @@ impl Gnb {
         }
         let context = request.context;
         let ran_ue_id = self.connections.reserve();
+        let can_use_two = rrc::can_use_two(&context.rrc.0);
         let (admitted, refused) = self.take_sessions(ran_ue_id, context.sessions);
         if admitted.is_empty() {
             let cause = refused.first().and_then(|(session, _)| session.cause);
@@ -344,7 +345,7 @@ impl Gnb {
             return;
         }
         self.end_earlier_try(context.amf_ue_id, ctx);
-        (self.connections).expect(ran_ue_id, context.amf_ue_id, ctx.now());
+        (self.connections).expect(ran_ue_id, context.amf_ue_id, can_use_two, ctx.now());
         let (not_admitted, failed): (Vec<_>, Vec<_>) = refused.into_iter().unzip();
         let key = KGnb::from_bytes(*context.key.as_bytes());
         let command = rrc::HandoverCommand {

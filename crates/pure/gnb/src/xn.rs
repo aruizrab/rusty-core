@@ -361,6 +361,10 @@ impl Gnb {
                 self.second_wants_successor(gnb, &it, ctx);
                 report_ignored(gnb, ignored, ctx);
             }
+            Xnap::ActivityNotification(it) => {
+                self.second_reports(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
             _ => ctx.emit(|| Event::Unexpected { from: gnb }),
         }
     }

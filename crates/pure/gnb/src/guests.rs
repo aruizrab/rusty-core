@@ -14,14 +14,15 @@ use rusty_core_codec::{
     ngap::{self, CriticalityDiagnostics, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
     xnap::{
-        AddedSession, AdmittedSession, Cause, CauseMisc, CauseRadioNetwork, Changed, NotAdded,
-        NotChanged, Outcome, PhoneChange, RefusedSession, ReleasedSessions, SNodeAdditionRequest,
-        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
-        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
-        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
-        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
-        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
-        SNodeReleaseRequired, Sender, SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
+        Activity, ActivityNotification, AddedSession, AdmittedSession, Cause, CauseMisc,
+        CauseRadioNetwork, Changed, NotAdded, NotChanged, Outcome, PhoneChange, RefusedSession,
+        ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
+        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
+        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
+        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
+        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, Sender,
+        SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
     },
 };
 use rusty_core_crypto::key::KGnb;
@@ -65,6 +66,9 @@ struct Guest {
     stage: Stage,
     /// Runs in each stage but one.
     timer: Option<TimerId>,
+    /// Whether the first gNB has heard that the guest sends and gets nothing here.
+    #[serde(default)]
+    is_quiet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +108,15 @@ impl Guests {
 
     pub(crate) fn is_here(&self, phone: NodeId) -> bool {
         self.phones.contains_key(&phone)
+    }
+
+    pub(crate) fn id_of(&self, phone: NodeId) -> Option<RanUeNgapId> {
+        self.phones.get(&phone).copied()
+    }
+
+    /// The guest with this number, if it has come.
+    pub(crate) fn phone_of(&self, id: RanUeNgapId) -> Option<NodeId> {
+        self.all.get(&id)?.phone
     }
 
     /// The guest that another gNB talks about. It may not know the number from here yet.
@@ -244,6 +257,7 @@ impl Gnb {
             phone: None,
             stage: EXPECTED,
             timer: None,
+            is_quiet: false,
         };
         guest.enter(id, EXPECTED, ctx);
         self.guests.all.insert(id, guest);
@@ -350,6 +364,32 @@ impl Gnb {
         self.guests.phones.insert(phone, id);
         ctx.send(phone, Message::Downlink(Downlink::Arrived));
         ctx.emit(|| Event::GuestArrived { phone });
+        self.use_connection(id, ctx);
+    }
+
+    /// A guest has not sent or got anything for a while. Only the first gNB can let it go (§8.3.11.2).
+    pub(crate) fn guest_is_quiet(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        self.report_activity(id, Activity::Inactive, ctx);
+    }
+
+    /// If this is a guest that was quiet, it is not any more.
+    pub(crate) fn guest_wakes_up(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        self.report_activity(id, Activity::Reactivated, ctx);
+    }
+
+    fn report_activity(&mut self, id: RanUeNgapId, activity: Activity, ctx: &mut Ctx<'_>) {
+        let is_quiet = activity == Activity::Inactive;
+        let guest = self.guests.all.get_mut(&id);
+        let Some(guest) = guest.filter(|it| it.is_quiet != is_quiet) else {
+            return;
+        };
+        guest.is_quiet = is_quiet;
+        let report = ActivityNotification {
+            first_id: guest.first_id,
+            second_id: guest.second_id,
+            activity: Some(activity),
+        };
+        send_xn(guest.first, report, ctx);
     }
 
     /// The first gNB changes something (§8.3.3.2). If this gNB has asked for a change, that has failed
@@ -638,6 +678,7 @@ impl Gnb {
         let guest = guest.clone();
         self.guests.leave(&guest, id);
         self.remove_sessions(id, false, ctx);
+        self.connections.note_quiet(id);
         if was_served {
             let (gnb, phone) = (guest.first, guest.phone);
             ctx.emit(|| Event::GuestLeft { gnb, phone });

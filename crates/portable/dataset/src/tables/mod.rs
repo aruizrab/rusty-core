@@ -468,9 +468,18 @@ impl Sent {
             Message::PcfCommand(command) => in_words("command", tagged(&command)?),
             Message::GnbCommand(command) => in_words("command", tagged(&command)?),
             Message::Uplink(uplink) => match uplink {
-                Uplink::Connect { cause, s_tmsi, nas } => {
+                Uplink::Connect {
+                    cause,
+                    s_tmsi,
+                    nas,
+                    can_use_two,
+                } => {
                     let mut content = on_n1(nas.0);
-                    content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
+                    content.data = present([
+                        ("cause", json!(cause)),
+                        ("s_tmsi", json!(s_tmsi)),
+                        ("can_use_two", json!(can_use_two.then_some(true))),
+                    ])?;
                     content
                 }
                 Uplink::Nas(nas) => on_n1(nas.0),

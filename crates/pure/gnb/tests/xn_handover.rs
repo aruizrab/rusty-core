@@ -620,7 +620,7 @@ fn a_request_of_the_amf_does_not_replace_one_over_xn() {
 fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::HandoverRequest {
     let over_xn = handover_request();
     let container = ngap::SourceContainer {
-        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: ngap::NasPdu(rrc::handover_preparation(true).to_vec()),
         sessions: vec![],
         target: over_xn.target,
         history: over_xn.history.unwrap().0,

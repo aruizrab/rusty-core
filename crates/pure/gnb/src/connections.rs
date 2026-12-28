@@ -22,6 +22,9 @@ pub(crate) struct Connection {
     pub(crate) amf_id: Option<AmfUeNgapId>,
     /// Since when it is here.
     pub(crate) since: Time,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub(crate) can_use_two: bool,
 }
 
 /// What the gNB needs to ask the AMF again to let a phone go that is gone.
@@ -60,13 +63,14 @@ impl Connections {
     ///
     /// Numbers count up, so that one is not used again soon after it became free
     /// (TS 38.413 §10.6).
-    pub(crate) fn add(&mut self, phone: NodeId, now: Time) -> RanUeNgapId {
+    pub(crate) fn add(&mut self, phone: NodeId, can_use_two: bool, now: Time) -> RanUeNgapId {
         let ran_id = self.reserve();
         self.insert(Connection {
             phone: Some(phone),
             ran_id,
             amf_id: None,
             since: now,
+            can_use_two,
         });
         ran_id
     }
@@ -96,12 +100,19 @@ impl Connections {
     /// one for it already, which no other phone here may have.
     ///
     /// Call [`Self::wait_for`] or [`Self::remove`] next.
-    pub(crate) fn expect(&mut self, ran_id: RanUeNgapId, amf_id: AmfUeNgapId, now: Time) {
+    pub(crate) fn expect(
+        &mut self,
+        ran_id: RanUeNgapId,
+        amf_id: AmfUeNgapId,
+        can_use_two: bool,
+        now: Time,
+    ) {
         self.insert(Connection {
             phone: None,
             ran_id,
             amf_id: Some(amf_id),
             since: now,
+            can_use_two,
         });
     }
 
@@ -133,6 +144,7 @@ impl Connections {
             ran_id,
             amf_id,
             since: _,
+            can_use_two: _,
         } = connection;
         self.by_ran_id.insert(ran_id, connection);
         if let Some(phone) = phone {
@@ -197,6 +209,11 @@ impl Connections {
     /// When a phone that is there last sent or got something.
     pub(crate) fn last_used(&self, ran_id: RanUeNgapId) -> Option<Time> {
         self.last_used.get(&ran_id).copied()
+    }
+
+    /// Forgets that until the phone sends or gets something again.
+    pub(crate) fn note_quiet(&mut self, ran_id: RanUeNgapId) {
+        self.last_used.remove(&ran_id);
     }
 
     /// Marks that a phone is gone. Its numbers stay in use.
@@ -277,16 +294,16 @@ mod tests {
     fn numbers_wrap_around_and_skip_those_in_use() {
         let mut connections = Connections::default();
         assert_eq!(
-            connections.add(NodeId::new(1, 0), Time::ZERO),
+            connections.add(NodeId::new(1, 0), false, Time::ZERO),
             RanUeNgapId(0)
         );
         connections.next_id = u32::MAX;
         assert_eq!(
-            connections.add(NodeId::new(1, 1), Time::ZERO),
+            connections.add(NodeId::new(1, 1), false, Time::ZERO),
             RanUeNgapId(u32::MAX)
         );
         assert_eq!(
-            connections.add(NodeId::new(1, 2), Time::ZERO),
+            connections.add(NodeId::new(1, 2), false, Time::ZERO),
             RanUeNgapId(1)
         );
     }
@@ -294,8 +311,8 @@ mod tests {
     #[test]
     fn a_number_is_not_reused_at_once() {
         let mut connections = Connections::default();
-        let first = connections.add(NodeId::new(1, 0), Time::ZERO);
+        let first = connections.add(NodeId::new(1, 0), false, Time::ZERO);
         connections.remove(first);
-        assert_ne!(connections.add(NodeId::new(1, 0), Time::ZERO), first);
+        assert_ne!(connections.add(NodeId::new(1, 0), false, Time::ZERO), first);
     }
 }

@@ -348,6 +348,7 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
         cause: ngap::RrcEstablishmentCause::MoSignalling,
         s_tmsi: None,
         nas: too_long(),
+        can_use_two: false,
     };
     let unsendable = Did::Reported(Event::Unsendable(ngap::EncodeError::TooLong));
     let mut bench = Bench::ready();

@@ -14,6 +14,7 @@ use super::{
     downlink_nas, good, handover_request, neighbor, session, set_up, setup_response, wanted,
 };
 use rusty_core_codec::{
+    gtpu::{self, Packet, PduSessionContainer},
     ngap::{
         self, InitialContextSetupRequest, KGnb, PathSwitchRequest, PathSwitchRequestAcknowledge,
         PathSwitchTransfer, PathSwitchedTransfer, PlmnSupport, RanUeNgapId, SecurityContext,
@@ -22,6 +23,7 @@ use rusty_core_codec::{
     },
     rrc,
     session::{Ambr, BitRate},
+    traffic::{IpPacket, TunnelDatagram},
     xnap::{
         self, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, CauseRadioNetwork,
         Forwarding, HandoverRequestAcknowledge, SNodeAdditionRequest, Sender, SessionToAdd,
@@ -141,6 +143,11 @@ pub(crate) fn xn(bench: &mut Bench, from: NodeId, message: impl Into<xnap::Messa
 /// The gNB has a phone with a key, without a session.
 pub(crate) fn with_key(mut bench: Bench) -> Bench {
     bench.phone(PHONE, connect());
+    with_context(bench)
+}
+
+/// The same for a phone that has connected.
+pub(crate) fn with_context(mut bench: Bench) -> Bench {
     bench.amf(downlink_nas(7, 0));
     bench.amf(InitialContextSetupRequest {
         amf_ue_id: amf_id(7),
@@ -389,4 +396,41 @@ pub(crate) fn guest_request(sessions: Vec<SessionToAdd>) -> SNodeAdditionRequest
         container: Transfer(rrc::SECOND_GNB_REQUEST.to_vec()),
         bearers: Bearers(vec![1]),
     }
+}
+
+pub(crate) fn packet() -> IpPacket {
+    IpPacket {
+        octets: b"packet".to_vec(),
+        stands_for: None,
+    }
+}
+
+/// A packet of a phone in this session.
+pub(crate) fn from_phone(number: u8) -> Uplink {
+    Uplink::Data {
+        session: session(number),
+        flow: Qfi::new(1).unwrap(),
+        packet: packet(),
+    }
+}
+
+/// A packet of the UPF in this tunnel.
+pub(crate) fn from_upf(tunnel: u32) -> Message {
+    let container = gtpu::Downlink::new(Qfi::new(1).unwrap());
+    let packet = Packet {
+        teid: Teid(tunnel),
+        sequence: None,
+        container: Some(PduSessionContainer::Downlink(container)),
+        message: gtpu::Message::Data(b"packet"),
+    };
+    Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
+}
+
+/// The same packet for the phone.
+pub(crate) fn for_the_phone(number: u8) -> Did {
+    let downlink = Downlink::Data {
+        session: session(number),
+        packet: packet(),
+    };
+    Did::ToPhone(PHONE, downlink)
 }

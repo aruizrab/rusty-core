@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use common::{
     AMF, GNB, OTHER_GNB, THIRD_GNB, amf_id, config, connect, decode, flow, good, release, session,
     set_up, setup_response,
-    xn::{CAPABILITIES, FIRST_KEY, other},
+    xn::{CAPABILITIES, FIRST_KEY, from_phone, other},
 };
 use rusty_core_codec::ngap::{
     self, InitialContextSetupRequest, KGnb, ModifyRequestTransfer, PduSessionResourceModifyRequest,
@@ -187,6 +187,7 @@ fn world(seed: u64) -> World {
             neighbors: neighbors
                 .map(|(index, node)| (node, other(index)))
                 .collect(),
+            inactivity_timer: Some(Duration::from_secs(1)),
             ..config()
         };
         let gnb = Any::Gnb(Box::new(Gnb::new(config).unwrap()));
@@ -234,7 +235,7 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
     let mut command = |node, command| {
         sim.send(node, node, Message::Command(command), events);
     };
-    match random.below(24) {
+    match random.below(30) {
         0..6 => command(
             own,
             Command::AddSecond {
@@ -276,8 +277,27 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
             sim.send(phone, at, Message::Uplink(connect()), events);
         }
         19..23 => change_in_core(sim, random, events),
+        23..29 => send_packets(sim, phone, own, events),
         _ => {
             sim.send(phone, own, Message::Uplink(connect()), events);
+        }
+    }
+}
+
+/// The phone sends a packet in each of its sessions, each to the gNB that has it.
+fn send_packets(sim: &mut World, phone: NodeId, first: NodeId, events: &mut Seen) {
+    let here = gnb(sim, first).data_sessions(phone).map(|(id, _)| id);
+    let here: Vec<_> = here.collect();
+    let Some(Any::Phone(second)) = sim.node(phone) else {
+        panic!("no phone");
+    };
+    let second = second.clone();
+    for number in SESSIONS {
+        let id = session(number);
+        let there = second.as_ref().filter(|(.., there)| there.contains(&id));
+        if there.is_some() || here.contains(&id) {
+            let to = there.map_or(first, |(gnb, ..)| *gnb);
+            sim.send(phone, to, Message::Uplink(from_phone(number)), events);
         }
     }
 }
@@ -378,7 +398,19 @@ fn run(seed: u64, faults: u64, total: &mut Seen) -> usize {
         return 0;
     }
     println!("seed {seed}");
-    check(&sim)
+    let pairs = check(&sim);
+    // The phones can send everything.
+    let mut later = Seen::default();
+    for phone in (0..PHONES).map(phone) {
+        let mut first = GNBS.into_iter();
+        let first = first.find(|it| gnb(&sim, *it).second_of(phone).is_some());
+        if let Some(first) = first {
+            send_packets(&mut sim, phone, first, &mut later);
+        }
+    }
+    wait(&mut sim, 100, &mut later);
+    assert_eq!(later.0, BTreeSet::new());
+    pairs
 }
 
 #[test]
@@ -394,6 +426,7 @@ fn gnbs_agree_whatever_overlaps() {
         "GuestNotChanged",
         "SessionModified",
         "SessionReleased",
+        "PacketDropped",
     ] {
         assert!(events.0.contains(name), "{name}");
     }

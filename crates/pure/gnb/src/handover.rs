@@ -377,7 +377,7 @@ impl Gnb {
         });
         let HandoverTarget { gnb, .. } = neighbor.target();
         let container = SourceContainer {
-            rrc: NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+            rrc: NasPdu(rrc::handover_preparation(connection.can_use_two).to_vec()),
             sessions: to_move.collect(),
             target: GlobalCell {
                 plmn: gnb.plmn,
@@ -628,7 +628,8 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         }
-        self.connections.expect(ran_ue_id, amf_ue_id, ctx.now());
+        let can_use_two = (source.as_ref()).is_some_and(|source| rrc::can_use_two(&source.rrc.0));
+        (self.connections).expect(ran_ue_id, amf_ue_id, can_use_two, ctx.now());
         let key = key_from(&request.security_context, here);
         let identity = self.await_phone(ran_ue_id, &key, ctx);
         let command = rrc::HandoverCommand {

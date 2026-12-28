@@ -83,6 +83,9 @@ pub struct Movement {
     /// When another cell is so much better that the phone tells its gNB, while it has a
     /// connection.
     pub handover: A3Event,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub can_use_two: bool,
 }
 
 /// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
@@ -123,6 +126,10 @@ pub(crate) struct Moving {
 }
 
 impl Moving {
+    pub(crate) const fn can_use_two(&self) -> bool {
+        self.movement.can_use_two
+    }
+
     pub(crate) fn new(movement: Movement) -> Self {
         Self {
             movement,

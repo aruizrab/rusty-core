@@ -128,6 +128,7 @@ impl Gnb {
         };
         if self.connections.last_used(id).is_none() {
             ctx.set_timer(limit, Timer::Inactivity(id));
+            self.guest_wakes_up(id, ctx);
         }
         self.connections.use_now(id, ctx.now());
     }
@@ -150,9 +151,32 @@ impl Gnb {
             ctx.set_timer(rest, Timer::Inactivity(id));
             return;
         }
+        if self.guests.has(id) {
+            self.connections.note_quiet(id);
+            self.guest_is_quiet(id, ctx);
+            return;
+        }
         ctx.set_timer(limit, Timer::Inactivity(id));
+        self.let_quiet_phone_go(id, ctx);
+    }
+
+    /// The second gNB of a phone has said whether it hears of it. If neither does, the phone can go.
+    pub(crate) fn second_has_reported(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let limit = self.config.inactivity_timer;
+        let quiet_from = (self.connections.last_used(id))
+            .zip(limit)
+            .map(|(last, limit)| last.after(limit));
+        if quiet_from.is_some_and(|time| time <= ctx.now()) {
+            self.let_quiet_phone_go(id, ctx);
+        }
+    }
+
+    fn let_quiet_phone_go(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         if self.handovers.has_left(id) || self.handovers.is_from_xn(id) {
             // It belongs to another gNB, or the AMF does not know yet that it is here.
+            return;
+        }
+        if self.seconds.is_used(id) {
             return;
         }
         let connection = self.connections.of_ran_id(id);
