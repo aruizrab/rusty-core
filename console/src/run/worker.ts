@@ -25,6 +25,8 @@ let live: LiveSource | undefined;
 
 addEventListener("message", async ({ data: request }: MessageEvent<Request>) => {
   const { number } = request;
+  // The page takes a worker that says nothing for a while for one that hangs.
+  const goesOn = (progress: number) => answer({ number, progress });
   try {
     if (request.do === "open") {
       const opened = await open(request.dataset);
@@ -43,7 +45,7 @@ addEventListener("message", async ({ data: request }: MessageEvent<Request>) => 
       if (live) live.goesOn = false;
       answer({ number, result: null });
     } else if (request.do === "load") {
-      const result = await load(source, request.part, (progress) => answer({ number, progress }));
+      const result = await load(source, request.part, goesOn);
       const columns = [...Object.values(result.run), ...Object.values(result.run.radio?.measured ?? {})].filter(
         (column) => ArrayBuffer.isView(column),
       );
@@ -52,7 +54,7 @@ addEventListener("message", async ({ data: request }: MessageEvent<Request>) => 
         columns.map((column) => column.buffer as ArrayBuffer),
       );
     } else if (request.do === "capture") {
-      answer({ number, result: await capture(source, request.messages) });
+      answer({ number, result: await capture(source, request.messages, goesOn) });
     } else {
       answer({ number, result: await source.content(request.place) });
     }

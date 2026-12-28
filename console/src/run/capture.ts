@@ -71,13 +71,25 @@ export function endsOfMessage(run: Run, row: number): [from: number, to: number]
   return run.kinds[run.kind[row] as number] === "sent" ? [node, peer] : [peer, node];
 }
 
+/** Wireshark refuses a file with a longer packet. It says itself that the rest of this one is missing. */
+const LONGEST_PACKET = 262_144;
+
 /** So many messages are read at once, so that the memory never holds all of them twice. */
 const AT_ONCE = 20_000;
 
-export async function capture(source: Pick<Source, "octets">, messages: Messages): Promise<Capture> {
+/** Four gigabytes, because a small recording can say the same long message a million times. */
+const LARGEST = 2 ** 32;
+
+export async function capture(
+  source: Pick<Source, "octets">,
+  messages: Messages,
+  progress: (share: number) => void = () => {},
+  largest = LARGEST,
+): Promise<Capture> {
   const { places, times, ids, from, to, interfaces, nodes } = messages;
   const parts: Blob[] = [new Blob([...start(), ...nodes.map(nameBlock)])];
   let written = 0;
+  let size = 0;
   for (let first = 0; first < places.length; first += AT_ONCE) {
     const found = await source.octets(places.slice(first, first + AT_ONCE));
     const blocks: Uint8Array<ArrayBuffer>[] = [];
@@ -86,11 +98,15 @@ export async function capture(source: Pick<Source, "octets">, messages: Messages
       const at = first + nth;
       const protocol = protocolOf(interfaces[at] as string, octets);
       const ends = [from[at] as number, to[at] as number] as const;
-      blocks.push(packet(times[at] as number, ids[at] as number, wrapped(protocol, ends, octets)));
+      blocks.push(packet(times[at] as number, ids[at] as number, headerOf(protocol, ends), octets));
     }
     written += blocks.length;
     // The browser can keep a blob on the disk.
-    parts.push(new Blob(blocks));
+    const part = new Blob(blocks);
+    size += part.size;
+    if (size > largest) throw new Error("These messages need more than 4 GB. Open a shorter part of the run.");
+    parts.push(part);
+    progress(Math.min((first + AT_ONCE) / places.length, 1));
   }
   return { file: new Blob(parts, { type: "application/x-pcapng" }), messages: written };
 }
@@ -174,7 +190,7 @@ function nameBlock(name: string, node: number): Uint8Array<ArrayBuffer> {
 }
 
 /** The header that tells Wireshark how to read a message, with the tags of its wsutil/exported_pdu_tlvs.h. */
-function wrapped(protocol: string, [from, to]: readonly [number, number], octets: Uint8Array): number[] {
+function headerOf(protocol: string, [from, to]: readonly [number, number]): number[] {
   const name = [...text(protocol)];
   while (name.length % 4 !== 0) name.push(0);
   const tag = (code: number, value: number[]) => [
@@ -184,19 +200,21 @@ function wrapped(protocol: string, [from, to]: readonly [number, number], octets
     value.length & 0xff,
     ...value,
   ];
-  return [...tag(12, name), ...tag(22, addressOf(from)), ...tag(23, addressOf(to)), ...tag(0, []), ...octets];
+  return [...tag(12, name), ...tag(22, addressOf(from)), ...tag(23, addressOf(to)), ...tag(0, [])];
 }
 
-function packet(time: number, id: number, octets: number[]): Uint8Array<ArrayBuffer> {
+function packet(time: number, id: number, header: number[], octets: Uint8Array): Uint8Array<ArrayBuffer> {
+  const kept = octets.subarray(0, LONGEST_PACKET - header.length);
   const [high, low] = halves(time);
   const [highId, lowId] = halves(id);
   return new Bytes()
     .number(0, 4)
     .number(high, 4)
     .number(low, 4)
-    .number(octets.length, 4)
-    .number(octets.length, 4)
-    .add(octets)
+    .number(header.length + kept.length, 4)
+    .number(header.length + octets.length, 4)
+    .add(header)
+    .add(kept)
     .pad()
     .entry(5, new Uint8Array(new Uint32Array([lowId, highId]).buffer))
     .entry(0, [])

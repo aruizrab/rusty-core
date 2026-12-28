@@ -243,14 +243,15 @@ fn packets_that_a_upf_drops_count_for_the_anchor_only() {
             (dropped, counted.sum::<u64>())
         }
     };
-    let ends = run(
+    let first = run(
         "  slow: {at: 5s, for: 2s, who: {interface: n6, to: central}, do: delay, by: 2s}
-  forgets: {at: 7s, who: near-east, do: restart}
-  forgets-too: {at: 11s, who: central, do: restart}",
+  forgets: {at: 7s, who: near-east, do: restart}",
     );
-    assert_eq!(ends("near-east"), (3, 0));
-    // Two before it restarted, and one after that, because the west has no way to it at 12 s.
-    assert_eq!(ends("central"), (1, 3));
+    // The last answer, and the next ping. After that, the gNB releases the session.
+    assert_eq!(first("near-east"), (2, 0));
+    let last = run("  forgets: {at: 11s, who: central, do: restart}");
+    // Two before it restarted, one at 12 s, because the west has no way to it then, and two after that.
+    assert_eq!(last("central"), (3, 5));
     // This one gets packets of phones from another UPF too, but reaches no server.
     let middle = run("  forgets: {at: 5500ms, who: regional, do: restart}");
     assert_eq!(middle("regional"), (2, 0));

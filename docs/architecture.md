@@ -1,6 +1,8 @@
 # Architecture
 
-This is the intended design, and much of it is not built yet. The issues of the [milestones](goals.md#milestones) say what is.
+Most of this design is built. The largest parts that are not are the mode `distributed` with HTTP/2 between functions, the
+NRF, the NWDAF subset, the MCP server, the profiles for Release 18 and 19, the control API for `run`, and the console for a
+core outside the page. The issues of the [milestones](goals.md#milestones) say what else is missing.
 The reasons behind the main choices are in the [decision records](adr/).
 [ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](../CONTRIBUTING.md#where-code-goes) say which crate and layer code
 belongs in.
@@ -56,6 +58,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 | SMF, UPF | Built |
 | NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
 | PCF | Built. It decides what data sessions may do, and how much all those of a phone may use together, also when that changes while they are open, if the scenario has one. Without it, the subscription does |
+| Limits of cells, links and functions, off by default ([ADR 22](adr/0022-limits-and-congestion.md)) | Built for cells in `crates/pure/limits` and `crates/portable/setup`. No scenario can switch them on yet |
 | Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
 | NWDAF subset | Milestone "The core analyses its own data", after all others |

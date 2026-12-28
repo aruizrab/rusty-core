@@ -140,13 +140,225 @@ fn slices_stay_away_when_the_nssf_restarts() {
     assert_eq!(log.registered, undisturbed.registered);
 }
 
-/// The NSSF still chooses slices for an AMF whose reports got lost, but cannot say which there are.
+/// The AMF and the NSSF lose the first messages about all areas, in one direction or the other. The
+/// phones learn a little later what they would have learned, and have the same slices at the end.
 #[test]
-fn a_lost_report_ends_no_registration() {
-    let lost = "timeline:\n  lost: {at: 0s, do: drop, who: {interface: sbi, from: amf, to: nssf}, count: 3}";
-    let (log, ..) = run(&OUTAGES.replacen("timeline:", lost, 1));
-    assert_eq!((log.registered, log.rejected), (10, 0));
-    assert_eq!((log.changes, log.lost_sessions), Default::default());
+fn a_lost_report_or_answer_is_made_up_for() {
+    let final_slices = |log: &Log| -> BTreeMap<NodeId, Vec<String>> {
+        let last = |told: &Vec<Vec<String>>| told.last().unwrap().clone();
+        let changes = log.changes.iter();
+        changes.map(|(phone, told)| (*phone, last(told))).collect()
+    };
+    let (undisturbed, ..) = run(OUTAGES);
+    for (from, to) in [("amf", "nssf"), ("nssf", "amf")] {
+        for count in 1..=4 {
+            let lost = format!(
+                "timeline:\n  lost: {{at: 0s, for: 900ms, do: drop, who: {{interface: sbi, from: \
+                 {from}, to: {to}}}, count: {count}}}"
+            );
+            let (log, ..) = run(&OUTAGES.replacen("timeline:", &lost, 1));
+            assert_eq!((log.registered, log.rejected), (10, 0), "{from}, {count}");
+            assert_eq!(
+                final_slices(&log),
+                final_slices(&undisturbed),
+                "{from}, {count}"
+            );
+            assert_eq!(log.lost_sessions, undisturbed.lost_sessions);
+        }
+    }
+}
+
+/// A slice goes away in the first area just when the gNB of the second one is back. That does not
+/// concern the phones there, whichever message about all areas is late or lost.
+#[test]
+fn a_change_elsewhere_takes_nothing_from_phones_at_a_new_gnb() {
+    let to_nssf = "{interface: sbi, from: amf, to: nssf}";
+    let to_amf = "{interface: sbi, from: nssf, to: amf}";
+    let mut cases = vec![
+        (
+            "4500ms",
+            format!("at: 3s, do: delay, by: 300ms, who: {to_nssf}"),
+        ),
+        (
+            "4500ms",
+            format!("at: 3s, do: delay, by: 300ms, who: {to_amf}"),
+        ),
+        (
+            "3900ms",
+            format!("at: 3800ms, for: 150ms, do: delay, by: 1s, who: {to_amf}"),
+        ),
+    ];
+    for who in [to_nssf, to_amf] {
+        let first = format!("at: 3s, do: drop, who: {who}, count: 1");
+        let others = (1..4).map(|skip| format!("{first}, skip: {skip}"));
+        cases.extend(others.map(|lost| ("4500ms", lost)));
+        cases.push(("4500ms", first));
+    }
+    for (away, fault) in cases {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: [\"1\", \"2\", \"3\"]
+  nssf: {{}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000002\"}}
+phones: {{}}
+groups:
+  far:
+    count: 2
+    first_supi: imsi-999700000000101
+    gnbs: [gnb-2]
+    requested_slices: [\"1\", \"2\"]
+timeline:
+  cut: {{at: 3s, who: gnb-2, do: disconnect}}
+  fault: {{{fault}}}
+  far: {{at: 4100ms, who: far, do: register}}
+  away: {{at: {away}, who: nssf, do: withdraw_slice, slice: \"3\", tracking_areas: [\"000001\"]}}
+capture: {{interfaces: [], export_keys: false}}
+stop: {{at: 12s}}
+"
+        );
+        let (log, ..) = run(&yaml);
+        assert_eq!((log.registered, log.rejected), (2, 0), "{fault}");
+        assert!(log.changes.is_empty(), "{fault}");
+    }
+}
+
+/// A slice is away only in the first area. The phone moves to the second one without Xn, and asks there
+/// only for the slices that it may ask for.
+#[test]
+fn a_phone_that_moves_gets_the_slice_that_was_away_before() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2", "3", "4"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, xn: []}
+  east: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, xn: []}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    requested_slices: ["1", "2", "3", "4"]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+timeline:
+  join: {at: 1s, who: w, do: register}
+  away: {at: 4s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
+  east: {at: 19s, who: nssf, do: withdraw_slice, slice: "4", tracking_areas: ["000002"]}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 20s}
+"#;
+    let (log, names, _) = run(yaml);
+    let told = log.changes[&names["w-1"]].last().unwrap();
+    assert_eq!(told, &["1", "2", "3"], "all except the last one to go");
+}
+
+/// All slices that the phone wants are away in the first area, so it has only its default one. It gives
+/// that up again in the second area, whatever it asked for on its way.
+#[test]
+fn a_phone_that_moves_gives_up_the_default_slice_that_it_got_instead() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2", "3"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, xn: []}
+  east: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, xn: []}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    requested_slices: ["2", "3"]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+timeline:
+  join: {at: 1s, who: w, do: register}
+  two: {at: 4s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
+  three: {at: 5s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000001"]}
+  again: {at: 6s, who: w, do: open_session, session: 2}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 24s}
+"#;
+    assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
+}
+
+/// The phone gets its own slice in the first of two updates in a row, after a handover over Xn. Its
+/// session in the default slice ends although the release comes to the AMF during the second one.
+#[test]
+fn a_session_in_a_lost_slice_ends_between_two_updates() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    requested_slices: ["2"]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+timeline:
+  away: {at: 0s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
+  join: {at: 1s, who: w, do: register}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 14s}
+"#;
+    let (log, names, _) = run(yaml);
+    assert!(log.lost_sessions.contains(&names["w-1"]));
+    assert_eq!(allowed_at_the_end(yaml), ["2"]);
+}
+
+/// The phone may not ask for the slice that is away when it registers anew, and gets it back later. If
+/// all that it says comes twice, the AMF authenticates it again on the way.
+#[test]
+fn a_phone_that_registers_anew_while_a_slice_is_away_gets_it_back() {
+    let once = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2", "3"], nssf: {}}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001"}
+phones:
+  w-1: {supi: imsi-999700000000001, gnb: west, requested_slices: ["2", "3"]}
+timeline:
+  join: {at: 1s, who: w-1, do: register}
+  away: {at: 4s, for: 6s, who: nssf, do: withdraw_slice, slice: "2"}
+  again: {at: 6s, who: w-1, do: register}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 20s}
+"#;
+    let fault = "\n  copies: {at: 6s, for: 1ms, who: {interface: radio, from: w-1}, do: duplicate}\ncapture:";
+    let twice = once.replace("\ncapture:", fault);
+    for yaml in [once, &twice] {
+        assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
+    }
+}
+
+/// The slices of the only phone at the end, as the AMF knows them.
+fn allowed_at_the_end(yaml: &str) -> Vec<String> {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut ());
+    let amf = simulation.names.iter().find(|(_, name)| *name == "amf");
+    let Some(AnyNode::Amf(amf)) = simulation.sim.node(*amf.unwrap().0) else {
+        panic!("no AMF");
+    };
+    let registration = amf.registration("imsi-999700000000001".parse().unwrap());
+    let slices = &registration.unwrap().allowed_slices;
+    slices.iter().map(ToString::to_string).collect()
 }
 
 /// Those that register while their only slice is away stay outside. Those that have it register

@@ -158,6 +158,18 @@ impl DataNetwork {
         });
         Ok((chosen.ok_or(NoUpf::NoAddresses)?, reason))
     }
+
+    /// Whether no UPF can take a new session now, but soon one can. `working` has the ways without UPFs
+    /// that the SMF cannot use, and `soon` finds those with the ones that restarted.
+    pub(crate) fn has_to_wait(
+        &self,
+        working: &Ways,
+        soon: impl FnOnce() -> Ways,
+        sessions: impl Fn(NodeId) -> usize,
+    ) -> bool {
+        let takes_one = |ways: &Ways| self.anchor_for(ways, ways, &sessions).is_ok();
+        !takes_one(working) && takes_one(&soon())
+    }
 }
 
 /// Two slices, or two UPFs of one, have the same data network, and addresses in common there. A
@@ -670,6 +682,32 @@ mod tests {
         ] {
             let found = chosen(&nearest, Some(gnb), down, &[100]);
             assert_eq!(found, Ok(expected), "at gNB {gnb} without {down:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_only_waits_for_a_upf_that_can_take_it() {
+        let anchors = [anchor(1, Some(&[1]), 1), anchor(2, None, 1)];
+        let two = network(UpfChoice::Nearest, &anchors);
+        let full = usize::from(ADDRESSES);
+        for (gnb, works, returns, sessions, expected) in [
+            (1, &[1][..], &[2][..], [0, 0], false),
+            // It has no address left.
+            (1, &[1], &[2], [full, 0], true),
+            (1, &[1], &[2], [full, full], false),
+            (1, &[], &[1], [0, 0], true),
+            (1, &[], &[], [0, 0], false),
+            // The one that comes back does not reach the gNB.
+            (2, &[], &[1], [0, 0], false),
+        ] {
+            let at = ("1".parse().unwrap(), GnbId::new(gnb, 24).ok());
+            let ways = |lists: &[&[u32]]| {
+                let is_usable = |upf: NodeId| lists.iter().any(|list| list.contains(&upf.index()));
+                Ways::new(&two.anchors, &BTreeMap::new(), at, is_usable)
+            };
+            let sessions = |upf: NodeId| sessions[upf.index() as usize - 1];
+            let waits = two.has_to_wait(&ways(&[works]), || ways(&[works, returns]), sessions);
+            assert_eq!(waits, expected, "{gnb:?} {works:?} {returns:?}");
         }
     }
 

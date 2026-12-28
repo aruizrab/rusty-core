@@ -147,7 +147,10 @@ impl Smf {
             // AMF that it lost the slice.
             return self.release_requested(id, update, None, ctx);
         }
-        self.answer_update(update, Ok(Updated::default()), ctx);
+        // If the release is under way, the AMF asks again after a registration, during which it could
+        // tell nobody (TS 29.518 §5.2.2.3.1.2).
+        let messages = session.map_or_else(Updated::default, DataSession::release_messages);
+        self.answer_update(update, Ok(messages), ctx);
         self.end_unless_released(id, SmCause::RequestRejectedUnspecified, ctx);
     }
 
@@ -159,7 +162,9 @@ impl Smf {
                 let error = nsmf::Error::SystemFailure;
                 self.refuse(id, Refusal::new(error, cause), ctx);
             }
-            Some(Stage::Creating { .. } | Stage::Postponed(_)) => self.reject_late(id, cause, ctx),
+            Some(Stage::Creating { .. } | Stage::Waiting { .. } | Stage::Postponed(_)) => {
+                self.reject_late(id, cause, ctx);
+            }
             _ => {}
         }
     }

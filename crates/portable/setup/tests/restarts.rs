@@ -200,9 +200,8 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
             (10_000, "register"),
             // After a restart of the AMF, the phone waits for ten seconds before it tries again.
             (25_000, "open_session"),
-            (26_000, "ping"),
-            // The SMF may refuse the first session after a restart of the UPF (issue #685).
-            (40_000, "open_session"),
+            // The SMF needs five seconds after a restart of the UPF.
+            (35_000, "ping"),
             (41_000, "ping"),
         ],
     ));
@@ -224,9 +223,7 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
             let mut run = Run::new(&phones, &timeline, &fault, 220);
             run.until(220_000);
             let pings = run.pings();
-            let is_served_at_once = pings["during"] == 2;
-            assert!(is_served_at_once || function == "upf", "{context}");
-            assert!(pings["during"] >= 1, "{context}");
+            assert_eq!(pings["during"], 2, "{context}");
             assert_eq!(pings["late"], 1, "{context}");
             assert!(pings["old"] >= 2, "{context}: {pings:?}");
             let left = run.all_agree(&context);
@@ -372,6 +369,38 @@ fn late_messages_to_the_upf_bring_no_session_back() {
         );
         stays_consistent(seed, "", &faults);
     }
+}
+
+/// The gNB learns from the UPF that it lost a session, so nobody waits until the SMF asks the UPF
+/// whether it still works, which can take a minute.
+#[test]
+fn a_packet_is_enough_to_find_out_that_the_upf_restarted() {
+    let phones = ["sends", "silent"];
+    let timeline = in_order(
+        [
+            steps(
+                "sends",
+                &[
+                    (1000, "register"),
+                    (2000, "open_session"),
+                    (10_000, "ping"),
+                    (20_000, "open_session"),
+                    (26_000, "ping"),
+                ],
+            ),
+            steps("silent", &[(1100, "register"), (2100, "open_session")]),
+        ]
+        .concat(),
+    );
+    let fault = "  crash: {at: 5s, who: upf, do: restart}\n";
+    let mut run = Run::new(&phones, &timeline, fault, 30);
+    run.until(9000);
+    assert_eq!(run.at_amf().len(), 2);
+    run.until(12_000);
+    assert_eq!(run.all_agree("after the packet"), []);
+    run.until(30_000);
+    assert_eq!(run.pings()["sends"], 1);
+    assert_eq!(run.all_agree("in the end"), [run.supi("sends")]);
 }
 
 /// What a former SMF had for a phone comes when the phone has a new session with the same number.

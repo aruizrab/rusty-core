@@ -183,6 +183,57 @@ fn a_upf_that_restarted_takes_new_sessions() {
     assert!(run.answers.contains(&("sensors-3".to_owned(), CACHE)));
 }
 
+/// Its first session shows that the UPF restarted, and does not wait for it.
+#[test]
+fn a_new_phone_gets_the_other_upf_at_once_after_a_restart() {
+    let steps = "timeline:
+  crash: {at: 8s, who: edge, do: restart}
+  join: {at: 10s, who: newcomer, do: register}
+  connect: {at: 11s, who: newcomer, do: open_session}
+  after: {at: 12s, who: newcomer, do: ping}";
+    let phones = "phones:
+  newcomer: {supi: imsi-999700000009999, gnb: west}";
+    let run = run(&edited(&[("timeline:", steps), ("phones: {}", phones)]));
+    let addresses = &run.addresses["newcomer"];
+    assert_eq!(
+        addresses
+            .iter()
+            .map(|it| it.octets()[1])
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert!(run.answers.contains(&("newcomer".to_owned(), INTERNET)));
+}
+
+/// The SMF learns from the session that a UPF restarted, and then that the other one did too or is
+/// silent.
+#[test]
+fn a_new_phone_is_served_if_one_of_several_upfs_comes_back() {
+    let both = "  crash: {at: 10s, who: [central, edge], do: restart}";
+    let one = "  silent: {at: 5s, who: {interface: n4, to: central}, do: drop}
+  crash: {at: 10s, who: edge, do: restart}";
+    for faults in [both, one] {
+        let steps = format!(
+            "timeline:
+{faults}
+  join: {{at: 11s, who: newcomer, do: register}}
+  connect: {{at: 11500ms, who: newcomer, do: open_session}}
+  after: {{at: 26s, who: newcomer, do: ping}}"
+        );
+        let phones = "phones:
+  newcomer: {supi: imsi-999700000009999, gnb: west}";
+        let run = run(&edited(&[("timeline:", &steps), ("phones: {}", phones)]));
+        // At the first attempt, which the phone repeats only 16 seconds later.
+        assert!(
+            run.answers.contains(&("newcomer".to_owned(), INTERNET)),
+            "{faults}"
+        );
+        // The events say each choice for it, and nothing while it waits.
+        let last: Vec<_> = run.choices.iter().rev().take(3).collect();
+        assert!(last.iter().all(|choice| choice.is_ok()), "{last:?}");
+    }
+}
+
 /// The one that reaches fewer gNBs is nearer.
 #[test]
 fn the_nearest_upf_is_taken() {

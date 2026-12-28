@@ -53,6 +53,18 @@ pub enum Message {
     Nudm(nudm::Message),
 }
 
+impl From<nausf::Message> for Message {
+    fn from(message: nausf::Message) -> Self {
+        Self::Nausf(message)
+    }
+}
+
+impl From<nudm::Message> for Message {
+    fn from(message: nudm::Message) -> Self {
+        Self::Nudm(message)
+    }
+}
+
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
@@ -99,6 +111,8 @@ pub enum Timer {
     Removal(AmfUeNgapId),
     /// The AUSF, the UDM or the NSSF has to answer.
     Function(AmfUeNgapId),
+    /// The NSSF has to answer what the AMF says about all areas, or the AMF says it again.
+    Report,
     /// T3555: the phone has to confirm other slices.
     Configuration(AmfUeNgapId),
     /// The gNB has to let the phone go.
@@ -201,6 +215,9 @@ pub enum Event {
     /// The NSSF says that from now on these slices may be used, and in which areas. An area
     /// without any is absent.
     SlicesAvailable(Vec<AreaSlices>),
+    /// The NSSF does not answer what the AMF tells it about all areas, although the AMF said it
+    /// several times. The AMF begins again a little later.
+    NssfSilent,
     /// A registered phone confirmed that it may use only these slices from now on. If there are
     /// none, it registers again.
     SlicesChanged {
@@ -289,6 +306,9 @@ pub enum Event {
         /// Why.
         cause: Cause,
     },
+    /// A gNB could not give a message to this phone, and the AMF does not send it again. The phone does not move,
+    /// or not soon enough, or it is not a message that the AMF sent there lately, or the AMF did that already.
+    NotRepeated(AmfUeNgapId),
     /// A phone moved to another gNB without the AMF, which sends its packets there now.
     PathSwitched {
         /// The phone.

@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install # Reads rust-toolchain.toml.
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends age
+      - run: scripts/apt-get.sh install age
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       # The inputs of earlier nights that reach different code. GitHub drops them after a week
       # without a run, and then this starts from the messages of the tests again.

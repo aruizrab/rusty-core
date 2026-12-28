@@ -99,6 +99,9 @@
 //! The SMF controls them over N4 with PFCP (TS 29.244). [`Smf::establish`],
 //! [`Smf::modify`] and [`Smf::delete`] are what data sessions use.
 //!
+//! A UPF that restarted has lost its sessions, so they end. A session that a phone asks for before
+//! the next association waits for that one, or takes another UPF at once.
+//!
 //! ```text
 //! SMF                               UPF
 //!  │── Heartbeat ──────────────────>│   when did the UPF start?
@@ -204,6 +207,9 @@ pub struct Smf {
     amfs: Peers,
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
+    /// The UPFs that restarted and work again, but have no association yet. Sessions wait for it, so
+    /// whatever ends the tries to set it up must call `end_waiting`.
+    returning: BTreeSet<NodeId>,
     /// By the identifier that the SMF chose.
     sessions: BTreeMap<Seid, Session>,
     next_session: u64,
@@ -240,6 +246,7 @@ impl Smf {
             config,
             delivery: Delivery::default(),
             associations: BTreeMap::new(),
+            returning: BTreeSet::new(),
             sessions: BTreeMap::new(),
             next_session: 0,
             data_sessions: DataSessions::default(),

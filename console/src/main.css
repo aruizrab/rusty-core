@@ -209,6 +209,9 @@ pre {
   border-left: 4px solid var(--fault);
   background: var(--plate);
   overflow-wrap: anywhere;
+  /* It can quote a name from a file. */
+  max-height: 40vh;
+  overflow-y: auto;
 }
 
 .drop {
@@ -540,11 +543,15 @@ input.seconds {
 }
 
 .line .on b {
-  display: inline-block;
+  display: block;
+  overflow: hidden;
+  margin-right: 6px;
   padding-left: 6px;
   border-left: 4px solid var(--group);
   font-size: 13px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .line .on svg {

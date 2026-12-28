@@ -295,9 +295,11 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   and among those the one that reaches the fewest gNBs. Equally near ones share the data sessions by `weight`: the next one
   goes where, counted with it, there are the fewest open ones of the slice for the weight, and to the first name if that is
   equal. So with the same weights, they take turns.
-- **The core chooses once for each data session.** If a UPF on the way does not answer then, or has just lost its state,
-  the core refuses the data session and does not try another one
-  ([#868](https://github.com/aruizrab/rusty-core/issues/868)). Later ones go elsewhere once the core has noticed.
+- **If a UPF on the way has just lost its state, or does not answer, the core chooses again**, but not later than 15
+  seconds after the first time. The phone asks anew after 16 seconds, which replaces what the core is still trying. If
+  there is only a way with ones that have lost their state, the data session waits until they work again, which the SMF
+  reports as `DataSessionWaits`. Until the core has noticed after 12.5 seconds that a UPF does not answer, other data
+  sessions can still go there ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.
 - **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
@@ -388,6 +390,8 @@ another one. This is what happens to phones:
   a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
   default slice while 2 is away, and loses that again when 2 is back.
+- If the core gets no answer from such a phone, it asks five times in 30 seconds, and then again when the phone next sends
+  something. The gNB learns the new slices together with the phone.
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
@@ -395,8 +399,14 @@ another one. This is what happens to phones:
   others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
   gNB in another tracking area. With `requested_slices`, it can come back to the area without its slices and be rejected
   there again, and without, it [keeps away](#quiet-phones).
+- A phone with `requested_slices` that was rejected and is told to `register` before the 12 minutes are over may not ask
+  for the slices that it was refused (TS 24.501 §5.5.1.2.5). It gets its default slice, and nothing tells the core that
+  it wants others. It asks for them again in another tracking area, or after it left the network.
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
+
+The NSSF does not repeat what it tells the AMF. If that is lost, because of a fault for example, the AMF learns of the
+change with the next one, or when a gNB comes or goes.
 
 A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
 If this slice goes away at any time, a run does not fail because the phone is not registered, has no data session,
@@ -960,6 +970,11 @@ A few things to know:
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
+- During a registration, the AMF repeats a request to the AUSF, the UDM or the NSSF every 2 seconds until it has an
+  answer, and the AUSF repeats its request for authentication data to the UDM every second. So a phone still gets in if
+  some of these messages are lost. After 10 seconds without an answer, or 5 for the AUSF, the core rejects the phone with
+  cause 111, and the phone tries again after 12 minutes (TS 24.501 §5.5.1.2.7). A phone that is registered already and
+  only needs new keys keeps its old ones.
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
@@ -984,10 +999,13 @@ A few things to know:
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
-  - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
-    ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
-    at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
-    UPF can be refused ([#685](https://github.com/aruizrab/rusty-core/issues/685)).
+  - After a restart of the UPF, it is the next packet of a phone in an old session, if the gNB sends it
+    straight to that UPF ([#169](https://github.com/aruizrab/rusty-core/issues/169) is about the others), the next session that
+    the SMF asks it for or changes, or the next time they ask each other whether they still work, which they do
+    every 60 seconds. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
+    first session that a phone opens after a restart of the UPF takes 5 seconds longer, because the SMF waits
+    before it sets up a new association. If another UPF reaches the gNB, that one takes the session at once. A
+    `close_session` during these 5 seconds does nothing, because the phone does not have the session yet.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So

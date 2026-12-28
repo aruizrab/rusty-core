@@ -302,6 +302,44 @@ fn a_restart_ends_the_sessions_that_pass_the_upf() {
     assert_eq!(run.left, left(&expected));
 }
 
+/// Whichever UPF on the way restarted, the SMF deletes what the others got already, and asks again.
+/// The phone repeats its request only 16 seconds later.
+#[test]
+fn a_new_phone_is_served_although_a_upf_on_the_way_restarted() {
+    for upf in ["central", "regional", "near-west"] {
+        // Before the sessions open, and at each step of that. The SMF learns it from one of the
+        // sessions, while the other one doesn't need the UPF yet.
+        for crash in [9000, 11_520, 11_570, 11_620] {
+            let steps = format!(
+                "timeline:
+  slow: {{at: 11s, for: 5s, who: {{interface: n4}}, do: delay, by: 25ms}}
+  crash: {{at: {crash}ms, who: {upf}, do: restart}}
+  join: {{at: 11s, who: [first, second], do: register}}
+  first-connects: {{at: 11440ms, who: first, do: open_session}}
+  second-connects: {{at: 11500ms, who: second, do: open_session}}
+  second-pings: {{at: 27s, who: second, do: ping}}"
+            );
+            let phones = "phones:
+  first: {supi: imsi-999700000009998, gnb: west}
+  second: {supi: imsi-999700000009999, gnb: west}";
+            let run = run(&edited(&[
+                ("timeline:", &steps),
+                ("phones: {}", phones),
+                ("at: 20s", "at: 200s"),
+            ]));
+            // The first one may have been open already, and lose its session.
+            let answer = ("second".to_owned(), 27);
+            assert!(run.answers.contains(&answer), "{upf} at {crash}");
+            // Nothing is left of the first try.
+            let left = &run.left;
+            assert_eq!(left["central"], run.open, "{upf} at {crash}");
+            assert_eq!(left["regional"], left["near-west"], "{upf} at {crash}");
+            let near = left["near-west"] + left["near-east"];
+            assert_eq!(left["central"], near, "{upf} at {crash}");
+        }
+    }
+}
+
 /// The west has a second way, which is longer.
 #[test]
 fn a_session_goes_around_a_upf_that_does_not_work() {

@@ -13,8 +13,8 @@ use rusty_core_codec::{
         AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
         DownlinkRanStatusTransfer, HandoverCancelAcknowledge, HandoverCommand, HandoverFailure,
         HandoverNotify, HandoverPreparationFailure, HandoverRefusedTransfer, HandoverRequest,
-        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType, SessionItem,
-        SessionToTakeOver, SetupFailureTransfer, Transfer,
+        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType,
+        NasNonDeliveryIndication, SessionItem, SessionToTakeOver, SetupFailureTransfer, Transfer,
     },
     sbi::{
         RequestId,
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Amf, Event, Timer,
-    n2::send_ngap,
+    n2::{report_ignored, send_ngap},
     phones::{Connection, ToldLimit},
 };
 
@@ -221,6 +221,8 @@ impl Amf {
             }
         }
         ctx.emit(|| Event::HandoverStarted { phone: id, gnb });
+        self.drop_not_delivered(id, ctx);
+        self.phones.keep_not_delivered(id);
         self.phones.begin_handover(id, handover.new_id, handover);
         self.go_on(id, ctx);
     }
@@ -323,6 +325,7 @@ impl Amf {
         let handover = self.phones.handover(id);
         let target = handover.map(|handover| (handover.gnb, handover.new_id));
         let profile = self.phones.profile(id);
+        let allowed_slices = self.slices_for_next_gnb(id);
         let limit = self.limit_of(id);
         let (Some((security_context, has_new_key)), Some((gnb, new_id)), Some(profile)) =
             (key, target, profile)
@@ -342,7 +345,7 @@ impl Amf {
             has_new_key,
             nas: None,
             sessions,
-            allowed_slices: profile.registration.allowed_slices,
+            allowed_slices,
             container,
             guami: self.config.guami,
         };
@@ -670,6 +673,7 @@ impl Amf {
 
     /// Sends what waited for the end of a handover.
     pub(crate) fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.repeat_not_delivered(id, ctx);
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
         self.release_lost_sessions(id, ctx);
@@ -678,14 +682,84 @@ impl Amf {
         self.renew_keys_if_needed(id, ctx);
     }
 
+    /// A gNB could not give a message to a phone because that went to another gNB. It gets it there
+    /// (TS 24.501 §5.4.1.3.7, §5.4.2.7 and others).
+    pub(crate) fn not_delivered(
+        &mut self,
+        gnb: NodeId,
+        message: NasNonDeliveryIndication,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let (id, ran_id) = (message.amf_ue_id, message.ran_ue_id);
+        // The new gNB can be faster than the old one, and has the phone already. Only a gNB that had it may
+        // still say something about it.
+        let new_id = self.phones.moved_to(id);
+        let has_left = (self.phones).has_left(new_id.unwrap_or(id), (gnb, ran_id), ctx.now());
+        if !has_left && !self.identify(gnb, id, ran_id, ctx) {
+            return;
+        }
+        report_ignored(gnb, id, ran_id, ignored, ctx);
+        let has_moved = has_left || new_id.is_some();
+        let id = new_id.unwrap_or(id);
+        // For any other reason, the phone gets nothing more, or the AMF sends it again in time.
+        let nas = message.nas.filter(|_| is_handover(message.cause));
+        self.drop_not_delivered(id, ctx);
+        let is_held = nas.is_some_and(|nas| self.phones.hold_not_delivered(id, nas, ctx.now()));
+        if !is_held {
+            ctx.emit(|| Event::NotRepeated(id));
+        } else if has_moved
+            && self.phones.handover(id).is_none()
+            && self.phones.path_switch(id).is_none()
+        {
+            self.repeat_not_delivered(id, ctx);
+        }
+    }
+
+    /// Each message gets a new count (TS 24.501 §4.4.3.1). The phone may have a later one already. While it changes its
+    /// keys, it reads nothing with the old ones, and what these protected before is not worth waiting for the new ones.
+    fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.drop_not_delivered(id, ctx);
+        let is_changing_keys = self.phones.is_changing_keys(id);
+        for message in self.phones.take_not_delivered(id) {
+            let message = message.filter(|_| !is_changing_keys);
+            let nas = message.and_then(|message| self.protect(id, message, ctx));
+            let Some(nas) = nas else {
+                ctx.emit(|| Event::NotRepeated(id));
+                continue;
+            };
+            self.phones.sent_a_copy(id);
+            self.send_nas(id, nas, ctx);
+        }
+    }
+
+    /// Forgets what waited too long for the phone to move, and says so.
+    pub(crate) fn drop_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        for _ in 0..self.phones.drop_not_delivered(id, ctx.now()) {
+            ctx.emit(|| Event::NotRepeated(id));
+        }
+    }
+
     /// A phone starts something else, so it does not move. What waited for the end of the handover
     /// is sent before.
     pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if self.phones.handover(id).is_some() {
             self.stop_handover(id, NOT_NOW, ctx);
+            self.repeat_not_delivered(id, ctx);
             let held = self.phones.take_held(id);
             self.deliver_now(id, held, ctx);
             self.release_lost_sessions(id, ctx);
         }
     }
+}
+
+/// Whether a gNB says that a phone goes to another one of this network (TS 38.413 §8.6.4.2).
+const fn is_handover(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::RadioNetwork(
+            CauseRadioNetwork::NgIntraSystemHandoverTriggered
+                | CauseRadioNetwork::XnHandoverTriggered
+        ))
+    )
 }

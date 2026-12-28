@@ -265,6 +265,8 @@ impl Smf {
                 }
             }
             _ if then_delete => self.deleted(id, ctx),
+            // It ends with the association below, and can be asked for again after that.
+            _ if response.cause == Cause::NoEstablishedPfcpAssociation => {}
             _ => {
                 self.sessions.remove(&id);
                 let operation = Operation::Establish;
@@ -285,6 +287,10 @@ impl Smf {
             Ok(Body::SessionModificationResponse(response)) => *response,
             other => return self.unusable(upf, &other, ctx),
         };
+        if response.cause == Cause::NoEstablishedPfcpAssociation {
+            // All its sessions end with the association.
+            return self.check_association(upf, response.cause, ctx);
+        }
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };

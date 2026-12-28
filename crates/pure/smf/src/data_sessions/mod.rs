@@ -30,7 +30,7 @@ use rusty_core_codec::{
         nudm::{self, DeregisterSmf},
     },
 };
-use rusty_core_node::{Ctx, NodeId, TimerId};
+use rusty_core_node::{Ctx, NodeId, Time, TimerId};
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +126,11 @@ enum Stage {
         terms: Terms,
         /// The message that accepts the session.
         accept: NasContainer,
+        /// Until when it tries again if the UPF does not have the session.
+        until: Time,
     },
+    /// The UPF had restarted. It is asked, or asked again, after the next association.
+    Waiting { terms: Terms, until: Time },
     /// The AMF was asked to tell the phone and the gNB.
     Offering(Offer),
     /// The phone was registering, so the AMF has to be asked again.
@@ -559,7 +563,10 @@ impl Smf {
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
             // The UPF or the loss of its association ends these.
-            Stage::Creating { .. } | Stage::Connecting { .. } | Stage::Suspending { .. } => {}
+            Stage::Creating { .. }
+            | Stage::Waiting { .. }
+            | Stage::Connecting { .. }
+            | Stage::Suspending { .. } => {}
         }
     }
 
@@ -605,6 +612,7 @@ impl Smf {
                 }
             }
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
+            Change::Gone if self.try_again(id, ctx) => {}
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }
     }
@@ -634,7 +642,10 @@ impl Smf {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.
-            Stage::Checking { .. } | Stage::Authorizing { .. } | Stage::Releasing(_) => {}
+            Stage::Checking { .. }
+            | Stage::Authorizing { .. }
+            | Stage::Waiting { .. }
+            | Stage::Releasing(_) => {}
         }
     }
 

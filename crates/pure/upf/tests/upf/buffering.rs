@@ -160,7 +160,7 @@ fn packets_wait_and_go_out_in_their_order() {
     };
     let example = IpPacket {
         octets: packet(3),
-        stands_for: Some(amount),
+        stands_for: Some(amount.into()),
     };
     let message = Message::N6(example);
     let from = INTERNET;
@@ -172,7 +172,7 @@ fn packets_wait_and_go_out_in_their_order() {
     let [_, _, (GNB, Message::N3(last))] = &sent[..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(last.stands_for, Some(amount));
+    assert_eq!(last.stands_for, Some(amount.into()));
     assert_eq!(upf.bench.events, []);
     let traffic = upf.traffic();
     assert_eq!(traffic.downlink.packets, 7);

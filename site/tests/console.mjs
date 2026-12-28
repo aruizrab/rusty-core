@@ -116,6 +116,94 @@ async function visit() {
       failures.push("a scenario that came late took the place of the one that was opened after it");
     }
     if (address() !== "?run=one-ping") failures.push(`the address names another scenario: ${address()}`);
+
+    // A recording from a stranger is text, whatever it says.
+    const choose = async (name, content, place = -1) => {
+      button("Open another")?.click();
+      await until("the start page is not there", () => button("Choose files"));
+      const { DataTransfer, File, Event } = frame.contentWindow;
+      const chosen = new DataTransfer();
+      chosen.items.add(new File([content], name));
+      const input = [...page.querySelectorAll("input[type=file]")].at(place);
+      input.files = chosen.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const attacks = [
+      "<img src=/hostile onerror=top.isHarmed=1>",
+      // With a backslash, because this function is itself in a script of the page.
+      "<script>top.isHarmed=1<\/script>",
+      "<a href=javascript:top.isHarmed=1>x</a>",
+      '"><svg onload=top.isHarmed=1>',
+      "javascript:top.isHarmed=1",
+    ];
+    const events = attacks.flatMap((text, at) => [
+      { id: 2 * at, time_ns: at, node: text, peer: `gnb${text}`, kind: "sent", interface: text, name: text,
+        octets: "00", data: { [text]: [text] } },
+      { id: 2 * at + 1, time_ns: at, node: `gnb${text}`, peer: text, kind: text, interface: "n2", name: text, cause: 2 * at },
+    ]);
+    await choose("events.jsonl", events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    await until("the hostile run did not open", () => page.querySelectorAll(".messages .line").length >= events.length);
+    const own = page.querySelectorAll("img, script, iframe, a").length;
+    for (const [at, text] of attacks.entries()) {
+      page.querySelectorAll(".messages .line")[2 * at].click();
+      const detail = () => page.querySelector(".detail").innerText;
+      await until(`it does not show ${text} as text`, () =>
+        detail().includes(`${text} sends ${text} to gnb${text}`) && detail().includes(JSON.stringify(text)));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (page.querySelectorAll("img, script, iframe, a").length !== own || page.querySelector("[onload], [onerror]")) {
+      failures.push("text of a run became a part of the page");
+    }
+    if (window.isHarmed) failures.push("text of a run ran as a script");
+    // The worker that reads a run has the policy of the page. One from a file would have none.
+    const { Blob, URL, Worker } = frame.contentWindow;
+    const workers = [];
+    frame.contentWindow.Worker = class extends Worker {
+      constructor(address, options) {
+        super(address, options);
+        workers.push(String(address));
+      }
+    };
+    await choose("events.jsonl", `${JSON.stringify(events[0])}\n`);
+    await until("the run did not open", () => page.querySelectorAll(".messages .line").length === 1);
+    if (workers.length === 0 || !workers.every((one) => one.startsWith("blob:"))) failures.push(`the policy does not cover ${workers}`);
+    // Whatever runs in such a worker cannot get out. The second address is the same server, but another origin.
+    const tries = `const tried = async (what) => { try { await what(); return "worked"; } catch { return "blocked"; } };
+      postMessage([await tried(() => fetch("${location.origin}/console/example/manifest.json")),
+        await tried(() => fetch("http://localhost:${location.port}/", { mode: "no-cors" })), await tried(() => eval("1"))]);`;
+    const worker = new Worker(URL.createObjectURL(new Blob([tries], { type: "text/javascript" })), { type: "module" });
+    const found = await new Promise((resolve) => (worker.onmessage = ({ data }) => resolve(String(data))));
+    if (found !== "worked,blocked,blocked") failures.push(`in a worker of the page, own files, other origins and eval: ${found}`);
+    frame.contentWindow.Worker = Worker;
+    // A list in the detail that has no end in the file has one in the page.
+    const at = { time_ns: 0, node: "amf" };
+    const lost = Array.from({ length: 5000 }, (_, nth) => ({ ...at, id: nth + 3, cause: 0, kind: "sent", peer: "smf", name: "Ask" }));
+    const waits = [{ ...at, id: 0, kind: "started" }, { ...at, id: 1, cause: 0, kind: "timer_set", name: "Retry" },
+      { ...at, id: 2, kind: "started", node: "smf" }, ...lost,
+      { ...at, id: 9000, time_ns: 5, cause: 1, kind: "timer_expired", name: "Retry" }];
+    await choose("events.jsonl", waits.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    await until("the run with lost messages did not open", () => page.querySelector(".messages .line"));
+    page.querySelector("[role=listbox]").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await until("the last event is not chosen", () => /The timer Retry of amf runs out/.test(page.querySelector(".detail h2")?.innerText));
+    const steps = page.querySelectorAll(".detail .step").length;
+    if (steps > 50 || !page.querySelector(".detail").innerText.includes("And 4,970 other messages.")) failures.push(`the detail shows ${steps} steps`);
+    // Writing this in hexadecimal would take the page a long time.
+    await choose("events.jsonl", `${JSON.stringify({ id: 0, time_ns: 0, node: "amf", kind: "sent", octets: "00".repeat(1_000_001) })}\n`);
+    await until("the run with a long message did not open", () => page.querySelectorAll(".messages .line").length === 1);
+    page.querySelector(".messages .line").click();
+    await until("the long message is not shown", () => page.querySelector(".detail").innerText.includes("1,000,001 octets"));
+    if (button("Copy")) failures.push("a message of any length can be copied");
+    // What cannot be shown ends in a sentence and with a page that still works.
+    const refuses = (why) => until(`it does not say ${why}`, () => why.test(page.querySelector(".problem")?.innerText));
+    await choose("events.jsonl", `${JSON.stringify({ ...events[0], name: "A".repeat(3_000_000) })}\n`);
+    await refuses(/a name with 3,000,000 characters/);
+    const example = new Uint8Array(await (await fetch("/console/example/events.parquet")).arrayBuffer());
+    await choose("events.parquet", example.fill(255, 4, 4000));
+    await refuses(/events\.parquet is damaged or was cut short/);
+    await choose("scenario.yaml", "#".repeat(2_000_000), 0);
+    await refuses(/scenario\.yaml is too large for a scenario/);
+    button("Open the example").click();
+    await until("the example did not open after that", () => button("Play"));
   } catch (error) {
     failures.push(error.message);
   }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import { derive } from "../run/derive.ts";
 import { load, open } from "../run/load.ts";
 import { NONE, TableBuilder } from "../run/run.ts";
@@ -50,6 +50,25 @@ describe("the network", () => {
     assert.ok(lines.includes("amf west N2"));
     assert.ok(lines.includes("smf upf N4"));
     assert.equal(lines.at(-1), "east west Xn");
+  });
+
+  test("has the gNBs in the order in which people count, also in one mark, without sorting them here", () => {
+    const names = named("gnb", 30);
+    // In the table, gnb-10 can be before gnb-2.
+    const table = new TableBuilder();
+    for (const [id, node] of [...names].sort().entries()) {
+      table.add({ id, time: 0, node, peer: "amf", kind: "sent", interface: "n2", name: "NgSetupRequest", place: id });
+    }
+    const many = derive(table.finish());
+    const compare = mock.method(Intl, "Collator");
+    const [gnbs] = plan(many).bundles.filter(({ role }) => role === "gnb");
+    // A million long names would stop the page for a minute.
+    assert.equal(compare.mock.callCount(), 0);
+    compare.mock.restore();
+    assert.deepEqual(
+      gnbs?.nodes.map((node) => many.nodes[node]),
+      names,
+    );
   });
 
   test("makes one mark of phones with the same name, and puts the followed one next to it", () => {

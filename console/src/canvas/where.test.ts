@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { load, open } from "../run/load.ts";
-import type { Radio } from "../run/radio.ts";
+import { MOST_SITES, type Radio } from "../run/radio.ts";
 import { NONE, type Run } from "../run/run.ts";
 import { linesNow, linksOfPhones } from "./lines.ts";
 import { network, plan } from "./network.ts";
 import { changesOf, Past, placeOfFault, statusOfNode } from "./past.ts";
 import { Play } from "./play.ts";
-import { MOST_SITES, phonesOnMap, plotOf, scaleOf, Where } from "./where.ts";
+import { phonesOnMap, plotOf, scaleOf, Where } from "./where.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
 const { source } = await open({ name: "example", parquet });
@@ -68,6 +68,7 @@ describe("the map", () => {
         ...other({ sites: across.map((x, at) => ({ ...site, node: at, x: x * 100, y: 0 })), measured }),
         nodes: across.map((_, at) => `gnb-${at}`),
         roles: across.map(() => "gnb" as const),
+        gnbs: across.map((_, at) => at),
         phones: [],
       };
       const plot = plotOf(many);

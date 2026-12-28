@@ -90,8 +90,11 @@ impl Smf {
         let asked = rules
             .ok_or(NotSent::UnknownSession)
             .and_then(|rules| self.establish(next, rules, ctx));
-        let Ok(new) = asked else {
-            return self.user_plane_failed(id, SmCause::InsufficientResources, ctx);
+        let new = match asked {
+            Ok(new) => new,
+            // It restarted or fell silent since the way was chosen.
+            Err(NotSent::NotAssociated) if self.try_again(id, ctx) => return,
+            Err(_) => return self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         };
         let plane = self.data_sessions.user_planes.get(&seid);
         if let Some(UserPlane { slice, dnn, .. }) = plane.cloned() {
