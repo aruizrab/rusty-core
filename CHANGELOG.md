@@ -8,6 +8,7 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -17,7 +18,6 @@ says how a new section is made.
   undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
-- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 
 ## [0.3.0] - 2026-12-28
 
