@@ -600,8 +600,9 @@ fn session_message_faults() {
             }
             .into(),
         ),
-        // Flows with a guaranteed rate: 5QI 1 without a rate, 5QI 1 with one, 5QI 9 with
-        // one, and flow 1 without a description or with one that has no 5QI.
+        // Flows that lack a guaranteed rate: 5QI 1 without any, 5QI 1 with those that are
+        // guaranteed but not the maximum, 5QI 128 with one of four, and flow 1 without a
+        // description or with one that has no 5QI.
         (
             "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 0006 05 20 41 01 01 01",
             F::Qos,
@@ -613,7 +614,7 @@ fn session_message_faults() {
             sm::ReleaseRequest { cause: Some(qos) }.into(),
         ),
         (
-            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 09 05 03 01 0001",
+            "2E0501C2 11 0009 01 0006 31 31 01 01 FF 05 06 060001 060001 79 000B 05 20 42 01 01 80 05 03 01 0001",
             F::Qos,
             sm::ReleaseRequest { cause: Some(qos) }.into(),
         ),
@@ -759,11 +760,12 @@ fn flows_of_a_session() {
     let description = |flow, five_qi| sm::FlowDescription {
         flow: Qfi::new(flow).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
     };
     assert_eq!(accept.flows, [description(5, 8)]);
 
-    // What a phone would refuse cannot be sent: a flow twice, one with a guaranteed
-    // rate, flow 0, and a rule for flow 1 without a description.
+    // What a phone would refuse cannot be sent: a flow twice, one without the
+    // rate that it needs, flow 0, and a rule for flow 1 without a description.
     let encode = |flow, flows: &[sm::FlowDescription]| {
         let mut accept = accept.clone();
         accept.qos_rules[0].flow = Qfi::new(flow).unwrap();
