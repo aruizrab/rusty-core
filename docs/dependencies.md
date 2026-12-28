@@ -8,8 +8,10 @@ programs, all with the rights of whoever starts it. For an AI agent, that includ
 **A new or updated dependency runs first where it cannot use that access.** This holds for each change of a version in
 `Cargo.lock`, `fuzz/Cargo.lock` or `console/package-lock.json`, and there are two ways:
 
-- **In CI:** push the branch and wait until the checks pass, before you build it yourself. Jobs that build a pull request
-  get no secrets, and a token that can at most read, or write the findings of code scanning.
+- **In CI:** push the branch, mark the pull request as ready for review, and wait until all checks pass, among them `ci`,
+  before you build it yourself. The checks of a draft are not enough, because they do not build every dependency, such as
+  those for fuzzing or wasm. Jobs that build a pull request get no secrets, and a token that can at most read, or write
+  the findings of code scanning.
 - **On your computer**, with [`scripts/isolated.sh`](../scripts/isolated.sh) in front of the command:
 
   ```sh

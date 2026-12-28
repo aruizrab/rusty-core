@@ -177,6 +177,33 @@ pre {
   text-align: left;
 }
 
+.page h2 ~ h2 {
+  margin-top: 48px;
+}
+
+.own {
+  display: block;
+}
+
+.own textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  background: var(--raised);
+  color: inherit;
+  font: 13px / 1.5 var(--mono);
+  resize: vertical;
+}
+
+.bar .live {
+  color: var(--ok);
+  white-space: nowrap;
+}
+
 .problem {
   padding: 10px 14px;
   border-left: 4px solid var(--fault);
@@ -763,10 +790,24 @@ dialog::backdrop {
   .detail.empty {
     display: none;
   }
+
+  /* The card of a phone takes half of the canvas, and the network stays readable in the other. */
+  .middle.both .canvas:has(.card:not(.list)) {
+    min-height: 206px;
+  }
+
+  .run:has(.middle.both .card:not(.list)) .detail {
+    max-height: 28dvh;
+  }
 }
 
 /* On a phone, one thing is under the other, and each line says in words what the arrow would show. */
 @media (max-width: 700px) {
+  /* The name of the run needs the room, and "About this run" says it too. */
+  .bar .live {
+    display: none;
+  }
+
   .bar {
     flex-wrap: wrap;
     gap: 6px 10px;
@@ -774,7 +815,14 @@ dialog::backdrop {
   }
 
   .bar h1 {
+    display: -webkit-box;
     flex: 1;
+    font-size: 15px;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
 
   .bar .layout {

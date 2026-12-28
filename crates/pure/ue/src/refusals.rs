@@ -63,6 +63,21 @@ const fn kind(failure: Failure) -> Option<Kind> {
     })
 }
 
+/// Whether the network refuses the phone only in this tracking area, so that the phone keeps away
+/// from it (§5.3.13).
+pub(crate) const fn forbids_area(cause: GmmCause) -> bool {
+    matches!(
+        cause,
+        GmmCause::TrackingAreaNotAllowed | GmmCause::RoamingNotAllowed | GmmCause::NoSuitableCells
+    )
+}
+
+/// Whether the phone may register again as soon as it comes to another tracking area. Without a
+/// slice, that is because it is still attempting to (§5.2.2.3.3 d).
+pub(crate) const fn is_about_area(cause: GmmCause) -> bool {
+    forbids_area(cause) || matches!(cause, GmmCause::NoNetworkSlicesAvailable)
+}
+
 impl Refusals {
     /// The network refused the phone in a protected message. That counts until the phone is
     /// registered again (§5.5.1.2.5 and §5.4.1.3.5). To remove a phone that is registered does

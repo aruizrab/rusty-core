@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Amf, Config, Event, Failure, Limits, Message as Sent, SmfChoice};
+use rusty_core_amf::{
+    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
+};
 use rusty_core_codec::{
     nas::{
         self, AuthenticationResponse, IdentityRequest, IdentityType, KeySet, MobileIdentity,
@@ -48,6 +50,8 @@ pub(crate) const CHALLENGE: Challenge = Challenge {
 };
 pub(crate) const RES_STAR: [u8; 16] = [3; 16];
 pub(crate) const K_SEAF: [u8; 32] = [4; 32];
+/// What an authentication gives after [`genuine_again`].
+pub(crate) const NEW_K_SEAF: [u8; 32] = [5; 32];
 pub(crate) const CONTEXT: AuthCtxId = AuthCtxId(9);
 pub(crate) const UNKNOWN_TYPE: [u8; 4] = [0x7E, 0, 0xFF, 0];
 
@@ -247,6 +251,27 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
     RanUeNgapId(RAN_ID.0 + count - 1)
 }
 
+pub(crate) fn config() -> Config {
+    Config {
+        name: "amf-1".try_into().unwrap(),
+        guami: "999-70-010041".parse().unwrap(),
+        slices: slices(&["1", "2", "3", "4"]),
+        gnbs: None,
+        limits: None,
+        ciphering: NasAlgorithm::Aes,
+        periodic_update: PERIODIC_UPDATE,
+        ausf: AUSF,
+        udm: UDM,
+        nssf: None,
+        smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
+            .map(|(slice, smf, dnn)| {
+                let default_dnn = dnn.parse().unwrap();
+                (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
+            })
+            .into(),
+    }
+}
+
 impl Network {
     pub(crate) fn new() -> Self {
         Self::with(NasAlgorithm::Aes)
@@ -265,24 +290,17 @@ impl Network {
         limits: Option<Limits>,
         nssf: Option<NodeId>,
     ) -> Self {
-        let mut sim = Sim::new(1);
-        let amf = Amf::new(Config {
-            name: "amf-1".try_into().unwrap(),
-            guami: "999-70-010041".parse().unwrap(),
-            slices: slices(&["1", "2", "3", "4"]),
-            gnbs: None,
-            limits,
+        Self::with_config(Config {
             ciphering,
-            ausf: AUSF,
-            udm: UDM,
+            limits,
             nssf,
-            smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
-                .map(|(slice, smf, dnn)| {
-                    let default_dnn = dnn.parse().unwrap();
-                    (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
-                })
-                .into(),
-        });
+            ..config()
+        })
+    }
+
+    pub(crate) fn with_config(config: Config) -> Self {
+        let mut sim = Sim::new(1);
+        let amf = Amf::new(config);
         sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
         let mut network = Self {
             sim,
@@ -493,18 +511,40 @@ impl Network {
 }
 
 pub(crate) fn genuine() -> Confirmation {
+    success(K_SEAF)
+}
+
+/// Like [`genuine`], but with another key, as each authentication gives in a real network.
+pub(crate) fn genuine_again() -> Confirmation {
+    success(NEW_K_SEAF)
+}
+
+fn success(k_seaf: [u8; 32]) -> Confirmation {
     Confirmation::Success {
-        k_seaf: KSeaf::from_bytes(K_SEAF),
+        k_seaf: KSeaf::from_bytes(k_seaf),
         supi: Some(supi()),
     }
 }
 
 pub(crate) fn k_amf() -> KAmf {
-    KAmf::derive(&KSeaf::from_bytes(K_SEAF), "999700000000001", &[0, 0]).unwrap()
+    derived(K_SEAF)
+}
+
+/// The key after [`genuine_again`].
+pub(crate) fn new_k_amf() -> KAmf {
+    derived(NEW_K_SEAF)
+}
+
+fn derived(k_seaf: [u8; 32]) -> KAmf {
+    KAmf::derive(&KSeaf::from_bytes(k_seaf), "999700000000001", &[0, 0]).unwrap()
 }
 
 pub(crate) fn phone(ciphering: NasAlgorithm) -> SecurityContext {
-    SecurityContext::new(Side::Phone, &k_amf(), ciphering)
+    phone_with(&k_amf(), ciphering)
+}
+
+pub(crate) fn phone_with(k_amf: &KAmf, ciphering: NasAlgorithm) -> SecurityContext {
+    SecurityContext::new(Side::Phone, k_amf, ciphering)
 }
 
 pub(crate) fn open_accept(phone: &mut SecurityContext, log: &Log) -> nas::RegistrationAccept {

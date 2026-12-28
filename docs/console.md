@@ -1,10 +1,11 @@
 # Web console
 
-The console is a page that plays a [recorded run](datasets.md) on a drawing of its network, message by message, and shows
-what happened to one phone and why. It reads the files from your disk in the page itself and sends them nowhere. Later it will also
-[show a live core](goals.md#a-live-core-runs-in-the-browser).
+The console is a page that plays a run on a drawing of its network, message by message, and shows what happened to one phone and why.
+The run comes from a core in the page itself, or from the files of a [recorded one](datasets.md) on your disk. Neither
+leaves your computer.
 
-It is not published yet. To use it, you need [Node.js](https://nodejs.org) 22.18 or newer:
+It is part of the [website](https://aruizrab.github.io/rusty-core/console/). To build that yourself, see
+[Landing page](landing-page.md#build-and-open-it). For recorded runs alone, [Node.js](https://nodejs.org) 22.18 or newer is enough:
 
 ```sh
 cd console
@@ -12,8 +13,17 @@ npm ci
 npm run dev       # Serves it on http://127.0.0.1:8123/
 ```
 
-Then choose the directory of a run, or drop it on the page. It takes `events.parquet` if it is there, which is several times
-faster, and otherwise `events.jsonl`. A small example comes with the page.
+## Open a run
+
+- **On a core in the browser:** choose one of the ready scenarios, write your own, or choose a [scenario file](scenarios.md). The address
+  can name a ready one, by its file in [`scenarios`](../scenarios): `console/?run=moving-phones` starts it at once, and again after a reload.
+- **A recorded one:** choose its directory, or drop it on the page. It takes `events.parquet` if it is there, which is several times
+  faster, and otherwise `events.jsonl`. A small example comes with the page.
+
+A core in the browser runs only a little ahead of what you see, and waits when you pause. If the filters hide what it does, it goes on
+until something happens that they show. *Run until* lets it run until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
+run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
+end. The core has its own [limits](browser.md) for the size of a scenario.
 
 ## Play a run
 
@@ -25,11 +35,23 @@ the two all the room.
   The slider next to it sets the speed, from a tenth to 20 times.
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
-- **Run until** goes straight to what is chosen next to it, such as a fault or a lost message, and plays only that. Choose
+- **Run until** goes straight to what is chosen next to it, such as a fault, a lost message or a handover, and plays only that. Choose
   a mark on the canvas to run until its next message.
 - **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
+- **On a map** are all gNBs if the scenario has the section [`radio`](scenarios.md#movement), with a scale, and also the phones that report
+  where they are. Those of a group are small circles, and one that you follow, or that does something now, has its name. Choose one to follow it.
+  While nothing happens in the run, they go on their way. What is on the map cannot be dragged. A gNB too
+  close to another to be drawn at its place stands beside it, with a dotted line to a point at the place. Groups, and phones that do not say where they are, stand in a box beside the map. Runs that a version without
+  this recorded, and those with more than 40 gNBs, have no map.
+- **The color around a gNB** is how strong it is on average: from -70 dBm, where it is strongest, to -120 dBm. It comes from a [statistical
+  model](scenarios.md#movement) and not from the obstacles of this run, so a phone can hear a gNB much better or worse than its place suggests. Choose the
+  phone to see what it reported. In a low window, the panel with that takes the place of the scale.
+- **A handover** is a dashed line to the new gNB, from when the phone says that it hears that one better. The full line stays at
+  the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
+  goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something
+  now have the dashed line.
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
   If they struck at more than 64 places, those on lines are counted at the gNB.
 - **A large network** can have more lines than anybody can read. Then those of the core stay, those of the most phones come next,
@@ -72,7 +94,7 @@ If radios outside took part, as with [`run`](run.md), the table does not name th
 
 ## Large runs
 
-Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
+Up to 4 million recorded events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
 console first asks for a part of it: a span of time, or some phones over the whole run. Both show
 what the whole run would, also which phone and procedure an event belongs to. Some phones come with the causes of their events and what these
 led to directly. Where something is outside of the open part, such as the arrival of a message, the details of an event say so.

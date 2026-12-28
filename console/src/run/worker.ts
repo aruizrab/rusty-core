@@ -1,19 +1,25 @@
 // The worker that reads the files. The columns of a run go to the page, which filters them faster
 // than it could ask for them. The files stay here.
 import type { Dataset } from "./files.ts";
+import { type Appended, LiveSource } from "./live.ts";
 import { type About, type Loaded, load, messageOf, open, type Part } from "./load.ts";
 import type { Content, Source } from "./source.ts";
 
 export type Request = { number: number } & (
   | { do: "open"; dataset: Dataset }
   | { do: "load"; part: Part }
+  | { do: "begin" }
+  | { do: "append"; answer: Uint8Array }
+  | { do: "finish" }
   | { do: "content"; place: number }
 );
-export type Result = About | Loaded | Content;
+export type Result = About | Loaded | Content | Appended | null;
 export type Answer = { number: number } & ({ progress: number } | { result: Result } | { error: string });
 
 const answer = (message: Answer, transfer: Transferable[] = []) => postMessage(message, { transfer });
 let source: Source | undefined;
+/** The same, if the events come from a core. */
+let live: LiveSource | undefined;
 
 addEventListener("message", async ({ data: request }: MessageEvent<Request>) => {
   const { number } = request;
@@ -22,11 +28,23 @@ addEventListener("message", async ({ data: request }: MessageEvent<Request>) => 
       const opened = await open(request.dataset);
       source = opened.source;
       answer({ number, result: opened.about });
+    } else if (request.do === "begin") {
+      live = new LiveSource();
+      source = live;
+      answer({ number, result: null });
     } else if (!source) {
       throw new Error("No run is open.");
+    } else if (request.do === "append") {
+      if (!live) throw new Error("No core is connected.");
+      answer({ number, result: live.append(request.answer) });
+    } else if (request.do === "finish") {
+      if (live) live.goesOn = false;
+      answer({ number, result: null });
     } else if (request.do === "load") {
       const result = await load(source, request.part, (progress) => answer({ number, progress }));
-      const columns = Object.values(result.run).filter((column) => ArrayBuffer.isView(column));
+      const columns = [...Object.values(result.run), ...Object.values(result.run.radio?.measured ?? {})].filter(
+        (column) => ArrayBuffer.isView(column),
+      );
       answer(
         { number, result },
         columns.map((column) => column.buffer as ArrayBuffer),

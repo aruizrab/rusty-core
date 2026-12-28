@@ -812,13 +812,15 @@ fn plays_pauses_saves_and_restores_the_run_of_sim() {
 
     let snapshot = path("saved run.json");
     let input = format!(
-        "step 3\nmessage\n\nto 1.5\nsave {snapshot}\nsave {snapshot}\nto 1\nfly\nplay 1000\nend\n"
+        "event 5\nstep 3\nmessage\n\nto 1.5\nsave {snapshot}\nsave {snapshot}\nto 1\nfly\nplay 1000\nend\n"
     );
     let (code, printed, answers) = enter(&input, &["play", PING, &path("played")]);
     assert_eq!(code, Some(0), "{answers}");
     assert_eq!(without_last_line(&printed), without_last_line(&sim));
     assert_eq!(checksum(&printed), checksum(&sim));
     for answer in [
+        // The first numbers belong to what is there before the run starts.
+        "event 5 does not come: the next is ",
         "paused at 0.000000000 after 3 steps. ",
         "paused at 1.500000000 after 46 steps. The next step is at 2.000000000, ",
         "saved in ",

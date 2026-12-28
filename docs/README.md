@@ -7,7 +7,7 @@
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
 - [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
-- [Web console](console.md): see in a browser what happened to a phone in a recorded run, and why.
+- [Web console](console.md): run a network in a browser or open a recorded run, and see what happened to a phone and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
 - [In a container](container.md): build the image, and start the core with UERANSIM or PacketRusher next to it.

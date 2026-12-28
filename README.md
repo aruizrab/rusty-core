@@ -21,7 +21,7 @@ everything that happens, and to do it again. Rusty Core is built for that. It is
 base stations (gNBs), for research, for testing, and for data to train AI and machine learning models on.
 
 - **A whole network in one program.** One command starts the core, the gNBs and the phones. There is no kernel
-  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 15 MB.
+  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 25 MB.
 - **Runs become datasets.** Get [every message and event](docs/datasets.md) as Parquet, captures for Wireshark, and
   measurements. Inject faults or phones that misbehave, and the data [labels what followed](docs/datasets.md#labels).
 - **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
@@ -101,7 +101,7 @@ branch `main` made it. It does not notice an older release under a new name, but
 `--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM).
 `sha256sum --check --ignore-missing SHA256SUMS` finds a broken download, but does not show who made it.
 
-There is also a [container image](docs/container.md), which is signed in the same way.
+Releases after v0.2.0 also have a [container image](docs/container.md#verify), signed in the same way.
 
 ## Documentation
 

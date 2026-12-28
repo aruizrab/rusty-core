@@ -1,22 +1,20 @@
-import { useComputed, useSignal } from "@preact/signals";
+import { useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
+import { fitWithWords, roomFor, type View, wordsAt } from "./fit.ts";
+import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
-import { MarkOf, Now, nameAt, Struck, Wire } from "./marks.tsx";
+import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
+import { MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
-
-interface View {
-  x: number;
-  y: number;
-  zoom: number;
-}
+import { phonesOnMap } from "./where.ts";
 
 export interface NetworkProps {
   play: Play;
@@ -26,12 +24,14 @@ export interface NetworkProps {
   /** The event of which the causes are lit while nothing plays. */
   chosen?: number | undefined;
   onChoose?: (row: number) => void;
+  /** Goes to the first event of a procedure and shows the rest of it, if the page has a list for that. */
+  onProcedure?: (row: number) => void;
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
   isPart?: boolean;
 }
 
 /** The network of a run: where messages travel, what each node is doing, and where something went wrong. */
-export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart = false }: NetworkProps) {
+export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProcedure, isPart = false }: NetworkProps) {
   const { run } = play;
   const plans = useMemo(() => plan(run), [run]);
   const changes = useMemo(() => changesOf(run), [run]);
@@ -43,13 +43,37 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   const past = useMemo(() => new Past(run, changes, net, phone), [run, changes, net, phone]);
   const seen = play.seen.value;
   past.seek(seen);
-  const statuses = useMemo(() => net.marks.map((mark) => statusOf(past, mark)), [net, past, seen]);
-  const phoneLinks = useMemo(() => linksOfPhones(net, past.cell), [net, past, seen]);
+
+  // These change with each event and not with each frame.
+  const moving = useFrom(play, (from) => from.moving.value?.row);
+  const silence = useFrom(play, (from) => (from.moving.value?.is === "silent" ? from.moving.value.length : undefined));
+  const row = silence === undefined ? moving : undefined;
+  const isStill = !play.isPlaying.value && moving === undefined;
+  /** The place in the run in nanoseconds. While nothing else happens, phones on the map still move. */
+  const time = useFrom(play, ({ moving, seen, run: { time } }) => {
+    const now = moving.value;
+    if (now?.is === "silent" && !STILL.matches) return (time[now.row] as number) - now.length * (1 - now.share);
+    return time[Math.max(seen.value, 0)] as number;
+  });
+
+  // A phone of a group that does something now gets a mark at its place on the map until the next event.
+  const about = row ?? (isStill ? chosen : undefined);
+  const speaker = about === undefined ? NONE : (run.phone[about] as number);
+  const onMap = useMemo(() => withSpeaker(run, net, speaker), [run, net, speaker]);
+  const phoneLinks = useMemo(() => linksOfPhones(onMap, past.cell), [onMap, past, seen]);
+
+  const statuses = useMemo(() => onMap.marks.map((mark) => statusOf(past, mark)), [onMap, past, seen]);
 
   const selected = useSignal<string | undefined>(undefined);
   /** Where people moved marks to, by their keys. */
   const moved = useSignal<ReadonlyMap<string, readonly [number, number]>>(new Map());
-  const marks = net.marks.map((mark) => {
+  const marks = onMap.marks.map((mark) => {
+    const [first] = mark.nodes;
+    const position = mark.isPlaced && mark.role === "phone" ? net.where.at(first as number, time) : undefined;
+    if (position && net.plot) {
+      const [x, y] = net.plot.at(position);
+      return { ...mark, x, y };
+    }
     const place = moved.value.get(mark.key);
     return place ? { ...mark, x: place[0], y: place[1] } : mark;
   });
@@ -71,9 +95,12 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   // The list of a group stands next to the network, if there is room.
   const hasList = active?.isGroup === true && size.value.width > 560;
   // What is known about a single mark stands above the network.
-  const above = active && !active.isGroup && size.value.width > 560 ? 40 : 0;
-  const room = { width: size.value.width - (hasList ? 285 : 0), height: size.value.height - above };
-  const fitting = fit(net.marks, marks, room);
+  const cardHeight = useSignal(0);
+  const above = active && !active.isGroup ? cardHeight.value : 0;
+  const isNarrow = size.value.width - (hasList ? 285 : 0) < 620;
+  // The scale and the colors are below each other if it is narrow.
+  const room = roomFor(size.value.height, above, net.plot ? (isNarrow ? 46 : 24) : 0);
+  const fitting = fitWithWords(net, marks, { width: size.value.width - (hasList ? 285 : 0), height: room.height });
   const view = chosenView.value ?? { ...fitting, y: fitting.y + above };
 
   const zoom = (by: number, x = size.value.width / 2, y = size.value.height / 2) => {
@@ -88,7 +115,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   };
   const move = (key: string, x: number, y: number) => {
     const mark = marks.find((other) => other.key === key);
-    if (!mark) return;
+    if (!mark || mark.isPlaced) return;
     // What fits must not change while something is dragged.
     chosenView.value = view;
     moved.value = new Map(moved.value).set(key, [mark.x + x / view.zoom, mark.y + y / view.zoom]);
@@ -131,7 +158,9 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
   const onPointerDown = (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
     if (event.button !== 0) return;
     const key = (event.target as Element).closest<SVGElement>("[data-mark]")?.dataset.mark;
-    hand.current.down(event.pointerId, { x: event.clientX, y: event.clientY }, event.isPrimary, key);
+    // What the run says where it is stays there, so this moves the view.
+    const free = marks.some((mark) => mark.key === key && !mark.isPlaced) ? key : undefined;
+    hand.current.down(event.pointerId, { x: event.clientX, y: event.clientY }, event.isPrimary, free);
     // No click can come of two fingers, which would need the element below them.
     const { pointers } = hand.current;
     if (pointers.length > 1) for (const id of pointers) event.currentTarget.setPointerCapture(id);
@@ -181,23 +210,46 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
     else move(key, x * 20, y * 20);
   };
 
-  // These change with each event and not with each frame.
-  const moving = useComputed(() => play.moving.value?.row).value;
-  const silence = useComputed(() => (play.moving.value?.is === "silent" ? play.moving.value.length : undefined)).value;
-  const row = silence === undefined ? moving : undefined;
-  const isStill = !play.isPlaying.value && moving === undefined;
   const lit = useMemo(
-    () => (isStill && chosen !== undefined ? chainOf(run, net, chosen) : undefined),
-    [run, net, chosen, isStill],
+    () => (isStill && chosen !== undefined ? chainOf(run, onMap, chosen) : undefined),
+    [run, onMap, chosen, isStill],
   );
-  const ends = row === undefined ? undefined : endsOf(run, net, row);
+  const ends = row === undefined ? undefined : endsOf(run, onMap, row);
   const live = ends && ends[0] !== ends[1] ? linkKey(...ends) : undefined;
-  const { lines: links, left } = linesNow(net, phoneLinks, live, lit?.links);
+  const { lines: links, left } = linesNow(onMap, phoneLinks, live, lit?.links);
+  // A handover that goes on is a second line. A second connection could be one too.
+  const next = marks.flatMap((mark) => {
+    const [node] = mark.nodes;
+    const handover = mark.role === "phone" && !mark.isGroup ? past.handoverOf(node as number) : undefined;
+    const to = handover && marks[onMap.markOf[handover.to] as number];
+    return to ? [{ key: mark.key, from: mark, to }] : [];
+  });
+  const phones = phonesOnMap(net, time).filter(({ node }) => node !== speaker);
+  /** Chooses the phone on the map that is the closest one to a click. */
+  const pickNear = (event: MouseEvent) => {
+    event.stopPropagation();
+    if (hand.current.isMoving || !box.current) return select(undefined);
+    const { left, top } = box.current.getBoundingClientRect();
+    const [x, y] = [(event.clientX - left - view.x) / view.zoom, (event.clientY - top - view.y) / view.zoom];
+    const far = (phone: { x: number; y: number }) => Math.hypot(phone.x - x, phone.y - y);
+    const nearest = phones.reduce((one, other) => (far(other) < far(one) ? other : one));
+    pick(nearest.node);
+  };
+  const pick = (node: number) => {
+    if (run.roles[node] === "gnb") apartGnb.value = node;
+    else onFollow(node);
+    selected.value = `node ${run.nodes[node]}`;
+  };
   const isLive = (at: number) => ends?.includes(at) ?? false;
+  // Phones on the map stand in front of the gNBs.
+  const isInFront = ({ isPlaced, role }: Mark) => (isPlaced && role === "phone" ? 1 : 0);
+  const order = marks.map((mark, at) => [mark, at] as const).sort(([a], [b]) => isInFront(a) - isInFront(b));
   // Words keep their size when the whole network is small, up to where they would cover each other.
-  const words = 13 / Math.min(view.zoom, 1);
+  const words = wordsAt(view.zoom);
   // Too small for all words, so only names stay.
   const isFar = view.zoom < 0.6;
+  const hasColumns =
+    new Set(marks.flatMap(({ role, isGroup, x }) => (role === "phone" && isGroup ? [x] : []))).size > 1;
 
   return (
     <section class="canvas" aria-label="Network">
@@ -217,6 +269,12 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
         onKeyDown={onKeyDown}
       >
         <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
+          {net.plot && <Coverage plot={net.plot} />}
+          {net.plot && <Aside marks={marks} words={words} />}
+          <Crowd phones={phones} net={net} past={past} onPick={pickNear} />
+          {next.map(({ key, from, to }) => (
+            <line key={key} class="next" x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
+          ))}
           {links.map((link) => (
             <Wire
               key={link.key}
@@ -227,7 +285,7 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
               isLit={lit?.links.has(link.key) ?? false}
             />
           ))}
-          {marks.map((mark, at) => (
+          {order.map(([mark, at]) => (
             <MarkOf
               key={mark.key}
               mark={mark}
@@ -235,10 +293,13 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
               isSelected={mark.key === selected.value}
               isLive={isLive(at)}
               isLit={lit?.marks.has(at) ?? false}
-              isFar={isFar}
-              onSelect={() => select(mark.key)}
+              // A single column of groups next to the map has room for the words.
+              isFar={isFar && !(net.plot && mark.isGroup && !hasColumns)}
+              // A phone that has a mark only while it does something keeps it by being followed.
+              onSelect={() => (at < net.marks.length || hand.current.isMoving ? select(mark.key) : pick(speaker))}
             />
           ))}
+          <Away marks={marks} />
           {Array.from(strikesNow(net.marks, past.strikes), ([key, strike]) => (
             <Struck
               key={key}
@@ -260,7 +321,12 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
         </g>
       </svg>
       {silence !== undefined && <p class="quiet">{duration(silence)} pass, and nothing of what is shown happens</p>}
-      {left > 0 && <p class="left">{left.toLocaleString("en")} more lines do not fit</p>}
+      {(left > 0 || (net.plot && room.hasLegend)) && (
+        <div class={hasList ? "left aside" : "left"}>
+          {left > 0 && <p>{left.toLocaleString("en")} more lines do not fit</p>}
+          {net.plot && room.hasLegend && <Legend plot={net.plot} zoom={view.zoom} isNarrow={isNarrow} />}
+        </div>
+      )}
       <div class={hasList ? "tools aside" : "tools"}>
         <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoom(1.25)}>
           <Sign d="M8 3V13M3 8H13" />
@@ -289,10 +355,10 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
           status={statuses[marks.indexOf(active)] as Status}
           followed={phone}
           play={play}
-          onPick={(node) => {
-            if (active.role === "gnb") apartGnb.value = node;
-            else onFollow(node);
-            selected.value = `node ${run.nodes[node]}`;
+          onPick={pick}
+          onShow={onProcedure ?? onChoose}
+          onHeight={(height) => {
+            cardHeight.value = height;
           }}
           onClose={() => {
             selected.value = undefined;
@@ -302,6 +368,23 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, isPart 
       )}
     </section>
   );
+}
+
+/** On a map, a phone of a group is not at the mark of its group. */
+function withSpeaker(run: Run, net: Network, node: number): Network {
+  if (!net.plot || node === NONE || !net.marks[net.markOf[node] as number]?.isGroup || !net.where.has(node)) return net;
+  const name = run.nodes[node] as string;
+  const mark: Mark = {
+    key: `node ${name}`,
+    role: "phone",
+    name,
+    nodes: [node],
+    isGroup: false,
+    isPlaced: true,
+    x: 0,
+    y: 0,
+  };
+  return { ...net, marks: [...net.marks, mark], markOf: net.markOf.with(node, net.marks.length) };
 }
 
 /** The marks between which a message goes, or the same one twice for anything else. The timeline has no mark. */
@@ -328,18 +411,6 @@ function chainOf(run: Run, net: Network, chosen: number): { marks: Set<number>; 
     if (ends[0] !== ends[1]) links.add(linkKey(...ends));
   }
   return { marks, links };
-}
-
-function fit(home: Mark[], marks: Mark[], { width, height }: { width: number; height: number }): View {
-  const all = marks.length > 0 ? [...marks, ...home] : [{ x: 0, y: 0 }];
-  const left = Math.min(...all.map(({ x }) => x)) - 80;
-  const right = Math.max(...all.map(({ x }) => x)) + 80;
-  const top = Math.min(...all.map(({ y }) => y)) - 68; // Room for the words above a mark.
-  const bottom = Math.max(...all.map(({ y }) => y)) + 86;
-  // The buttons are at the right edge.
-  const wide = Math.max(width - 50, 1);
-  const zoom = Math.min(1.4, wide / (right - left), height / (bottom - top)) || 1;
-  return { x: (wide - (left + right) * zoom) / 2, y: (height - (top + bottom) * zoom) / 2, zoom };
 }
 
 /** Next to the name of the line on which faults struck, or at the edge of the mark. */

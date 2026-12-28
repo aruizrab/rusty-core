@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the landing page, use it in a headless browser as a visitor does, and compare a dataset that
-# it records with that of rusty-core sim. Needs the same as scripts/check-browser.sh.
+# Build the landing page and the console, use both in a headless browser as a visitor does, and compare
+# a dataset that the landing page records with that of rusty-core sim. Needs the same as scripts/check-browser.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,6 +14,8 @@ core=$(cargo metadata --locked --no-deps --format-version 1 | jq -er .target_dir
 SITE=$work/site node --test site/tests/run.test.mjs
 mkdir "$work/saved"
 node site/tests/run.mjs "$work/site" "$work/saved"
+
+node site/tests/console.mjs "$work/site" "$work/console"
 
 "$core" sim "$work/saved/network.yaml" "$work/dataset" >/dev/null
 # The checksum of a dataset is that of its manifest.

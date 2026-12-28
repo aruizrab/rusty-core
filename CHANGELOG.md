@@ -8,6 +8,27 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real
+time, other programs can control simulated runs, and a run can be paused, saved and continued.
+
+**If you used 0.2.0:** this version reads the same scenario files. They give other runs than before, as with every new
+version. Scripts that read recordings may need changes:
+
+- There is no `events.jsonl` unless you ask for it. The next list begins with how.
+- What belongs to the challenge of 5G-AKA has moved: in `GenerateAuthDataResponse` from `result.Ok.vector` to
+  `result.Ok.vector.FiveGAka`, and in `AuthenticateResponse` from `result.Ok` to `result.Ok.method.FiveGAka`.
+- The reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone, because a phone without a connection now asks for
+  one. If it still cannot send, the reason says what else is missing: mostly `NotRegistered`, `NotOpen` for a data
+  session that is not open, or the new `NoUserPlane` for one without a user plane at that time.
+- The AMF numbers its phones from 1 and not from 0.
+- A gNB answers a phone without a connection with `NoConnection` on the radio, and no longer with `Release`.
+
+**The next version** will need changes in scenario files. It brings `format: 2`, in which everything that happens in a run
+is a step with a name in one `timeline`, and refuses `format: 1`. For each place in an old file, `rusty-core validate`
+will then say what to write instead. [ADR 20](docs/adr/0020-one-timeline.md#files-of-format-1) has the whole list.
+
+Everything that is new or different:
+
 - **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
@@ -25,16 +46,19 @@ says how a new section is made.
   stopped. `fork` does so as a new run, whose dataset names its parent. See
   [Playing](docs/playing.md).
 - The new command `serve` offers runs to other programs over gRPC and REST: they start a scenario,
-  play and pause it, and read its state and events while it runs. It listens on this machine only,
-  unless it has a TLS certificate, and every call needs a token. See
+  play, pause and step through it, save, restore and fork it, and read its state and events while
+  it runs. It listens on this machine only, unless it has a TLS certificate, and every call needs
+  a token. See
   [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
-  [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
-  `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
+  [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge of 5G-AKA in
+  `GenerateAuthDataResponse` and `AuthenticateResponse`, and what is expected as its answer, are now inside of `FiveGAka`.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
 - A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
-  phone and why, in the browser and without a server.
-  It has to be built first. See [Web console](docs/console.md).
+  phone and why, in the browser and without a server. gNBs with a position and moving phones are on a map, with the average signal
+  around each gNB and the handovers of the phone that is followed. For that, the `started` row of such a gNB now has [its `antenna`](docs/datasets.md#where-phones-are).
+  It also runs scenarios itself, on a core in the browser that plays, pauses and steps with it. It is published
+  [below the landing page](https://aruizrab.github.io/rusty-core/console/). See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).
 - Faults in messages have the new key [`skip`](docs/scenarios.md#faults), which lets some messages pass first. So a
@@ -42,8 +66,8 @@ says how a new section is made.
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
   records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
-  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
-  `NotRegistered`.
+  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone, and
+  `NoUserPlane` is new. If a phone cannot send, the reason is now mostly `NotRegistered`, `NotOpen` or `NoUserPlane`.
 - Phones with traffic therefore notice that the AMF restarted, and register again. A scenario with
   lost connections or restarts gives another run than with version 0.2.0.
 - A phone that drops a data session because nobody answers its request to close it tells the AMF
@@ -82,6 +106,17 @@ says how a new section is made.
   If the UPF is too slow for that, `NotForwarded` of the SMF says so.
 - If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
   instead of sending into nothing. The events name such sessions with `without`.
+- A phone without a connection tells the core every hour that it is still there, and the core gives up one that is
+  silent for longer. The new key [`periodic_update`](docs/scenarios.md#quiet-phones) of `network` sets another
+  time, also for `run`. New in the events of a run is the `departure` `Silent` of `Deregistered`.
+- A phone that comes to another tracking area updates its registration there, and then asks again for slices that were
+  refused only in the old area. Before, the core could not reach it there while it slept.
+- A moving phone that is rejected in one tracking area tries again in the next, and then keeps away from the first for
+  12 hours. Before, it stayed silent for good.
+- The last line of `sim` no longer counts phones as registered that the core has given up.
+- Runs with many moving phones are about four times faster.
+- `NotForwarded` of the SMF has the new reason `Unusable`: the new gNB or the UPF gave an address for forwarding that
+  nobody can use.
 - A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
 - Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
   of only zeros.

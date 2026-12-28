@@ -6,7 +6,8 @@ import type { Link, Mark } from "./network.ts";
 import type { Status } from "./past.ts";
 import type { Play } from "./play.ts";
 
-const STILL = matchMedia("(prefers-reduced-motion: reduce)");
+/** For people who do not want things to move. */
+export const STILL = matchMedia("(prefers-reduced-motion: reduce)");
 
 export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean; isLit: boolean }) {
   const { link, from, to, isLive, isLit } = props;
@@ -28,8 +29,8 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
 }
 
 /** Phones are circles, gNBs squares on a corner, and core functions hexagons, as in docs/style. */
-function Body({ role, name }: { role: Mark["role"]; name?: string }) {
-  if (role === "phone") return <circle class={name} r="20" />;
+function Body({ role, name, isSmall }: { role: Mark["role"]; name?: string; isSmall?: boolean }) {
+  if (role === "phone") return <circle class={name} r={isSmall ? 12 : 20} />;
   if (role === "gnb") return <path class={name} d="M0-27 27 0 0 27-27 0Z" />;
   return <path class={name} d="M0-36 31.2-18V18L0 36-31.2 18V-18Z" />;
 }
@@ -47,9 +48,15 @@ export function MarkOf(props: {
   const { mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
   const { role, name, nodes, isGroup } = mark;
   const isCore = role === "function";
+  // On the map, a phone can stand at its gNB, whose name is below.
+  const isOnMap = mark.isPlaced && role === "phone";
   const isInside = isCore && !isGroup && name.length < 7;
   const short = name.length > 14 ? `${name.slice(0, 13)}…` : name;
-  const label = isGroup ? `${name}, ${count(nodes.length, "node")}` : name;
+  const label = isGroup
+    ? `${name}, ${count(nodes.length, "node")}`
+    : mark.site
+      ? `${name}, drawn beside its place`
+      : name;
   return (
     // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
     <g
@@ -63,7 +70,11 @@ export function MarkOf(props: {
       onClick={onSelect}
     >
       <title>{label}</title>
-      <rect class="grab" x="-40" y="-36" width="80" height={isCore ? 72 : 96} />
+      {isOnMap ? (
+        <circle class="grab" r="20" />
+      ) : (
+        <rect class="grab" x="-40" y="-36" width="80" height={isCore ? 72 : 96} />
+      )}
       {isGroup && !isCore && (
         <>
           <g transform="translate(9 -9)">
@@ -74,8 +85,12 @@ export function MarkOf(props: {
           </g>
         </>
       )}
-      <Body role={role} name="body" />
-      <text class={isInside ? "name inside" : "name"} y={isInside ? 0 : isCore ? 50 : role === "gnb" ? 41 : 34}>
+      <Body role={role} name="body" isSmall={isOnMap} />
+      <text
+        class={isInside ? "name inside" : "name"}
+        y={isInside ? 0 : isCore ? 50 : isOnMap ? -24 : role === "gnb" ? 41 : 34}
+        dy={isOnMap && status.words && !isFar ? "-1.25em" : undefined}
+      >
         {short}
         {isGroup && (
           <tspan class="amount" {...(isFar ? { x: 0, dy: "1.1em" } : {})}>
@@ -84,7 +99,11 @@ export function MarkOf(props: {
         )}
       </text>
       {status.words && (
-        <text class={`status ${status.is}`} y={role === "gnb" ? 41 : 34} dy="1.25em">
+        <text
+          class={`status ${status.is}`}
+          y={isOnMap ? -24 : role === "gnb" ? 41 : 34}
+          dy={isOnMap ? undefined : "1.25em"}
+        >
           {status.words}
         </text>
       )}

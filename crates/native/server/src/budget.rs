@@ -29,6 +29,12 @@ impl Budget {
         Arc::new(Self { held, limit })
     }
 
+    /// What all calls hold.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
+    }
+
     /// Starts a call whose headers have this many octets.
     ///
     /// The only call of a connection can use a quarter more than others. So who does not read
