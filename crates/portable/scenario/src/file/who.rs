@@ -222,11 +222,14 @@ impl WhoFile {
             Self::Named(of) => Some(Who::all_of(names(of))),
             Self::Link(_) => None,
             Self::Choice(choice) => {
+                // Nobody queues by them, so their order means nothing.
+                let mut at_gnb: Vec<Name> = choice.at_gnb.map_or_default(|of| names(of.value));
+                at_gnb.sort();
                 let share = choice.share.map(|share| Part::Share(share.value.0));
                 let count = choice.count.map(|count| Part::Count(count.value));
                 Some(Who {
                     of: choice.of.map_or_default(|of| names(of.value)),
-                    at_gnb: choice.at_gnb.map_or_default(|of| names(of.value)),
+                    at_gnb,
                     step: choice.step.map(|step| step.value),
                     except: choice.except.map(|step| step.value),
                     part: share.or(count),
@@ -415,6 +418,12 @@ impl File {
             {
                 problems.add(other.referenced, message);
             }
+        }
+        if let (Some(step), Some(except)) = (&choice.step, &choice.except)
+            && step.value == except.value
+        {
+            let message = format!("nobody has begun {} and also has not", step.value);
+            problems.add(except.referenced, message);
         }
         if let (Some(share), Some(_)) = (&choice.share, &choice.count) {
             let message = "`share` and `count` exclude each other".to_owned();

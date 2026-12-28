@@ -29,8 +29,8 @@ A run fails if, at the end:
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
 
-With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
-and its last line names what would be wrong without faults.
+With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
+succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
@@ -360,7 +360,7 @@ sessions.
 | `{of: fans, count: 20}` | Exactly so many of them |
 | `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
-| `{of: fans, except: stream}` | Those who have not |
+| `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
 The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
 Without `of`, all phones and groups count.
@@ -406,7 +406,7 @@ The last one has to be done before the end of the run.
 
 With `every`, the whole step happens again after this time: `every: 15min`. `times` says how often it happens in all,
 and without it, it repeats until the run ends. Each round is for the same ones, and with `over`, each has a new random
-time in it.
+time in it. The end of the run can cut the last round short.
 
 - `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
 - Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
@@ -753,7 +753,8 @@ short:
 | `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
 
 Steps at the same moment were in the order of the list and are now in that of their names. A recorded run has other
-bytes than before, because the steps have events of their own.
+bytes than before, because the steps have events of their own. With `over`, the phones also register at other random times
+than with `pattern: random`, although the time in which they do is the same.
 
 ## Protection of signaling
 

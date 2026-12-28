@@ -403,9 +403,8 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
 }
 
 fn step_event(event: &StepEvent) -> String {
-    // One is what everybody expects.
     let members = |members: Option<usize>| match members {
-        None | Some(1) => String::new(),
+        None => String::new(),
         Some(members) => format!(" for {members}"),
     };
     let StepName { step, .. } = event.step();

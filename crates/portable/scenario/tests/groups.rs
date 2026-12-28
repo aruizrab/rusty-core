@@ -161,6 +161,17 @@ fn finds_steps_that_do_not_fit_for_each_phone() {
              c: {at: 45s, who: sensors, do: close_session}\n",
             None,
         ),
+        // The very last moment at which one of them can have left.
+        (
+            "  b: {at: 40s, who: sensors, do: switch_off, over: 9s}\n  \
+             c: {at: 48999999999ns, who: sensors, do: close_session}\n",
+            None,
+        ),
+        (
+            "  b: {at: 40s, who: sensors, do: switch_off, over: 9s}\n  \
+             c: {at: 49s, who: sensors, do: close_session}\n",
+            Some("has no session 1"),
+        ),
         ("  b: {at: 40s, who: sensors, do: close_session}\n", None),
         (
             "  b: {at: 40s, who: sensors, do: close_session}\n  \
@@ -205,6 +216,11 @@ fn rejects_steps_that_do_not_spread() {
         (
             "over: 2s, every: 1s",
             "1s}",
+            "`over` cannot take longer than `every`, or rounds would overlap",
+        ),
+        (
+            "over: 2s, every: 1s, times: 2",
+            "1s,",
             "`over` cannot take longer than `every`, or rounds would overlap",
         ),
         (
@@ -348,7 +364,7 @@ fn rejects_groups_that_cannot_be() {
             "count: 30",
             "count: 30\n    arrival: {start: 1s, pattern: together}",
             "arrival:",
-            "unknown field `arrival`",
+            "Remove `arrival`",
         ),
     ] {
         rejects(&edited(from, to), line, message);

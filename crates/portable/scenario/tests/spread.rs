@@ -80,7 +80,8 @@ fn a_step_can_choose_some_of_many() {
     let there = who("{at_gnb: gnb-1}");
     assert_eq!((there.of.len(), there.at_gnb), (0, names(&["gnb-1"])));
     let there = who("{at_gnb: [gnb-2, gnb-1], of: people, share: \"5%\"}");
-    assert_eq!(there.at_gnb, names(&["gnb-2", "gnb-1"]));
+    // Their order means nothing.
+    assert_eq!(there.at_gnb, names(&["gnb-1", "gnb-2"]));
     assert_eq!(there.of, names(&["people"]));
 
     let begun = who("{step: sensors-start}");
@@ -159,6 +160,11 @@ fn rejects_names_that_do_not_fit() {
             "{}",
             "{}",
             "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+        ),
+        (
+            "{step: people-arrive, except: people-arrive}",
+            "people-arrive}",
+            "nobody has begun people-arrive and also has not",
         ),
         (
             "{step: nothing}",
