@@ -55,7 +55,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
 | SMF, UPF | Built |
 | NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
-| 5G-EIR | Built. The AMF asks it whether the device of a phone may be used. The scenario file has no words for it yet (issue #766) |
+| 5G-EIR | Built. The AMF asks it whether the device of a phone may be used, and refuses one that may not. If it does not answer within 10 seconds, the phone gets in. A dataset records `DeviceChecked` with the answer, or `DeviceNotChecked`. The scenario file has no words for it yet (issue #766) |
 | PCF | Built. It decides what data sessions may do, also when that changes while they are open, if the scenario has one. Without it, the subscription does |
 | Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
