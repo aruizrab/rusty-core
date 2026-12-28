@@ -91,6 +91,16 @@ pub struct Simulation {
 }
 
 impl Simulation {
+    /// Whether a phone and the core agree that it is registered. One that hears nothing takes itself
+    /// for registered for longer than the core, and so does one of which the core lost its state,
+    /// until it sends something.
+    #[must_use]
+    pub fn is_registered(&self, phone: &Phone) -> bool {
+        let amf = self.sim.node(AMF);
+        phone.is_registered()
+            && matches!(amf, Some(AnyNode::Amf(amf)) if amf.is_registered(phone.supi()))
+    }
+
     /// Creates every node of the scenario. All start at time zero, the core functions
     /// first.
     ///

@@ -473,7 +473,8 @@ something to send, or after 10 seconds if the core told it to register again. A 
 does not report that it is still there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
-a run, `sim` does not count it as registered, and does not count its data sessions.
+a run, `sim` does not count it as registered, and does not count its data sessions. The same holds for a phone that has
+said nothing since the AMF lost its state in a [restart](#faults).
 
 ```yaml
 network:

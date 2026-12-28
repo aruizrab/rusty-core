@@ -238,8 +238,11 @@ impl Run {
                 }
                 AnyNode::Phone(phone) => {
                     described.phones += 1;
-                    described.registered_phones += u32::from(phone.is_registered());
-                    described.data_sessions += crate::nodes::number(phone.data_sessions().count());
+                    if run.simulation().is_registered(phone) {
+                        described.registered_phones += 1;
+                        let sessions = phone.data_sessions().count();
+                        described.data_sessions += crate::nodes::number(sessions);
+                    }
                 }
                 _ => {}
             }

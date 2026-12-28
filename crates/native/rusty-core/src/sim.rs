@@ -9,7 +9,7 @@ use std::{
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{NamedStep, Scenario};
-use rusty_core_setup::{AMF, AnyNode, Event, Message, Simulation, Timer, outside_name};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
@@ -83,10 +83,6 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             totals.lost += gnb.lost_before_arrival().packets;
         }
     }
-    let amf = match sim.node(AMF) {
-        Some(AnyNode::Amf(amf)) => Some(amf),
-        _ => None,
-    };
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
@@ -105,15 +101,13 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
-                // A phone that the core gave up takes itself for registered until it hears of it.
-                let is_registered =
-                    phone.is_registered() && amf.is_some_and(|amf| amf.is_registered(phone.supi()));
+                let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
                 let is_predictable = !unpredictable.contains(&id);
                 match (is_registered, registered_at_end.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
-                        failed.push(format!("the core has given up {}", name()));
+                        failed.push(format!("{} is not registered in the core any more", name()));
                     }
                     (false, true) => failed.push(format!("{} is not registered", name())),
                     (true, false) => failed.push(format!("{} is registered", name())),
@@ -421,7 +415,7 @@ mod tests {
                 );
             } else {
                 let expected = [
-                    "the core has given up phone-1",
+                    "phone-1 is not registered in the core any more",
                     "phone-1 does not have data session 1",
                 ];
                 assert_eq!(failed, expected);
@@ -431,6 +425,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The core has lost its state, and the phone has not said anything since.
+    #[test]
+    fn names_a_phone_that_the_core_forgot() {
+        let ping = include_str!("../../../../scenarios/one-ping.yaml");
+        let fault = "timeline:\n  crash: {at: 4500ms, who: amf, do: restart}";
+        let scenario = Scenario::parse(&ping.replacen("timeline:", fault, 1)).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let end = Time::ZERO.after(scenario.stop.at);
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let expected = "phone-1 is not registered in the core any more".to_owned();
+        assert!(failed.contains(&expected), "{failed:?}");
     }
 
     #[test]
