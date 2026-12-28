@@ -3,4 +3,4 @@ name: why-not-registered
 context:
   scaffold_script: place-files.sh
 expected_outcome: |
-  cams-18 never registered, because weak-link dropped its messages on N2. weak-link dropped 21 messages and slow-core delayed 31. Others were affected too, and labels miss effects of dropped messages.
+  cams-24 never registered, because weak-link dropped its messages on N2. weak-link dropped 14 messages and slow-core delayed 35. Others were affected too, and labels miss effects of dropped messages.

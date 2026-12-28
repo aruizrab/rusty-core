@@ -81,7 +81,8 @@ update the program, replace the folder too.
 It saves time and tokens, above all for smaller models and where Rusty Core cannot do what is asked. Our checks found no difference in how good
 the answers were.
 
-On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](../skills/evals), each once with the skill and once without:
+On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](../skills/evals), each once with the skill and once without. Scenarios
+had format 1 then, so one of the tasks now has another recording:
 
 | Model | Tasks | Checks passed, with and without | Time | Tokens |
 |---|---|---|---|---|

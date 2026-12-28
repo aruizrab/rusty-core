@@ -8,6 +8,15 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
+  [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
+  an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
+  So `arrival` of groups and `faults` are gone, and phones of a group can do what single phones can. The
+  configuration of `run` and `serve` stays in format 1.
+- **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
+  undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
+  the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
+  do a step in one run. The same scenario gives other bytes than before.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
 

@@ -1,5 +1,5 @@
-format: 1
-seed: 11
+format: 2
+seed: 12
 network:
   plmn: 999-70
   slices: ["1"]
@@ -12,13 +12,12 @@ groups:
     count: 30
     first_supi: imsi-999700000002001
     gnbs: [north, south]
-    arrival: {start: 1s, pattern: random, within: 20s}
     open_session_after: 1s
     traffic: {every: 4s, uplink: {packets: 3, octets: 400}}
-timeline: []
-faults:
-  weak-link: {at: 5s, for: 14s, do: drop, interface: n2, to: south, chance: "60%"}
-  slow-core: {at: 8s, for: 6s, do: delay, by: 300ms, interface: sbi, from: udm}
+timeline:
+  cams-join: {at: 1s, who: cams, do: register, over: 20s}
+  weak-link: {at: 5s, for: 14s, who: {interface: n2, to: south}, do: drop, chance: "60%"}
+  slow-core: {at: 8s, for: 6s, who: {interface: sbi, from: udm}, do: delay, by: 300ms}
 capture:
   interfaces: [n2, n4]
 stop:
