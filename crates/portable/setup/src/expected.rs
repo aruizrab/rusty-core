@@ -39,7 +39,7 @@ pub struct Expected {
     /// in such a state, because of their slices, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
-    /// network or lost the data session while they had some.
+    /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
     /// In which data session a phone has traffic.
     traffic: BTreeMap<NodeId, PduSessionId>,

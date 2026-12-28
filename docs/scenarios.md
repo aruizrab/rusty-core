@@ -447,7 +447,8 @@ last message gets in the way.
 
 While it misbehaves, and after that until it has to `register`, nobody can say in which state it
 is. So the run does not check that, nor the number of its answered pings if it sent any in this
-time, or at the moment when it started to misbehave. All other phones have to get what they ask
+time, or at the moment when it started to misbehave. If it has traffic in this time, the run does not
+check either how much of its traffic arrives, also after it registered again. All other phones have to get what they ask
 for, or the run fails.
 
 ## Quiet phones
