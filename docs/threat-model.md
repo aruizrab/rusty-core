@@ -44,7 +44,7 @@ risks we accept for that reason.
 | Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
-| Person or AI agent on the control API | Reads state, plays, saves and forks runs. Later, changes the experiment | With the token, completely. Roles are planned |
+| Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. Roles are planned |
 | Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, makes official releases | Yes |
 | AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
