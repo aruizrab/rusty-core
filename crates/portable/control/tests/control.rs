@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const SECOND: u64 = 1_000_000_000;
 
 fn call<A: Message + Default>(
@@ -190,6 +191,23 @@ fn row(event: &Event) -> Value {
         .unwrap()
         .retain(|_, value| !value.is_null());
     row
+}
+
+#[test]
+fn a_gnb_says_where_its_antenna_is_as_in_the_recording() {
+    let started = |rows: Vec<Value>| -> Vec<Value> {
+        let rows = rows.into_iter();
+        rows.filter(|row| row["kind"] == "started" && row["data"]["antenna"].is_object())
+            .collect()
+    };
+    let recorded = started(recorded(MOVING));
+    assert_eq!(recorded.len(), 3);
+    let mut control = Control::default();
+    create(&mut control, MOVING).unwrap();
+    play(&mut control, "run-1", None, Some(SECOND)).unwrap();
+    advance(&mut control, 1000);
+    let streamed = events(&control, &all("run-1"));
+    assert_eq!(started(streamed.iter().map(row).collect()), recorded);
 }
 
 /// However the run is played.
@@ -587,6 +605,75 @@ fn a_filter_leaves_out_what_does_not_fit() {
     ] {
         request.filter = Some(filter);
         assert_eq!(code(read(&control, &request)), Code::InvalidArgument);
+    }
+}
+
+/// Otherwise, each step of a run would tell everybody that there was nothing for them.
+#[test]
+fn a_stream_without_events_that_fit_says_little() {
+    // Only how far it came, to go on from there.
+    let mut control = Control::default();
+    let answers = nothing_fits(&mut control, PING);
+    let events = get(&mut control, "run-1").unwrap().events;
+    let expected = StreamEventsResponse {
+        cursor: events,
+        ..StreamEventsResponse::default()
+    };
+    assert_eq!(answers, [expected]);
+
+    // In a long run, also now and then on the way.
+    let mut control = Control::default();
+    let answers = nothing_fits(&mut control, GROUPS);
+    let cursors: Vec<_> = answers.iter().map(|answer| answer.cursor).collect();
+    let (last, others) = cursors.split_last().unwrap();
+    assert_eq!(*last, get(&mut control, "run-1").unwrap().events);
+    assert!(!others.is_empty(), "{cursors:?}");
+    let mut before = 0;
+    for cursor in others {
+        assert!((4096..8192).contains(&(cursor - before)), "{cursors:?}");
+        before = *cursor;
+    }
+}
+
+/// Nobody could tell it later, because the next answer only counts from where the last one was.
+#[test]
+fn a_reader_hears_at_once_what_it_missed_if_nothing_fits() {
+    let limits = Limits {
+        event_octets: 20_000,
+        ..Limits::default()
+    };
+    let mut control = Control::new(limits);
+    let answers = nothing_fits(&mut control, GROUPS);
+    let missed: u64 = answers.iter().map(|answer| answer.dropped).sum();
+    let events = get(&mut control, "run-1").unwrap().events;
+    // Most are gone before each of its turns.
+    assert!(missed > events / 2, "{missed} of {events}");
+}
+
+/// All answers to a reader for whom no event fits, while the run plays to its end.
+fn nothing_fits(control: &mut Control, scenario: &str) -> Vec<StreamEventsResponse> {
+    let run = create(control, scenario).unwrap().run;
+    let request = StreamEventsRequest {
+        filter: Some(EventFilter {
+            nodes: vec!["nobody".to_owned()],
+            ..EventFilter::default()
+        }),
+        stop_at_newest: false,
+        ..all(&run)
+    };
+    let stream = control.subscribe("StreamEvents", &request.encode_to_vec());
+    let mut stream = stream.unwrap();
+    play(control, &run, None, None).unwrap();
+    let mut answers = Vec::new();
+    loop {
+        control.advance(Duration::ZERO, 60);
+        match control.next(&mut stream).unwrap() {
+            Next::Answer(answer) => {
+                answers.push(StreamEventsResponse::decode(&*answer).unwrap());
+            }
+            Next::Wait => {}
+            Next::End => return answers,
+        }
     }
 }
 

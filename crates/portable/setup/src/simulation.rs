@@ -586,7 +586,7 @@ fn gnb_address(number: u32) -> Ipv4Addr {
     Ipv4Addr::from_bits(first.to_bits().wrapping_add(number))
 }
 
-fn gnb_node(id: GnbId) -> NodeId {
+pub(crate) fn gnb_node(id: GnbId) -> NodeId {
     NodeId::new(FIRST_GNB_GROUP + u32::from(id.bits()), id.value())
 }
 

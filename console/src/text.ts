@@ -1,6 +1,11 @@
 // How the console writes times and events.
 import { kindNumber as kinds, NONE, type Run } from "./run/run.ts";
 
+/** Hundredths of a decibel, with a real minus sign. */
+export function decibels(hundredths: number): string {
+  return (hundredths / 100).toFixed(1).replace("-", "\u2212");
+}
+
 /** A place in time as seconds, such as "20.050" or, with all digits, "14.495673633". */
 export function seconds(nanoseconds: number, digits: 3 | 9 = 3): string {
   const whole = Math.floor(nanoseconds / 1e9);

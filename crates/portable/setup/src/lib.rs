@@ -13,6 +13,7 @@
 //! [`LiveCore::new`] builds the same core for radios outside, from a configuration and a file
 //! with keys. Nothing in it follows from a seed.
 
+mod antennas;
 mod between;
 mod ciphering;
 mod core;
@@ -27,6 +28,7 @@ mod subscribers;
 mod timeline;
 mod user_plane;
 
+pub use antennas::{Antenna, Reach, antennas};
 pub use between::Between;
 pub use ciphering::nas_ciphering;
 pub use core::{AMF, INTERNET, UPF};

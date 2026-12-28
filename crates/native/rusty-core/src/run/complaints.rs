@@ -42,6 +42,8 @@ pub(super) struct Complaints {
     pub(super) unsupported: u64,
     /// Those who tried to connect.
     pub(super) on_n2: Strangers,
+    /// Addresses of which those who tried to connect did not show that they have them.
+    pub(super) unproven: Strangers,
     /// Those who sent packets of phones.
     pub(super) on_n3: Strangers,
     /// When there can be a report again.
@@ -62,6 +64,7 @@ impl Complaints {
             tunnels,
             unsupported,
             on_n2,
+            unproven,
             on_n3,
             next: _,
         } = self;
@@ -86,6 +89,14 @@ impl Complaints {
                  {count}, the last to {last}"
             );
             texts.push(("n6", text));
+        }
+        if let Some(last) = unproven.last {
+            let count = unproven.count;
+            let text = format!(
+                "refused connections that asked for another address than their own, see \
+                 docs/sctp.md: {count}, the last for {last}"
+            );
+            texts.push(("n2", text));
         }
         if *unsupported > 0 {
             let text = format!(
@@ -127,6 +138,7 @@ mod tests {
                 complaints.lost_on_n6 += 2;
                 complaints.closed.add([10, 0, 0, 1].into());
                 complaints.tunnels.add([192, 0, 2, 9].into());
+                complaints.unproven.add([192, 0, 2, 8].into());
                 complaints.unsupported += 3;
                 for last in 1..=2 {
                     let mut strangers = Strangers::default();
@@ -138,7 +150,7 @@ mod tests {
             }
             complaints.report(Duration::from_millis(millis))
         };
-        assert_eq!(report(true, 0).len(), 7);
+        assert_eq!(report(true, 0).len(), 8);
         assert_eq!(report(true, 1), []);
         assert_eq!(report(true, 999), []);
         let refused = |what| {
@@ -165,6 +177,12 @@ mod tests {
                 "n6",
                 "refused packets to UDP port 2152, which is closed to phones at every address: 2, \
                  the last to 192.0.2.9"
+                    .to_owned(),
+            ),
+            (
+                "n2",
+                "refused connections that asked for another address than their own, see \
+                 docs/sctp.md: 2, the last for 192.0.2.8"
                     .to_owned(),
             ),
             (

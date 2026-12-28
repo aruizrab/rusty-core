@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the commands of the quick start and compare what they print with what it says. Needs
-# tshark 4.2 or later and the command line client of DuckDB. Another file can be named.
+# tshark 4.2 or later and the command line client of DuckDB. Another file can be named, and with
+# PROGRAM, the directory of an unpacked release, whose program and scenarios are used instead.
 #
 # Every sh block runs, in order and in the same shell. A text block has to be what the sh
 # block before it printed, where "..." stands for anything. Other blocks are errors, so that
@@ -8,6 +9,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 guide=$(realpath "${1:-$root/docs/quick-start.md}")
+
+program=${PROGRAM:+$(realpath "$PROGRAM")}
 
 export LC_ALL=C.UTF-8 # The guide has arrows and tables.
 work=$(mktemp -d)
@@ -23,10 +26,12 @@ cd "$work/reader"
 # The guide clones main and builds there, but the code to check is the one next to this script.
 git() {
   mkdir rusty-core
+  [[ -z $program ]] || { ln -s "$program/scenarios" rusty-core/; return; }
   # Without the toolchain file, rustup would take the default toolchain.
   ln -s "$root/scenarios" "$root/rust-toolchain.toml" rusty-core/
 }
-cargo() { # run, argument...
+cargo() { # run, --, argument...
+  [[ -z $program ]] || { "$program/rusty-core" "${@:3}"; return; }
   command cargo "$1" --quiet --locked --manifest-path "$root/Cargo.toml" "${@:2}"
 }
 
