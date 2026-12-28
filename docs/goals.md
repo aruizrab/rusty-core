@@ -527,8 +527,8 @@ In a container, the core is independent of the kernel that runs it. It never nee
 ## Where the plan deviates
 
 The plan does not deliver every goal as written. These are all the differences known today. The maintainer went
-through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper and the
-exporter of training text. A new one is only a proposal until the maintainer accepts
+through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper, the
+exporter of training text and gaps that no goal needs. A new one is only a proposal until the maintainer accepts
 it.
 
 ### Narrower than the goal

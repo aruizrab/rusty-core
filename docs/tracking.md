@@ -39,7 +39,7 @@ A milestone holds only the issues that its goal needs to be reached: `goals.md` 
 
 - Give a feature, bug or test its milestone when the goal needs it. When in doubt, it does.
 - A gap found on the way that no goal needs gets the label `later` and no milestone. It stays open. The
-  [later list](https://github.com/aruizrab/rusty-core/issues?q=is%3Aissue+is%3Aopen+label%3Alater) shows them all.
+  [later list](https://github.com/aruizrab/rusty-core/issues?q=is%3Aissue+is%3Aopen+label%3Alater) shows them.
 - Moving a requirement out of its goal needs the maintainer's yes. Never move an issue so that a goal can close.
 
 ## Status
