@@ -21,6 +21,7 @@ mod policy;
 mod reachability;
 mod recovery;
 mod reset;
+mod restart;
 mod service;
 mod sessions;
 mod slice_changes;

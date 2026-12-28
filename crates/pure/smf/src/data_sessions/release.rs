@@ -14,7 +14,7 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, End, Stage, answer_update};
+use super::{Asker, DataSession, End, Stage};
 use crate::{Command, Event, Smf, policy::Refusal};
 
 /// T3592 (TS 24.501 §10.3).
@@ -84,7 +84,7 @@ impl Smf {
             expiries: 0,
         };
         let messages = self.release_data_session(id, release, ctx);
-        answer_update(update, Ok(messages), ctx);
+        self.answer_update(update, Ok(messages), ctx);
     }
 
     fn is_at_gnb(&self, id: SmContextRef) -> bool {
@@ -111,7 +111,7 @@ impl Smf {
         if !is_at_gnb {
             return self.gnb_released(id, update, ctx);
         }
-        answer_update(update, Ok(messages), ctx);
+        self.answer_update(update, Ok(messages), ctx);
     }
 
     /// The network cannot keep a session that the phone or the gNB may already have.
@@ -147,7 +147,7 @@ impl Smf {
             // AMF that it lost the slice.
             return self.release_requested(id, update, None, ctx);
         }
-        answer_update(update, Ok(Updated::default()), ctx);
+        self.answer_update(update, Ok(Updated::default()), ctx);
         self.end_unless_released(id, SmCause::RequestRejectedUnspecified, ctx);
     }
 
@@ -159,7 +159,9 @@ impl Smf {
                 let error = nsmf::Error::SystemFailure;
                 self.refuse(id, Refusal::new(error, cause), ctx);
             }
-            Some(Stage::Creating { .. } | Stage::Postponed(_)) => self.reject_late(id, cause, ctx),
+            Some(Stage::Creating { .. } | Stage::Waiting { .. } | Stage::Postponed(_)) => {
+                self.reject_late(id, cause, ctx);
+            }
             _ => {}
         }
     }
@@ -201,7 +203,7 @@ impl Smf {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
         for update in session.iter().flat_map(|session| session.stage.updates()) {
-            answer_update(update, Ok(Updated::default()), ctx);
+            self.answer_update(update, Ok(Updated::default()), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);
@@ -224,6 +226,7 @@ impl Smf {
             gnb,
             skip_if_idle: true,
             notify: None,
+            recovery_time: self.recovery_time,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);
@@ -262,7 +265,7 @@ impl Smf {
         note: impl FnOnce(&mut Release),
         ctx: &mut Ctx<'_, Self>,
     ) {
-        answer_update(update, Ok(Updated::default()), ctx);
+        self.answer_update(update, Ok(Updated::default()), ctx);
         let session = self.data_sessions.contexts.get_mut(&id);
         if let Some(Stage::Releasing(release)) = session.map(|session| &mut session.stage) {
             note(release);

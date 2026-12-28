@@ -242,6 +242,8 @@ pub(crate) enum Step {
         k_gnb: KGnb,
         /// Those that it may use.
         subscribed: SubscribedSlices,
+        /// Whether the NSSF knew the area when it was asked.
+        is_known: bool,
     },
     /// The phone was accepted, and has to say that it got its temporary identity.
     Accepted {
@@ -848,6 +850,11 @@ impl Phones {
     pub(crate) fn set_up_context(&mut self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get_mut(&id);
         phone.is_some_and(|phone| !core::mem::replace(&mut phone.has_context, true))
+    }
+
+    /// The first number for a question to another function.
+    pub(crate) const fn count_questions_from(&mut self, first: u64) {
+        self.next_question = first;
     }
 
     /// A number for a question to another function, which nothing else has.

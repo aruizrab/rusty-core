@@ -99,6 +99,8 @@ pub enum Timer {
     Removal(AmfUeNgapId),
     /// The AUSF, the UDM or the NSSF has to answer.
     Function(AmfUeNgapId),
+    /// The NSSF has to answer what the AMF says about all areas, or the AMF says it again.
+    Report,
     /// T3555: the phone has to confirm other slices.
     Configuration(AmfUeNgapId),
     /// The gNB has to let the phone go.
@@ -201,6 +203,9 @@ pub enum Event {
     /// The NSSF says that from now on these slices may be used, and in which areas. An area
     /// without any is absent.
     SlicesAvailable(Vec<AreaSlices>),
+    /// The NSSF does not answer what the AMF tells it about all areas, although the AMF said it
+    /// several times. The AMF begins again a little later.
+    NssfSilent,
     /// A registered phone confirmed that it may use only these slices from now on. If there are
     /// none, it registers again.
     SlicesChanged {
@@ -356,7 +361,9 @@ pub enum Event {
         /// The session.
         session: PduSessionId,
     },
-    /// An SMF said that a data session is gone.
+    /// An SMF restarted. The sessions that it had before end.
+    PeerRestarted(NodeId),
+    /// An SMF said that a data session is gone, or restarted and has lost it.
     SessionReleased {
         /// The phone, which need not be connected.
         supi: Supi,

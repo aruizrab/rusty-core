@@ -520,7 +520,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 15] = [
+const WORDS: [(&str, &str, &str, &str); 16] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -556,6 +556,12 @@ const WORDS: [(&str, &str, &str, &str); 15] = [
         "  slices:",
         "  security: {concealment: WORD}\n  slices:",
         "none",
+    ),
+    (
+        "/$defs/NetworkFile/properties/upf_choice",
+        "  slices:",
+        "  upfs: {upf: {}}\n  upf_choice: WORD\n  slices:",
+        "weighted",
     ),
     (
         "/$defs/PhoneFile/properties/subscription",

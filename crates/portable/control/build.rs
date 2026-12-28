@@ -16,7 +16,11 @@ const DEFINITION: &str = "rusty_core/control/v1alpha1/control.proto";
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={ROOT}");
     let mut compiler = protox::Compiler::new([ROOT])?;
-    compiler.include_imports(true).open_file(DEFINITION)?;
+    // The comments are the help of the command `call`.
+    compiler
+        .include_imports(true)
+        .include_source_info(true)
+        .open_file(DEFINITION)?;
     let out = env::var("OUT_DIR")?;
     // Unlike `file_descriptor_set`, this keeps the options that say how a call looks in REST.
     fs::write(

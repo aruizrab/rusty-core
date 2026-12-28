@@ -162,12 +162,28 @@
 //! While a registered phone switches to new keys, it cannot read messages with the old ones.
 //! What an SMF has for it waits until that is over.
 //!
+//! # What it tells the NSSF
+//!
+//! Each time a gNB comes or goes, the AMF reports which slices there are in each area, and then
+//! subscribes to changes. When the last gNB is gone, it has the NSSF delete the report (TS 29.531
+//! §5.3.2.6). It repeats each of these until the NSSF answers. If a change reaches a registered phone
+//! that is connected, the gNB learns the new slices with the same message. A phone that did not
+//! confirm them is told again when it next sends something.
+//!
 //! # When a gNB fails
 //!
 //! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
 //! §8.7.4 and §8.7.1). If its association is lost, whoever runs the AMF says so with
 //! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
 //! registered stay so and can come back, through any gNB.
+//!
+//! # When an SMF restarts
+//!
+//! The SMF has lost its sessions then. The next time it answers about any session, or has something
+//! for a phone, it says when it started, and the AMF drops all that this SMF had before (TS 23.527 §6.3.2). It has the gNBs release
+//! them, after a handover if one goes on. Only an SMF could tell the phones that a session ended, so
+//! each phone keeps it until it wants to use it, and then learns from the answer that it is gone (TS
+//! 24.501 §5.6.1.4.1). The AMF tells SMFs and the UDM when it started itself, for the same reason.
 //!
 //! # What it leaves out
 //!
@@ -188,12 +204,6 @@
 //!   give them the cause and the location of the phone (issue #381).
 //! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
-//! - If a message between the AMF and the NSSF about which slices there are in the areas is lost, the
-//!   AMF does not ask again. Registered phones then learn nothing, and a slice can be refused for
-//!   another reason than the right one. The slices of a phone that registers still come from the NSSF.
-//! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
-//!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
-//! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
@@ -251,10 +261,13 @@ use alloc::{
 
 use core::time::Duration;
 
-use rusty_core_codec::ngap::{self, EncodeError, NodeName};
+use rusty_core_codec::{
+    ngap::{self, EncodeError, NodeName},
+    sbi::{Peers, RecoveryTime},
+};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
-use rusty_core_types::{Dnn, GnbId, Guami, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Plmn, Snssai, Supi, Tac};
 use serde::{Deserialize, Serialize};
 
 use availability::Availability;
@@ -347,6 +360,11 @@ pub struct Amf {
     policies: Policies,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
+    /// When it started. This counts once it had its first input.
+    recovery_time: RecoveryTime,
+    has_started: bool,
+    /// When the SMFs started.
+    smfs: Peers,
 }
 
 impl Amf {
@@ -369,6 +387,9 @@ impl Amf {
             availability: Availability::default(),
             policies: Policies::default(),
             known_to_udm: BTreeSet::new(),
+            recovery_time: RecoveryTime::ZERO,
+            has_started: false,
+            smfs: Peers::default(),
         })
     }
 
@@ -382,6 +403,11 @@ impl Amf {
     #[must_use]
     pub fn registration(&self, supi: Supi) -> Option<&Registration> {
         self.phones.registration(supi)
+    }
+
+    /// The data sessions for which an SMF has a context, whether they are accepted yet or not.
+    pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
+        self.sessions.known()
     }
 
     /// Whether a phone is registered, connected or not.
@@ -409,6 +435,13 @@ impl Node for Amf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        // At the instant of a restart, a message can arrive before `Input::Start`.
+        if !self.has_started {
+            self.has_started = true;
+            self.recovery_time = RecoveryTime::at(ctx.now());
+            let first = self.recovery_time.first_number();
+            self.phones.count_questions_from(first);
+        }
         let registered = self.registered_phones();
         match input {
             // The gNB speaks first (TS 38.413 §8.7.1.1).

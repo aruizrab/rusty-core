@@ -21,6 +21,12 @@
 //! then, also if it is more. A change says only what is different, and one slice has at most one
 //! change at a time.
 //!
+//! # When an SMF or an AMF restarts
+//!
+//! It has lost its sessions or phones then. The PCF notices it when it asks for the next policy,
+//! which says when it started, and forgets the older ones (TS 29.512 §4.2.2.16 and TS 23.527
+//! §6.4.2).
+//!
 //! # What it leaves out
 //!
 //! - It has no rules for single flows (PCC rules), so no flow has a guaranteed rate.
@@ -41,7 +47,7 @@ use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
-        Request, RequestId, ResponseTo,
+        Life, Peers, Request, RequestId, ResponseTo,
         npcf::{
             self, AmError, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy,
             SmPolicyRef, UpdateNotify,
@@ -184,6 +190,9 @@ pub enum Event {
         /// Why.
         error: Error,
     },
+    /// An SMF or an AMF restarted, and does not have the sessions or phones of its former life
+    /// any more.
+    PeerRestarted(NodeId),
     /// All data sessions of a phone together may use another rate now.
     PhonesLimited {
         /// What is different.
@@ -224,6 +233,8 @@ pub struct Pcf {
     /// Which session each notice was about that has no answer yet.
     notices: BTreeMap<u64, SmPolicyRef>,
     phones: Phones,
+    /// When the SMFs and AMFs started that ask for policies.
+    peers: Peers,
     /// The number of the next session or phone.
     next_association: u64,
     /// The number of the next request to an SMF or an AMF.
@@ -248,15 +259,8 @@ struct Association {
 impl Pcf {
     /// Creates a PCF that knows no session yet, and goes by the subscriptions.
     #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            changes: BTreeMap::new(),
-            associations: BTreeMap::new(),
-            notices: BTreeMap::new(),
-            phones: Phones::new(),
-            next_association: 0,
-            next_request: 0,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The number of sessions that it knows.
@@ -278,7 +282,12 @@ impl Pcf {
 
     /// Decides what a new session may do (TS 29.512 §4.2.2.2). It refuses a request that is older
     /// than the one for the session that it knows with this number (§4.2.7.1).
-    fn create(&mut self, from: NodeId, request: &CreateSmPolicy) -> Result<SmPolicy, Error> {
+    fn create(
+        &mut self,
+        from: NodeId,
+        request: &CreateSmPolicy,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<SmPolicy, Error> {
         let &CreateSmPolicy {
             supi,
             session,
@@ -286,8 +295,14 @@ impl Pcf {
             subscribed,
             notify,
             originated,
+            recovery_time,
             ..
         } = request;
+        match self.peers.heard(from, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_smf(from, ctx),
+            Life::Former => return Err(Error::LateOverlappingRequest),
+        }
         let sessions = self.associations.entry(supi).or_default();
         let known = sessions.get(&session);
         if known.is_some_and(|known| known.originated > originated) {
@@ -321,6 +336,22 @@ impl Pcf {
             },
             decision: self.decide(slice, subscribed),
         })
+    }
+
+    /// An SMF restarted, so its sessions of before are gone (TS 29.512 §4.2.2.16).
+    fn forget_former_smf(&mut self, smf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        ctx.emit(|| Event::PeerRestarted(smf));
+        let notices = &mut self.notices;
+        self.associations.retain(|_, sessions| {
+            sessions.retain(|_, known| {
+                let stays = known.smf != smf;
+                if let (false, Some(notice)) = (stays, known.notice) {
+                    notices.remove(&notice);
+                }
+                stays
+            });
+            !sessions.is_empty()
+        });
     }
 
     /// Forgets a session (TS 29.512 §4.2.5.2).
@@ -452,7 +483,7 @@ impl Pcf {
     fn receive(&mut self, from: NodeId, message: npcf::Message, ctx: &mut Ctx<'_, Self>) {
         let answer = match message {
             npcf::Message::CreateSmPolicy(request) => {
-                let result = self.create(from, &request.operation);
+                let result = self.create(from, &request.operation, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }
@@ -470,7 +501,7 @@ impl Pcf {
                 return self.notified(from, &response, ctx);
             }
             npcf::Message::CreateAmPolicy(request) => {
-                let result = self.create_for_phone(from, &request.operation);
+                let result = self.create_for_phone(from, &request.operation, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::AmfRefused(error));
                 }
