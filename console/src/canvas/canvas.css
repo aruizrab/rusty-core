@@ -16,7 +16,8 @@
 }
 
 [data-group="N3"],
-[data-group="N6"] {
+[data-group="N6"],
+[data-group="N9"] {
   --group: var(--n3);
 }
 

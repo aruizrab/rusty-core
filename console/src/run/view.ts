@@ -11,6 +11,7 @@ export const GROUPS = [
   "N3",
   "N4",
   "N6",
+  "N9",
   "SBI",
   "Commands",
   "Reports",
@@ -28,6 +29,7 @@ const OF_INTERFACE = new Map<string, Group>(
     n3: "N3",
     n4: "N4",
     n6: "N6",
+    n9: "N9",
     command: "Commands",
   }),
 );

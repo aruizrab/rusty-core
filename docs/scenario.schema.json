@@ -361,6 +361,11 @@
           "type": "string"
         },
         {
+          "const": "n9",
+          "description": "Between two UPFs.",
+          "type": "string"
+        },
+        {
           "const": "sbi",
           "description": "Between the AMF, AUSF, UDM, SMF, NSSF and PCF.",
           "type": "string"
@@ -564,6 +569,11 @@
           "type": "string"
         },
         {
+          "const": "n9",
+          "description": "Between two UPFs.",
+          "type": "string"
+        },
+        {
           "const": "xn",
           "description": "Between two gNBs.",
           "type": "string"
@@ -722,7 +732,7 @@
         "upf_choice": {
           "$ref": "#/$defs/UpfChoice",
           "default": "nearest",
-          "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone\nand serve the slice. Needs the key `upfs`."
+          "description": "What decides which UPF a data session gets, among those that work, have a way to the gNB of\nthe phone and serve the slice. Needs the key `upfs`."
         },
         "upfs": {
           "additionalProperties": false,
@@ -1233,7 +1243,7 @@
           "uniqueItems": true
         },
         "upfs": {
-          "description": "Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if\nabsent. The core does not send packets this way yet.",
+          "description": "Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if\nabsent. The packets of a phone go this way if its data session ends at a UPF that does not reach\nits gNB.",
           "items": {
             "$ref": "#/$defs/Name"
           },

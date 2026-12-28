@@ -102,6 +102,7 @@ impl<R: Randomness> LiveCore<R> {
             measurements: Measurements::new(
                 &configuration.slices,
                 [UPF].into_iter(),
+                [].into_iter(),
                 configuration.capture.measure_every,
                 None,
             ),

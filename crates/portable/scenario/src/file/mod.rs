@@ -135,8 +135,8 @@ struct NetworkFile {
         transform = without_default
     )]
     upfs: Option<UpfFiles>,
-    /// What decides which UPF a data session gets, among those that work, reach the gNB of the phone
-    /// and serve the slice. Needs the key `upfs`.
+    /// What decides which UPF a data session gets, among those that work, have a way to the gNB of
+    /// the phone and serve the slice. Needs the key `upfs`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UpfChoice", extend("default" = "nearest"))]
     upf_choice: Option<Spanned<Word<UpfChoice>>>,

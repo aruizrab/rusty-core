@@ -2,6 +2,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 
 use rusty_core_types::Snssai;
 use schemars::JsonSchema;
@@ -36,7 +37,8 @@ pub(super) struct UpfFile {
     #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
     servers: Option<Names>,
     /// Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if
-    /// absent. The core does not send packets this way yet.
+    /// absent. The packets of a phone go this way if its data session ends at a UPF that does not reach
+    /// its gNB.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
     upfs: Option<Names>,
@@ -75,6 +77,8 @@ pub(super) type ServerFiles = BTreeMap<Name, Spanned<ServerFile>>;
 struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
 
 impl UpfSet {
+    const ALL: Self = Self([u64::MAX; _]);
+
     fn insert(&mut self, upf: usize) {
         if let Some(bits) = self.0.get_mut(upf / 64) {
             *bits |= 1 << (upf % 64);
@@ -162,17 +166,69 @@ pub(super) struct Reach {
     gnbs: ReachedBy<Name>,
     servers: ReachedBy<Name>,
     slices: ReachedBy<Snssai>,
+    /// For each UPF, those to which it is connected over N9, whoever of the two says so.
+    neighbors: Vec<UpfSet>,
+    /// For each slice of the network, groups of UPFs. Packets of the slice get from each UPF of a group
+    /// to all others in it, and to no other UPF.
+    parts: BTreeMap<Snssai, Vec<UpfSet>>,
 }
 
 impl Reach {
-    fn new(upfs: &BTreeMap<Name, Spanned<UpfFile>>) -> Self {
+    fn new(upfs: &BTreeMap<Name, Spanned<UpfFile>>, slices: impl Iterator<Item = Snssai>) -> Self {
         let files = || upfs.values().map(|upf| &upf.value);
-        Self {
-            numbers: upfs.keys().cloned().zip(0..).collect(),
+        let numbers: BTreeMap<_, _> = upfs.keys().cloned().zip(0..).collect();
+        let mut neighbors = vec![UpfSet::default(); upfs.len()];
+        for (one, upf) in files().enumerate() {
+            let names = upf.upfs.iter().flat_map(|names| &names.value);
+            for &other in names.filter_map(|name| numbers.get(&name.value)) {
+                neighbors[one].insert(other);
+                neighbors[other].insert(one);
+            }
+        }
+        let mut reach = Self {
+            numbers,
             gnbs: ReachedBy::new(files().map(|upf| upf.gnbs.as_ref())),
             servers: ReachedBy::new(files().map(|upf| upf.servers.as_ref())),
             slices: ReachedBy::new(files().map(|upf| upf.slices.as_ref())),
+            neighbors,
+            parts: BTreeMap::new(),
+        };
+        reach.parts = slices.map(|slice| (slice, reach.parts_of(slice))).collect();
+        reach
+    }
+
+    fn neighbors_of(&self, upf: usize) -> UpfSet {
+        self.neighbors.get(upf).copied().unwrap_or_default()
+    }
+
+    fn parts_of(&self, slice: Snssai) -> Vec<UpfSet> {
+        let mut parts = Vec::<UpfSet>::new();
+        let serving = self.slices.of(&slice);
+        for first in 0..self.neighbors.len() {
+            if !serving.contains(first) || parts.iter().any(|part| part.contains(first)) {
+                continue;
+            }
+            let (mut part, mut next) = (UpfSet::default(), vec![first]);
+            while let Some(upf) = next.pop() {
+                if !part.contains(upf) {
+                    part.insert(upf);
+                    let others = self.neighbors_of(upf).and(serving);
+                    next.extend((0..self.neighbors.len()).filter(|&other| others.contains(other)));
+                }
+            }
+            parts.push(part);
         }
+        parts
+    }
+
+    /// These UPFs and all from which packets get to one of them, if they are of this slice, or of any
+    /// slice of the network.
+    fn connected_to(&self, upfs: UpfSet, slice: Option<Snssai>) -> UpfSet {
+        let parts = self.parts.iter();
+        let parts = parts.filter(|(of, _)| slice.is_none_or(|slice| slice == **of));
+        let parts = parts.flat_map(|(_, parts)| parts).copied();
+        let connected = parts.filter(|part| part.overlaps(upfs));
+        connected.fold(UpfSet::default(), UpfSet::or)
     }
 }
 
@@ -223,21 +279,24 @@ impl File {
     /// more than there can be, which is reported.
     fn reach(&self) -> Option<&Reach> {
         let upfs = self.upfs().filter(|upfs| upfs.len() <= MAX_UPFS)?;
-        Some(self.reach.get_or_init(|| Reach::new(upfs)))
+        let slices = self.network.slices.value.iter().map(|slice| slice.value);
+        Some(self.reach.get_or_init(|| Reach::new(upfs, slices)))
     }
 
-    /// Whether packets go directly between a UPF and a gNB, or a server.
+    /// Whether packets go directly between a UPF and a gNB, a server or another UPF.
     pub(super) fn is_connected(&self, upf: &Name, other: &Name) -> bool {
         let Some(reach) = self.reach() else {
             return true;
         };
-        let reached_by = if self.gnbs.contains_key(other) {
-            &reach.gnbs
+        let connected = if let Some(&other) = reach.numbers.get(other) {
+            reach.neighbors_of(other)
+        } else if self.gnbs.contains_key(other) {
+            reach.gnbs.of(other.as_str())
         } else {
-            &reach.servers
+            reach.servers.of(other.as_str())
         };
         let number = reach.numbers.get(upf);
-        number.is_none_or(|&number| reached_by.of(other.as_str()).contains(number))
+        number.is_none_or(|&number| connected.contains(number))
     }
 
     /// The UPFs to which each one is connected, whoever of the two says so.
@@ -281,11 +340,12 @@ impl File {
         }
         let Some(reach) = self.reach() else { return };
         self.check_ways_out(&written.value, reach, problems);
-        let useful = reach.servers.of_any().and(reach.gnbs.of_any());
+        let (to_gnb, to_server) = (reach.gnbs.of_any(), reach.servers.of_any());
         for slice in &self.network.slices.value {
-            if !reach.slices.of(&slice.value).overlaps(useful) {
+            let mut parts = reach.parts.get(&slice.value).into_iter().flatten();
+            if !parts.any(|part| part.overlaps(to_gnb) && part.overlaps(to_server)) {
                 let message = format!(
-                    "no UPF that reaches a gNB and a server takes data sessions of slice {}",
+                    "no UPF or chain of UPFs for slice {} connects a gNB with a server",
                     slice.value
                 );
                 problems.add(slice.referenced, message);
@@ -362,53 +422,27 @@ impl File {
         }
     }
 
-    /// Reports each UPF from which no packet gets to a server, and each gNB without a UPF from which one
-    /// does.
+    /// Reports each UPF from which no packet gets to a server, and each gNB without a UPF.
     fn check_ways_out(
         &self,
         upfs: &BTreeMap<Name, Spanned<UpfFile>>,
         reach: &Reach,
         problems: &mut Problems,
     ) {
-        let connections = self.connections();
-        // From those that reach a server themselves, along the connections.
-        let direct = upfs.iter();
-        let direct = direct.filter(|(_, upf)| upf.value.reaches_any_server());
-        let mut next: Vec<_> = direct.map(|(name, _)| name).collect();
-        let mut with_way_out: BTreeSet<_> = next.iter().copied().collect();
-        while let Some(upf) = next.pop() {
-            for other in connections.get(upf).into_iter().flatten().copied() {
-                if with_way_out.insert(other) {
-                    next.push(other);
-                }
-            }
-        }
-        let to_server = reach.servers.of_any();
-        let mut out = UpfSet::default();
+        let serving = reach.connected_to(UpfSet::ALL, None);
+        let with_way_out = reach.connected_to(reach.servers.of_any(), None);
         for (number, (name, upf)) in upfs.iter().enumerate() {
-            if with_way_out.contains(name) {
-                out.insert(number);
-            } else {
+            // One that takes no slice of the network has been reported.
+            if serving.contains(number) && !with_way_out.contains(number) {
                 let message = format!("no packet gets from {name} to a server");
                 problems.add(upf.referenced, message);
             }
         }
         for (gnb, of_gnb) in &self.gnbs {
-            let reached_by = reach.gnbs.of(gnb.as_str());
-            let message = if reached_by.is_empty() {
-                format!("no UPF reaches {gnb}, so add it to `gnbs` of one")
-            } else if reached_by.overlaps(to_server) {
-                continue;
-            } else if reached_by.overlaps(out) {
-                format!(
-                    "{gnb} gets to a server only through a second UPF, and the core cannot send \
-                     packets from one UPF to another yet"
-                )
-            } else {
-                // The UPFs have been reported.
-                continue;
-            };
-            problems.add(of_gnb.id.referenced, message);
+            if reach.gnbs.of(gnb.as_str()).is_empty() {
+                let message = format!("no UPF reaches {gnb}, so add it to `gnbs` of one");
+                problems.add(of_gnb.id.referenced, message);
+            }
         }
     }
 
@@ -426,8 +460,7 @@ impl File {
             return Some(no_server(server));
         }
         let reach = self.reach()?;
-        let usable = reach.servers.of(server);
-        let usable = slice.map_or(usable, |slice| usable.and(reach.slices.of(&slice)));
+        let usable = reach.connected_to(reach.servers.of(server), slice);
         // A gNB that does not exist has been reported.
         let has_way = |gnb: &Name| {
             !self.gnbs.contains_key(gnb) || reach.gnbs.of(gnb.as_str()).overlaps(usable)
@@ -436,17 +469,16 @@ impl File {
             Some(slice) if self.network.slices.value.len() > 1 => format!(" for slice {slice}"),
             _ => String::new(),
         };
+        let no_way = |from: &dyn Display| {
+            format!("no UPF{for_slice} brings packets from {from} to {server}")
+        };
         match gnbs {
-            Gnbs::Each(gnbs) => {
-                let without = gnbs.iter().find(|gnb| !has_way(gnb))?;
-                Some(format!(
-                    "no UPF{for_slice} reaches both {without} and {server}"
-                ))
-            }
+            Gnbs::Each(gnbs) => gnbs.iter().find(|gnb| !has_way(gnb)).map(|gnb| no_way(gnb)),
             Gnbs::Any(gnbs) if gnbs.is_empty() || gnbs.iter().any(|gnb| has_way(gnb)) => None,
-            Gnbs::Any(_) => Some(format!(
-                "no UPF{for_slice} reaches both {server} and a gNB of these phones"
-            )),
+            Gnbs::Any(gnbs) => Some(match gnbs.as_slice() {
+                [gnb] => no_way(gnb),
+                _ => no_way(&"a gNB of these phones"),
+            }),
         }
     }
 

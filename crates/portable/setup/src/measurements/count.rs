@@ -6,7 +6,7 @@ use rusty_core_node::EventId;
 use serde::{Deserialize, Serialize};
 
 /// The event that is counted now.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct Now {
     pub(super) time: u64,
     pub(super) event: EventId,
@@ -104,6 +104,12 @@ impl Times {
         }
     }
 
+    /// The mean in microseconds, or nothing if nothing was timed.
+    pub(super) fn close_microseconds(&mut self) -> Option<Value> {
+        let times = std::mem::take(self);
+        (times.count > 0).then(|| (rounded(times.sum, times.count * 1000), times.last))
+    }
+
     /// The mean and the maximum in milliseconds, or nothing if nothing was timed.
     pub(super) fn close(&mut self) -> Option<(Value, Value)> {
         const MILLISECOND: u128 = 1_000_000;
@@ -168,6 +174,10 @@ mod tests {
         // The mean is 2.37.
         assert_eq!(times.close(), Some(((2, Some(id(3))), (3, Some(id(2))))));
         assert_eq!(times.close(), None);
+        assert_eq!(times.close_microseconds(), None);
+        times.add(1_400, at(4, 4));
+        times.add(1_700, at(4, 5));
+        assert_eq!(times.close_microseconds(), Some((2, Some(id(5)))));
         times.add(0, at(4, 4));
         assert_eq!(times.close(), Some(((0, Some(id(4))), (0, Some(id(4))))));
     }

@@ -63,6 +63,8 @@ pub enum FaultInterface {
     N4,
     /// Between a UPF and a server in the data network.
     N6,
+    /// Between two UPFs.
+    N9,
     /// Between the AMF, AUSF, UDM, SMF, NSSF and PCF.
     Sbi,
 }

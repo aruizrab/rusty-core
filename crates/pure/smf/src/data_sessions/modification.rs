@@ -430,7 +430,7 @@ impl Smf {
         policy.is_unsure = false;
         let for_gnb = session.for_gnb.as_ref();
         session.for_gnb = for_gnb.and_then(|for_gnb| with_terms(for_gnb, &terms));
-        let (supi, number, plane) = (session.supi, session.session, session.user_plane);
+        let (supi, number, plane) = (session.supi, session.session, session.anchor());
         self.stop_change(id, ctx);
         if before != terms {
             ctx.emit(|| Event::DataSessionChanged {

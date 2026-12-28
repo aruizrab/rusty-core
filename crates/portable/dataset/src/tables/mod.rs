@@ -51,8 +51,9 @@ pub const KINDS: [&str; 11] = [
 ];
 
 /// Everything that [`Content::interface`] can be.
-pub const INTERFACES: [&str; 12] = [
-    "n1", "radio", "n2", "n3", "n4", "n6", "xn", "namf", "nausf", "nsmf", "nudm", "command",
+pub const INTERFACES: [&str; 15] = [
+    "n1", "radio", "n2", "n3", "n4", "n6", "n9", "xn", "namf", "nausf", "nnssf", "npcf", "nsmf",
+    "nudm", "command",
 ];
 
 /// One event, without keys. A field that does not apply is absent. `docs/datasets.md` says what
@@ -499,6 +500,7 @@ impl Sent {
             // There is no such message. It tells both ends that the association is lost.
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
             Message::N3(datagram) => in_tunnel("n3", datagram)?,
+            Message::N9(datagram) => in_tunnel("n9", datagram)?,
             Message::XnU(datagram) => in_tunnel("xn", datagram)?,
             Message::N4(Datagram(octets)) => {
                 let name =

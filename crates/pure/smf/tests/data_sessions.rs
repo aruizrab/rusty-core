@@ -1062,6 +1062,7 @@ fn the_smf_says_why_it_chose_a_upf() {
                 supi,
                 session,
                 upf: UPF,
+                through: vec![],
                 reason,
             },
             Err(reason) => Event::NoUpf {

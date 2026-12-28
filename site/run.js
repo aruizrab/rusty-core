@@ -49,7 +49,7 @@ const subject = (node) => (node.startsWith("gnb") ? node : `The ${title(node)}`)
 
 function nameOf({ interface: on, name, octets }) {
   if (on === "radio") return RADIO[name] ?? words(name);
-  if (on === "n3" && name === "Data") return "User packet in a tunnel";
+  if ((on === "n3" || on === "n9") && name === "Data") return "User packet in a tunnel";
   if (on === "n6") return "User packet";
   if (name) return words(name);
   // Seven octets protect the message, and inside are two more before its type (TS 24.501 §9.1.1).

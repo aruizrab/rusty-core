@@ -1,6 +1,6 @@
 //! What goes into and comes out of the state machine.
 
-use core::net::IpAddr;
+use core::{net::IpAddr, time::Duration};
 
 use rusty_core_codec::{
     gtpu,
@@ -12,7 +12,12 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::Teid;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+
+fn nanoseconds<S: Serializer>(time: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+    // More than any run takes.
+    serializer.serialize_u64(u64::try_from(time.as_nanos()).unwrap_or(u64::MAX))
+}
 
 /// What the UPF and its peers send each other.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +26,8 @@ pub enum Message {
     N4(Datagram),
     /// One GTP-U packet, to or from a gNB.
     N3(TunnelDatagram),
+    /// One GTP-U packet, to or from another UPF.
+    N9(TunnelDatagram),
     /// One IP packet, to or from a data network.
     N6(IpPacket),
 }
@@ -30,6 +37,7 @@ impl HideKeys for Message {
         match self {
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::N9(datagram) => Self::N9(datagram.without_keys()),
             Self::N6(packet) => Self::N6(packet.without_keys()),
         }
     }
@@ -50,6 +58,8 @@ pub enum Timer {
     Heartbeat(NodeId),
     /// Packets of this session came from a gNB that the SMF still has not named.
     Early(Seid),
+    /// It is time to measure the path to this UPF again.
+    Path(NodeId),
 }
 
 impl From<Unanswered> for Timer {
@@ -71,13 +81,22 @@ pub enum End {
     Failed(Failure),
 }
 
+/// What a UPF is for the sessions with tunnels to another UPF (TS 28.552 §5.4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Role {
+    /// Their anchor, which is connected to the data network. The other UPF is nearer to the phones.
+    Anchor,
+    /// Between the phones and the other UPF.
+    Intermediate,
+}
+
 /// Why user packets are dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DropReason {
     /// They came in a tunnel that does not exist.
     UnknownTunnel,
-    /// They did not come from the gNB of the session, also not from one that the SMF named shortly
-    /// after.
+    /// They did not come from the gNB or UPF of the session, also not from a gNB that the SMF named
+    /// shortly after.
     WrongSender,
     /// No detection rule is about them. So their sender or receiver is not the phone of
     /// a session, or the SMF allows less than what they are.
@@ -88,7 +107,7 @@ pub enum DropReason {
     GateClosed,
     /// They are not IPv4 packets.
     NotIpv4,
-    /// The rules send them to a gNB or a data network that the UPF does not know.
+    /// The rules send them to a gNB, a UPF or a data network that the UPF does not know.
     NoRoute,
     /// They do not fit in a tunnel.
     TooLong,
@@ -150,15 +169,26 @@ pub enum Event {
     },
     /// The SMF did not accept a report about this session, or did not answer it.
     NotReported(Seid),
-    /// A packet from a gNB cannot be read. It was answered if the specification asks for
+    /// A packet from a gNB or another UPF cannot be read. It was answered if the specification asks for
     /// that.
     UnreadableTunnelPacket(gtpu::DecodeError),
-    /// A gNB does not know a tunnel to which the UPF sent packets.
+    /// A gNB or another UPF does not know a tunnel to which the UPF sent packets.
     TunnelLost {
         /// The tunnel.
         teid: Teid,
-        /// The address of the gNB.
+        /// The address of the gNB or UPF.
         address: IpAddr,
+    },
+    /// Another UPF answered whether it is there.
+    PathMeasured {
+        /// The other UPF.
+        upf: NodeId,
+        /// What this one is for sessions that use the path. If it is both for different ones, there
+        /// is an event for each.
+        role: Role,
+        /// How long a message there and back took.
+        #[serde(rename = "round_trip_ns", serialize_with = "nanoseconds")]
+        round_trip: Duration,
     },
     /// A message was dropped, because the UPF does not handle its kind or did not wait
     /// for it.

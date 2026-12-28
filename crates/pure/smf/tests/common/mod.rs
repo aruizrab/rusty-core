@@ -74,6 +74,7 @@ pub(crate) fn smf_config() -> smf::Config {
         name: pfcp::NodeId::Name("smf.example".into()),
         address: Ipv4Addr::new(192, 0, 2, 3),
         upfs: [UPF].into(),
+        waypoints: BTreeMap::new(),
         udm: UDM,
         pcf: None,
         networks: BTreeMap::new(),
@@ -88,6 +89,7 @@ fn upf_config() -> upf::Config {
         n3_address: Ipv4Addr::new(192, 0, 2, 5),
         smfs: [SMF].into(),
         gnbs: Gnbs::Listed(BTreeMap::from([(GNB_ADDRESS, GNB)])),
+        upfs: BTreeMap::new(),
         checks_senders: false,
         data_networks: [(
             INTERNET,

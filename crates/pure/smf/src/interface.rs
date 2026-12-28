@@ -256,6 +256,9 @@ pub enum Event {
         session: PduSessionId,
         /// The UPF.
         upf: NodeId,
+        /// The UPFs between the gNB and that one, beginning at the gNB.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        through: Vec<NodeId>,
         /// Why this one.
         reason: UpfReason,
     },

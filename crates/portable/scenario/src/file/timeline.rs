@@ -1,6 +1,6 @@
 //! The section `timeline` as written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
@@ -287,6 +287,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
         FaultInterface::Xn => &[Gnb],
         FaultInterface::N4 => &[Other("smf"), Upf],
         FaultInterface::N6 => &[Upf, Server],
+        FaultInterface::N9 => &[Upf],
         FaultInterface::Sbi => &[
             Other("amf"),
             Other("ausf"),
@@ -633,13 +634,23 @@ impl File {
         let server = step.server.as_ref();
         let at = server.map_or(step.action.referenced, |server| server.referenced);
         let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+        let members = self.members(step);
         // Whoever is there when the step begins uses one of these.
         let there = Gnbs::Any(step.chosen_gnbs());
-        if let Some(message) = self.why_no_server(server, &there, None) {
+        let slices: BTreeSet<_> = if members.is_named {
+            members.of.iter().map(|who| self.slice_of(who)).collect()
+        } else {
+            BTreeSet::from([None])
+        };
+        let mut why_not = slices
+            .into_iter()
+            .map(|slice| self.why_no_server(server, &there, slice));
+        if let Some(message) = why_not.next().flatten()
+            && why_not.all(|why_not| why_not.is_some())
+        {
             problems.add(at, message);
             return;
         }
-        let members = self.members(step);
         if !members.is_named {
             return;
         }
@@ -648,12 +659,12 @@ impl File {
             let who = self.moving_group_of(who).unwrap_or(who);
             let why_not = known.entry((who, server, is_sure)).or_insert_with(|| {
                 // Phones that do not exist are reported elsewhere.
-                let (gnbs, slice) = self.gnbs_and_slice_of(who)?;
+                let gnbs = self.gnbs_of(who)?;
                 let gnbs = match gnbs {
                     Gnbs::Each(gnbs) if !is_sure => Gnbs::Any(gnbs),
                     gnbs => gnbs,
                 };
-                self.why_no_server(server, &gnbs, slice)
+                self.why_no_server(server, &gnbs, self.slice_of(who))
             });
             why_not.clone()
         });
@@ -674,18 +685,23 @@ impl File {
         group.mobility.is_some().then_some(name)
     }
 
-    /// The gNBs that this phone or group uses, if it exists, and the slice of all of its data sessions
-    /// if that is known.
-    fn gnbs_and_slice_of(&self, who: &Name) -> Option<(Gnbs<'_>, Option<Snssai>)> {
+    /// The gNBs that this phone or group uses, if it exists.
+    fn gnbs_of(&self, who: &Name) -> Option<Gnbs<'_>> {
         if let Some(phone) = self.phones.get(who) {
-            return Some((Gnbs::Each(vec![&phone.gnb.value]), None));
+            return Some(Gnbs::Each(vec![&phone.gnb.value]));
         }
         if let Some(group) = self.groups.get(who) {
-            return Some((group.used_gnbs(None), group.only_slice()));
+            return Some(group.used_gnbs(None));
         }
         let (group, number) = who.as_phone_of_group()?;
-        let group = self.groups.get(&group)?;
-        Some((group.used_gnbs(Some(number)), group.only_slice()))
+        Some(self.groups.get(&group)?.used_gnbs(Some(number)))
+    }
+
+    /// The slice of all data sessions of this phone or group, if that is known.
+    fn slice_of(&self, who: &Name) -> Option<Snssai> {
+        let group = self.groups.get(who);
+        let group = group.or_else(|| self.groups.get(&self.group_of(who)?))?;
+        group.only_slice()
     }
 
     /// When each phone or group is told to register for the first time. A step that may leave out
@@ -771,21 +787,25 @@ impl File {
                 problems.add(name.referenced, message);
             }
         }
-        // On Xn, both are gNBs.
-        let is_one_gnb =
+        // On Xn, both are gNBs, and on N9 both are UPFs.
+        let are_alike = matches!(interface, FaultInterface::Xn | FaultInterface::N9);
+        let is_one_node =
             matches!((&link.from, &link.to), (Some(from), Some(to)) if from.value == to.value);
         if let [(_, from), (at, to)] = found[..]
             && from == to
-            && (interface != FaultInterface::Xn || is_one_gnb)
+            && (!are_alike || is_one_node)
         {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);
         }
-        // Which gNBs and servers a UPF reaches is up to the file.
+        // What a UPF reaches is up to the file.
         if let (Some(from), Some(to)) = (&link.from, &link.to)
             && let [(_, one), (at, other)] = found[..]
-            && matches!(interface, FaultInterface::N3 | FaultInterface::N6)
-            && one != other
+            && matches!(
+                interface,
+                FaultInterface::N3 | FaultInterface::N6 | FaultInterface::N9
+            )
+            && (one != other || interface == FaultInterface::N9 && !is_one_node)
         {
             let (upf, end) = if one == Kind::Upf {
                 (from, to)

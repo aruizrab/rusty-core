@@ -86,6 +86,10 @@ impl Simulation {
             simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
         let refused = refused(scenario, &directory)?;
+        let connected = network.upfs.iter().filter(|(_, upf)| !upf.upfs.is_empty());
+        let connected =
+            connected.map(|(name, upf)| Ok((directory.node(name)?, !upf.servers.is_empty())));
+        let connected: Result<Vec<_>, SetupError> = connected.collect();
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused),
             timeline,
@@ -93,6 +97,7 @@ impl Simulation {
             measurements: Measurements::new(
                 &network.slices,
                 (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                connected?.into_iter(),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),

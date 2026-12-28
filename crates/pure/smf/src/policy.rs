@@ -21,7 +21,10 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{Dnn, GnbId, Snssai};
 use serde::{Deserialize, Serialize};
 
-use crate::AddressRange;
+use crate::{
+    AddressRange,
+    ways::{Ways, reach},
+};
 
 /// A UPF that connects phones to a data network, the anchor of their sessions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +63,8 @@ pub struct DataNetwork {
 /// §6.3.3.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpfChoice {
-    /// The nearest one, which is the one that reaches the fewest gNBs. Equally near ones share the
-    /// sessions by weight.
+    /// The nearest one: with the fewest other UPFs on the way, and of those the one that reaches the
+    /// fewest gNBs. Equally near ones share the sessions by weight.
     #[default]
     Nearest,
     /// All share the sessions by weight, however near they are.
@@ -71,7 +74,7 @@ pub enum UpfChoice {
 /// Why a session got its UPF: what left only this one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpfReason {
-    /// No other one of the slice and data network reaches the gNB.
+    /// No other one of the slice and data network has a way to the gNB.
     OnlyOneInReach,
     /// The SMF cannot use the others now.
     OnlyOneWorking,
@@ -89,7 +92,7 @@ pub enum UpfReason {
 /// Why there is no UPF for a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoUpf {
-    /// None of the slice and data network reaches the gNB.
+    /// None of the slice and data network has a way to the gNB.
     OutOfReach,
     /// The SMF cannot use any of those that do.
     NotWorking,
@@ -98,19 +101,17 @@ pub enum NoUpf {
 }
 
 impl DataNetwork {
-    /// The UPF for a session of a phone at this gNB, by what is usual: whether it reaches the phone
-    /// and works, how near it is and how much it has to do (TS 23.501 §6.3.3.3). `sessions` says how
-    /// many it has already, and each needs an address.
+    /// The UPF for a session, by what is usual: whether it reaches the phone and works, how near it
+    /// is and how much it has to do (TS 23.501 §6.3.3.3). `all` has the ways from the gNB of the phone,
+    /// and `working` those without UPFs that the SMF cannot use. `sessions` says how many sessions a
+    /// UPF has already, and each needs an address.
     pub(crate) fn anchor_for(
         &self,
-        gnb: Option<GnbId>,
-        is_usable: impl Fn(NodeId) -> bool,
+        all: &Ways,
+        working: &Ways,
         sessions: impl Fn(NodeId) -> usize,
     ) -> Result<(&Anchor, UpfReason), NoUpf> {
-        let in_reach = self.anchors.iter().filter(|anchor| match &anchor.gnbs {
-            None => true,
-            Some(gnbs) => gnb.is_some_and(|gnb| gnbs.contains(&gnb)),
-        });
+        let in_reach = (self.anchors.iter()).filter(|anchor| all.hops(anchor.upf).is_some());
         let mut left: Vec<&Anchor> = in_reach.collect();
         if left.is_empty() {
             return Err(NoUpf::OutOfReach);
@@ -125,7 +126,7 @@ impl DataNetwork {
         };
 
         keep(&mut left, UpfReason::OnlyOneWorking, &|it| {
-            is_usable(it.upf)
+            working.hops(it.upf).is_some()
         });
         if left.is_empty() {
             return Err(NoUpf::NotWorking);
@@ -138,10 +139,10 @@ impl DataNetwork {
             keep(&mut left, UpfReason::OnlyOneNotSpare, &|it| it.weight > 0);
         }
         if self.choice == UpfChoice::Nearest {
-            let reach = |anchor: &Anchor| anchor.gnbs.as_ref().map_or(usize::MAX, BTreeSet::len);
-            let nearest = left.iter().map(|anchor| reach(anchor)).min();
+            let distance = |it: &Anchor| (working.hops(it.upf), reach(it.gnbs.as_ref()));
+            let nearest = left.iter().map(|anchor| distance(anchor)).min();
             keep(&mut left, UpfReason::Nearest, &|it| {
-                Some(reach(it)) == nearest
+                Some(distance(it)) == nearest
             });
         }
         if left.len() > 1 {
@@ -580,7 +581,12 @@ mod tests {
     ) -> Result<(u32, UpfReason), NoUpf> {
         let gnb = gnb.map(|gnb| GnbId::new(gnb, 24).unwrap());
         let sessions = |upf: NodeId| sessions.get(upf.index() as usize - 1).map_or(0, |&it| it);
-        let anchor = network.anchor_for(gnb, |upf| !down.contains(&upf.index()), sessions);
+        let slice = Snssai::new(1, None);
+        let ways = |down: &[u32]| {
+            let is_usable = |upf: NodeId| !down.contains(&upf.index());
+            Ways::new(&network.anchors, &BTreeMap::new(), (slice, gnb), is_usable)
+        };
+        let anchor = network.anchor_for(&ways(&[]), &ways(down), sessions);
         anchor.map(|(anchor, reason)| (anchor.upf.index(), reason))
     }
 

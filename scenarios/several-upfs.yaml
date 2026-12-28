@@ -16,7 +16,7 @@ network:
     edge:
       gnbs: [west]
       servers: [cache, internet]
-      upfs: [central] # They are connected, but the core does not use that yet.
+      upfs: [central]
   servers:
     cache: {}
 
