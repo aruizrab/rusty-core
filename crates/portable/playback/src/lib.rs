@@ -23,6 +23,7 @@
 mod pace;
 mod playback;
 mod snapshot;
+mod state;
 
 pub use pace::{Pace, Speed};
 pub use playback::{ChangeError, Place, Playback, Progress, Recorded, Rest, StartError, Until};
