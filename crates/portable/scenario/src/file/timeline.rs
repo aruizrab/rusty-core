@@ -428,6 +428,7 @@ impl StepFile {
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";
+        let policy = "`change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ending),
             ("gap", place(self.gap.as_ref()), phones, of_phones),
@@ -484,24 +485,20 @@ impl StepFile {
                 withdraws,
                 "`withdraw_slice`",
             ),
+            ("uplink", place(self.uplink.as_ref()), changes, policy),
+            ("downlink", place(self.downlink.as_ref()), changes, policy),
+            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
+            (
+                "phone_rate",
+                place(self.phone_rate.as_ref()),
+                changes,
+                policy,
+            ),
         ] {
             if let Some(at) = found
                 && !allowed
             {
                 problems.add(at, format!("`{key}` only belongs to {only}"));
-            }
-        }
-        for (key, found) in [
-            ("uplink", place(self.uplink.as_ref())),
-            ("downlink", place(self.downlink.as_ref())),
-            ("five_qi", place(self.five_qi.as_ref())),
-            ("phone_rate", place(self.phone_rate.as_ref())),
-        ] {
-            if let Some(at) = found
-                && !changes
-            {
-                let message = format!("`{key}` only belongs to `change_policy`");
-                problems.add(at, message);
             }
         }
         self.check_combinations(problems);

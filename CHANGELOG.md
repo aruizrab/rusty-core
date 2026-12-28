@@ -24,6 +24,10 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
   another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
@@ -35,10 +39,6 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
-- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
-  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
-  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
-- `sim` names the UPF that the SMF lost or cannot use, and says why.
 
 ## [0.3.0] - 2026-12-28
 

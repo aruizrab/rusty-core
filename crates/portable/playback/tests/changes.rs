@@ -676,6 +676,12 @@ fn each_step_of_a_thief_does_the_same_when_it_is_added_later() {
 }
 
 #[test]
+fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/several-upfs.yaml");
+    assert_eq!(each_step_later(yaml), 6);
+}
+
+#[test]
 fn each_outage_does_the_same_when_it_is_added_later() {
     assert_eq!(each_step_later(SLICES), 3);
 }
