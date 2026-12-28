@@ -7,6 +7,9 @@ export interface Between {
   /** Stays the same when the marks get other numbers. */
   key: string;
   names: [string, string];
+  /** The keys of its two marks. */
+  ends: [string, string];
+  /** What the marks stand for. */
   a: ReadonlySet<number>;
   b: ReadonlySet<number>;
 }
@@ -58,8 +61,18 @@ export function namesOf(a: Pick<Mark, "name" | "role">, b: Pick<Mark, "name" | "
 }
 
 export function between(a: Mark, b: Mark): Between {
-  return { key: keyOf(a, b), names: namesOf(a, b), a: new Set(a.nodes), b: new Set(b.nodes) };
+  return { key: keyOf(a, b), names: namesOf(a, b), ends: [a.key, b.key], a: new Set(a.nodes), b: new Set(b.nodes) };
 }
+
+/** The same line with what its marks stand for now. A group changes when one of its phones is followed. */
+export function endsNow<T extends Between>(line: T, marks: Mark[]): T {
+  const [a, b] = line.ends.map((key) => marks.find((mark) => mark.key === key)?.nodes);
+  if (!a || !b || (isSame(line.a, a) && isSame(line.b, b))) return line;
+  return { ...line, a: new Set(a), b: new Set(b) };
+}
+
+const isSame = (before: ReadonlySet<number>, now: number[]) =>
+  before.size === now.length && now.every((node) => before.has(node));
 
 /** An open window, and where its corner is. */
 export interface Open extends Between {

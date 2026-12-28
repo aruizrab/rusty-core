@@ -5,7 +5,8 @@ import { messageOf } from "../run/load.ts";
 import { NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, nameOf, seconds, sentence } from "../text.ts";
-import { countUntil, inside, messagesBetween, type Open, sharesWith } from "./between.ts";
+import { type Between, countUntil, endsNow, inside, messagesBetween, type Open, sharesWith } from "./between.ts";
+import type { Mark } from "./network.ts";
 import { Sign } from "./sign.tsx";
 import { lineHeight } from "./touch.ts";
 
@@ -20,6 +21,8 @@ interface Shared {
   current: number;
   /** The phone that is followed. */
   phone: number | undefined;
+  /** What is on the canvas now. */
+  marks: Mark[];
   /** The size of the canvas. */
   room: { width: number; height: number };
   onChoose: (row: number) => void;
@@ -71,13 +74,30 @@ function MessageWindow(
     onClose: () => void;
   },
 ) {
-  const { run, seen, current, phone, room, window, depth, isInFront, onRaise, onMove, onClose, onChoose, onSave } =
-    props;
+  const {
+    run,
+    seen,
+    current,
+    phone,
+    marks,
+    room,
+    window,
+    depth,
+    isInFront,
+    onRaise,
+    onMove,
+    onClose,
+    onChoose,
+    onSave,
+  } = props;
   const isOnly = useSignal(true);
-  const all = useMemo(() => messagesBetween(run, window), [run, window.key]);
+  const line = useRef<Between>(window);
+  line.current = endsNow(line.current, marks);
+  const ends = line.current;
+  const all = useMemo(() => messagesBetween(run, ends), [run, ends]);
   const ofPhone = useMemo(() => all.filter((row) => run.phone[row] === phone), [run, all, phone]);
   // It does not depend on what there is, because more can come and must not change the rule of an open window.
-  const hasChoice = phone !== undefined && sharesWith(run, window, phone);
+  const hasChoice = phone !== undefined && sharesWith(run, ends, phone);
   const rows = hasChoice && isOnly.value ? ofPhone : all;
 
   /** The message that was chosen here, and how far the list went then. It stays that long, to go on in it. */

@@ -537,12 +537,21 @@
 /* The lines that can be chosen are below everything, and those that can be seen let the pointer through. */
 .grip {
   stroke: transparent;
-  stroke-width: 18;
+  stroke-width: 18px;
+  vector-effect: non-scaling-stroke;
   cursor: pointer;
 }
 
-.grip:hover {
-  stroke: color-mix(in srgb, var(--ink), transparent 88%);
+@media (pointer: coarse) {
+  .grip {
+    stroke-width: 44px;
+  }
+}
+
+@media (hover: hover) {
+  .grip:hover {
+    stroke: color-mix(in srgb, var(--ink), transparent 88%);
+  }
 }
 
 .grip:focus-visible {

@@ -34,7 +34,7 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
  * Wide lines that nobody sees, for the pointer and the keys. They are one place in the order of tabs, and the arrow
  * keys go from one to the next.
  */
-export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link) => void }) {
+export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link, event?: MouseEvent) => void }) {
   const { links, marks, onOpen } = props;
   const current = useSignal<string | undefined>(undefined);
   const at = Math.max(
@@ -77,7 +77,7 @@ export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link
             }}
             onClick={(event) => {
               event.stopPropagation();
-              onOpen(link);
+              onOpen(link, event);
             }}
           />
         );

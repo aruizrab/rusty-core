@@ -52,7 +52,7 @@ the two all the room.
   the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
   goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something
   now have the dashed line.
-- **Choose a line** to open a window with the messages that went over it until now. It goes on with the playback. With a phone that you
+- **Choose a line** to open a window with the messages that went over it until now. A finger may land up to 22 px beside a line or the middle of a mark. It goes on with the playback. With a phone that you
   follow, it starts with the messages of that phone only, and *Only* and its name at the bottom shows those of all. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
   window keeps the later ones in gray. Up to eight windows can be open, and one more closes the oldest. If you scroll up in one, it stays there until
   you scroll back to the end. On a phone, a window takes half of the screen.

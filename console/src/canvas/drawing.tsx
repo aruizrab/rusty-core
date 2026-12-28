@@ -12,10 +12,12 @@ import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
 import { Grips, MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
+import { nearest } from "./nearest.ts";
 import { type Link, linkKey, type Mark, type Network, network, plan } from "./network.ts";
 import { changesOf, Past, type Status, statusOf } from "./past.ts";
 import type { Play } from "./play.ts";
 import { Sign } from "./sign.tsx";
+import { isForFingers } from "./touch.ts";
 import { phonesOnMap } from "./where.ts";
 import { Windows } from "./windows.tsx";
 
@@ -252,6 +254,8 @@ export function NetworkCanvas({
     const nearest = phones.reduce((one, other) => (far(other) < far(one) ? other : one));
     pick(nearest.node);
   };
+  /** Those that can be chosen. */
+  const lines = onChoose && onSave ? links : [];
   const own = useSignal<Open[]>([]);
   const windows = kept ?? own;
   const openLine = ({ a, b }: Link) => {
@@ -260,6 +264,19 @@ export function NetworkCanvas({
       return;
     }
     windows.value = opened(windows.value, marks[a] as Mark, marks[b] as Mark);
+  };
+  /** A click beside the marks. A finger is less exact than the mouse, and many lines meet at a mark. */
+  const clickAt = (event: MouseEvent, hit?: Link) => {
+    if (hand.current.isMoving || !box.current) return select(undefined);
+    // The one of a screen reader is nowhere.
+    if (event.detail === 0 && hit) return openLine(hit);
+    const { left, top } = box.current.getBoundingClientRect();
+    const at = { x: (event.clientX - left - view.x) / view.zoom, y: (event.clientY - top - view.y) / view.zoom };
+    const reach = isForFingers() ? { mark: 22, line: 22 } : { mark: 0, line: 9 };
+    const { mark, link } = nearest(at, marks, lines, { mark: reach.mark / view.zoom, line: reach.line / view.zoom });
+    if (mark) choose(mark.key);
+    else if (link) openLine(link);
+    else select(undefined);
   };
   const pick = (node: number) => {
     if (run.roles[node] === "gnb") apartGnb.value = node;
@@ -295,14 +312,20 @@ export function NetworkCanvas({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onClick={(event) => {
-          if (!(event.target as Element).closest("[data-mark], [data-strike]")) select(undefined);
+          if (!(event.target as Element).closest("[data-mark], [data-strike]")) clickAt(event);
         }}
         onKeyDown={onKeyDown}
       >
         <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
           {net.plot && <Coverage plot={net.plot} />}
           {net.plot && <Aside marks={marks} words={words} />}
-          {onChoose && onSave && <Grips links={links} marks={marks} onOpen={openLine} />}
+          {lines.length > 0 && (
+            <Grips
+              links={lines}
+              marks={marks}
+              onOpen={(link, event) => (event ? clickAt(event, link) : openLine(link))}
+            />
+          )}
           <Crowd phones={phones} net={net} past={past} onPick={pickNear} />
           {next.map(({ key, from, to }) => (
             <line key={key} class="next" x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
@@ -404,6 +427,7 @@ export function NetworkCanvas({
           seen={seen}
           current={moving ?? play.row.value}
           phone={phone}
+          marks={marks}
           room={size.value}
           onChoose={onChoose}
           onSave={onSave}

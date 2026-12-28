@@ -5,6 +5,7 @@ import { TableBuilder } from "../run/run.ts";
 import {
   type Between,
   countUntil,
+  endsNow,
   inside,
   MOST_WINDOWS,
   messagesBetween,
@@ -33,6 +34,7 @@ const node = (name: string) => run.nodes.indexOf(name);
 const ends = (a: string[], b: string[]): Between => ({
   key: "",
   names: ["", ""],
+  ends: ["", ""],
   a: new Set(a.map(node)),
   b: new Set(b.map(node)),
 });
@@ -83,6 +85,16 @@ describe("the messages of a line", () => {
 });
 
 describe("the windows", () => {
+  test("have what their marks stand for now, when a group changes", () => {
+    const group = { ...mark("phones", "phone"), nodes: [node("one")] };
+    const window = opened([], mark("gnb"), group)[0] as Open;
+    const messages = (marks: Mark[]) => [...messagesBetween(run, endsNow(window, marks))];
+    assert.deepEqual(messages([mark("gnb"), group]), [0]);
+    assert.deepEqual(messages([{ ...group, nodes: [node("two")] }, mark("gnb")]), [5]);
+    assert.equal(endsNow(window, [mark("gnb"), group]), window, "the same one, so that nothing is read again");
+    assert.equal(endsNow(window, [mark("gnb")]), window, "a phone that is not followed any more has no mark");
+  });
+
   test("come to the front when their line is chosen again, whichever end is first", () => {
     const [a, b, c] = [mark("one", "phone"), mark("gnb"), mark("amf", "function")];
     const two = opened(opened([], a, b), b, c);
