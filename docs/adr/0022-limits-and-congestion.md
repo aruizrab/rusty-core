@@ -171,11 +171,46 @@ Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic
   make it full, as its real packets do.
 - **If only some fit, the message goes on for these**, with a smaller `stands_for`, and the others are dropped and
   counted. It keeps the first packet, as a queue does that fills up. If none fits, the message is lost.
-- [#168](https://github.com/aruizrab/rusty-core/issues/168) uses the same rule for the rates of sessions.
+- **It carries how far its packets are spread in time**, in `stands_for`: the time from when the turn of the burst at
+  the last limit began until its last packet left. Real packets leave a slow cell one by one, so they hardly wait at a
+  faster link behind it. Without this, the burst would come there all at once and wait again as a whole.
+- **The next limit counts from the first packet.** If it had nothing to do for a part of that time, right before the
+  burst comes, it counts that part as used for the burst. Only what would not be sent or handled by then has to wait
+  and to fit in the queue. The last packet is still sent after it comes. This is one subtraction, and nothing that
+  others have used is given twice.
+- **Whoever keeps a burst and sends it later sends it at once**, with no spread, such as a UPF for a phone that is
+  idle. A host's answer has none either. Without limits, it is always zero, and no row shows it.
+- **When a phone leaves a cell in the middle of its burst**, the packets that are sent already go on, with a smaller
+  `stands_for`, and the others go back. A packet that is only partly sent goes back too.
+- [#168](https://github.com/aruizrab/rusty-core/issues/168) uses the same rules for the rates of sessions.
 
-So a burst waits as long and loses as much as its real packets, and limits are full at the same times. It has one
-`received` row, with what its last packet waited. One thing differs: a host answers a burst when all of it is there,
-and not its first packet. In a cell that is full in both directions, answers come later than with real packets.
+So a burst that has its limits for itself waits as long as its real packets and loses as many, but for the rounding of
+a packet or two, also at several limits in a row. It has one `received` row, with what its last packet waited. With
+others around, it is close, but not the same:
+
+- **Others do not see it before its last packet comes**, and those that came in the meantime go before all of it, not
+  between its packets. So it, or one of the others, can arrive earlier or later than with real packets.
+- **In a cell that is busy with others, a burst that comes from a slow link starts late.** It gets nothing for the
+  time before, so it can wait longer and lose more. Most links are faster than a cell, so this is rare.
+- **It has one signal**, the one when its turn begins. Real packets take the newest one each.
+- **A function that fails loses all of a burst that it handles**, also the packets that would be through.
+- **A host answers a burst when all of it is there**, and not its first packet. In a cell that is full in both
+  directions, answers come later than with real packets.
+
+A small model outside of the core compared this, with bursts of 20 to 250 packets that each leave a cell of 4 Mbit/s
+and then share a link of 5 and one of 6 Mbit/s, both with queues of 250 kB. It ran 60 times for each load:
+
+| Load of the first link | Lost, real packets | Lost, bursts with their spread | Lost, bursts without it |
+|---|---|---|---|
+| 9% | 0.0% | 0.0% | 7.5% |
+| 50% | 2.3% | 3.0% | 17.2% |
+| 91% | 13.5% | 14.9% | 28.9% |
+
+In 3,000 random rows of one to four links, a burst alone lost at most two packets more or less than its real packets,
+and arrived earlier or later by less than three packets take on the slowest link. The prototype below had no spread,
+and met only one limit where bursts were compared. [#728](https://github.com/aruizrab/rusty-core/issues/728) builds it
+for links, and compares bursts with real packets at two limits in a row. A study that needs each packet uses
+`real_packets`.
 
 ## In the dataset
 
