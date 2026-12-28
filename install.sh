@@ -120,6 +120,9 @@ check_signature() {
 unpack() {
   mkdir -p "$base" "$bin"
   new=$(mktemp -d "$base/$tag.XXXXXX")
+  # Both files have the name of the directory in theirs, so that no copy of it counts as ours.
+  unfinished=$new/.${new##*/}.unfinished
+  : >"$unfinished"
   tar -xzof "$archive" -C "$new" --strip-components 1 || fail "could not unpack $name. That needs tar, gzip and 60 MB in $base"
   # An old release under a new name has a valid signature too.
   version=$("$new/rusty-core" --version) || fail "$name does not run on this machine, or $base does not allow programs"
@@ -127,8 +130,9 @@ unpack() {
     "rusty-core ${tag#v}+"*) ;;
     *) fail "$name holds another version: $version" ;;
   esac
-  (cd "$new" && find . -type f -exec sha256sum {} +) >"$work/files"
-  cp "$work/files" "$new/.installed"
+  (cd "$new" && find . -type f ! -name "${unfinished##*/}" -exec sha256sum {} +) >"$work/files"
+  cp "$work/files" "$new/.${new##*/}.installed"
+  rm "$unfinished"
   chmod 755 "$new"
 
   old=$(readlink "$base/current" || true)
@@ -145,18 +149,23 @@ unpack() {
   while IFS= read -r directory; do remove_version "$directory" >/dev/null; done <"$work/left"
 }
 
-# Removes the files of a version that are as they were installed.
+# Removes the files of a version that are as they were installed, and nothing that this script did not make.
 remove_version() { # directory
   [ -d "$1" ] || return 0
-  if [ ! -e "$1/.installed" ]; then # It was never finished, so nobody used it.
+  list=.${1##*/}.installed
+  if [ -e "$1/.${1##*/}.unfinished" ]; then # Nobody used it.
     rm -rf "$1"
+    return
+  elif [ ! -e "$1/$list" ]; then
+    say "Kept $1, because it is not from this script"
     return
   fi
   (
     cd "$1" || exit
-    sha256sum -c .installed 2>/dev/null | sed -n 's/: OK$//p' >"$work/unchanged" || true
+    find . -type f >"$work/here" # Not what a link of the user leads to.
+    sha256sum -c "$list" 2>/dev/null | sed -n 's/: OK$//p' | grep -xF -f "$work/here" >"$work/unchanged" || true
     while IFS= read -r file; do rm -f "$file"; done <"$work/unchanged"
-    [ -n "$(find . ! -type d ! -path ./.installed)" ] || rm -f .installed
+    [ -n "$(find . ! -type d ! -path "./$list")" ] || rm -f "$list"
     find . -depth -type d ! -path . -exec rmdir {} \; 2>/dev/null || true
   )
   rmdir "$1" 2>/dev/null || say "Kept what you added or changed in $1"
@@ -168,6 +177,12 @@ set_lines() {
   mark='# Added by the installer of rusty-core'
   line='export PATH="$PATH:$HOME/.local/bin" '$mark
   fish_line='set -gx PATH $PATH $HOME/.local/bin '$mark
+  made=', which made this file'
+}
+
+# Finds the lines of this script.
+grep_lines() { # option, file
+  grep "$1" -xF -e "$line" -e "$line$made" -e "$fish_line" -e "$fish_line$made" "$2"
 }
 
 startup_files() {
@@ -198,7 +213,7 @@ add_to_path() {
 add_line() { # Adds the line to the file, or says why not.
   if [ "$path" = no ]; then
     say "$bin is not in your PATH. The line below in $file would add it."
-  elif [ -e "$file" ] && grep -qxF "$add" "$file"; then
+  elif [ -e "$file" ] && grep_lines -q "$file"; then
     say "$file already adds $bin to your PATH, for new terminals."
   elif mkdir -p "${file%/*}" 2>/dev/null && append 2>/dev/null; then
     say "Added $bin to your PATH, for new terminals, with a line at the end of $file."
@@ -208,6 +223,10 @@ add_line() { # Adds the line to the file, or says why not.
 }
 
 append() {
+  if [ ! -e "$file" ]; then
+    printf '%s\n' "$add$made" >"$file"
+    return
+  fi
   [ ! -s "$file" ] || [ -z "$(tail -c 1 "$file")" ] || echo >>"$file" || return
   printf '%s\n' "$add" >>"$file"
 }
@@ -215,19 +234,21 @@ append() {
 remove_from_path() {
   startup_files >"$work/startup"
   while IFS= read -r file; do
-    if [ ! -f "$file" ] || ! grep -qxF -e "$line" -e "$fish_line" "$file"; then continue; fi
+    if [ ! -f "$file" ] || ! grep_lines -q "$file"; then continue; fi
     if [ -n "$(ls -A "$bin/" 2>/dev/null)" ]; then
       say "Kept the line in $file that adds $bin to your PATH, because other programs are there"
       continue
     fi
+    empty=keep
+    ! grep -qF "$mark$made" "$file" || empty=remove
     real=$(readlink -f "$file") # So that a link stays one.
     if next=$(mktemp "$real.XXXXXX" 2>/dev/null) && cp -p "$real" "$next" &&
-      { grep -vxF -e "$line" -e "$fish_line" "$real" >"$next" || [ $? = 1 ]; }; then
-      if [ -s "$next" ] || [ -L "$file" ]; then mv -f "$next" "$real"; else rm -f "$next" "$real"; fi
+      { grep_lines -v "$real" >"$next" || [ $? = 1 ]; }; then
+      if [ -s "$next" ] || [ $empty = keep ]; then mv -f "$next" "$real"; else rm -f "$next" "$real"; fi
       say "Removed the line from $file that added $bin to your PATH"
     else
       [ -z "$next" ] || rm -f "$next"
-      say "Could not change $file. Remove its line that ends with: $mark"
+      say "Could not change $file. Remove its line with: $mark"
     fi
   done <"$work/startup"
 }

@@ -32,6 +32,7 @@ Copy the example scenarios before you change them.
 - **An update switches versions in one step**, after the download was checked and the program started. If anything breaks
   off before, the version that you had still works. Half a script does nothing.
 - **Files that you added or changed** in the directory stay there after an update or a removal, and the script says where.
+  It leaves directories that it did not make alone.
 - **The line for the `PATH` stays** after a removal as long as other programs are in `~/.local/bin`.
 - **Another `rusty-core`** in `~/.local/bin` is not replaced. The script stops and says so.
 - **For [`run`](run.md) without the SCTP of the kernel**, the program needs a capability, which each update takes away again:

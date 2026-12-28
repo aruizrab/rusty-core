@@ -16,8 +16,9 @@ expect() { # name, expected, actual
 }
 
 # Everything that the script may use, and nothing else that this machine has.
-mkdir "$work/bin" "$work/web" "$work/uname" "$work/interrupted"
+mkdir "$work/bin" "$work/web" "$work/uname" "$work/interrupted" "$work/killed"
 install -m 755 /dev/null "$work/interrupted/mv"
+install -m 755 /dev/null "$work/killed/tar"
 for tool in awk bash busybox cat chmod cp cut dash find grep gzip id ln ls mkdir mktemp mv readlink rm rmdir sed sh sha256sum tail tar; do
   if found=$(command -v "$tool"); then ln -s "$found" "$work/bin/"; fi
 done
@@ -132,18 +133,41 @@ for shell in "${@:-sh}"; do
   expect "so does removing it, also twice" 2 "$(grep -rlx mine "$home/.local/share" | wc -l)"
   expect "it says so" yes "$(says 'Kept what you added or changed')"
   mkdir "$home/.local/share/rusty-core/v1.0.0.abcdef"
-  touch "$home/.local/share/rusty-core/v1.0.0.abcdef/half"
+  touch "$home/.local/share/rusty-core/v1.0.0.abcdef/"{half,.v1.0.0.abcdef.unfinished}
   installer --uninstall >/dev/null
   expect "it removes what a crash left" no "$([[ -e $home/.local/share/rusty-core/v1.0.0.abcdef ]] && echo yes || echo no)"
 
   fresh
   installer >/dev/null
   mkdir "$home/.local/share/rusty-core/"{v1.0.0.oldold,v1.0.0.newnew}
+  for name in oldold newnew; do touch "$home/.local/share/rusty-core/v1.0.0.$name/.v1.0.0.$name.unfinished"; done
   touch -d '2 hours ago' "$home/.local/share/rusty-core/"{v1.0.0.oldold,v1.0.0.??????}
   touch "$home/.local/share/rusty-core/v1.0.0.newnew"
   installer >/dev/null
   expect "an update removes what an old crash left, but not what another run is making" "pass newnew" \
     "$(installer) $(cd "$home/.local/share/rusty-core" && find . -name 'v*' ! -name "$(readlink current)" | sed 's/.*\.//' | paste -sd ' ')"
+
+  # What the user puts there can look like a version. One is a copy of ours.
+  fresh
+  installer >/dev/null
+  files=$home/.local/share/rusty-core
+  mkdir "$files/v1.0.0.backup"
+  echo mine >"$files/v1.0.0.backup/notes"
+  cp -r "$files/current/" "$files/v1.0.0.copied"
+  touch -d '2 hours ago' "$files/"v*
+  before=$(cd "$files" && find v1.0.0.backup v1.0.0.copied | sort)
+  expect "an update leaves directories of the user alone" "pass $before" \
+    "$(installer --version v1.1.0) $(cd "$files" && find v1.0.0.backup v1.0.0.copied | sort)"
+  expect "so does removing it, and nothing else stays" "pass $before" \
+    "$(installer --uninstall) $(cd "$files" && find . -mindepth 1 | sed 's,^\./,,' | sort)"
+  expect "it says that too" yes "$(says "Kept $files/v1.0.0.backup, because it is not from this script")"
+
+  fresh
+  installer >/dev/null
+  mv "$files/current/scenarios" "$home/moved"
+  ln -s "$home/moved" "$files/current/scenarios"
+  installer --uninstall >/dev/null
+  expect "it does not follow links of the user" v1.0.0 "$(cat "$home/moved/one-ping.yaml")"
 
   # A mv that is interrupted once it has switched.
   fresh
@@ -153,6 +177,19 @@ for shell in "${@:-sh}"; do
   ! $fakes || expect "an update that is interrupted right after the switch leaves a version that works" "fail $two" \
     "$(path=$work/interrupted:$work/bin installer --version v1.1.0) $(installed)"
   installer >/dev/null
+
+  # A tar that is killed, and its shell too, so that nothing can clean up.
+  fresh
+  installer >/dev/null
+  # shellcheck disable=SC2016 # For that script.
+  printf '#!/bin/sh\nkill -KILL $PPID\n' >"$work/killed/tar"
+  if $fakes; then
+    expect "an update that is killed changes nothing" "fail $one 2" \
+      "$(path=$work/killed:$work/bin installer --version v1.1.0) $(installed) $(find "$home/.local/share/rusty-core" -name 'v*.??????' | wc -l)"
+    rm -r "$work"/tmp.*
+    installer --uninstall >/dev/null
+    expect "and what it left goes with the rest" "" "$(find "$home" -name 'v*')"
+  fi
 
   fresh
   mkdir -p "$home/.local/share/rusty-core"
@@ -170,6 +207,16 @@ for shell in "${@:-sh}"; do
   installer --uninstall >/dev/null
   expect "and goes later" "" "$(cat "$home/dotfiles/bashrc")"
   expect "a startup file that is a link stays one" dotfiles/bashrc "$(readlink "$home/.bashrc")"
+  rm "$home/dotfiles/bashrc"
+  installer >/dev/null
+  installer --uninstall >/dev/null
+  expect "also if it led nowhere, and again does" "dotfiles/bashrc ./.bashrc" "$(readlink "$home/.bashrc") $(left)"
+
+  fresh
+  touch "$home/.bashrc"
+  installer >/dev/null
+  installer --uninstall >/dev/null
+  expect "an empty startup file of the user stays, and one that the script made goes" ./.bashrc "$(left)"
 
   # Each of these is what a login shell reads, and whether that reads .bashrc.
   for file in .profile:no .bash_profile:no .bash_profile:yes; do

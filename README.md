@@ -115,9 +115,9 @@ The [container image](docs/container.md#verify) is signed in the same way. v0.2.
 
 ## Documentation
 
-The [documentation](docs/README.md) is in this repository, so each release has the one that fits it. That
-of [v0.3.0](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/README.md) is for the program that you downloaded
-above. These links stay on the branch that you are reading, and `main` can be ahead:
+The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.
+[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/README.md) is for the program
+that you downloaded above. These links stay on the branch that you are reading, and `main` can be ahead:
 
 | To | Read |
 |---|---|
