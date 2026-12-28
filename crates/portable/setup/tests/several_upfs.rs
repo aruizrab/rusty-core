@@ -294,6 +294,14 @@ fn the_dataset_says_why_a_upf_was_chosen() {
     assert_eq!(counted(&run(&edited(&[]))), expected);
 }
 
+/// Nothing was chosen, and older datasets keep their bytes.
+#[test]
+fn one_upf_is_not_a_choice() {
+    let run = run(include_str!("../../../../scenarios/one-ping.yaml"));
+    assert_eq!(run.open.len(), 1);
+    assert_eq!(run.choices, []);
+}
+
 /// Five viewers and five sensors are in the west, and five sensors in the east.
 #[test]
 fn upfs_share_sessions_by_weight() {
@@ -306,6 +314,46 @@ fn upfs_share_sessions_by_weight() {
         (r#"Ok(("central", FewestSessions))"#, 3),
     ]);
     assert_eq!(counted(&run), expected);
+}
+
+/// The UPF at the edge is nearer to the phones in the west, but gets only some of them.
+#[test]
+fn a_scenario_can_turn_off_the_preference_for_the_nearest_upf() {
+    let run = run(&edited(&[(
+        "  upfs:\n",
+        "  upf_choice: weighted\n  upfs:\n",
+    )]));
+    let expected = counts([
+        (r#"Ok(("edge", FewestSessions))"#, 7),
+        (r#"Ok(("central", FewestSessions))"#, 3),
+        (r#"Ok(("central", OnlyOneInReach))"#, 5),
+    ]);
+    assert_eq!(counted(&run), expected);
+}
+
+/// Only the pairs of a slice and a UPF that serves it count for how many addresses each has. Here
+/// they are nine, and with as many addresses as nine can have, the last range begins at 10.64.0.1.
+#[test]
+fn slices_that_a_upf_does_not_serve_take_no_addresses() {
+    let others = (1..8).map(|number| format!("    other-{number}: {{slices: [\"1\"]}}\n"));
+    let others: String = others.collect();
+    let run = run(&edited(&[
+        (r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#),
+        (
+            "    central:\n",
+            &format!("{others}    central:\n      slices: [\"1\"]\n"),
+        ),
+        (
+            "      gnbs: [west]\n",
+            "      gnbs: [west]\n      slices: [\"2\"]\n",
+        ),
+        (
+            "    first_supi: imsi-999700000000001\n",
+            "    first_supi: imsi-999700000000001\n    slice: \"2\"\n",
+        ),
+        (", server: cache}", "}"),
+    ]));
+    assert_eq!(run.addresses["viewers-1"], [Ipv4Addr::new(10, 64, 0, 1)]);
 }
 
 #[test]

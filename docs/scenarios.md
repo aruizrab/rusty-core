@@ -185,7 +185,7 @@ network:
 | `gnbs` | The gNBs that it reaches (N3) | All |
 | `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
 | `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
-| `slices` | The slices whose data sessions it takes | All |
+| `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
 | `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.

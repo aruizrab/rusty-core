@@ -632,12 +632,26 @@ fn a_group_with_a_slice_needs_a_way_for_that() {
   near: {slices: [\"2\"], gnbs: [west]}
 servers:
   cache: {}";
-    let group = |slice: &str| {
-        let step = "p: {at: 2s, who: many-1, do: ping, server: cache}";
-        let yaml = two_slices(upfs, &[step]);
-        yaml.replacen("count: 4", &format!("count: 4, slice: \"{slice}\""), 1)
-    };
-    parse(&group("2"));
-    let message = "no UPF for slice 1 reaches both west and cache";
-    rejects(&group("1"), &[("cache", message)]);
+    let traffic = "traffic: {every: 1s, uplink: {packets: 1, octets: 100}}, open_session_after: 1s, server: cache,";
+    // A step for one phone, one for all of them, and the traffic of the group.
+    for (step, keys) in [
+        ("p: {at: 2s, who: many-1, do: ping, server: cache}", ""),
+        ("p: {at: 2s, who: many, do: ping, server: cache}", ""),
+        ("", traffic),
+    ] {
+        let group = |slice: &str| {
+            let yaml =
+                two_slices(upfs, &[step]).replacen("gnbs: [west, east]}", "gnbs: [west]}", 1);
+            let keys = format!("count: 4, slice: \"{slice}\", {keys}");
+            yaml.replacen("count: 4,", &keys, 1)
+        };
+        parse(&group("2"));
+        let message = "no UPF for slice 1 reaches both west and cache";
+        rejects(&group("1"), &[("cache", message)]);
+    }
+    // With only one slice, the message does not name it.
+    let upfs = "upfs: {center: {servers: [internet]}, near: {gnbs: [west]}}\nservers: {cache: {}}";
+    let yaml = network(upfs, &["p: {at: 2s, who: many-2, do: ping, server: cache}"]);
+    let yaml = yaml.replacen("count: 4", "count: 4, slice: \"1\"", 1);
+    rejects(&yaml, &[("cache", "no UPF reaches both east and cache")]);
 }
