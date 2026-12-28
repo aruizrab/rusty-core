@@ -19,6 +19,7 @@ on:
     paths:
       - .github/duckdb.txt
       - .github/workflows/check-published.yml
+      - install.sh
       - scripts/check-published.sh
       - scripts/check-quick-start.sh
 
