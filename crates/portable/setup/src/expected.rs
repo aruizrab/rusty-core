@@ -5,7 +5,7 @@ use std::slice;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Snssai};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +45,9 @@ pub struct Expected {
     traffic: BTreeMap<NodeId, PduSessionId>,
     /// The phones that the core refuses.
     refused: ByPhone<()>,
-    /// The phones whose slices go away at times.
-    without_slices: BTreeSet<NodeId>,
+    /// The phones whose slices go away at times, with the one that does.
+    #[serde(with = "crate::pairs")]
+    without_slices: BTreeMap<NodeId, Snssai>,
     now: Now,
 }
 
@@ -151,7 +152,7 @@ impl Expected {
         {
             self.uncounted_traffic.insert(node);
         }
-        if self.without_slices.contains(&node) {
+        if self.without_slices.contains_key(&node) {
             self.expect_anything(node);
         }
         if self.now.halfway.contains(&node) {
@@ -167,10 +168,11 @@ impl Expected {
         self.refused.get(phone).is_some()
     }
 
-    /// Whether slices of the phone go away at times, so that nobody can say what it can do then.
+    /// The slice of the phone that goes away at times, so that nobody can say what it can do
+    /// then.
     #[must_use]
-    pub fn loses_slices(&self, phone: NodeId) -> bool {
-        self.without_slices.contains(&phone)
+    pub fn slice_that_goes_away(&self, phone: NodeId) -> Option<Snssai> {
+        self.without_slices.get(&phone).copied()
     }
 
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
@@ -211,14 +213,12 @@ impl Expected {
             let requested = requested.filter(|slice| subscribed.contains(slice));
             // The default one if the phone gets it, or else the lowest one.
             let first = requested.min_by_key(|slice| (default != Some(slice), **slice));
-            if first
-                .or(default)
-                .is_some_and(|slice| affected.contains(slice))
-            {
+            let gone = first.or(default).filter(|slice| affected.contains(slice));
+            if let Some(&slice) = gone {
                 let node = phone_node(supi);
                 self.expect_anything(node);
                 self.uncounted_pings.insert(node);
-                self.without_slices.insert(node);
+                self.without_slices.insert(node, slice);
             }
         }
     }

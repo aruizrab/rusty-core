@@ -113,9 +113,10 @@ What a phone could not do is only a `note` if something that had happened by the
 - A fault had struck, anywhere in the network.
 - The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register. That it had nothing
   to replay still counts.
-- Its slice had [gone away](scenarios.md#slices-that-go-away).
-- For a burst of [traffic](scenarios.md#traffic) only: the phone had lost its registration or a data session, and
-  opened none since. Nobody tells it to send a burst.
+- Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
+
+A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
+send one.
 
 With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
 should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing always

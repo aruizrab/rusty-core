@@ -304,13 +304,15 @@ fn a_phone_that_the_core_should_refuse_may_be_unable() {
 fn traffic_that_a_step_ends_is_not_a_step_that_failed() {
     let group = "groups:\n  m:\n    count: 1\n    gnbs: [gnb-1]\n    first_supi: imsi-999700000000100\n    \
                  open_session_after: 1s\n    traffic: {every: 2s, timing: steady, uplink: {packets: 2, octets: 200}}\n";
-    for end in [
-        "network_deregister",
-        "close_session",
-        "network_close_session",
+    let reopen = "\n  other: {at: 15s, who: m-1, do: open_session, session: 2}";
+    for (end, then) in [
+        ("network_deregister", ""),
+        ("close_session", ""),
+        ("network_close_session", ""),
+        ("close_session", reopen),
     ] {
         let yaml = long(&format!(
-            "  in: {{at: 1s, who: m, do: register}}\n  out: {{at: 10s, who: m-1, do: {end}}}"
+            "  in: {{at: 1s, who: m, do: register}}\n  out: {{at: 10s, who: m-1, do: {end}}}{then}"
         ))
         .replace("\ncapture:", &format!("\n{group}\ncapture:"));
 
@@ -349,4 +351,21 @@ fn a_fault_with_nobody_to_strike_is_named_once() {
     let (dataset, _) = record(&yaml, None);
 
     assert_eq!(dataset.problems, ["faults: fault `none` struck nothing"]);
+}
+
+#[test]
+fn the_outage_of_another_slice_excuses_nothing() {
+    let yaml = long(
+        "  a: {at: 5s, for: 1s, who: nssf, do: withdraw_slice, slice: \"3\"}\n  \
+         b: {at: 20s, for: 1s, who: nssf, do: withdraw_slice, slice: \"1\"}\n  \
+         p: {at: 10s, who: phone-1, do: ping, session: 7}",
+    )
+    .replace("  slices: [\"1\"]", "  slices: [\"1\", \"3\"]\n  nssf: {}");
+
+    let (problems, _) = steps(&yaml);
+
+    assert_eq!(
+        problems,
+        json!(["phone-1 could not send a ping at 10.000000000 s"])
+    );
 }
