@@ -427,16 +427,18 @@ sessions.
 | `fans-7`, `fans`, `gnb-2` | One phone, a whole group, one gNB |
 | `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
 | `{of: fans, share: "80%"}` | A share of them |
-| `{of: fans, count: 20}` | Exactly so many of them, or all if there are fewer |
+| `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
 | `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
 The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
-With `at_gnb` or `step` alone, all phones and groups count. `share`, `count` and `except` need one of the other keys.
+With `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+`share`, `count` and `except` need one of the other keys.
 
 - **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
-  `count` is exact, unless there are fewer to choose from, such as at a gNB. Then all of them do it, and the run goes on.
+  `count` is exact, unless only the run shows that there are fewer to choose from, such as at a gNB. Then all of them
+  do it, and the run goes on.
 - **The seed and the name of the step decide who it is.** So two steps with the same share are for different phones,
   and `step` is for the same ones again. If the group gets more phones, a share stays the same except for the new
   ones. With `count`, a new one can take the place of another.

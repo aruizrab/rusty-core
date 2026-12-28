@@ -245,6 +245,13 @@ fn rejects_parts_that_cannot_be() {
     let only = "a: {at: 9s, do: withdraw_slice, slice: 1, who: {of: nssf}}";
     let message = "this step is for one function, so write its name here";
     rejects(&[only], &[("{of", message)]);
+    let first = "a: {at: 8s, do: restart, who: [gnb-1, amf]}";
+    let again = "b: {at: 9s, do: restart, who: {step: a}}";
+    let message = "only phones can be chosen without `of`, so say there which gNBs or \
+                   core functions to choose from";
+    rejects(&[first, again], &[("{step: a}", message)]);
+    let again = "b: {at: 9s, do: restart, who: {of: [gnb-1, amf], step: a}}";
+    assert!(Scenario::parse(&written(&[first, again])).is_ok());
     let gnbs = "a: {at: 9s, do: restart, who: {at_gnb: gnb-1}}";
     let message = "only phones are at a gNB, and this step is not for them";
     rejects(&[gnbs], &[("gnb-1", message)]);

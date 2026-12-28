@@ -469,6 +469,11 @@ impl File {
             let message = "this does not say whom to choose from, so add `of`, `at_gnb` or `step`";
             problems.add(step.who.referenced, message.to_owned());
         }
+        if choice.of.is_none() && choice.step.is_some() && is_for != For::Phones {
+            let message = "only phones can be chosen without `of`, so say there which gNBs or core \
+                           functions to choose from";
+            problems.add(step.who.referenced, message.to_owned());
+        }
         if let Some(of) = &choice.of {
             self.check_named(&of.value, of.referenced, is_for, problems);
         }
