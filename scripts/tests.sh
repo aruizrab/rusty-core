@@ -65,32 +65,50 @@ expect "a milestone is updated if it exists and created if not" "1 -X PATCH repo
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
 
-labelled() { # state, labels, comment of the workflow if there is one: what the check does
+labelled() { # state, labels, comments as author:id:body: what the check writes
   # shellcheck disable=SC2317,SC2329 # The script under test calls it.
   gh() {
     if [[ $* == *'-X '* ]]; then
-      if [[ $* == *DELETE* ]]; then echo delete; else grep -o '^- .*' <<<"${*: -1}" | tr -d '`' | cut -d' ' -f2- | paste -sd ';'; fi >&3
+      local call="$*" method path
+      method=${call#*-X } path=${method#* }
+      method=${method%% *} path=${path%% *}
+      echo "$method ${path#repos/a/b/issues/}" >&3
+      [[ $method == DELETE ]] && return
+      [[ ${*: -1} == 'body=<!-- issue-labels -->'* ]] || echo "no marker" >&3
+      grep '^- ' <<<"${*: -1}" | tr -d '`' | cut -d' ' -f2- >&3
     elif [[ $2 == --paginate ]]; then
-      echo "$comment"
+      jq -nc --arg all "$comments" '[$all | split(";")[] | split(":") | {user: {login: .[0]}, id: (.[1] | tonumber), body: .[2]}]' |
+        jq -r "${*: -1}"
     else
-      jq -nc --arg state "$state" --arg labels "$labels" '{$state, labels: [$labels | split(" ")[] | {name: .}]}'
+      jq -nc --arg state "$state" --arg labels "$labels" --argjson pr "${pr:-false}" \
+        '{$state, labels: [$labels | split(" ")[] | {name: .}]} + if $pr then {pull_request: {}} else {} end'
     fi
   }
   export -f gh
-  local -x state=$1 labels=$2 comment=${3:-}
-  GH_REPO=a/b bash -c 'scripts/check-issue-labels.sh 1' 3>&1
+  local -x state=$1 labels=$2 comments=${3:-}
+  GH_REPO=a/b bash -c 'scripts/check-issue-labels.sh 1' 3>&1 | paste -sd ';'
   unset -f gh
 }
+ours='github-actions[bot]:7:<!-- issue-labels -->'
+others='somebody:8:<!-- issue-labels -->;github-actions[bot]:9:a report'
+complete='status:ready type:bug priority:low area:amf area:smf'
 expect "an issue in triage may lack labels" "" "$(labelled open status:triage)"
-expect "a complete issue gets no comment" "" "$(labelled open 'status:ready type:bug priority:low area:amf area:smf')"
-expect "what is missing is named" "exactly one type: label;exactly one priority: label;at least one area: label" \
-  "$(labelled open status:ready)"
-expect "two priorities are one too many" "exactly one priority: label" \
+expect "also while the old status is still there" "" "$(labelled open 'status:ready status:triage')"
+expect "a complete issue gets no comment" "" "$(labelled open "$complete")"
+expect "what is missing is named" "POST 1/comments;exactly one type: label;exactly one priority: label;at least one area: label" \
+  "$(labelled open status:ready "$others")"
+expect "two types are one too many" "POST 1/comments;exactly one type: label" \
+  "$(labelled open 'status:ready type:bug type:docs priority:low area:amf')"
+expect "so are two priorities" "POST 1/comments;exactly one priority: label" \
   "$(labelled open 'status:blocked type:bug priority:low priority:high area:amf')"
-expect "a label that is nowhere defined is named" "a label of .github/labels.json in place of area:gnb" \
+expect "a label that is nowhere defined is named" "POST 1/comments;a label of .github/labels.json in place of area:gnb" \
   "$(labelled open 'status:ready type:bug priority:low area:amf area:gnb')"
-expect "the comment goes when nothing is missing" delete "$(labelled open 'status:ready type:bug priority:low area:amf' 7)"
+expect "the comment is updated, not repeated" "PATCH comments/7;exactly one priority: label" \
+  "$(labelled open 'status:ready type:bug area:amf' "$others;$ours")"
+expect "only the own comments go when nothing is missing" "DELETE comments/7;DELETE comments/6" \
+  "$(labelled open "$complete" "$others;$ours;github-actions[bot]:6:<!-- issue-labels -->")"
 expect "a closed issue is left alone" "" "$(labelled closed status:ready)"
+expect "so is a pull request" "" "$(pr=true labelled open status:ready)"
 
 # scripts/prepare-release.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }

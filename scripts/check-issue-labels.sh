@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Say in a comment what labels an open issue lacks once it is past triage, as
 # docs/tracking.md asks, and take the comment away when nothing is missing.
-# Called by .github/workflows/issue-labels.yml.
+# Called by .github/workflows/issue-labels.yml, and by scripts/track-issue.sh,
+# because GitHub starts no workflow for what a workflow changed.
 # Usage: GH_REPO=owner/name scripts/check-issue-labels.sh <issue>
 set -euo pipefail
 
@@ -15,7 +16,8 @@ problems=$(jq -r --argjson defined "$defined" '
   [.labels[].name] as $names
   | def count(prefix): [$names[] | select(startswith(prefix))] | length;
     if .state != "open" or has("pull_request")
-      or ([$names[] | select(startswith("status:") and . != "status:triage")] | length) == 0
+      # With both, tracking has not yet taken the other status away.
+      or ($names | index("status:triage")) or count("status:") == 0
     then empty
     else
       (if count("type:") != 1 then "- exactly one `type:` label" else empty end),
@@ -26,14 +28,18 @@ problems=$(jq -r --argjson defined "$defined" '
     end' <<<"$data")
 
 # Anyone can write the marker, so only a comment of the workflow counts.
-comment=$(gh api --paginate "repos/$GH_REPO/issues/$issue/comments?per_page=100" \
-  --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+comments=$(gh api --paginate "repos/$GH_REPO/issues/$issue/comments?per_page=100" \
+  --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
 
 if [[ -z $problems ]]; then
-  [[ -z $comment ]] || gh api --silent -X DELETE "repos/$GH_REPO/issues/comments/$comment"
+  # Two runs at once can each have written one.
+  for comment in $comments; do
+    gh api --silent -X DELETE "repos/$GH_REPO/issues/comments/$comment"
+  done
   exit 0
 fi
 
+comment=${comments%%$'\n'*}
 body="$marker
 This issue is past triage, so it needs, as [tracking](https://github.com/$GH_REPO/blob/main/docs/tracking.md#issues) says:
 

@@ -9,4 +9,5 @@ description: "Create a GitHub issue for Rusty Core with everything that it needs
 3. **Write the body** with the fields of the matching form in [.github/ISSUE_TEMPLATE](../../ISSUE_TEMPLATE).
    `gh` skips the form, so copy its headings.
 4. **Choose** the labels, the milestone and what blocks it by the rules.
-5. **Create** it with all of them at once.
+5. **Create** it with the labels and the milestone at once. Then add the "blocked by" links, which only an issue
+   that exists can have.
