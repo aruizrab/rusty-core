@@ -13,8 +13,12 @@ export const page = {
     { in: "../docs/style/mark.svg", out: "mark" },
     { in: "example/events.parquet", out: "example/events" },
     { in: "example/manifest.json", out: "example/manifest" },
+    ...["moving-phones", "faults", "slices", "misbehaving-phones", "one-ping"].map((name) => ({
+      in: `../scenarios/${name}.yaml`,
+      out: `scenarios/${name}`,
+    })),
   ],
-  loader: { ".html": "copy", ".svg": "copy", ".parquet": "copy", ".json": "copy" },
+  loader: { ".html": "copy", ".svg": "copy", ".parquet": "copy", ".json": "copy", ".yaml": "copy" },
   outdir: "dist",
   bundle: true,
   format: "esm",

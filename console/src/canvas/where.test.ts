@@ -33,6 +33,13 @@ describe("the map", () => {
     assert.equal(a[1], b[1]);
     assert.ok(plot.at({ x: 0, y: 3000 })[1] < a[1]);
     assert.ok(plot.right <= 335 && plot.left >= 335 - 700, "it ends before the core");
+    const none = new Int32Array();
+    const measured = { row: none, node: none, x: none, y: none, gnb: none, rsrp: none, sinr: none };
+    const early = plotOf(other({ measured }));
+    assert.ok(early);
+    const room = 0.2 * 60_000 * early.scale - 1e-6;
+    const [x, y] = early.at(early.sites.find(({ node }) => node === west) as Radio["sites"][0]);
+    assert.ok(x - early.left >= room && y - early.top >= room, "there is room before phones say where they are");
   });
 
   test("is there only if the place of every gNB is known, and not for too many", () => {
