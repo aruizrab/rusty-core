@@ -94,7 +94,7 @@ It cannot do this for pull requests from forks, so a maintainer does.
 ## Nothing only elsewhere
 
 Whoever has only this repository must be able to take up the work. So nothing that this needs may stay in a session, on a
-machine, or in the notes or files of an agent:
+machine, or in the notes or files of an agent, except [what must not be public](#what-must-not-be-public):
 
 - **Code:** push it before you stop, also unfinished. If your pull request is on the branch, or the work waits for
   another one, use a branch of its own without a pull request, which starts no checks. A comment on the issue names the
@@ -106,8 +106,20 @@ machine, or in the notes or files of an agent:
 - **What you learned:** put it where the next one will look. That is the document about the topic, a comment in the code, or
   [Working on the core](working.md) for traps. Measurements and sources for open work go on its issue.
 
-The other way round, this repository is public. Never write personal things about the maintainer here, such as whom they work with
-or why they need something, and no links to private chats or files. If you are not sure, leave it out and ask them.
+### What must not be public
+
+This repository is public. These never go here, neither in code nor in an issue:
+
+- **A vulnerability before its advisory is published**, and its fix. That is one that somebody
+  [reported privately](../SECURITY.md), or one that you found and that is [a vulnerability by this test](breaking.md). Push no
+  branch for it and do not mention it on an issue or in a pull request. This comes before all of the above. Other bugs go
+  on issues as always.
+- **Secrets and data of real subscribers.**
+- **Personal things about the maintainer**, such as whom they work with or why they need something, and quotes from
+  private chats. Write down what was decided, not the conversation. Do not link to private chats or files either. Only the
+  links that a tool adds to commits and descriptions may stay.
+
+If you are not sure, leave it out and ask the maintainer.
 
 ## Comments
 
