@@ -31,12 +31,13 @@ say() { printf '%s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
-# shellcheck disable=SC2329 # The trap calls it.
+# shellcheck disable=SC2317,SC2329 # The trap calls it.
 finish() {
   status=$?
   trap - EXIT
   rm -rf "$work"
-  [ -z "$new" ] || rm -rf "$new"
+  # It can end right after the switch to the new version, which then has to stay.
+  [ -z "$new" ] || [ "$(readlink "$base/current" || true)" = "${new##*/}" ] || rm -rf "$new" "$new.link"
   exit "$status"
 }
 
@@ -53,7 +54,9 @@ find_target() {
   case $(uname -s) in
     Linux) ;;
     Darwin) fail "there is no program for macOS yet. $guide#other-systems says what works there" ;;
-    *) fail "there is no program for $(uname -s). On Windows, use a Linux distribution in WSL. More: $guide#other-systems" ;;
+    MINGW* | MSYS* | CYGWIN*)
+      fail "there is no program for Windows yet. Use a Linux distribution in WSL. More: $guide#other-systems" ;;
+    *) fail "there is no program for $(uname -s). More: $guide#other-systems" ;;
   esac
   case $(uname -m) in
     x86_64 | amd64) target=x86_64-unknown-linux-musl ;;
@@ -73,7 +76,9 @@ download() {
     fail "could not download $url. Is there a network, and is ${tag:-a release} on https://github.com/$repo/releases?"
   found=$(sed -nE "s/^([0-9a-f]{64})  rusty-core-(v[0-9][0-9A-Za-z.-]*)-$target\.tar\.gz\$/\1 \2/p" "$work/SHA256SUMS")
   sum=${found%% *}
-  [ -n "$found" ] && [ "$found" = "$sum ${tag:-${found#* }}" ] || fail "$url does not list one program for $target"
+  if [ -z "$found" ] || [ "$found" != "$sum ${tag:-${found#* }}" ]; then
+    fail "$url does not list one program for $target"
+  fi
   tag=${found#* }
 
   name=rusty-core-$tag-$target.tar.gz
@@ -128,13 +133,16 @@ unpack() {
 
   old=$(readlink "$base/current" || true)
   ln -s "${new##*/}" "$new.link"
-  mv -fT "$new.link" "$base/current" || { rm -f "$new.link"; fail "could not replace $base/current"; }
+  mv -fT "$new.link" "$base/current" || fail "could not replace $base/current"
   new=''
   is_ours || ln -s "$base/current/rusty-core" "$link"
   case $old in
     */*) ;;
     v*.??????) remove_version "$base/$old" ;;
   esac
+  # What interrupted runs left. Another run that is under way has a newer one.
+  find "$base" -maxdepth 1 -name 'v*.??????' -mmin +60 >"$work/left"
+  while IFS= read -r directory; do remove_version "$directory" >/dev/null; done <"$work/left"
 }
 
 # Removes the files of a version that are as they were installed.
@@ -163,7 +171,8 @@ set_lines() {
 }
 
 startup_files() {
-  printf '%s\n' "$HOME/.bashrc" "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.profile" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rusty-core.fish"
+  printf '%s\n' "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" \
+    "${ZDOTDIR:-$HOME}/.zshrc" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rusty-core.fish"
 }
 
 add_to_path() {
@@ -171,22 +180,31 @@ add_to_path() {
   say
   add=$line shell=${SHELL:-}
   case ${shell##*/} in
-    bash) file=$HOME/.bashrc ;;
+    bash)
+      # A login shell, as over SSH, reads only the first of these. Mostly, that reads .bashrc too.
+      for file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do [ ! -e "$file" ] || break; done
+      if ! grep -qs bashrc "$file"; then add_line; fi
+      file=$HOME/.bashrc
+      ;;
     zsh) file=${ZDOTDIR:-$HOME}/.zshrc ;;
     fish) file=${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/rusty-core.fish add=$fish_line ;;
     *) file=$HOME/.profile ;;
   esac
-  if [ "$path" = no ]; then
-    say "$bin is not in your PATH. This line in $file would add it:"
-  elif [ -e "$file" ] && grep -qxF "$add" "$file"; then
-    say "$file already adds $bin to your PATH, for new terminals. For this one:"
-  elif mkdir -p "${file%/*}" 2>/dev/null && append 2>/dev/null; then
-    say "Added $bin to your PATH with a line at the end of $file."
-    say "That works in new terminals. For this one:"
-  else
-    say "Could not change $file. Add this line to it, because $bin is not in your PATH:"
-  fi
+  add_line
+  say "For this terminal:"
   say "  ${add% "$mark"}"
+}
+
+add_line() { # Adds the line to the file, or says why not.
+  if [ "$path" = no ]; then
+    say "$bin is not in your PATH. The line below in $file would add it."
+  elif [ -e "$file" ] && grep -qxF "$add" "$file"; then
+    say "$file already adds $bin to your PATH, for new terminals."
+  elif mkdir -p "${file%/*}" 2>/dev/null && append 2>/dev/null; then
+    say "Added $bin to your PATH, for new terminals, with a line at the end of $file."
+  else
+    say "Could not change $file. Add the line below to it, because $bin is not in your PATH."
+  fi
 }
 
 append() {
@@ -198,7 +216,7 @@ remove_from_path() {
   startup_files >"$work/startup"
   while IFS= read -r file; do
     if [ ! -f "$file" ] || ! grep -qxF -e "$line" -e "$fish_line" "$file"; then continue; fi
-    if [ -d "$bin" ]; then
+    if [ -n "$(ls -A "$bin/" 2>/dev/null)" ]; then
       say "Kept the line in $file that adds $bin to your PATH, because other programs are there"
       continue
     fi
@@ -220,6 +238,9 @@ install() {
   find_target
   if [ -e "$link" ] || [ -L "$link" ]; then
     is_ours || fail "$link is there already, and not from this script. Move it away first"
+  fi
+  if [ -e "$base/current" ] && [ ! -L "$base/current" ]; then
+    fail "$base/current is there already, and not from this script. Move it away first"
   fi
   download
   check_signature
@@ -295,7 +316,7 @@ main() {
   new=''
   work=$(mktemp -d)
   trap finish EXIT
-  trap 'exit 130' HUP INT TERM
+  trap 'echo interrupted >&2; exit 130' HUP INT TERM
   case $action in
     install) install ;;
     uninstall) uninstall ;;

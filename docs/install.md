@@ -6,7 +6,7 @@ curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh
 
 This installs the newest official [release](https://github.com/aruizrab/rusty-core/releases) for the user who runs it,
 without root and without questions. It needs Linux on x86-64 or ARM64, curl or wget, `tar` and `gzip`. With wget, begin with
-`wget -qO-` instead of `curl -fsSL`. You can [read the script](../install.sh) first.
+`wget -qO-` instead of `curl -fsSL`. The wget of plain BusyBox does not check who it talks to, so use curl there. You can [read the script](../install.sh) first.
 
 Run it again to update. Add `| sh -s -- --uninstall` instead of `| sh` to remove it.
 
@@ -24,7 +24,7 @@ Run it again to update. Add `| sh -s -- --uninstall` instead of `| sh` to remove
 |---|---|
 | `~/.local/share/rusty-core` | The unpacked release. `current` in it is the version in use, with example scenarios in `current/scenarios` |
 | `~/.local/bin/rusty-core` | A link to the program |
-| `~/.bashrc`, `~/.zshrc`, `~/.config/fish/conf.d/rusty-core.fish` or, for other shells, `~/.profile` | One line that adds `~/.local/bin` to your `PATH`, only if it is not there yet. The script says so, and new terminals then find `rusty-core` |
+| `~/.bashrc`, `~/.zshrc`, `~/.config/fish/conf.d/rusty-core.fish` or, for other shells, `~/.profile` | One line that adds `~/.local/bin` to your `PATH`, only if it is not there yet. If a login shell of bash does not read `~/.bashrc`, the file that it reads gets the line too. The script says so, and new terminals then find `rusty-core` |
 
 Nothing else, and there are no settings to choose: a scenario or a configuration file says everything about a run.
 Copy the example scenarios before you change them.

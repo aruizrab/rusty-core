@@ -16,7 +16,8 @@ expect() { # name, expected, actual
 }
 
 # Everything that the script may use, and nothing else that this machine has.
-mkdir "$work/bin" "$work/web" "$work/uname"
+mkdir "$work/bin" "$work/web" "$work/uname" "$work/interrupted"
+install -m 755 /dev/null "$work/interrupted/mv"
 for tool in awk bash busybox cat chmod cp cut dash find grep gzip id ln ls mkdir mktemp mv readlink rm rmdir sed sh sha256sum tail tar; do
   if found=$(command -v "$tool"); then ln -s "$found" "$work/bin/"; fi
 done
@@ -90,6 +91,7 @@ for shell in "${@:-sh}"; do
   printf 'alias a=b' >"$home/.bashrc"
   expect "it installs" pass "$(installer)"
   expect "the newest version" "$one" "$(installed)"
+  # shellcheck disable=SC2016 # The new shell expands it.
   expect "a new terminal finds it" "$one" "$(env -i HOME="$home" PATH="$work/bin" sh -c '. "$HOME/.bashrc"; rusty-core --version')"
   expect "it says what it did not check" yes "$(says 'its signature was not checked, because the GitHub CLI (gh) is not installed')"
   expect "it says which file it changed" yes "$(says "line at the end of $home/.bashrc")"
@@ -130,6 +132,29 @@ for shell in "${@:-sh}"; do
   expect "it removes what a crash left" no "$([[ -e $home/.local/share/rusty-core/v1.0.0.abcdef ]] && echo yes || echo no)"
 
   fresh
+  installer >/dev/null
+  mkdir "$home/.local/share/rusty-core/"{v1.0.0.oldold,v1.0.0.newnew}
+  touch -d '2 hours ago' "$home/.local/share/rusty-core/"{v1.0.0.oldold,v1.0.0.??????}
+  touch "$home/.local/share/rusty-core/v1.0.0.newnew"
+  installer >/dev/null
+  expect "an update removes what an old crash left, but not what another run is making" "pass newnew" \
+    "$(installer) $(cd "$home/.local/share/rusty-core" && find . -name 'v*' ! -name "$(readlink current)" | sed 's/.*\.//' | paste -sd ' ')"
+
+  # A mv that is interrupted once it has switched.
+  fresh
+  installer >/dev/null
+  # shellcheck disable=SC2016 # For that script.
+  printf '#!/bin/sh\n%s "$@"\ncase $* in */current) kill -TERM $PPID ;; esac\n' "$(command -v mv)" >"$work/interrupted/mv"
+  expect "an update that is interrupted right after the switch leaves a version that works" "fail $two" \
+    "$(path=$work/interrupted:$work/bin installer --version v1.1.0) $(installed)"
+  installer >/dev/null
+
+  fresh
+  mkdir -p "$home/.local/share/rusty-core"
+  echo mine >"$home/.local/share/rusty-core/current"
+  expect "a file of the user is not replaced" "fail mine" "$(installer) $(cat "$home/.local/share/rusty-core/current")"
+
+  fresh
   mkdir -p "$home/.local/bin" "$home/dotfiles"
   touch "$home/.local/bin/other" "$home/dotfiles/bashrc"
   ln -s dotfiles/bashrc "$home/.bashrc"
@@ -141,6 +166,17 @@ for shell in "${@:-sh}"; do
   expect "and goes later" "" "$(cat "$home/dotfiles/bashrc")"
   expect "a startup file that is a link stays one" dotfiles/bashrc "$(readlink "$home/.bashrc")"
 
+  # Each of these is what a login shell reads, and whether that reads .bashrc.
+  for file in .profile:no .bash_profile:no .bash_profile:yes; do
+    fresh
+    [[ $file != .bash_profile:no ]] || echo true >"$home/.bash_profile"
+    [[ $file != *:yes ]] || echo '. ~/.bashrc' >"$home/.bash_profile"
+    installer >/dev/null
+    expect "a login shell finds it with $file" "$one" "$(env -i HOME="$home" PATH="$work/bin" bash -lc 'rusty-core --version')"
+    expect "with one line in $file" "$([[ $file == *:yes ]] && echo 0 || echo 1)" "$(grep -c installer "$home/${file%:*}")"
+    installer --uninstall >/dev/null
+    expect "which goes again" "" "$(grep -rs installer "$home" || true)"
+  done
   for login in zsh:.zshrc fish:.config/fish/conf.d/rusty-core.fish dash:.profile :.profile; do
     fresh
     file=${login#*:}
