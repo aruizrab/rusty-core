@@ -10,7 +10,8 @@ issue=$1
 marker='<!-- issue-labels -->'
 
 data=$(gh api "repos/$GH_REPO/issues/$issue")
-problems=$(jq -r '
+defined=$(jq -c '[.[].name]' "$(dirname "$0")/../.github/labels.json")
+problems=$(jq -r --argjson defined "$defined" '
   [.labels[].name] as $names
   | def count(prefix): [$names[] | select(startswith(prefix))] | length;
     if .state != "open" or has("pull_request")
@@ -19,7 +20,9 @@ problems=$(jq -r '
     else
       (if count("type:") != 1 then "- exactly one `type:` label" else empty end),
       (if count("priority:") != 1 then "- exactly one `priority:` label" else empty end),
-      (if count("area:") == 0 then "- at least one `area:` label" else empty end)
+      (if count("area:") == 0 then "- at least one `area:` label" else empty end),
+      # GitHub makes up a label that the file does not have, without saying so.
+      ($names - $defined | .[] | "- a label of `.github/labels.json` in place of `\(.)`")
     end' <<<"$data")
 
 # Anyone can write the marker, so only a comment of the workflow counts.

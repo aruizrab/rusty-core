@@ -96,8 +96,8 @@ mechanical parts:
 
 It cannot do this for pull requests from forks, so a maintainer does.
 
-When an issue past triage lacks a type, a priority or an area, or has two types or priorities, [another
-workflow](../.github/workflows/issue-labels.yml) says so in a comment there, and removes it once that is put right.
+When an issue past triage lacks a type, a priority or an area, has two types or priorities, or has a label that the
+file above lacks, [another workflow](../.github/workflows/issue-labels.yml) says so in a comment there, and removes it once that is put right.
 
 ## Comments
 

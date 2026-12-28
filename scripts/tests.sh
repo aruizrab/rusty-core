@@ -77,7 +77,8 @@ labelled() { # state, labels, comment of the workflow if there is one: what the 
     fi
   }
   export -f gh
-  state=$1 labels=$2 comment=${3:-} GH_REPO=a/b bash -c 'export state labels comment; scripts/check-issue-labels.sh 1' 3>&1
+  local -x state=$1 labels=$2 comment=${3:-}
+  GH_REPO=a/b bash -c 'scripts/check-issue-labels.sh 1' 3>&1
   unset -f gh
 }
 expect "an issue in triage may lack labels" "" "$(labelled open status:triage)"
@@ -86,6 +87,8 @@ expect "what is missing is named" "exactly one type: label;exactly one priority:
   "$(labelled open status:ready)"
 expect "two priorities are one too many" "exactly one priority: label" \
   "$(labelled open 'status:blocked type:bug priority:low priority:high area:amf')"
+expect "a label that is nowhere defined is named" "a label of .github/labels.json in place of area:gnb" \
+  "$(labelled open 'status:ready type:bug priority:low area:amf area:gnb')"
 expect "the comment goes when nothing is missing" delete "$(labelled open 'status:ready type:bug priority:low area:amf' 7)"
 expect "a closed issue is left alone" "" "$(labelled closed status:ready)"
 
