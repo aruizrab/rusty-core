@@ -25,12 +25,15 @@ Usage:
                                        The same, as a new run that names the saved one
   rusty-core serve [<configuration>]   Offer the control API, with which programs
                                        create and watch runs, until it is interrupted
+  rusty-core call [<option>...] [<call> [<field>=<value>...]]
+                                       Make a call of the control API of a live
+                                       core. --help lists the calls and options
   rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version
 ```
 
-Only the program for Linux has `run`. `--help` works only without a command before it
+Only the program for Linux has `run`. `--help` works only without a command before it, except for `call`
 ([#798](https://github.com/aruizrab/rusty-core/issues/798)).
 
 ## Commands
@@ -44,6 +47,7 @@ Only the program for Linux has `run`. `--help` works only without a command befo
 | `play`, `restore`, `fork` | Going through a run step by step, saving it and going on later | [Playing](playing.md) |
 | `run` | A core in real time, for radios and phones outside | [Run](run.md) |
 | `serve` | Controlling runs from other programs, over gRPC or REST | [Control API](control-api.md) |
+| `call` | Making any call of that API from a shell, a script or a prompt, on this machine or another | [Control API](control-api.md#command-line) |
 
 ## What they have in common
 
@@ -56,5 +60,6 @@ Only the program for Linux has `run`. `--help` works only without a command befo
 - **Output:** what happens goes to standard output, and problems go to standard error. A large run prints many lines, so
   send them to a file or through `tail`.
 - **No questions:** no command waits for an answer, so all work in scripts. `play`, `restore` and `fork` read their commands
-  from standard input.
-- **No settings elsewhere:** nothing comes from environment variables or a file in your home directory.
+  from standard input, and `call` does if it names no call.
+- **No settings elsewhere:** nothing comes from environment variables or a file in your home directory. Only `call` can take
+  the address, the token file and the certificates of a core from variables.

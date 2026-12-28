@@ -192,7 +192,7 @@ The documents write `cargo run --` for a clone. With an installed program, that 
 | Files, columns, labels and measurements of a recording | `docs/datasets.md` |
 | Pause, step, save, fork | `docs/playing.md` |
 | How many phones, how fast, how much memory | `docs/performance.md` |
-| Control runs from a program, over REST or gRPC | `docs/control-api.md` |
+| Control a live core: from the command line with `call`, or from a program over REST or gRPC | `docs/control-api.md` |
 | UERANSIM, PacketRusher or other radios outside | `docs/run.md`, `docs/container.md`, `docs/sctp.md` |
 | Run a network or see a recording in a browser | `docs/console.md` |
 | What works, what is planned, what changed | `README.md`, `CHANGELOG.md` |
