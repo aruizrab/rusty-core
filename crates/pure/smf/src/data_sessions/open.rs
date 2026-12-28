@@ -25,8 +25,9 @@ use super::{
     encode, update_error,
 };
 use crate::{
-    Event, NotSent, Smf, Timer,
+    Event, NoUpf, NotSent, Smf, Timer, UpfReason,
     policy::{self, Anchor, Refusal, Terms, Wish},
+    pool::Pool,
     rules::{self, PlaneChange},
 };
 
@@ -247,7 +248,7 @@ impl Smf {
         until: Time,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Stage, Refusal> {
-        if self.reaches(id, |upf| self.is_associated(upf)) || !self.is_returning(id) {
+        if !self.has_to_wait(id) {
             return self.create_user_plane(id, terms, until, ctx);
         }
         if let Some(session) = self.data_sessions.contexts.get(&id) {
@@ -266,24 +267,43 @@ impl Smf {
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
-        let (slice, dnn, gnb) = (session.slice, session.dnn.clone(), session.gnb);
-        let network = self.config.networks.get(&slice);
-        let network = network.and_then(|networks| networks.get(&dnn));
+        let (slice, dnn) = (session.slice, session.dnn.clone());
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
         );
-        let network = network.ok_or(failure)?;
-        let anchor = network.anchor_for(gnb, |upf| self.is_associated(upf));
-        let &Anchor { upf, addresses, .. } = anchor.ok_or(no_upf)?;
+        let no_address = Refusal::new(
+            nsmf::Error::InsufficientResources,
+            SmCause::InsufficientSliceAndDnnResources,
+        );
+        let chosen = self.choose_upf(session, |upf| self.is_associated(upf));
+        let chosen = chosen.ok_or(failure)?;
+        // Otherwise there is nothing to choose.
+        if self.config.upfs.len() > 1 {
+            let (supi, session) = (session.supi, session.session);
+            ctx.emit(|| match chosen {
+                Ok((anchor, reason)) => Event::UpfChosen {
+                    supi,
+                    session,
+                    upf: anchor.upf,
+                    reason,
+                },
+                Err(reason) => Event::NoUpf {
+                    supi,
+                    session,
+                    reason,
+                },
+            });
+        }
+        let (&Anchor { upf, addresses, .. }, _) = chosen.map_err(|why| match why {
+            NoUpf::OutOfReach | NoUpf::NotWorking => no_upf,
+            NoUpf::NoAddresses => no_address,
+        })?;
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();
         let pool = pools.entry(upf).or_default();
-        let address = pool.take(addresses).ok_or(Refusal::new(
-            nsmf::Error::InsufficientResources,
-            SmCause::InsufficientSliceAndDnnResources,
-        ))?;
+        let address = pool.take(addresses).ok_or(no_address)?;
         // The message can only fail if a rate cannot be written.
         let accept = rules::accept(&terms, address, slice, dnn.clone());
         let session = self.data_sessions.contexts.get_mut(&id);
@@ -351,48 +371,45 @@ impl Smf {
         }
     }
 
-    /// Whether a UPF for a session restarted, with which the SMF will soon set up a new association.
-    fn is_returning(&self, id: SmContextRef) -> bool {
-        self.reaches(id, |upf| self.returning.contains(&upf))
+    /// Chooses among the UPFs that are like this. `None` if the SMF does not know the network.
+    fn choose_upf(
+        &self,
+        session: &DataSession,
+        is_usable: impl Fn(NodeId) -> bool,
+    ) -> Option<Result<(&Anchor, UpfReason), NoUpf>> {
+        let networks = self.config.networks.get(&session.slice)?;
+        let network = networks.get(&session.dnn)?;
+        let pools = self.data_sessions.pools.get(&session.slice);
+        let pools = pools.and_then(|pools| pools.get(&session.dnn));
+        let sessions = |upf| {
+            pools
+                .and_then(|pools| pools.get(&upf))
+                .map_or(0, Pool::used)
+        };
+        Some(network.anchor_for(session.gnb, is_usable, sessions))
     }
 
-    /// Whether one of the UPFs for a session is like this.
-    fn reaches(&self, id: SmContextRef, is_usable: impl Fn(NodeId) -> bool) -> bool {
-        let upf = self.data_sessions.contexts.get(&id).and_then(|session| {
-            let networks = self.config.networks.get(&session.slice)?;
-            let network = networks.get(&session.dnn)?;
-            // It prefers such a UPF to all others.
-            network.anchor_for(session.gnb, &is_usable)
-        });
-        upf.is_some_and(|anchor| is_usable(anchor.upf))
+    /// Whether no UPF can take a session now, but one that restarted soon can.
+    fn has_to_wait(&self, id: SmContextRef) -> bool {
+        self.data_sessions.contexts.get(&id).is_some_and(|session| {
+            let has_upf = |chosen| matches!(chosen, Some(Ok(_)));
+            !has_upf(self.choose_upf(session, |upf| self.is_associated(upf)))
+                && has_upf(self.choose_upf(session, |upf| self.returning.contains(&upf)))
+        })
     }
 
-    /// The sessions that wait for the next association.
-    fn waiting(&self) -> Vec<(SmContextRef, Terms, Time)> {
+    /// A UPF that restarted has its new association, or there will be none very soon.
+    pub(crate) fn end_waiting(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        self.returning.remove(&upf);
         let all = self.data_sessions.contexts.iter();
         let waiting = all.filter_map(|(id, session)| match session.stage {
             Stage::Waiting { terms, until } => Some((*id, terms, until)),
             _ => None,
         });
-        waiting.collect()
-    }
-
-    /// The association after a restart works.
-    pub(crate) fn upf_is_back(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
-        self.returning.remove(&upf);
-        for (id, terms, until) in self.waiting() {
-            if self.reaches(id, |upf| self.is_associated(upf)) {
+        for (id, terms, until) in waiting.collect::<Vec<_>>() {
+            if !self.has_to_wait(id) {
+                // It is refused if there is still no UPF.
                 self.create_again(id, terms, until, ctx);
-            }
-        }
-    }
-
-    /// There will be no association very soon.
-    pub(crate) fn upf_stays_away(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
-        self.returning.remove(&upf);
-        for (id, ..) in self.waiting() {
-            if !self.is_returning(id) {
-                self.reject_late(id, SmCause::InsufficientResources, ctx);
             }
         }
     }

@@ -108,8 +108,10 @@ fn internet() -> DataNetwork {
         anchors: vec![Anchor {
             upf: UPF,
             gnbs: None,
+            weight: 1,
             addresses: AddressRange::new(FIRST, SECOND).unwrap(),
         }],
+        choice: smf::UpfChoice::Nearest,
         default_qos: qos(9),
         ambr: ambr(100),
     }
@@ -251,6 +253,8 @@ impl Core {
                     | Event::NothingToRelease { .. }
                     | Event::DataSessionChanged { .. }
                     | Event::DataSessionNotChanged { .. }
+                    | Event::UpfChosen { .. }
+                    | Event::NoUpf { .. }
             )
         });
         events
@@ -561,7 +565,8 @@ impl Core {
         let context = self.created().unwrap();
         self.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
         assert_eq!(self.sent(), []);
-        assert_eq!(self.reported(), [waits()]);
+        // With several UPFs, it says before which one it chose.
+        assert_eq!(self.reported().last(), Some(&waits()));
         context
     }
 
@@ -1049,6 +1054,40 @@ fn a_session_without_a_upf_near_the_phone_is_refused() {
     assert_eq!(core.network.sessions_of_upf().len(), 0);
 }
 
+/// With more than one UPF, the SMF says which one it takes and why, or why none.
+#[test]
+fn the_smf_says_why_it_chose_a_upf() {
+    let other = NodeId::new(UPF.group(), UPF.index() + 1);
+    for (gnbs, chosen) in [
+        (None, Ok(smf::UpfReason::OnlyOneInReach)),
+        (Some("000002/24"), Err(smf::NoUpf::OutOfReach)),
+    ] {
+        let mut config = config();
+        config.upfs.insert(other);
+        for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
+            network.anchors[0].gnbs = gnbs.map(|gnb| [gnb.parse().unwrap()].into());
+        }
+        let mut core = Core::with(config);
+        core.create(1);
+        core.answer_question(Ok(subscription()));
+        let (supi, session) = (supi(1), number());
+        let expected = match chosen {
+            Ok(reason) => Event::UpfChosen {
+                supi,
+                session,
+                upf: UPF,
+                reason,
+            },
+            Err(reason) => Event::NoUpf {
+                supi,
+                session,
+                reason,
+            },
+        };
+        assert_eq!(core.reported().first(), Some(&expected));
+    }
+}
+
 /// The association takes the session with it, so nothing is left to delete.
 #[test]
 fn a_refused_deletion_is_not_tried_again_while_the_association_ends() {
@@ -1103,6 +1142,7 @@ fn phones_in_one_data_network_cannot_get_the_same_address() {
             .map(|(addresses, number)| Anchor {
                 upf: NodeId::new(2, number),
                 gnbs: None,
+                weight: 1,
                 addresses,
             })
             .collect();
@@ -4007,6 +4047,27 @@ fn a_session_does_not_wait_for_a_upf_that_stays_away() {
     }
 }
 
+/// The UPF has two addresses. The last one is refused, instead of waiting for another restart.
+#[test]
+fn more_sessions_can_wait_than_the_upf_has_addresses() {
+    let mut core = Core::new();
+    core.waits_for_upf();
+    for phone in [2, 3] {
+        core.create(phone);
+        core.answer_question(Ok(subscription()));
+        core.created().unwrap();
+    }
+    core.reported();
+    core.network.run(SECONDS * 5);
+    let refused = Event::DataSessionRefused {
+        supi: supi(3),
+        session: number(),
+        cause: SmCause::InsufficientSliceAndDnnResources,
+    };
+    assert_eq!(core.reported(), [refused]);
+    assert_eq!(core.network.sessions_of_upf().len(), 2);
+}
+
 /// The SMF learns of the restart from a heartbeat, just before a phone asks.
 #[test]
 fn a_session_waits_for_a_upf_whose_restart_is_known() {
@@ -4062,6 +4123,7 @@ fn a_session_waits_only_for_its_own_upf() {
         let transfer = core.transfer();
         assert_eq!(transfer.operation.supi, supi(1), "{start}");
         assert_eq!(core.network.sessions_of_upf().len(), 1, "{start}");
-        assert_eq!(core.reported(), [], "{start}");
+        let chosen = core.reported();
+        assert!(matches!(chosen[..], [Event::UpfChosen { .. }]), "{start}");
     }
 }

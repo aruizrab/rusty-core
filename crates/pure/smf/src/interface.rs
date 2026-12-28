@@ -22,6 +22,8 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
 use serde::{Deserialize, Serialize};
 
+use crate::{NoUpf, UpfReason};
+
 /// What an operator tells the SMF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
@@ -251,6 +253,28 @@ pub enum Event {
         supi: Supi,
         /// The session, as the phone numbers it.
         session: PduSessionId,
+    },
+    /// The SMF chose a UPF for a data session that is being set up. It only says so if it has more
+    /// than one UPF.
+    UpfChosen {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The UPF.
+        upf: NodeId,
+        /// Why this one.
+        reason: UpfReason,
+    },
+    /// No UPF can take a data session, so it is refused. It only says so if it has more than one
+    /// UPF.
+    NoUpf {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: NoUpf,
     },
     /// A phone does not get a data session.
     DataSessionRefused {

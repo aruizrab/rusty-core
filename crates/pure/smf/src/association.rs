@@ -94,7 +94,7 @@ impl Smf {
             self.associations.insert(upf, requested);
         } else {
             self.associations.remove(&upf);
-            self.upf_stays_away(upf, ctx);
+            self.end_waiting(upf, ctx);
         }
     }
 
@@ -119,7 +119,7 @@ impl Smf {
                 ctx.cancel_timer(*timer);
                 self.associations.remove(&upf);
                 ctx.emit(|| Event::AssociationReleased(upf));
-                self.upf_stays_away(upf, ctx);
+                self.end_waiting(upf, ctx);
                 return;
             }
             // The UPF may have accepted a request that is under way.
@@ -155,7 +155,7 @@ impl Smf {
         ctx.emit(|| Event::AssociationReleased(upf));
         // "When receiving the response", so not before (TS 29.244 §6.2.8.2).
         self.lose_sessions(upf, ctx);
-        self.upf_stays_away(upf, ctx);
+        self.end_waiting(upf, ctx);
         if let Some(Association::Releasing { again: true }) = old {
             self.wait(upf, ctx);
         }
@@ -224,12 +224,12 @@ impl Smf {
                 };
                 self.associations.insert(upf, up);
                 ctx.emit(|| Event::Associated(upf));
-                self.upf_is_back(upf, ctx);
+                self.end_waiting(upf, ctx);
             }
             Ok(Body::AssociationSetupResponse(response)) => {
                 let cause = response.cause;
                 ctx.emit(|| Event::AssociationRefused { upf, cause });
-                self.upf_stays_away(upf, ctx);
+                self.end_waiting(upf, ctx);
                 self.wait(upf, ctx);
             }
             // The delivery only passes on a response of the right kind.
@@ -240,7 +240,7 @@ impl Smf {
 
     fn not_associated(&mut self, upf: NodeId, reason: Failure, ctx: &mut Ctx<'_, Self>) {
         ctx.emit(|| Event::NotAssociated { upf, reason });
-        self.upf_stays_away(upf, ctx);
+        self.end_waiting(upf, ctx);
         self.wait(upf, ctx);
     }
 

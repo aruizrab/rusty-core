@@ -163,7 +163,7 @@ pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
     Timer,
 };
-pub use policy::{Anchor, DataNetwork, SharedAddresses};
+pub use policy::{Anchor, DataNetwork, NoUpf, SharedAddresses, UpfChoice, UpfReason};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
 
@@ -203,7 +203,7 @@ pub struct Smf {
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
     /// The UPFs that restarted and work again, but have no association yet. Sessions wait for it, so
-    /// whatever ends the tries to set it up must call `upf_stays_away`.
+    /// whatever ends the tries to set it up must call `end_waiting`.
     returning: BTreeSet<NodeId>,
     /// By the identifier that the SMF chose.
     sessions: BTreeMap<Seid, Session>,
