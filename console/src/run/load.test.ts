@@ -331,7 +331,23 @@ describe("a damaged recording", () => {
       assert.match(about.notes.join(), /newer version/);
     }
     assert.deepEqual((await read({ parquet, manifest })).about.notes, []);
+    assert.deepEqual((await read({ jsonl, manifest })).about.notes, []);
+    // Cut right after a line, so that every line is whole.
+    const lines = (await jsonl.text()).split("\n").slice(0, 100);
+    const cut = new File([`${lines.join("\n")}\n`], "events.jsonl");
+    assert.match(
+      (await read({ jsonl: cut, manifest })).about.notes.join(),
+      /not have the size that manifest\.json says/,
+    );
     assert.equal((await read({ parquet })).source.schema, 2);
+    const { about, source } = await read({ parquet });
+    const after = { from: about.end + 1, to: about.end + 2 };
+    for (const searched of [undefined, 1]) {
+      await assert.rejects(
+        load(source, { span: after }, () => {}, undefined, searched),
+        /no event in this part of the run/,
+      );
+    }
   });
 
   test("is refused if it is no table of events", async () => {
@@ -342,10 +358,10 @@ describe("a damaged recording", () => {
     );
     await assert.rejects(read({ jsonl: text(start, start) }), /Two events have the number 1/);
     await assert.rejects(read({ jsonl: text({ ...start, time_ns: 5 }, { ...start, id: 2 }) }), /earlier than/);
-    await assert.rejects(read({ jsonl: text({ ...start, time_ns: "5" }) }), /earlier than|no time/);
+    await assert.rejects(read({ jsonl: text({ ...start, time_ns: "5" }) }), /does not say when it happened/);
     await assert.rejects(
       read({ jsonl: new File(['{"id":1,"time_ns":1e999,"node":"a","kind":"b"}\n'], "e.jsonl") }),
-      /earlier/,
+      /does not say when it happened/,
     );
     await assert.rejects(read({ jsonl: text({ ...start, id: 1.5 }) }), /not the number of an event/);
     await assert.rejects(read({ jsonl: text({ ...start, node: { a: 1 } }) }), /no node/);

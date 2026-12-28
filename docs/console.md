@@ -25,6 +25,13 @@ until something happens that they show. *Run until* lets it run until that happe
 run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
 end. The core has its own [limits](browser.md) for the size of a scenario.
 
+A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
+core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
+characters, no part of a Parquet file more than 4 million rows, no run more than a million nodes or 100,000
+different names of events, nothing that
+is read at once more than a billion octets of text, and nothing may keep the browser busy for 60 seconds without getting further. If the table of events does not have the size that `manifest.json` says,
+a note above the run says so.
+
 ## Play a run
 
 The network is above, and the same events are below it as a list. At first both follow one phone. *Network* and *Messages* at the top give one of
@@ -56,7 +63,7 @@ the two all the room.
   follow, it starts with the messages of that phone only, and *Only* and its name at the bottom shows those of all. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
   window keeps the later ones in gray. Up to eight windows can be open, and one more closes the oldest. If you scroll up in one, it stays there until
   you scroll back to the end. On a phone, a window takes half of the screen.
-- **Save a window** with the button next to its name, to open its messages in [Wireshark](https://www.wireshark.org). What core functions ask
+- **Save a window** with the button next to its name, to open its messages in [Wireshark](https://www.wireshark.org), up to 4 GB. What core functions ask
   each other is not encoded, so there is nothing to save. The addresses in the file are made up, because the table has none, but each has the name
   of its node. For whole interfaces as they would look on a network, ask the run for a [capture](datasets.md#capture).
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
