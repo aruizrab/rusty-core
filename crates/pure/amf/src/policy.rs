@@ -157,6 +157,7 @@ impl Amf {
             allowed_slices: allowed_slices.to_vec(),
             ue_ambr: policy.limit,
             originated: ctx.now().since(Time::ZERO),
+            recovery_time: self.recovery_time,
         };
         let request = sbi::Request {
             id: question,

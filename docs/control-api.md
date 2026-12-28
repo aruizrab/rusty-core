@@ -49,7 +49,7 @@ comment for each call and field.
 | `DeleteRun` | `DELETE /v1alpha1/runs/{run}` | Ends a run and forgets it |
 | `Play` | `POST /v1alpha1/runs/{run}:play` | Lets it go on, at the `speed` that you want and until the time that you want |
 | `Pause` | `POST /v1alpha1/runs/{run}:pause` | Stops its time |
-| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps`, to the `next_message` or to an `event`, and pauses there |
+| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps` or `messages`, to the `next_message` or to an `event`, and pauses there |
 | `ChangeRun` | `POST /v1alpha1/runs/{run}:change` | Adds phones and steps, such as faults, to a run |
 | `ForkRun` | `POST /v1alpha1/runs/{run}:fork` | Makes a copy of a run in the same place, which goes its own way |
 | `SaveRun` | `GET /v1alpha1/runs/{run}/snapshot` | Returns the content of a file from which the run can go on later |
@@ -116,6 +116,41 @@ A run without a `speed` waits up to 10 ms in each turn for those who read its ev
 usually miss nothing. That is no promise: with many readers, or a slow one, the run goes on without them. If you need every
 event, play in steps with `until_ns`, and after each read on from the last `cursor`, with `stop_at_newest=true`. Or record the run with
 [`sim`](datasets.md).
+
+### Command line
+
+`rusty-core call` makes any of these calls, on any core that you have the token of. It knows them from the definition, so
+`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields:
+
+```sh
+(umask 077 && cat >token)      # Paste the token here, then Enter and Ctrl+D. Or use a token_file, see below.
+export RUSTY_CORE_TOKEN_FILE=token
+rusty-core call create-run scenario=@scenarios/one-ping.yaml    # With @, the content of a file.
+rusty-core call play run=run-1 speed=2
+rusty-core call change-run run=run-1 change=@change.yaml        # The file from "Changing" above.
+rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE
+rusty-core call stream-events run=run-1 stop_at_newest=true filter.kinds=sent filter.interfaces=n1
+rusty-core call --json get-run run=run-1 | jq -r .state
+rusty-core call save-run run=run-1 --to run.json                # The same file as `save` in `play` writes.
+```
+
+- `--core https://core.example.org:5117 --certificates ca.pem` reaches a core on another machine. The file has the certificate of
+  the authority behind that of the core. If the core has a self-signed one, the file has that, and it must not be one of an
+  authority itself (`CA:FALSE`). A core without TLS works on this machine only, because others could read the
+  token on its way. `RUSTY_CORE_ADDRESS` and `RUSTY_CORE_CERTIFICATES` are for those who use the same core all the time.
+- **There is no option for the token itself**, because everybody on a machine can see the options of a program.
+- Without `--json`, an answer has one field on each line, without the empty ones, and a stream one event. With it, answers are those of REST,
+  one on each line.
+- If a call fails, the reason is on standard error, and the exit code is 1. It is 2 if the options name no such call or field, or
+  if a field is missing or there twice.
+
+Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream that has run for a
+second. Any other call is finished before the next line, so several lines can be pasted at once. From a file or another program, it
+stops at the first call that fails, and says in which line it is:
+
+```sh
+printf 'step run=run-1 steps=5\nget-run run=run-1\n' | rusty-core call
+```
 
 ### REST
 

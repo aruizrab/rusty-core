@@ -10,7 +10,7 @@ use rusty_core_types::{PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Operation, Request, Response, ResponseTo,
+    Operation, RecoveryTime, Request, Response, ResponseTo,
     nsmf::{SmContextRef, ToGnb},
 };
 use crate::nas::NasContainer;
@@ -44,6 +44,7 @@ impl HideKeys for Message {
                         gnb: _,
                         skip_if_idle: _,
                         notify: _,
+                        recovery_time: _,
                     },
             })
             | Self::N1N2MessageTransferResponse(Response {
@@ -85,6 +86,8 @@ pub struct N1N2MessageTransfer {
     /// `n1n2FailureTxfNotifURI`: who wants to know if the phone does not answer when the AMF
     /// calls it. In the specification, that is an address of the SMF.
     pub notify: Option<SmContextRef>,
+    /// When the SMF started. The specification has it in the header `3gpp-Sbi-Binding`.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for N1N2MessageTransfer {

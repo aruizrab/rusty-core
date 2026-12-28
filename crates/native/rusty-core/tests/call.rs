@@ -1,0 +1,414 @@
+//! Tests of the command `call` against the command `serve`.
+
+#![cfg(unix)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails if anything goes wrong, also in its helpers"
+)]
+
+use std::fs;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
+use std::process::Command;
+
+use live::{Core, TOKEN};
+use serde_json::Value;
+
+mod live;
+
+const PING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../scenarios/one-ping.yaml"
+);
+
+impl Core {
+    /// Runs `call` with this standard input. Returns its status, what it printed and its errors.
+    fn enter(&self, args: &[&str], input: &str) -> (i32, String, String) {
+        self.run(&[&["call"], args].concat(), input)
+    }
+
+    /// What a call that works prints.
+    fn call(&self, args: &[&str]) -> String {
+        let (status, printed, errors) = self.enter(args, "");
+        assert_eq!((status, &*errors), (0, ""), "{args:?}");
+        printed
+    }
+
+    /// The error of a call that does not work.
+    fn fail(&self, args: &[&str], expected: i32) -> String {
+        let (status, printed, errors) = self.enter(args, "");
+        assert_eq!((status, &*printed), (expected, ""), "{args:?} {errors}");
+        errors
+    }
+
+    fn with_ping(name: &str) -> Self {
+        let core = Self::start(name);
+        let created = core.call(&["create-run", &format!("scenario=@{PING}")]);
+        let first = "run: run-1\nstate: RUN_STATE_PAUSED\ntime_ns: 0 (0.000000000 s)\n";
+        assert!(created.starts_with(first), "{created}");
+        core
+    }
+}
+
+#[test]
+fn a_run_can_be_controlled_from_a_script() {
+    let core = Core::with_ping("call-script");
+    // The whole time of a step passes at once, so it is there after the answer.
+    let stepped = core.call(&["--json", "Step", "run=run-1", "steps=20"]);
+    let stepped: Value = serde_json::from_str(&stepped).unwrap();
+    assert_eq!(stepped["steps"], "20");
+
+    let events = [
+        "stream-events",
+        "run=run-1",
+        "stop_at_newest=true",
+        "filter.kinds=sent",
+        "filter.kinds=started",
+        "filter.nodes=gnb-1",
+    ];
+    let shown = core.call(&events);
+    let (last, rows) = shown.trim_end().rsplit_once('\n').unwrap();
+    assert!(rows.starts_with("-- cursor="), "{shown}");
+    assert!(last.lines().count() > 1, "{shown}");
+    for row in last.lines() {
+        let is_right = row.contains(" kind=sent ") || row.contains(" kind=started");
+        assert!(row.starts_with("id=") && is_right, "{row}");
+    }
+
+    let nodes = core.call(&["list-nodes", "run=run-1", "kinds=NODE_KIND_PHONE"]);
+    let start =
+        "nodes:\n  - name: phone-1\n    kind: NODE_KIND_PHONE\n    phone:\n      registered:";
+    assert!(nodes.starts_with(start), "{nodes}");
+    let node = core.call(&["list-nodes", "run=run-1", "names=amf"]);
+    let start = "nodes:\n  - name: amf\n    kind: NODE_KIND_AMF\n";
+    assert!(node.starts_with(start), "{node}");
+    assert!(!node.contains("phone:"), "{node}");
+    assert_eq!(core.call(&["delete-run", "run=run-1"]), "");
+    assert_eq!(core.call(&["list-runs"]), "");
+}
+
+#[test]
+fn files_go_in_and_out() {
+    let core = Core::with_ping("call-files");
+    assert_eq!(
+        core.call(&["save-run", "run=run-1", "--to", "saved.json"]),
+        ""
+    );
+    let saved = fs::read_to_string(core.directory.join("saved.json")).unwrap();
+    let snapshot: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(snapshot["place"]["steps"], 0);
+    // It never writes over another file.
+    let again = core.fail(&["save-run", "run=run-1", "--to", "saved.json"], 1);
+    assert!(again.starts_with("cannot write saved.json: "), "{again}");
+    let restored = core.call(&["restore-run", "snapshot=@saved.json"]);
+    assert!(restored.starts_with("run: run-2\n"), "{restored}");
+    // Nor does it leave an empty one.
+    core.fail(&["save-run", "run=run-9", "--to", "none.json"], 1);
+    assert!(!core.directory.join("none.json").exists());
+    core.call(&["--json", "get-run", "run=run-1", "--to", "run.json"]);
+    let run = fs::read_to_string(core.directory.join("run.json")).unwrap();
+    assert!(run.starts_with('{') && run.ends_with("}\n"), "{run}");
+
+    let change = "phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}";
+    let (status, changed, errors) = core.enter(&["change-run", "run=run-1", "change=@-"], change);
+    assert_eq!((status, &*errors), (0, ""));
+    assert!(changed.contains("\n  phones: 2\n"), "{changed}");
+    let missing = core.fail(&["change-run", "run=run-1", "change=@none"], 1);
+    assert!(missing.starts_with("none: "), "{missing}");
+    // Two mean one that belongs to the text.
+    let text = core.fail(&["get-run", "run=@@none"], 1);
+    assert_eq!(text, "NOT_FOUND: there is no run \"@none\"\n");
+}
+
+#[test]
+fn calls_follow_one_another_until_one_fails() {
+    let core = Core::with_ping("call-lines");
+    let lines = "\nstep 'run=run-1'\nlist-runs\nget-run run=\"run-9\"\ndelete-run run=run-1\n";
+    let (status, printed, errors) = core.enter(&["--json"], lines);
+    assert_eq!(status, 1);
+    assert_eq!(errors, "line 4: NOT_FOUND: there is no run \"run-9\"\n");
+    let answers = printed
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    let answers: Vec<Value> = answers.collect();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0]["steps"], "1");
+    assert_eq!(answers[1]["runs"][0], answers[0]);
+    // The last one was not made.
+    assert!(core.call(&["list-runs"]).contains("run: run-1\n"));
+
+    let (status, _, errors) = core.enter(&[], "\n--help\n");
+    assert_eq!(status, 0);
+    assert!(errors.contains("\n  create-run\n"), "{errors}");
+    let (_, _, same) = core.enter(&[], "step --help\n");
+    let (status, printed, errors) = core.enter(&[], "help step\nquit\nlist-runs\n");
+    assert_eq!((status, &*printed, &same), (0, "", &errors));
+    assert!(
+        errors.starts_with("step\n  Goes on by a little"),
+        "{errors}"
+    );
+    for (line, expected) in [
+        ("create-run scenario=@-", "standard input has the calls"),
+        ("get-run 'run=run-1", "a second ' is missing"),
+        ("quit now", "there is no call `quit`"),
+        ("hello --token other", "there is no option `--token` here"),
+    ] {
+        let (status, printed, errors) = core.enter(&[], line);
+        assert_eq!((status, &*printed), (1, ""), "{line}");
+        let expected = format!("line 1: {expected}");
+        assert!(errors.starts_with(&expected), "{errors}");
+    }
+}
+
+#[test]
+fn an_answer_with_nothing_in_it_prints_nothing_for_scripts() {
+    let core = Core::with_ping("call-empty");
+    for call in ["delete-run run=run-1", "list-runs"] {
+        let (status, printed, errors) = core.enter(&[], call);
+        assert_eq!((status, &*printed), (0, ""), "{call}");
+        assert_eq!(errors, "", "{call}");
+    }
+    assert_eq!(core.call(&["--json", "list-runs"]).lines().count(), 1);
+}
+
+#[test]
+fn mistakes_are_explained() {
+    let core = Core::with_ping("call-mistakes");
+    for (args, expected) in [
+        (
+            &["fly"][..],
+            "there is no call `fly`, only hello, create-run,",
+        ),
+        (
+            &["get-run", "ru=1"],
+            "`get-run` has no field `ru`, only run\n",
+        ),
+        (&["hello", "a=1"], "`hello` has no fields\n"),
+        (
+            &["get-run", "run-1"],
+            "`run-1` has to be a field and its value",
+        ),
+        (&["hello", "--fly"], "there is no option `--fly` here\n"),
+        (&["hello", "--to"], "`--to` needs a value after it\n"),
+        (&["--to", "file"], "`--to` needs a call\n"),
+        (&["get-run"], "`run` has to be there\n"),
+        (&["get-run", "run="], "`run` has to be there\n"),
+        (&["get-run", "run=a", "run=b"], "`run` is there twice\n"),
+        (
+            &["hello", "--to", "a", "--to", "b"],
+            "`--to` is there twice\n",
+        ),
+        (
+            &["--core", "a", "--core", "b", "hello"],
+            "`--core` is there twice\n",
+        ),
+        (&["help", "fly"], "there is no call `fly`"),
+    ] {
+        let error = core.fail(args, 2);
+        assert!(error.starts_with(expected), "{error}");
+        assert!(
+            error.ends_with("See `rusty-core call --help`.\n"),
+            "{error}"
+        );
+    }
+    for (args, expected) in [
+        (
+            &["step", "run=run-1", "next_message=yes"][..],
+            "`next_message` has to be true or false",
+        ),
+        (
+            &["stream-events", "run=run/../1"],
+            "NOT_FOUND: there is no run \"run/../1\"",
+        ),
+        (&["--token", "none", "hello"], "none: "),
+        (&["--certificates", "nothing", "hello"], "nothing: "),
+        (
+            &["--token", "server.yaml", "hello"],
+            "server.yaml: a token has",
+        ),
+        (
+            &["--core", "http://name:secret@localhost", "hello"],
+            "the address of the core has to be like http",
+        ),
+        (
+            &["--core", "http://192.0.2.1", "hello"],
+            "no connection to the core: it is on another machine, so it needs https",
+        ),
+    ] {
+        let error = core.fail(args, 1);
+        assert!(error.starts_with(expected), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
+    let warned = core.directory.join("open");
+    fs::write(&warned, TOKEN.replace('a', "b")).unwrap();
+    fs::set_permissions(&warned, fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = core.fail(&["--token", "open", "hello"], 1);
+    assert!(refused.starts_with("warning: other users of this machine can read open"));
+    assert!(refused.contains("\nUNAUTHENTICATED: "), "{refused}");
+}
+
+/// Everything in it comes from the definition, so it is the same for a call to come.
+#[test]
+fn every_call_has_help() {
+    let help = |args: &[&str]| {
+        let mut call = Command::new(env!("CARGO_BIN_EXE_rusty-core"));
+        // It needs no core.
+        let output = call.arg("call").args(args).output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let all = help(&["--help"]);
+    assert!(all.lines().all(|line| line.len() <= 80), "{all}");
+    assert_eq!(help(&["help"]), all);
+    assert_eq!(help(&["help", "step"]), help(&["step", "--help"]));
+    let (_, calls) = all.split_once("--help`:\n").unwrap();
+    let calls: Vec<_> = calls.lines().collect();
+    let calls: Vec<_> = calls
+        .chunks(2)
+        .map(|it| (it[0].trim(), it[1].trim()))
+        .collect();
+    assert!(calls.len() >= 14, "{all}");
+    for (call, about) in calls {
+        assert!(!about.is_empty(), "{call}");
+        // These are for the prompt.
+        assert!(!matches!(call, "help" | "quit"), "{call}");
+        assert!(
+            help(&[call, "--help"]).starts_with(&format!("{call}\n  ")),
+            "{call}"
+        );
+    }
+    let step = help(&["stream-events", "--help"]);
+    for line in [
+        "  run=...\n      text, needed\n",
+        "  after=...\n      number\n      `cursor` of the last answer",
+        "  filter.kinds=...\n      text, can be repeated\n",
+        "  stop_at_newest=...\n      true or false\n",
+    ] {
+        assert!(step.contains(line), "{step}");
+    }
+    let nodes = help(&["list-nodes", "--help"]);
+    assert!(
+        nodes.contains("  kinds=...\n      NODE_KIND_AMF, NODE_KIND_AUSF,"),
+        "{nodes}"
+    );
+}
+
+#[test]
+fn nothing_that_answers_steers_the_terminal() {
+    let core = Core::start("call-steers");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let evil = r"\u001b[2J\u007f\u009b2J";
+    let error = format!(r#"{{"error": {{"status": "NO{evil}", "message": "a\nb{evil}"}}}}"#);
+    let answers = [
+        ("404 Not Found", error.clone()),
+        ("200 OK", error + "\n"),
+        ("200 OK", format!(r#"{{"run": "{evil}"}}"#)),
+        ("200 OK", format!(r#"{{"run": "{evil}"}}"#)),
+    ];
+    let server = std::thread::spawn(move || {
+        for (status, body) in answers {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut head = BufReader::new(connection.try_clone().unwrap()).lines();
+            while !head.next().unwrap().unwrap().is_empty() {}
+            let length = body.len();
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n");
+            connection.write_all((head + &body).as_bytes()).unwrap();
+        }
+    });
+    let run = ["get-run", "run=run-1"];
+    let ask = |args: &[&str]| core.enter(&[&["--core", &address], args].concat(), "");
+
+    // The line break of a list of problems stays.
+    let error = format!("NO{evil}: a\nb{evil}\n");
+    assert_eq!(ask(&run), (1, String::new(), error.clone()));
+    let stream = ask(&["stream-events", "run=run-1"]);
+    assert_eq!(stream, (1, String::new(), error));
+    let (status, printed, _) = ask(&run);
+    assert_eq!(
+        (status, printed.trim_end().contains(char::is_control)),
+        (0, false)
+    );
+    let (status, printed, _) = ask(&["--json", "get-run", "run=run-1"]);
+    assert_eq!((status, printed), (0, format!("{{\"run\":\"{evil}\"}}\n")));
+    server.join().unwrap();
+}
+
+/// What somebody at a terminal sees.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_prompt_goes_on_after_mistakes_and_ends_streams_with_the_next_line() {
+    use std::fs::File;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    let core = Core::with_ping("call-prompt");
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&ours).unwrap();
+    unlockpt(&ours).unwrap();
+    let theirs = ptsname(&ours, Vec::new()).unwrap();
+    let theirs = File::options()
+        .read(true)
+        .write(true)
+        .open(theirs.to_str().unwrap());
+    let call = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["call", "--json"])
+        .current_dir(&core.directory)
+        .env("RUSTY_CORE_ADDRESS", &core.address)
+        .env("RUSTY_CORE_TOKEN_FILE", "token")
+        .stdin(theirs.unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut call = call.unwrap();
+    let mut terminal = File::from(ours);
+    let mut enter = |line: &[u8]| terminal.write_all(line).unwrap();
+    let (sender, answers) = mpsc::channel();
+    let stdout = BufReader::new(call.stdout.take().unwrap());
+    std::thread::spawn(move || {
+        stdout
+            .lines()
+            .all(|line| sender.send(line.unwrap()).is_ok())
+    });
+    let until = |sign: &str| {
+        loop {
+            let line = answers.recv_timeout(Duration::from_secs(20));
+            let line = line.unwrap_or_else(|_| panic!("{sign} does not come"));
+            if line.contains(sign) {
+                break;
+            }
+        }
+    };
+
+    core.call(&["step", "run=run-1"]);
+    enter(b"\xff\nfly\nstream-events run=run-1\n");
+    until("\"started\"");
+    // It still runs, so it shows what others do.
+    core.call(&["step", "run=run-1", "steps=19"]);
+    until("\"RegistrationRequest\"");
+    // This ends it, and is a call of its own.
+    enter(b"get-run run=run-1\n");
+    until("\"steps\":\"20\"");
+    // Several at once, as somebody pastes them. Only a stream ends because of the next, and this
+    // one has the time to show what there is.
+    let step = "step run=run-1\n";
+    let pasted = format!("{step}{step}{step}{step}stream-events run=run-1\n{step}\n");
+    enter(pasted.as_bytes());
+    until("\"steps\":\"24\"");
+    until("\"RegistrationRequest\"");
+    until("\"steps\":\"25\"");
+    enter(b"save-run run=run-1 --to pasted.json\nlist-runs\n");
+    until("\"steps\":\"25\"");
+    let saved = std::fs::read(core.directory.join("pasted.json")).unwrap();
+    assert!(serde_json::from_slice::<Value>(&saved).is_ok());
+    enter(b"quit\n");
+    let output = call.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains("this is not UTF-8"), "{errors}");
+    assert!(errors.contains("there is no call `fly`"), "{errors}");
+}

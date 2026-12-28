@@ -738,3 +738,21 @@ mod modification {
         );
     }
 }
+
+/// The phone would send into nothing if the core released a session without a word to it.
+#[test]
+fn tells_a_phone_that_the_radio_released_a_session() {
+    let mut bench = Bench::with_phone(7);
+    bench.amf(set_up(vec![good(5), good(6)]));
+    let command = ngap::PduSessionResourceReleaseCommand {
+        nas: None,
+        ..release(&[5, 9])
+    };
+    let did = bench.amf(command);
+    let released = Downlink::SessionReleased {
+        session: session(5),
+    };
+    let told = |did: &Did| matches!(did, Did::ToPhone(..));
+    let told: Vec<_> = did.into_iter().filter(told).collect();
+    assert_eq!(told, [Did::ToPhone(PHONE, released)]);
+}
