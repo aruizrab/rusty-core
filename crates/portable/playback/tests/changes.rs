@@ -1223,7 +1223,9 @@ fn new_steps_see_only_what_happens_from_then_on() {
     let hopeless = "timeline:
   a: {after: b, who: crowd-5, do: ping}
   b: {each_after: c, do: ping}
-  c: {with: behind, who: crowd-5, do: ping}";
+  c: {with: behind, who: crowd-5, do: ping}
+  d: {after: c, who: crowd-5, do: ping}
+  x: {when: {kind: reported, name: AmfLost}, optional: true, who: crowd-5, do: ping}";
     let last = change(&mut playback, hopeless, &mut lines);
     to_the_end(&mut playback, &mut lines);
 
@@ -1238,7 +1240,9 @@ fn new_steps_see_only_what_happens_from_then_on() {
             row(1500, "c"),
             row(1500, "b"),
             row(1500, "a"),
+            row(1500, "d"),
             row(20_000, "too-late"),
+            row(20_000, "x"),
         ]
     );
     assert_eq!(began(&lines, "sees").len(), 1);
@@ -1297,4 +1301,48 @@ fn a_run_can_have_a_long_chain_of_steps() {
     let mut lines = Lines::new(&playback);
     to_the_end(&mut playback, &mut lines);
     assert_eq!(said(&lines).len(), STEPS);
+}
+
+/// Somebody can add steps in the middle of a moment, and they can follow what was long ago.
+#[test]
+fn new_steps_come_after_the_rest_of_the_moment() {
+    let planned = format!(
+        "{COMES}, y: {{at: 1s, who: crowd-9, do: ping}}, z: {{at: 1s, who: crowd-9, do: ping}}"
+    );
+    let mut playback = start(&crowd(&planned));
+    let mut lines = Lines::new(&playback);
+    while began(&lines, "y").is_empty() {
+        playback.advance(Until::Steps(1), u64::MAX, &mut lines);
+    }
+    assert_eq!(began(&lines, "z"), [0; 0]);
+    let piece = "timeline:
+  a: {after: come, who: crowd-1, do: ping}
+  b: {each_after: come, do: ping}";
+    change(&mut playback, piece, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let steps = said(&lines).into_iter().map(|(_, _, step)| step);
+    assert_eq!(steps.collect::<Vec<_>>(), ["come", "y", "z", "a", "b"]);
+    let told = lines
+        .json()
+        .filter(|row| row["node"] == "timeline" && row["name"] == "Ping");
+    let told: Vec<_> = told.map(|row| row["peer"].clone()).take(3).collect();
+    assert_eq!(told, ["crowd-9", "crowd-9", "crowd-1"]);
+}
+
+/// Each phone counts from when it does the new step, and not from when it could have done so.
+#[test]
+fn rounds_of_new_steps_begin_when_they_are_added() {
+    let mut playback = start(&crowd(COMES));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1000, &mut lines);
+    let piece = "timeline:
+  a: {each_after: come, do: ping, every: 2s, times: 2}
+  b: {each_after: a, wait: 500ms, do: deregister}";
+    change(&mut playback, piece, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let told = lines.json().filter(|row| {
+        row["node"] == "timeline" && row["kind"] == "sent" && row["name"] == "Deregister"
+    });
+    let times: Vec<_> = told.map(|row| row["time_ns"].as_u64().unwrap()).collect();
+    assert_eq!(times, [3_500_000_000; 20]);
 }
