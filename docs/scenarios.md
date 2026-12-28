@@ -127,7 +127,8 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `succeeded` | Whether it ended as it should |
 | `result` | The text that `batch` prints about it |
 | `sha256` | The checksum of the recording |
-| `handed_over` | Whether [a program of yours](#a-program-of-your-own) had the recording |
+| `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
+| `deleted` | Whether `--then-delete` applied to it |
 
 A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
 directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
@@ -150,8 +151,9 @@ cat >send.sh <<'END'
 #!/bin/sh
 set -e
 name=$(basename "$1")
-tar -czf "$ARCHIVE/$name.part" -C "$(dirname "$1")" "$name"
-mv "$ARCHIVE/$name.part" "$ARCHIVE/$name.tar.gz"
+part=$ARCHIVE/$name.$$.part
+tar -czf "$part" -C "$(dirname "$1")" "$name"
+mv "$part" "$ARCHIVE/$name.tar.gz"
 END
 chmod +x send.sh
 mkdir -p archive
@@ -166,11 +168,14 @@ ARCHIVE=$PWD/archive rusty-core batch --seeds 1-100 --record runs/many --then ./
   recordings at the end, and its exit code is 1. Start it again, and it calls only the program for them.
 - **If it is slow**, the batch waits: as many programs run at the same time as `--jobs` allows runs, and each has to end before the next run starts in its place.
   So no more than that many recordings wait on the disk.
-- **It can get a recording twice**, for example if the machine dies before `batch` could write down that it had it. So
-  it should put its result in place only when it is whole, and replace what is there, as above.
+- **It can get a recording twice**, for example if the machine dies before `batch` could write down that it had it. If only
+  `batch` was killed, the first call may even still go on. So it should put its result in place only when it is whole, and
+  replace what is there, as above.
+- **Another program gets the recordings too.** `batch` remembers each program as you wrote it after `--then`. So you can first
+  try one, or call several, one command after the other. Use `--then-delete` only for the last.
 - **It has only one recording at a time** and should change nothing but this one. No run reads the files of another, so it cannot change what they record.
 - **What it prints** goes to the standard error of `batch`, so that the standard output has only the lines of the runs.
-- A recording that is gone counts as handed over. One that was made without `--then` is handed over when you add it later.
+- A recording that is gone is given to nobody, and that is no failure. One that was made without `--then` is handed over when you add it later.
 
 [In a container](container.md#a-program-for-each-recording), the program has to be in the image.
 

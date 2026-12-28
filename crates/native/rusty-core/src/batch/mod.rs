@@ -23,7 +23,7 @@ mod program;
 mod store;
 
 use program::Program;
-use store::{Record, Store};
+use store::{Left, Record, Store};
 
 use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
@@ -89,8 +89,8 @@ struct Ended {
     is_right: bool,
     /// How much time was simulated now. Nothing if the run was finished before.
     simulated: Option<Duration>,
-    /// Why the program of the user did not take the dataset.
-    not_taken: Option<String>,
+    /// What is left to do about the program of the user.
+    left: Option<Left>,
 }
 
 impl Batch {
@@ -164,7 +164,7 @@ impl Batch {
 
         let started = Instant::now();
         let (mut failed, mut before) = (0_usize, 0_usize);
-        let mut not_taken = Vec::new();
+        let (mut not_taken, mut not_deleted) = (Vec::new(), Vec::new());
         let mut simulated = Duration::ZERO;
         let mut out = io::stdout().lock();
         let threads = side_by_side(
@@ -184,12 +184,19 @@ impl Batch {
                     Ok(ended) => {
                         before += usize::from(ended.simulated.is_none());
                         simulated = simulated.saturating_add(ended.simulated.unwrap_or_default());
-                        match ended.not_taken {
-                            None => (ended.text, ended.is_right),
-                            Some(why) => {
+                        let why = ended.left.map(|left| match left {
+                            Left::NotTaken(why) => {
                                 not_taken.push(name.clone());
-                                (format!("{why}, after {}", ended.text), false)
+                                why
                             }
+                            Left::NotDeleted(why) => {
+                                not_deleted.push(name.clone());
+                                why
+                            }
+                        });
+                        match why {
+                            None => (ended.text, ended.is_right),
+                            Some(why) => (format!("{why}, after {}", ended.text), false),
                         }
                     }
                     Err(problem) => (problem, false),
@@ -220,15 +227,18 @@ impl Batch {
         if failed == 0 {
             return Ok(());
         }
-        let kept = match &self.then {
-            Some(program) if !not_taken.is_empty() => format!(
-                "\n{} did not take these datasets: {}",
-                program.display(),
-                not_taken.join(" ")
-            ),
-            _ => String::new(),
-        };
-        Err(format!("{failed} of {count} runs failed{kept}"))
+        let mut problems = vec![format!("{failed} of {count} runs failed")];
+        if let Some(program) = self.then.as_ref().filter(|_| !not_taken.is_empty()) {
+            let (program, names) = (program.display(), not_taken.join(" "));
+            problems.push(format!("{program} did not take these datasets: {names}"));
+        }
+        if !not_deleted.is_empty() {
+            let names = not_deleted.join(" ");
+            problems.push(format!(
+                "these datasets were taken, but could not be deleted: {names}"
+            ));
+        }
+        Err(problems.join("\n"))
     }
 
     /// The place in the whole batch of a run of this part.
@@ -320,13 +330,13 @@ impl Batch {
                 text,
                 is_right,
                 simulated: Some(simulated),
-                not_taken: None,
+                left: None,
             });
         };
         let name = self.name(sources, index);
         if let Some(found) = store.find(&name, &scenario)? {
-            let not_taken = self.hand_over(&name, &scenario, store, program.as_ref());
-            return Ok(ended(&found, None, not_taken));
+            let left = self.hand_over(&name, &scenario, store, program.as_ref());
+            return Ok(ended(&found, None, left));
         }
         let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
         let directory = store.unfinished(&name);
@@ -346,8 +356,8 @@ impl Batch {
         let (text, is_right) = outcome(&scenario, &simulation);
         let record = Record::new(&name, &scenario, is_right, text, checksum);
         let record = store.keep(record)?;
-        let not_taken = self.hand_over(&name, &scenario, store, program.as_ref());
-        Ok(ended(&record, Some(simulated), not_taken))
+        let left = self.hand_over(&name, &scenario, store, program.as_ref());
+        Ok(ended(&record, Some(simulated), left))
     }
 
     /// Gives a dataset to the program, if there is one. Returns why that did not work.
@@ -357,11 +367,11 @@ impl Batch {
         scenario: &Scenario,
         store: &Store,
         program: Option<&Program>,
-    ) -> Option<String> {
+    ) -> Option<Left> {
         let program = program?;
         let take = |dataset: &Path| program.run(dataset);
         store
-            .hand_over(name, scenario, self.then_delete, take)
+            .hand_over(name, scenario, &program.to_string(), self.then_delete, take)
             .err()
     }
 }
@@ -382,7 +392,7 @@ fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
     (wrong, false)
 }
 
-fn ended(record: &Record, simulated: Option<Duration>, not_taken: Option<String>) -> Ended {
+fn ended(record: &Record, simulated: Option<Duration>, left: Option<Left>) -> Ended {
     let before = if simulated.is_none() {
         ", finished before"
     } else {
@@ -392,7 +402,7 @@ fn ended(record: &Record, simulated: Option<Duration>, not_taken: Option<String>
         text: format!("{}, sha256:{}{before}", record.result, record.sha256),
         is_right: record.succeeded,
         simulated,
-        not_taken,
+        left,
     }
 }
 

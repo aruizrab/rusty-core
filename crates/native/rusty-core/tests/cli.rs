@@ -934,7 +934,7 @@ mod then {
             assert!(
                 batch
                     .read(&format!("runs/{name}.json"))
-                    .contains("\"handed_over\":true")
+                    .contains("take it\"],\"deleted\":true}")
             );
             assert!(batch.has(&format!("sent/{name}/manifest.json")));
         }
@@ -980,6 +980,45 @@ mod then {
         assert!(batch.run(&args).0);
         assert_eq!(batch.read("take it.log").lines().count(), 4);
         assert!(!batch.has("runs/one-ping-seed-2"));
+    }
+
+    #[test]
+    fn another_program_gets_the_dataset_too_before_it_is_deleted() {
+        let batch = Batch::new("then-another", "echo x >>\"$0.log\"");
+        let record = ["batch", PING, "--record", &batch.runs, "--then"];
+        let trial = [&record[..], &["true"]].concat();
+        assert!(run(&trial).status.success());
+
+        assert!(batch.run(&[PING, "--then-delete"]).0);
+
+        assert_eq!(batch.read("take it.log").lines().count(), 1);
+        assert!(!batch.has("runs/one-ping"));
+        assert!(run(&trial).status.success());
+        assert!(!batch.has("runs/one-ping"));
+    }
+
+    #[test]
+    fn what_is_left_of_a_deleted_dataset_is_given_to_nobody() {
+        let batch = Batch::new(
+            "then-left",
+            "echo x >>\"$0.log\"; mkdir \"$1/a\"; echo >\"$1/a/b\"; chmod 555 \"$1/a\"",
+        );
+        let (succeeded, out, err) = batch.run(&[PING, "--then-delete"]);
+        if succeeded {
+            return; // Nothing is in the way of root.
+        }
+        assert!(out.contains("one-ping: failed: cannot delete "), "{out}");
+        let expected = "\nthese datasets were taken, but could not be deleted: one-ping\n";
+        assert!(err.ends_with(expected), "{err}");
+
+        // Another program would get only a part of it.
+        let output = run(&["batch", PING, "--record", &batch.runs, "--then", "false"]);
+        assert!(output.status.success());
+        let kept = Path::new(&batch.runs).join("one-ping/a");
+        std::fs::set_permissions(kept, PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(batch.run(&[PING, "--then-delete"]).0);
+        assert_eq!(batch.read("take it.log").lines().count(), 1);
+        assert!(!batch.has("runs/one-ping"));
     }
 
     #[test]
