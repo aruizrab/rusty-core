@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import { derive } from "../run/derive.ts";
 import { load, open } from "../run/load.ts";
 import { NONE, TableBuilder } from "../run/run.ts";
@@ -50,6 +50,23 @@ describe("the network", () => {
     assert.ok(lines.includes("amf west N2"));
     assert.ok(lines.includes("smf upf N4"));
     assert.equal(lines.at(-1), "east west Xn");
+  });
+
+  test("does not look for the order of very many gNBs, which nobody sees", () => {
+    const table = new TableBuilder();
+    const name = (at: number) => `${"1".repeat(990)}${100_000 + ((at * 48_271) % 99_991)}`;
+    for (let id = 0; id < 10_000; id++) {
+      const ends = { node: name(2 * id), peer: name(2 * id + 1) };
+      table.add({ id, time: id, ...ends, kind: "sent", interface: "xn", name: "XnSetupRequest", place: id });
+    }
+    const many = derive(table.finish());
+    const compare = mock.method(Intl, "Collator");
+    assert.deepEqual(
+      plan(many).bundles.map(({ nodes }) => nodes.length),
+      [20_000],
+    );
+    assert.equal(compare.mock.callCount(), 0);
+    compare.mock.restore();
   });
 
   test("makes one mark of phones with the same name, and puts the followed one next to it", () => {

@@ -108,6 +108,24 @@ describe("a capture file", () => {
     });
   }
 
+  test("says how far it is, or the page would stop a long one", async () => {
+    const all = <T>(what: T) => new Array<T>(50_000).fill(what);
+    const many = {
+      places: all(0),
+      times: all(0),
+      ids: all(0),
+      from: all(0),
+      to: all(1),
+      interfaces: all("n2"),
+      nodes: ["gnb", "amf"],
+    };
+    const shares: number[] = [];
+    await capture({ octets: async (places) => places.map(() => new Uint8Array(4)) }, many, (share) =>
+      shares.push(share),
+    );
+    assert.deepEqual(shares, [0.4, 0.8, 1]);
+  });
+
   test("keeps only the start of a message that is too long for Wireshark", async () => {
     const octets = async () => [new Uint8Array(1_000_000).fill(7)];
     const one = { places: [0], times: [5], ids: [1], from: [0], to: [1], interfaces: ["n2"], nodes: ["gnb", "amf"] };

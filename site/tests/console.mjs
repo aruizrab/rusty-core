@@ -187,6 +187,12 @@ async function visit() {
     await until("the last event is not chosen", () => /The timer Retry of amf runs out/.test(page.querySelector(".detail h2")?.innerText));
     const steps = page.querySelectorAll(".detail .step").length;
     if (steps > 50 || !page.querySelector(".detail").innerText.includes("And 4,970 other messages.")) failures.push(`the detail shows ${steps} steps`);
+    // Writing this in hexadecimal would take the page a long time.
+    await choose("events.jsonl", `${JSON.stringify({ id: 0, time_ns: 0, node: "amf", kind: "sent", octets: "00".repeat(1_000_001) })}\n`);
+    await until("the run with a long message did not open", () => page.querySelectorAll(".messages .line").length === 1);
+    page.querySelector(".messages .line").click();
+    await until("the long message is not shown", () => page.querySelector(".detail").innerText.includes("1,000,001 octets"));
+    if (button("Copy")) failures.push("a message of any length can be copied");
     // What cannot be shown ends in a sentence and with a page that still works.
     const refuses = (why) => until(`it does not say ${why}`, () => why.test(page.querySelector(".problem")?.innerText));
     await choose("events.jsonl", `${JSON.stringify({ ...events[0], name: "A".repeat(3_000_000) })}\n`);

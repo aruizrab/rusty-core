@@ -76,7 +76,11 @@ const LONGEST_PACKET = 262_144;
 /** So many messages are read at once, so that the memory never holds all of them twice. */
 const AT_ONCE = 20_000;
 
-export async function capture(source: Pick<Source, "octets">, messages: Messages): Promise<Capture> {
+export async function capture(
+  source: Pick<Source, "octets">,
+  messages: Messages,
+  progress: (share: number) => void = () => {},
+): Promise<Capture> {
   const { places, times, ids, from, to, interfaces, nodes } = messages;
   const parts: Blob[] = [new Blob([...start(), ...nodes.map(nameBlock)])];
   let written = 0;
@@ -93,6 +97,7 @@ export async function capture(source: Pick<Source, "octets">, messages: Messages
     written += blocks.length;
     // The browser can keep a blob on the disk.
     parts.push(new Blob(blocks));
+    progress(Math.min((first + AT_ONCE) / places.length, 1));
   }
   return { file: new Blob(parts, { type: "application/x-pcapng" }), messages: written };
 }

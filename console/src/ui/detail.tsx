@@ -13,6 +13,8 @@ import { count, duration, nameOf, seconds, sentence } from "../text.ts";
 /** More text than this only makes the page slow. */
 const MOST_TEXT = 100_000;
 const MOST_OCTETS = 4096;
+/** No message or data of a real run is as long, and to write much more in hexadecimal would freeze the page. */
+const MOST_COPIED = 1_000_000;
 
 export function Detail({ run }: { run: Run }) {
   const row = current.value;
@@ -289,7 +291,7 @@ function Contents({ run, row }: { run: Run; row: number }) {
       {octets && (
         <section>
           <h3>
-            {count(octets.length, "octet")} <Copy text={() => hex(octets)} />
+            {count(octets.length, "octet")} {octets.length <= MOST_COPIED && <Copy text={() => hex(octets)} />}
           </h3>
           {source === OUTSIDE ? (
             <p class="soft">As it was sent, before the part that is open.</p>
@@ -304,9 +306,7 @@ function Contents({ run, row }: { run: Run; row: number }) {
       )}
       {data !== undefined && (
         <section>
-          <h3>
-            Data <Copy text={() => data} />
-          </h3>
+          <h3>Data {data.length <= MOST_COPIED && <Copy text={() => data} />}</h3>
           <pre>{data.length > MOST_TEXT ? data.slice(0, MOST_TEXT) : indent(data)}</pre>
           {data.length > MOST_TEXT && <p class="soft">Only the start is shown.</p>}
         </section>

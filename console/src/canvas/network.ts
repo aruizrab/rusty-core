@@ -1,6 +1,6 @@
 // What of a run is on the canvas, and where: the marks of nodes and groups of them, and the lines between them.
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
-import { type Group, groupOf } from "../run/view.ts";
+import { GROUPS, type Group, groupOf } from "../run/view.ts";
 import { MOST_SITES, type Plot, plotOf, Where } from "./where.ts";
 
 /** At most this many elements are drawn one by one, because more are neither quick nor readable (#58). */
@@ -56,7 +56,7 @@ interface Bundle {
 /** What stays the same for the whole run. */
 export interface Plan {
   bundles: Bundle[];
-  pairs: { node: number; peer: number; on: Group[] }[];
+  pairs: Map<number, number>;
   plot: Plot | undefined;
   where: Where;
 }
@@ -71,17 +71,18 @@ export function plan(run: Run): Plan {
     if (nodes.length <= most) return nodes.map(single);
     return [{ key: `all ${name}`, role: run.roles[nodes[0] as number] as Role, name, nodes }];
   };
-  const { compare } = new Intl.Collator("en", { numeric: true });
-  const gnbs = of("gnb").sort((a, b) => compare(run.nodes[a] as string, run.nodes[b] as string));
   const plot = plotOf(run);
+  const most = plot ? MOST_SITES : MOST_GNBS;
+  const gnbs = of("gnb");
+  // In one mark they have no order, and to find that of a million long names would stop the page for a minute.
+  if (gnbs.length <= most) {
+    const { compare } = new Intl.Collator("en", { numeric: true });
+    gnbs.sort((a, b) => compare(run.nodes[a] as string, run.nodes[b] as string));
+  }
   return {
     plot,
     where: new Where(run),
-    bundles: [
-      ...phoneBundles(run, single),
-      ...all(gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
-      ...all(of("function"), MOST_FUNCTIONS, "core"),
-    ],
+    bundles: [...phoneBundles(run, single), ...all(gnbs, most, "gNBs"), ...all(of("function"), MOST_FUNCTIONS, "core")],
     pairs: pairsOf(run),
   };
 }
@@ -112,27 +113,28 @@ function phoneBundles(run: Run, single: (node: number) => Bundle): Bundle[] {
   ];
 }
 
-/** Which nodes other than phones sent messages to each other. */
-function pairsOf(run: Run): Plan["pairs"] {
-  const { count, kind, node, peer, roles, nodes } = run;
+/**
+ * Which nodes other than phones sent messages to each other: a bit for each of `GROUPS`, by the numbers of both nodes
+ * in one. There can be millions of them, and an object for each would stop the page.
+ */
+function pairsOf({ count, kind, node, peer, roles, nodes, interface: on, interfaces }: Run): Map<number, number> {
   const isFixed = roles.map((role) => role === "gnb" || role === "function");
-  const found = new Map<number, Set<number>>();
+  const bits = interfaces.map(bitOf);
+  const found = new Map<number, number>();
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.sent) continue;
     const from = node[row] as number;
     const to = peer[row] as number;
     if (to < 0 || !isFixed[from] || !isFixed[to]) continue;
     const pair = Math.min(from, to) * nodes.length + Math.max(from, to);
-    const on = found.get(pair);
-    if (on) on.add(run.interface[row] as number);
-    else found.set(pair, new Set([run.interface[row] as number]));
+    const known = found.get(pair) ?? 0;
+    const all = known | (bits[on[row] as number] ?? bitOf(undefined));
+    if (all !== known) found.set(pair, all);
   }
-  return Array.from(found, ([pair, on]) => ({
-    node: Math.floor(pair / nodes.length),
-    peer: pair % nodes.length,
-    on: [...new Set([...on].map((number) => groupOf(run.interfaces[number])))],
-  }));
+  return found;
 }
+
+const bitOf = (name: string | undefined) => 1 << GROUPS.indexOf(groupOf(name));
 
 /** The nodes in `apart`, such as the phone that is followed, get a mark of their own next to their group. */
 export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
@@ -175,19 +177,20 @@ export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: 
 }
 
 function linksOf(marks: Mark[], markOf: Int32Array, pairs: Plan["pairs"]): Link[] {
-  const links = new Map<string, Link>();
-  for (const { node, peer, on } of pairs) {
-    const a = markOf[node] as number;
-    const b = markOf[peer] as number;
+  const found = new Map<number, number>();
+  for (const [pair, on] of pairs) {
+    const [a, b] = [markOf[Math.floor(pair / markOf.length)] as number, markOf[pair % markOf.length] as number];
     if (a === b) continue;
-    const key = linkKey(a, b);
-    const known = links.get(key);
-    if (known) known.on = [...new Set([...known.on, ...on])];
-    else links.set(key, { key, a, b, on });
+    const ends = Math.min(a, b) * marks.length + Math.max(a, b);
+    found.set(ends, (found.get(ends) ?? 0) | on);
   }
+  const links = Array.from(found, ([ends, on]): Link => {
+    const [a, b] = [Math.floor(ends / marks.length), ends % marks.length];
+    return { key: linkKey(a, b), a, b, on: GROUPS.filter((_, nth) => on & (1 << nth)) };
+  });
   // Between many gNBs, these are the most lines and say the least.
   const rank = ({ a, b }: Link) => (marks[a]?.role === "gnb" && marks[b]?.role === "gnb" ? 1 : 0);
-  return [...links.values()].sort((one, other) => rank(one) - rank(other));
+  return links.sort((one, other) => rank(one) - rank(other));
 }
 
 /** The line between two marks, in whatever direction. */
