@@ -1056,6 +1056,11 @@ mod tests {
         let example = include_str!("../../../../scenarios/traffic.yaml");
         let faults = "timeline:\n  late: {at: 1ms, do: delay, by: 1ms, who: {interface: radio}}";
         let scenario = Scenario::parse(&example.replace("timeline:", faults)).unwrap();
+        let late = scenario
+            .timeline
+            .keys()
+            .position(|name| name.as_str() == "late");
+        let late = u32::try_from(late.unwrap()).unwrap();
         let faults = Simulation::new(&scenario)
             .unwrap()
             .sim
@@ -1074,6 +1079,7 @@ mod tests {
             let mut seen = Log::default();
             sim.send(GNB, phone, data(5), &mut seen);
             sim.run_until(Time::from_nanos(1_000_000), &mut seen);
+            sim.hook_mut().faults.start(late);
             sim.send(phone, to, Message::Uplink(message), &mut seen);
             assert_eq!(sim.waiting(), 2);
             sim.run_until(Time::from_nanos(100_000_000), &mut seen);

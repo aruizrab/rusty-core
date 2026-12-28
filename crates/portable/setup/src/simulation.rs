@@ -136,6 +136,7 @@ impl Simulation {
             limits: None,
             checks_senders: false,
             upfs,
+            upf_choice: user_plane::upf_choice(network),
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
