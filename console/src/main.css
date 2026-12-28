@@ -334,7 +334,7 @@ body:has(.run) {
 }
 
 .middle.both .canvas {
-  flex: 1.35;
+  flex: 1.1;
   min-height: 210px;
 }
 
@@ -771,6 +771,31 @@ dialog {
 
 dialog :where(h2) {
   margin: 0 0 14px;
+}
+
+.legends {
+  max-width: 108ch;
+}
+
+.legends :where(h2:not(:first-child)) {
+  margin-top: 20px;
+}
+
+.legends :where(dt) {
+  color: var(--ink);
+}
+
+.legends .good {
+  color: var(--ok);
+}
+
+.legends .bad {
+  color: var(--fault);
+}
+
+.sample {
+  stroke: var(--group);
+  stroke-width: 2.5;
 }
 
 dialog form {

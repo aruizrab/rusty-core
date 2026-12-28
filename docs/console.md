@@ -81,6 +81,8 @@ The canvas plays what the filters let through, and nothing else.
 
 ## Find your way
 
+- **What is what** says what each part of the open network is called in full and what it does, and what the lines, colors and signs
+  mean. The same is said about a part when you point at it, in the network or above the list, and when you choose it.
 - **Phones** are on the left, with their messages and, after ⚡, the faults that struck these. Choose *Whole network* to see everything,
   also what is about no phone.
 - **Each line** is an event. For a message, an arrow goes from its sender to its receiver. Arrows are dashed on `radio`, `xn` and `n6`, which share
