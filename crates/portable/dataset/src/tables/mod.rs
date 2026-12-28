@@ -182,6 +182,8 @@ impl Rows {
         {
             let turns = self.limited.entry(cause).or_default();
             turns.push((*limit, *nanos, *part));
+            // They count the parts that are under way.
+            self.labels.next(event, &self.steps);
             return Ok(None);
         }
         let known = self.called(event);

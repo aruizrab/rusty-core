@@ -18,6 +18,7 @@ struct Said {
     peer: Option<String>,
     name: Option<String>,
     data: Value,
+    label: Option<u64>,
 }
 
 struct Watch {
@@ -40,6 +41,7 @@ impl Observer<AnyNode> for Watch {
             data: row.content.data.map_or(Value::Null, |data| {
                 serde_json::from_str(&data).expect("JSON")
             }),
+            label: row.label,
         }));
     }
 }
@@ -170,4 +172,43 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
     });
     assert!(without.len() > 1);
     assert_eq!(without, with);
+}
+
+/// What a fault delays before it comes to a cell can leave it in many parts, and all go back to the fault.
+#[test]
+fn every_part_has_the_label_of_the_fault_behind_it() {
+    let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    let slow = "timeline:\n  slow: {at: 5s, for: 5s, do: delay, by: 30ms, who: {interface: n3}}";
+    let scenario = Scenario::parse(&yaml.replace("timeline:", slow)).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let nodes = simulation.sim.nodes();
+    let gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
+    let limits = CellLimits {
+        downlink: NonZeroU64::new(2_000_000),
+        uplink: None,
+        delay: Duration::from_millis(100),
+        queue: None,
+        phones: None,
+    };
+    let cells = gnbs.map(|(id, _)| (id, limits)).collect();
+    simulation.limit(&cells, Duration::from_millis(100));
+    let mut watch = Watch {
+        rows: Rows::new(simulation.steps.clone(), BTreeMap::new()),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    let end = Time::from_nanos(15_000_000_000);
+    simulation.sim.run_until(end, &mut watch);
+
+    let mut parts = BTreeMap::<_, Vec<_>>::new();
+    for row in watch.said {
+        if row.kind == "received" && !row.data["stands_for"].is_null() {
+            parts.entry(row.cause).or_default().push(row.label);
+        }
+    }
+    let of_fault = |labels: &Vec<Option<u64>>| labels[0].is_some() && labels.len() > 1;
+    assert!(parts.values().any(of_fault));
+    for (cause, labels) in parts {
+        assert!(labels.iter().all(|label| *label == labels[0]), "{cause:?}");
+    }
 }
