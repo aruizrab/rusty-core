@@ -1,0 +1,52 @@
+# Format 2 with the contracts planned in docs/adr/0023-contracts.md. No version reads this file yet.
+#
+# Four phones watch the same video. Each contract includes 1 GB, which is gone after about half an hour. Then the first
+# phone gets slower, the second less important, the third pays, and the fourth is stopped until it buys more.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  pcf: {}
+  chf: {}
+
+gnbs:
+  town:
+    id: 000001/24
+    tracking_area: "000001"
+
+profiles:
+  viewer:
+    open_session_after: 1s
+    on_failure: stubborn # So the fourth goes on soon after it has bought more.
+    traffic: {video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}}}
+
+contracts:
+  slower:    {data: {included: 1GB, then: {slow_down: {session_rate: {uplink: 128kbps, downlink: 1Mbps}}}}}
+  later:     {serving_priority: 80, data: {included: 1GB, then: {slow_down: {serving_priority: 90}}}} # Shows only when a cell is full.
+  pays:      {data: {included: 1GB, then: {pay: {price: 0.01, per: 1MB, balance: 20}}}}
+  until-more: {data: {included: 1GB, then: stop}}
+
+phones: {}
+
+groups:
+  viewers:
+    count: 4
+    first_supi: imsi-999700000001001
+    gnbs: [town]
+    profile: viewer
+    contract: [slower, later, pays, until-more]
+
+timeline:
+  start: {at: 1s, who: viewers, do: register}
+  buy:   {at: 50m, who: {of: viewers, contract: until-more}, do: add_data, amount: 1GB}
+
+expect:
+  all-there: {who: viewers, is: in_session}
+
+capture:
+  interfaces: [n2, n4]
+
+stop:
+  at: 70m

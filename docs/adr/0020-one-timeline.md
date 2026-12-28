@@ -78,7 +78,7 @@ three.
 | `{at_gnb: west}` | The phones that use this gNB, or a gNB of this group, when the step begins. With `of`, only those of a group |
 | `{step: show}` | Those who have begun this other step |
 | `{of: fans, except: show}` | All others |
-| `{of: city, profile: resident}` | Those of a mixed group with this [profile](0021-phone-profiles.md) |
+| `{of: city, profile: resident}` | Those of a mixed group with this [profile](0021-phone-profiles.md). `contract` works like that for [contracts](0023-contracts.md) |
 | `{interface: n2, from: amf, to: gnb-1}` | A link: the messages there, with `from` and `to` as in `faults` today |
 
 - **All names are different**: phones, gNBs, their groups, core functions and `internet`. So a name needs no kind.
@@ -100,11 +100,11 @@ three.
 
 | Who | `do` |
 |---|---|
-| Phones | All words of today, and `vanish` ([#665](https://github.com/aruizrab/rusty-core/issues/665)), `change_traffic` with `behavior` or `traffic`, `resume_habits` ([ADR 21](0021-phone-profiles.md#when-a-step-begins-and-ends)), `send` for one burst ([#666](https://github.com/aruizrab/rusty-core/issues/666)), `push` for a burst from the host ([#416](https://github.com/aruizrab/rusty-core/issues/416)), `move` with `to` or `mobility`, `hand_over` with `to` ([#667](https://github.com/aruizrab/rusty-core/issues/667)) |
+| Phones | All words of today, and `vanish` ([#665](https://github.com/aruizrab/rusty-core/issues/665)), `change_traffic` with `behavior` or `traffic`, `resume_habits` ([ADR 21](0021-phone-profiles.md#when-a-step-begins-and-ends)), `send` for one burst ([#666](https://github.com/aruizrab/rusty-core/issues/666)), `push` for a burst from the host ([#416](https://github.com/aruizrab/rusty-core/issues/416)), `move` with `to` or `mobility`, `hand_over` with `to` ([#667](https://github.com/aruizrab/rusty-core/issues/667)), and `change_contract`, `add_data`, `use_up_data`, `renew_data` and `add_money` ([ADR 23](0023-contracts.md#changes-during-a-run)) |
 | gNBs | `switch_on`, `switch_off` ([#669](https://github.com/aruizrab/rusty-core/issues/669)), `fail`, `restart`, `disconnect` ([#670](https://github.com/aruizrab/rusty-core/issues/670)), `weaken` with `by` in dB ([#671](https://github.com/aruizrab/rusty-core/issues/671)) |
 | Core functions, `internet` | `restart`, `fail`, `switch_on` ([#672](https://github.com/aruizrab/rusty-core/issues/672)). `internet` also `answer_late` with `by` ([#720](https://github.com/aruizrab/rusty-core/issues/720)) |
 | Links | `drop`, `delay`, `change`, `duplicate`, with `chance`, `skip`, `count` and `by` as today |
-| Settings, by the function that has them | `nssf`: `withdraw_slice`. `pcf`: `change_policy`. More with [#184](https://github.com/aruizrab/rusty-core/issues/184) |
+| Settings, by the function that has them | `nssf`: `withdraw_slice`. `pcf`: `change_policy`, also for single [`phones`](0023-contracts.md#changes-during-a-run). More with [#184](https://github.com/aruizrab/rusty-core/issues/184) |
 | Groups of phones or gNBs | `keep_online`, see [below](#averages) |
 | Another step | `undo`, with its name in `step` and without `who` |
 
@@ -113,7 +113,7 @@ three.
   now without the step, which can differ from what they were before. If another step has changed the same thing
   meanwhile, that one counts, and nothing is undone. Without `for`, what the step did stays. The key is for `vanish`,
   `change_traffic`, `switch_on`, `switch_off`, `fail`, `answer_late`, `disconnect`, `weaken`, the words
-  for links, `withdraw_slice`, `change_policy` and `keep_online`.
+  for links, `withdraw_slice`, `change_policy`, `change_contract` and `keep_online`.
 - **`restart` and `disconnect` are over at once**, as today: a node that restarts is back at the same moment, and a
   gNB that loses its link sets it up again by itself. With `for`, `disconnect` keeps the link away for that time.
   `fail` is the word for a node that stays away.
@@ -219,8 +219,9 @@ Elsewhere, whatever a range describes decides who shares its value.
   - the `Undone` row of any step that is a fault. So the label is also on what follows when a gNB starts again after a
     `fail` with `for`
 
-  [Limits](0022-limits-and-congestion.md#labels) have the one exception: while a step that is a fault holds for a
-  limit, most rows of this limit get the label of its `step` row directly.
+  [Limits](0022-limits-and-congestion.md#labels) and [rates](0023-contracts.md#who-enforces-a-rate) have the one
+  exception: while a step that is a fault holds for a limit, most rows of this limit get the label of its `step` row
+  directly.
 - **With `fault: false`, no row of kind `fault` is written.** What the step does to a message or node, such as
   `Restarted`, is then a row of kind `step`, with the same `name`, `data` and `cause`. It starts no label, but passes
   on the one that its cause has.
@@ -345,7 +346,7 @@ timeline:
 timeline:
   start:    {at: 1s, who: cameras, do: register, over: 1m}
   infected: {at: {from: 5m, to: 10m}, who: {of: cameras, share: "10%"}, do: flood, every: 100ms, times: 500, over: 50ms}
-  limit:    {with: infected, wait: 30s, who: pcf, do: change_policy, slice: "2", uplink: 1kbps, for: 5m, fault: true}
+  limit:    {with: infected, wait: 30s, who: pcf, do: change_policy, slice: "2", session_rate: {uplink: 1kbps}, for: 5m, fault: true}
 ```
 
 ```yaml
