@@ -569,7 +569,7 @@ fn rejects_groups_that_cannot_be() {
             "count: 30",
             "count: 30\n    arrival: {start: 1s, pattern: together}",
             "arrival:",
-            "unknown field `arrival`",
+            "Remove `arrival`",
         ),
     ] {
         rejects(&edited(from, to), line, message);

@@ -218,8 +218,8 @@ fn traffic_goes_on_after_each_registration() {
     };
     assert_eq!(sent("cameras-1"), seconds(&[3..=10, 12..=28]));
     assert_eq!(sent("cameras-2"), seconds(&[3..=10, 22..=28]));
-    assert_eq!(sent("cameras-3"), seconds(&[3..=20]));
-    assert_eq!(sent("cameras-4"), seconds(&[3..=28]));
+    assert_eq!(sent("cameras-3"), (3..=20).collect::<Vec<_>>());
+    assert_eq!(sent("cameras-4"), (3..=28).collect::<Vec<_>>());
 
     // What was under way when a phone let go of its session may be lost.
     let simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
