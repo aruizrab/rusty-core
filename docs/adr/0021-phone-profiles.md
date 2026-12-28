@@ -90,7 +90,7 @@ form, in a profile and in a step. The name of a stream is in the dataset.
 | `uplink` | What the phone sends in a burst | The host begins by itself ([#416](https://github.com/aruizrab/rusty-core/issues/416)) |
 | `downlink` | What the host sends: an answer to `uplink`, or by itself without it | Nothing. One of the two is required |
 | `session` | Number of the data session that it uses | 1 |
-| `adapts_down_to` | The stream gets smaller when answers come late or not at all, down to this share of its size, such as `"25%"` ([#731](https://github.com/aruizrab/rusty-core/issues/731)) | It never adapts |
+| `adapts_down_to` | The stream gets smaller when answers come late or not at all, down to this share of its size, such as `"25%"` ([#731](https://github.com/aruizrab/rusty-core/issues/731)) | `"100%"`, so it never adapts |
 
 A burst is `{packets: 2, octets: 200}` as today, `{size: 500kB}`, which fills as many packets as it needs, or `{rate:
 4Mbps}`, which is what this rate gives until the next burst. All of them count IP packets with their headers, as the
@@ -104,7 +104,7 @@ without `uplink` says the same.
 
 | Written | Drawn |
 |---|---|
-| `{from: 2Mbps, to: 4Mbps}` in a profile, or in `traffic` anywhere | once by each phone, which then keeps it |
+| `{from: 2Mbps, to: 4Mbps}` in a profile, or in `traffic`, `mobility` or `speed` of a step | once by each phone, which then keeps it |
 | `{one_of: {24h: "40%", 2h: "60%"}}` in the same places | once by each phone, with these chances, which add up to 100% |
 | `{each_time: {from: 20, to: 200}}` | anew for each burst |
 | `{from: 1m, to: 5m}` as `at`, `wait`, `for`, `average` or `by` of a step | once for the step, or for its round ([ADR 20](0020-one-timeline.md#random-values)) |
@@ -142,7 +142,7 @@ with the average `lasts`.
 
 - When a part begins, the first turn is chosen by the shares of the time.
 - When a turn ends, the next is chosen with weights of share ÷ `lasts`, because short ones have to come more often.
-  The same behavior can come again, as a new turn.
+  The same behavior can come again, as a new turn, whose streams start over.
 - When the next part begins, the turn ends, and the phone chooses from the new shares. The start of the run counts as
   the start of the part that it falls into.
 
@@ -157,6 +157,10 @@ the time since the start of the run. No step, fault or other phone changes it. T
 again, it starts over with `first`. A step does not change it, because it only hides the turn. So phones that come one
 by one also send one by one, and a meter with `every: 24h` needs `first: random` if not all shall report at the same
 time after a common start.
+
+A stream with a long `every` in a short turn may never send, because it starts over in the next turn. `validate` says
+so if its first burst comes later than the average `lasts`. `{each_time: {average: 30m}}` has no such problem: the
+chance of a burst is the same at every moment, however long the turn.
 
 ### When a step begins and ends
 
@@ -201,10 +205,10 @@ names a reaction, or takes one and changes values: `{like: stubborn, first_wait:
 
 | Key | Says | `patient` | `stubborn` | `broken` |
 |---|---|---|---|---|
-| `answer_within` | How long the app waits for an answer | 10s* | 10s* | 10s* |
-| `first_wait` | Time before it tries again | 1s [a] | 5s [b] | 1m [c] |
+| `answer_within` | How long the app waits for an answer | 10s* | 5s [b] | 10s* |
+| `first_wait` | Time from then until it tries again | 1s [a] | 0s [b] | 50s [c] |
 | `grows_by` | What each further wait is multiplied by | 2* | 1 | 1 |
-| `longest_wait` | The wait does not grow beyond this | 128s [a] | 5s | 1m |
+| `longest_wait` | The wait does not grow beyond this | 128s [a] | 0s | 50s |
 | `random_part` | Share of each wait that is random, from nothing up to all of this part | `"50%"`* | `"0%"` | `"0%"` |
 | `tries` | How often it tries before it gives up | 10* | `unlimited` | `unlimited` |
 | `rest_for` | How long it then sends nothing in this stream, before it goes on with the planned bursts | 15m* | | |
@@ -215,12 +219,16 @@ names a reaction, or takes one and changes values: `{like: stubborn, first_wait:
 devices](https://aws.github.io/aws-iot-device-sdk-js-v2/browser/variables/mqtt.DEFAULT_RECONNECT_MAX_SEC.html). [b]
 and [c] Cases that the [GSMA
 describes](https://www.gsma.com/iot/annex-a-connection-efficiency-use-cases-informative-section/): picture frames that
-asked their server every 5 seconds, and home devices that restarted their modems "every minute or so".
+asked their server every 5 seconds, and home devices that restarted their modems "every minute or so". So `stubborn`
+asks every 5 seconds and `broken` restarts every minute: one wait for the answer, and then `first_wait`.
 
 - **`patient` is the default.**
-- **Only a stream with `uplink` and `downlink` notices a failure**, because only it waits for an answer. While it
-  tries again, its planned bursts are not sent.
-- **`send_again` repeats the burst.** `reopen_session` closes the data session and opens it again first.
+- **Only a stream with `uplink` and `downlink` notices a failure**, because only it waits for an answer. Each burst
+  waits for its own, and bursts can overlap. Once one has waited too long, the stream fails: its planned bursts are
+  not sent, and only the new tries are. Any answer from the host ends that, also a late one.
+- **A failure ends with the stream.** When the turn or the data session ends, or a step hides the turn, the app stops
+  trying. What comes next begins without a memory of it, except that a modem that is just restarting still registers.
+- **`send_again` repeats the burst that failed.** `reopen_session` closes the data session and opens it again first.
   `restart_modem` drops everything without a word and registers again first. Both then send the burst as soon as the
   session is open, and the stream does not start over.
 - **What `broken` does is labelled as a fault, and what `stubborn` does is not**, because it is allowed. The label
@@ -237,8 +245,9 @@ A preset is a profile that ships with Rusty Core. Its name has a version, which 
   Every other key replaces the whole value of the preset: `uplink`, `mobility`, `spend` or a range is never mixed from
   two places. `none` takes something out, such as `control: none`.
 - **A profile builds on one preset, and a preset on none.**
-- **A preset writes out all its values**, also those of its reaction, and never relies on a default, because defaults
-  can change.
+- **A preset writes out every key that has a default**, also those of its streams and its reaction, because defaults
+  can change. Only keys that mean nothing for it are absent, such as `early_or_late` without a time of day. A check
+  refuses a preset that relies on a default.
 - **It leaves open what depends on the network of the file**: everything about the subscriber, and the place.
 - **Once it was in a release, also a candidate, its values never change**, and CI compares their checksum. Better
   values get the next number. `validate` says when there is a newer version, and never takes it by itself.

@@ -4,7 +4,13 @@ values:
   open_session_after: 1s
   mobility: {model: still}
   traffic:
-    video: {every: 1s, first: random, uplink: {rate: {from: 2Mbps, to: 4Mbps}}, downlink: {packets: 5, octets: 60}}
+    video:
+      every: 1s
+      first: random
+      uplink: {rate: {from: 2Mbps, to: 4Mbps}}
+      downlink: {packets: 5, octets: 60}
+      session: 1
+      adapts_down_to: "100%" # Never.
   on_failure:
     answer_within: 10s
     first_wait: 1s
