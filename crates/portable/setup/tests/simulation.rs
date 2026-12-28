@@ -767,6 +767,9 @@ fn a_ping_goes_through_the_core_and_back() {
         Event::Step(StepEvent::Began {
             step,
             members: Some(1),
+            event: None,
+            wait_ns: None,
+            for_ns: None,
         }),
         Event::DataNetwork(data_network::Event::PingAnswered { from }),
         Event::Phone(ue::Event::PingAnswered {

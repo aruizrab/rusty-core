@@ -124,7 +124,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
-| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone | None |
+| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins, is undone or never begins, or one with `fault: false` struck a message or node | None if it struck nothing, otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -135,12 +135,25 @@ measured. Follow
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`name` of a `step` is `Began` or `Undone`, or `NextRound` or `NextStage` for each later [round](scenarios.md#steps-that-repeat)
-or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in the scenario as `step`, whether it is
-a `fault`, the number of the `round` or `stage`, and in `members` for how many phones or nodes this part is. `node` is
-`timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has the row of its part as its
-cause, so the rows with this cause also say who did it. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+`name` of a `step` is `Began`, `Undone` or `NeverBegan`, or `NextRound` or `NextStage` for each later
+[round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
+the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
+What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
+is over at once, or only at the end of the run, has no row with `Undone`. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
+
+`data` of `Began`, `NextRound` and `NextStage` also has these, if they apply:
+
+| In `data` | Says |
+|---|---|
+| `members` | How many phones or nodes do this part of the step |
+| `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
+| `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
+| `round`, `stage` | Which one this is, from 2 on |
+
+`NeverBegan` comes when a step gives up, or at the end of the run. Its `data` says with `optional` whether that is fine,
+and with `missing` what was missing: an `event`, with how often it had to happen (`nth`) and how often it did (`seen`), a
+`step` that never began, or `time`, because the run ended before the step could begin.
 
 `data` of a `fault` row has the name of the step as `fault`. A step with
 [`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:

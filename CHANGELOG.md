@@ -23,6 +23,9 @@ says how a new section is made.
 - The new command `run` runs the core in real time for radios and phones outside, such as UERANSIM and
   PacketRusher, on Linux. Before others can reach it, read
   [who may attach](docs/run.md#who-may-attach).
+- A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
+  the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
+- Several steps can change the policy of a slice or take it away at the same time. The newest one counts.
 - Each release has a [container image](docs/container.md), `ghcr.io/aruizrab/rusty-core`, with signed provenance.
 - The new command `play` runs a scenario step by step, message by message or in real time, and `save`
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never

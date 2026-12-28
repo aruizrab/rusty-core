@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use regex_lite::Regex;
 use rusty_core_scenario::{
-    Action, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription, TableFormat,
-    What, json_schema,
+    Action, Anchor, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription,
+    TableFormat, What, json_schema,
 };
 use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
@@ -44,7 +44,10 @@ fn steps(scenario: &Scenario) -> Vec<(Duration, String, Action)> {
             let [name] = &who.of[..] else {
                 panic!("{who:?} is not one name")
             };
-            (step.at, name.to_string(), action.clone())
+            let Anchor::At(at) = step.start.from else {
+                panic!("{:?} is no time", step.start)
+            };
+            (at.from, name.to_string(), action.clone())
         }
         other => panic!("{other:?}"),
     });
@@ -518,7 +521,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 15] = [
+const WORDS: [(&str, &str, &str, &str); 17] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -601,6 +604,18 @@ const WORDS: [(&str, &str, &str, &str); 15] = [
         "timeline:",
         "timeline:\n  a: {at: 1s, who: {interface: WORD}, do: drop}",
         "sbi",
+    ),
+    (
+        "/$defs/Event/properties/kind",
+        "timeline:",
+        "timeline:\n  a: {when: {kind: WORD, node: phone-1}, who: amf, do: restart}",
+        "received",
+    ),
+    (
+        "/$defs/Event/properties/interface",
+        "timeline:",
+        "timeline:\n  a: {when: {kind: sent, interface: WORD}, who: amf, do: restart}",
+        "n1",
     ),
     (
         "/$defs/RadioFile/properties/environment",
@@ -725,7 +740,7 @@ fn reads_every_unit_of_time() {
 fn hash_is_stable() {
     assert_eq!(
         Scenario::parse(EXAMPLE).unwrap().hash(),
-        "3915878141a128f39fa5e82ac0d27387cadf59215d77ae43cc2a7e6c62089442"
+        "7d71a64a2fe07f4b98dd575422983f5581ffdfa3948b662b8f1c6439f32e2923"
     );
 }
 

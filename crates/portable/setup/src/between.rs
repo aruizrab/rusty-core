@@ -1,6 +1,6 @@
 //! What stands between the nodes of a run.
 
-use rusty_core_node::{EventKind, RunEvent, Time};
+use rusty_core_node::{RunEvent, Time};
 use rusty_core_sim::{Action, Hook, Interference, Nodes, Report, Sending};
 use serde::{Deserialize, Serialize};
 
@@ -42,9 +42,7 @@ impl Hook<AnyNode> for Between {
     }
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if matches!(event.kind, EventKind::Reported(Event::Step(_))) {
-            self.timeline.said(event.id);
-        }
+        self.timeline.observe(event);
         self.measurements.add(event);
     }
 

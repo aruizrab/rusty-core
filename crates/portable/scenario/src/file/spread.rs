@@ -6,13 +6,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
+use super::start::Window;
 use super::timeline::{For, StepFile, place, time};
 use super::who::{check_count, check_share};
 use super::{File, Percent, Problems, Time, present, without_default};
 use crate::{Part, Repeat, Spread, Stage};
-
-/// The most rounds of two steps that are compared with each other. Nobody has more of them.
-const MOST_ROUNDS: u32 = 1_000_000;
 
 /// One of the parts in which a step happens. It has either `share` or `count`.
 #[derive(Deserialize, JsonSchema)]
@@ -134,6 +132,20 @@ impl StepFile {
         Some(waits.saturating_add(last))
     }
 
+    /// What is left of [`length`](Self::length) once the last one has begun: random times are
+    /// shorter than the time that the step takes.
+    pub(super) fn rest(&self) -> Duration {
+        let last = self.stages.as_ref().map(|stages| stages.value.last());
+        let last = last.map_or_else(
+            || self.spread(),
+            |stage| stage.map_or_default(StageFile::spread),
+        );
+        match last {
+            Spread::Over(time) => time.saturating_sub(last.longest(1)),
+            Spread::Together | Spread::Gap(_) => Duration::ZERO,
+        }
+    }
+
     /// Whether everybody who is chosen does it.
     pub(super) fn reaches_all(&self, of: u32) -> bool {
         let last = self.stages.as_ref().map(|stages| stages.value.last());
@@ -155,46 +167,20 @@ impl StepFile {
         })
     }
 
-    /// How many rounds begin before the run stops. At least one.
-    pub(super) fn rounds(&self, stop: Duration) -> u32 {
+    /// How many rounds begin before the run stops, if the first one does so at `start`. At least one.
+    pub(super) fn rounds(&self, start: Duration, stop: Duration) -> u32 {
         let Some(Repeat { every, times }) = self.repeat() else {
             return 1;
         };
-        let left = stop.saturating_sub(self.at.value.0).as_nanos();
+        let left = stop.saturating_sub(start).as_nanos();
         let rounds = u32::try_from(left.div_ceil(every.as_nanos())).unwrap_or(u32::MAX);
         rounds.min(times.unwrap_or(u32::MAX)).max(1)
     }
 
-    /// When the round with this number, from 0, begins.
+    /// How much later than the first round the one with this number, from 0, begins.
     pub(super) fn round(&self, number: u32) -> Duration {
         let every = self.repeat().map_or_default(|repeat| repeat.every);
-        self.at.value.0.saturating_add(every.saturating_mul(number))
-    }
-
-    /// Whether both are there at the same moment at some time.
-    pub(super) fn overlaps(&self, other: &Self, stop: Duration) -> bool {
-        let rounds = [self, other].map(|step| step.rounds(stop));
-        let span = |step: &Self, round| {
-            let begins = step.round(round);
-            let lasts = time(step.lasts.as_ref()).unwrap_or(Duration::MAX);
-            (begins, begins.saturating_add(lasts))
-        };
-        let (mut one, mut two) = (0, 0);
-        for _ in 0..MOST_ROUNDS {
-            if one >= rounds[0] || two >= rounds[1] {
-                break;
-            }
-            let (first, second) = (span(self, one), span(other, two));
-            if first.0 < second.1 && second.0 < first.1 {
-                return true;
-            }
-            if first.1 <= second.1 {
-                one += 1;
-            } else {
-                two += 1;
-            }
-        }
-        false
+        every.saturating_mul(number)
     }
 
     pub(super) fn into_stages(stages: Option<Spanned<Vec<StageFile>>>) -> Option<Vec<Stage>> {
@@ -276,6 +262,19 @@ impl StepFile {
                 "`every` needs the key `for` here, or the first round would never be over";
             problems.add(every.referenced, message.to_owned());
         }
+        if self.each_after.is_some() {
+            for (key, found) in [
+                ("gap", place(self.gap.as_ref())),
+                ("stages", place(self.stages.as_ref())),
+            ] {
+                let Some(at) = found else { continue };
+                let message = format!(
+                    "`{key}` does not go with `each_after`, because everybody begins at a moment \
+                     of their own"
+                );
+                problems.add(at, message);
+            }
+        }
         if self.stages.is_some() {
             for (key, found, instead) in [
                 ("gap", place(self.gap.as_ref()), true),
@@ -295,12 +294,12 @@ impl StepFile {
 }
 
 impl File {
-    /// Reports times with which not all do it during the run, or not in turns.
-    pub(super) fn check_spread(&self, step: &StepFile, problems: &mut Problems) {
+    /// Reports times with which not all do it during the run, or not in turns. `window` is when the
+    /// step can begin.
+    pub(super) fn check_spread(&self, step: &StepFile, window: &Window, problems: &mut Problems) {
         let end = self.stop.at.0;
         let most = self.most(step);
         step.check_stages(most, problems);
-        let begins = step.at.value.0;
         let repeats = step.times.as_ref().is_none_or(|times| times.value > 1);
         if let Some(every) = step
             .every
@@ -308,7 +307,10 @@ impl File {
             .filter(|every| repeats && !every.value.0.is_zero())
         {
             let whole = match step.spread() {
-                Spread::Together => time(step.lasts.as_ref()).map(|lasts| ("`for`", lasts)),
+                Spread::Together => {
+                    let lasts = step.lasts.as_ref();
+                    lasts.map(|lasts| ("`for`", lasts.value.span().longest()))
+                }
                 Spread::Gap(_) => {
                     let queue = longest(step.spread(), most);
                     queue.map(|queue| ("the whole queue of `gap`", queue))
@@ -323,30 +325,35 @@ impl File {
                 problems.add(every.referenced, message);
             }
         }
-        if begins >= end {
+        if window.last >= end {
             // This has been reported already.
             return;
         }
+        let stops = if window.is_certain() {
+            "the run stops before"
+        } else {
+            "the run can stop before"
+        };
         let last_round = match step.repeat() {
             Some(Repeat {
                 times: Some(times), ..
             }) => step.round(times.saturating_sub(1)),
-            _ => begins,
+            _ => Duration::ZERO,
         };
-        let length = step.length(most).unwrap_or_default();
-        if last_round >= end {
-            let message = "the run stops before the last round of this step. Without `times`, it \
-                           repeats until then";
+        if window.last.saturating_add(last_round) >= end {
+            let message = format!(
+                "{stops} the last round of this step. Without `times`, it repeats until then"
+            );
             let at = step.times.as_ref().map(|times| times.referenced);
-            problems.add(at.unwrap_or(step.at.referenced), message.to_owned());
-        } else if last_round.saturating_add(length) >= end {
+            problems.add(at.unwrap_or(step.start_place()), message);
+        } else if window.done >= end {
             let of = if step.word().is_for() == For::Phones {
                 "phones"
             } else {
                 "nodes"
             };
-            let message = format!("the run stops before all of these {of} have done this");
-            problems.add(step.at.referenced, message);
+            let message = format!("{stops} all of these {of} have done this");
+            problems.add(step.start_place(), message);
         }
     }
 }

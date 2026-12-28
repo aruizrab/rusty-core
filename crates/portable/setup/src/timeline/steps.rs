@@ -1,13 +1,13 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_node::{NodeId, Time};
-use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
     self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PolicyChange, Repeat, Scenario,
-    Spread, Step, What, Withdrawal, chance,
+    Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     Message, SetupError,
+    changes::Setting,
     core::{AMF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
     user_plane::HOST,
@@ -41,7 +42,8 @@ pub(super) struct Planned {
     pub(super) stages: Vec<Stage>,
     /// The time from one round to the next, and how many there are.
     pub(super) repeat: Option<(Duration, Option<u32>)>,
-    pub(super) lasts: Option<Duration>,
+    /// The shortest and the longest time after which each round is undone.
+    lasts: Option<(Duration, Duration)>,
     /// Whether other steps choose by who has begun this one.
     pub(super) is_asked_about: bool,
 }
@@ -67,8 +69,8 @@ pub(super) enum Does {
     Tell(Order),
     Restart,
     Disconnect,
-    Withdraw(nssf::Command, nssf::Command),
-    ChangePolicy(pcf::Command, pcf::Command),
+    /// Only one function has this setting.
+    Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
     Strike,
 }
@@ -122,13 +124,8 @@ impl Planned {
                 tracking_areas: areas,
                 ..
             }) => {
-                let (slice, areas) = (*slice, areas.clone());
-                let restore = nssf::Command::Restore {
-                    slice,
-                    areas: areas.clone(),
-                };
-                let withdraw = nssf::Command::Withdraw { slice, areas };
-                (Choice::only(NSSF), Does::Withdraw(withdraw, restore))
+                let away = Setting::Away(*slice, areas.clone());
+                (Choice::only(NSSF), Does::Set(away))
             }
             What::ChangePolicy(PolicyChange {
                 slice,
@@ -137,15 +134,15 @@ impl Planned {
                 five_qi,
                 ..
             }) => {
-                let slice = *slice;
                 let change = pcf::Change {
                     uplink: *uplink,
                     downlink: *downlink,
                     five_qi: *five_qi,
                 };
-                let change = pcf::Command::Change { slice, change };
-                let revert = pcf::Command::Revert { slice };
-                (Choice::only(PCF), Does::ChangePolicy(change, revert))
+                (
+                    Choice::only(PCF),
+                    Does::Set(Setting::Policy(*slice, change)),
+                )
             }
         };
         let asks = |other: &Step| match &other.what {
@@ -171,7 +168,7 @@ impl Planned {
             repeat: step
                 .repeat
                 .map(|Repeat { every, times, .. }| (every, times)),
-            lasts: step.lasts,
+            lasts: step.lasts.map(|lasts| (lasts.from, lasts.to)),
             is_asked_about: scenario.timeline.values().any(asks),
         })
     }
@@ -185,6 +182,97 @@ impl Planned {
         }
     }
 
+    /// When the step is over if it begins now with these, or in these parts if there are stages.
+    /// `None` if it goes on until the run ends.
+    pub(super) fn over(
+        &self,
+        now: Time,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        seed: u64,
+    ) -> Option<Time> {
+        let (rounds, round) = self.last_round()?;
+        let lasts = self
+            .lasts(round, seed)
+            .map_or(Duration::ZERO, |(time, _)| time);
+        let mut stages = self.stages.iter().zip(parts);
+        let Some((_, first)) = stages.next() else {
+            let length = self.pace.length(members.len());
+            return Some(members.last(now).after(rounds).after(length).after(lasts));
+        };
+        let own = self
+            .stages
+            .first()
+            .map(|stage| stage.pace.length(first.len()));
+        let mut start = now;
+        let mut over = now.after(own.unwrap_or_default());
+        for (stage, part) in stages {
+            start = start.after(stage.wait);
+            over = over.max(start.after(stage.pace.length(part.len())));
+        }
+        Some(over.after(lasts))
+    }
+
+    /// When the part of each member is over, like [`Self::over`].
+    pub(super) fn over_for_each(
+        &self,
+        now: Time,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        seed: u64,
+    ) -> BTreeMap<NodeId, Time> {
+        let Some((rounds, round)) = self.last_round() else {
+            return BTreeMap::new();
+        };
+        let lasts = self
+            .lasts(round, seed)
+            .map_or(Duration::ZERO, |(time, _)| time);
+        let dice = self.dice(seed);
+        let times = if self.stages.is_empty() {
+            members.times(self.pace, now, round, dice)
+        } else {
+            let mut start = now;
+            let mut times = Vec::new();
+            for ((stage, part), place) in self.stages.iter().zip(parts).zip(0..) {
+                if place > 0 {
+                    start = start.after(stage.wait);
+                }
+                times.extend(stage.pace.times(part, start, 1, dice));
+            }
+            times
+        };
+        let times = times.into_iter();
+        times
+            .map(|(at, node)| (node, at.after(rounds).after(lasts)))
+            .collect()
+    }
+
+    /// How much later than the first round the last one begins, and its number. `None` if there is
+    /// no last one.
+    fn last_round(&self) -> Option<(Duration, u32)> {
+        if let Does::Tell(Order::Misbehave { times, every, .. }) = &self.does {
+            // They do all rounds by themselves.
+            return Some((every.saturating_mul((*times)?.saturating_sub(1)), 1));
+        }
+        let Some((every, rounds)) = self.repeat else {
+            return Some((Duration::ZERO, 1));
+        };
+        let rounds = rounds?;
+        Some((every.saturating_mul(rounds.saturating_sub(1)), rounds))
+    }
+
+    /// After how long this round is undone, and whether that was drawn from a range.
+    pub(super) fn lasts(&self, round: u32, seed: u64) -> Option<(Duration, bool)> {
+        let (from, to) = self.lasts?;
+        let span = Span::between(from, to);
+        let step = &self.name.step;
+        let time = match round {
+            1 => span.draw("for", seed, step),
+            _ => span.draw(&format!("for/{round}"), seed, step),
+        };
+        Some((time, !span.is_fixed()))
+    }
+
     pub(super) fn dice(&self, seed: u64) -> Dice<'_> {
         Dice {
             seed,
@@ -196,7 +284,7 @@ impl Planned {
 impl Does {
     /// Whether only one function can do it.
     pub(super) const fn is_of_function(&self) -> bool {
-        matches!(self, Self::Withdraw(..) | Self::ChangePolicy(..))
+        matches!(self, Self::Set(_))
     }
 }
 
@@ -210,7 +298,98 @@ impl From<Spread> for Pace {
     }
 }
 
+/// Those who do a step, or a round of it.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Members {
+    /// They begin together.
+    Together(Vec<NodeId>),
+    /// Each has a moment of its own to begin.
+    Each(Vec<(Time, NodeId)>),
+}
+
+impl Members {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Together(nodes) => nodes.len(),
+            Self::Each(nodes) => nodes.len(),
+        }
+    }
+
+    pub(super) fn contains(&self, node: NodeId) -> bool {
+        match self {
+            Self::Together(nodes) => nodes.contains(&node),
+            Self::Each(nodes) => nodes.iter().any(|(_, other)| *other == node),
+        }
+    }
+
+    /// The same ones, this much later.
+    pub(super) fn later(self, by: Duration) -> Self {
+        match self {
+            Self::Together(nodes) => Self::Together(nodes),
+            Self::Each(mut nodes) => {
+                for (at, _) in &mut nodes {
+                    *at = at.after(by);
+                }
+                Self::Each(nodes)
+            }
+        }
+    }
+
+    /// When each does it in this round, the last one first. Those who begin together do so at
+    /// `start`.
+    pub(super) fn times(
+        &self,
+        pace: Pace,
+        start: Time,
+        round: u32,
+        dice: Dice<'_>,
+    ) -> Vec<(Time, NodeId)> {
+        let own = match self {
+            Self::Together(nodes) => return pace.times(nodes, start, round, dice),
+            Self::Each(own) => own,
+        };
+        // What it adds to the moment of each.
+        let nodes: Vec<_> = own.iter().map(|(_, node)| *node).collect();
+        let added = match pace {
+            Pace::Over(_) => pace.times(&nodes, Time::ZERO, round, dice),
+            Pace::Together | Pace::Gap(_) => Vec::new(),
+        };
+        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).collect();
+        let time = |(at, node): &(Time, NodeId)| {
+            let added = added.get(node).map(|time| time.since(Time::ZERO));
+            (at.after(added.unwrap_or_default()), *node)
+        };
+        let mut times: Vec<_> = own.iter().map(time).collect();
+        times.sort_by_key(|(time, _)| *time);
+        times.reverse();
+        times
+    }
+
+    /// The last moment at which one of them begins.
+    fn last(&self, start: Time) -> Time {
+        match self {
+            Self::Together(_) => start,
+            Self::Each(nodes) => {
+                let times = nodes.iter().map(|(at, _)| *at);
+                times.max().unwrap_or(start).max(start)
+            }
+        }
+    }
+}
+
 impl Pace {
+    /// How long it takes until so many have done it.
+    pub(super) fn length(self, count: usize) -> Duration {
+        match self {
+            Self::Together => Duration::ZERO,
+            Self::Gap(gap) => {
+                let before_last = u32::try_from(count.saturating_sub(1));
+                gap.saturating_mul(before_last.unwrap_or(u32::MAX))
+            }
+            Self::Over(time) => time,
+        }
+    }
+
     /// When each of these does it, the last one first. They queue in the order in which they are.
     /// `round` counts from 1.
     pub(super) fn times(

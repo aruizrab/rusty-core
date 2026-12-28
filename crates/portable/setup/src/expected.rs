@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     simulation::phone_node,
     timeline::{ByPhone, Order},
+    waiting::Missing,
 };
 
 /// The lowest number of a data session.
@@ -41,6 +42,8 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network or lost the data session while they had some.
     pub uncounted_traffic: BTreeSet<NodeId>,
+    /// The steps that never began although they are not optional, and why.
+    pub missed: BTreeMap<String, Missing>,
     /// In which data session a phone has traffic.
     traffic: BTreeMap<NodeId, PduSessionId>,
     /// The phones that the core refuses.

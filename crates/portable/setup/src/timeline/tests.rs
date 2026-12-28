@@ -117,7 +117,7 @@ impl Run {
                 StepEvent::Began { members, .. } => (1, 1, members),
                 StepEvent::NextRound { round, members, .. } => (round, 1, members),
                 StepEvent::NextStage { stage, members, .. } => (1, stage, Some(members)),
-                StepEvent::Undone(_) => return None,
+                StepEvent::Undone(_) | StepEvent::NeverBegan { .. } => return None,
             };
             Some((at.as_millis(), round, stage, members))
         });
@@ -635,4 +635,30 @@ fn what_a_link_suffers_repeats() {
     let expected = [1, 21, 41].map(|at| [(at, false), (at + 2, true)]);
     assert_eq!(said, expected.concat());
     assert_eq!(run.rows("a")[0], (1000, 1, 1, None));
+}
+
+/// A step without `who` is for all who did the one before, whoever that was.
+#[test]
+fn a_step_can_follow_whoever_did_another() {
+    let steps = "timeline:
+  some: {at: 6s, who: {of: people, share: \"50%\"}, do: ping, over: 1s}
+  each: {each_after: some, wait: 1s, do: ping, over: 500ms}";
+    let run = Run::new(&edited(TWO_GROUPS, "timeline:", steps));
+    let [some, each] = ["some", "each"].map(|step| {
+        let own = run.told.iter().filter(|told| told.step == step);
+        own.map(|told| (told.phone.clone(), told.at))
+            .collect::<BTreeMap<_, _>>()
+    });
+    assert!((1..20).contains(&some.len()), "{}", some.len());
+    assert!(some.keys().eq(each.keys()));
+    let waits = some
+        .values()
+        .zip(each.values())
+        .map(|(one, two)| two.saturating_sub(*one));
+    let second = Duration::from_secs(1);
+    assert!(
+        waits
+            .clone()
+            .all(|wait| (second..second * 3 / 2).contains(&wait))
+    );
 }

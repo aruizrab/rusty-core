@@ -10,18 +10,24 @@ mod steps;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::Duration;
 
-use rusty_core_node::{EventId, NodeId, Time};
-use rusty_core_scenario::{Scenario, What};
+use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
+use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
-use steps::{Does, Habit, Planned};
+use steps::{Does, Habit, Members, Planned};
 
-use crate::{AnyNode, Between, Event, Expected, Faults, Message, SetupError, core::AMF};
+use crate::{
+    AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
+    changes::{Changes, Setting},
+    core::AMF,
+    waiting::{self, Missing, Never, Next, Waiting},
+};
 
 /// The user of all phones and the operator of the network, who do what the scenario says. No node
 /// has this number, but messages and events do.
@@ -40,6 +46,15 @@ pub enum StepEvent {
         /// something else.
         #[serde(skip_serializing_if = "Option::is_none")]
         members: Option<usize>,
+        /// The event for which it waited, if it did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event: Option<EventId>,
+        /// How long it waited in the end, in nanoseconds, if the seed decided that.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait_ns: Option<u64>,
+        /// After how long this round is undone, in nanoseconds, if the seed decided that.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        for_ns: Option<u64>,
     },
     /// It repeats, and those who do it do so again because of this event.
     NextRound {
@@ -51,6 +66,9 @@ pub enum StepEvent {
         /// See [`StepEvent::Began`].
         #[serde(skip_serializing_if = "Option::is_none")]
         members: Option<usize>,
+        /// See [`StepEvent::Began`].
+        #[serde(skip_serializing_if = "Option::is_none")]
+        for_ns: Option<u64>,
     },
     /// More phones or nodes do it because of this event.
     NextStage {
@@ -64,6 +82,16 @@ pub enum StepEvent {
     },
     /// It is undone. What happens because of that has this event as its cause.
     Undone(StepName),
+    /// It does not begin any more.
+    NeverBegan {
+        /// Which step.
+        #[serde(flatten)]
+        step: StepName,
+        /// Whether that is fine, because it is optional, or what it waited for is.
+        optional: bool,
+        /// Why not.
+        missing: Missing,
+    },
 }
 
 impl StepEvent {
@@ -73,6 +101,7 @@ impl StepEvent {
         let (Self::Began { step, .. }
         | Self::NextRound { step, .. }
         | Self::NextStage { step, .. }
+        | Self::NeverBegan { step, .. }
         | Self::Undone(step)) = self;
         step
     }
@@ -94,6 +123,10 @@ pub(crate) struct Timeline {
     stop: Time,
     /// Each at the place of its number.
     steps: Vec<Planned>,
+    /// The place of each among those that do something at the same moment.
+    ranks: Vec<u32>,
+    waiting: Waiting,
+    changes: Changes,
     habits: ByPhone<Habit>,
     gnbs: Vec<NodeId>,
     /// How the nodes start that a step can restart.
@@ -133,6 +166,9 @@ struct Place {
 /// What comes first at the same moment.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum Turn {
+    /// Whether steps still wait for something, so that they see everything of this moment, or
+    /// nothing any more.
+    Watches,
     /// What comes back, because it can go away again then.
     Undone,
     /// What is wrong with links from the start, which also strikes what nodes send as they start.
@@ -140,14 +176,22 @@ enum Turn {
     Begun,
     /// What phones do by themselves, because a step can keep them from it.
     Habits,
+    /// The run is over.
+    Stops,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 enum Happens {
-    /// The step with this number begins.
+    /// The step with this number starts to wait for its event.
+    Watches(u32),
+    /// The step has waited for its event for as long as it can.
+    GivesUp(u32),
+    /// The step begins.
     Begins(u32),
+    /// The step begins, and these do it, each from a moment of its own.
+    BeginsForEach(u32, Vec<(Time, NodeId)>),
     /// These do the step again. The round is the first number.
-    NextRound(u32, u32, Vec<NodeId>),
+    NextRound(u32, u32, Members),
     /// The next of these parts does the step. The stage is the first number.
     NextStage(u32, u32, VecDeque<Vec<NodeId>>),
     /// It is the turn of the next one in the line with this number.
@@ -156,6 +200,8 @@ enum Happens {
     Ends(u32),
     /// This phone opens its data session by itself, because of this event.
     Opens(NodeId, Option<EventId>),
+    /// The run is over.
+    Stops,
 }
 
 /// Those who still have to do a step, or have it undone.
@@ -167,6 +213,8 @@ struct Line {
     cause: Option<EventId>,
     /// The next one last.
     left: Vec<(Time, NodeId)>,
+    /// What to tell them, if that was clear before.
+    message: Option<Message>,
 }
 
 /// Something that happens at once.
@@ -190,6 +238,7 @@ enum Due {
         /// time does not, because its new life never had this association.
         tells_amf: bool,
     },
+    NeverBegan(Never),
 }
 
 impl Timeline {
@@ -212,11 +261,19 @@ impl Timeline {
                 habits.insert(directory.find(name)?, habit);
             }
         }
+        let find = |name: &Name| {
+            if name.as_str() == TIMELINE_NAME {
+                return Ok(Row::one(TIMELINE));
+            }
+            directory.find(name)
+        };
         let gnbs = sim.nodes().filter(|(_, node)| is_gnb(node));
         let mut timeline = Self {
             seed: scenario.seed,
             stop: Time::ZERO.after(scenario.stop.at),
             steps: steps.collect::<Result<_, _>>()?,
+            ranks: scenario.ranks(),
+            waiting: Waiting::new(scenario, find)?,
             habits,
             gnbs: gnbs.map(|(id, _)| id).collect(),
             ..Self::default()
@@ -228,15 +285,10 @@ impl Timeline {
                 && restarting.iter().any(|step| step.who.can_have(*id))
         });
         timeline.fresh = fresh.map(|(id, node)| (id, node.clone())).collect();
-        for (step, number) in scenario.timeline.values().zip(0..) {
-            let at = Time::ZERO.after(step.at);
-            let is_link = matches!(step.what, What::Messages(_));
-            let turn = if is_link && at == Time::ZERO {
-                Turn::LinksAtStart
-            } else {
-                Turn::Begun
-            };
-            timeline.add(at, turn, number, Happens::Begins(number));
+        let known = timeline.waiting.start();
+        timeline.expect(known);
+        if !timeline.waiting.is_certain() {
+            timeline.add(timeline.stop, Turn::Stops, 0, Happens::Stops);
         }
         Ok(timeline)
     }
@@ -262,9 +314,9 @@ impl Timeline {
     /// Whether that comes after everything else at the same time. The network starts before
     /// anybody uses it, or a gNB would turn phones away.
     pub(crate) fn gives_way(&self) -> bool {
-        let first = self.queue.first_key_value();
-        !self.has_begun
-            && first.is_some_and(|(place, _)| place.at == Time::ZERO && place.turn >= Turn::Begun)
+        let first = self.queue.first_key_value().map(|(place, _)| *place);
+        let is_start = |place: Place| place.at == Time::ZERO && place.turn >= Turn::Begun;
+        first.is_some_and(|place| place.turn == Turn::Stops || (!self.has_begun && is_start(place)))
     }
 
     pub(crate) fn act(
@@ -280,7 +332,24 @@ impl Timeline {
         {
             self.has_begun |= place.turn >= Turn::Begun;
             match happens {
+                Happens::Watches(step) => {
+                    let next = self.waiting.watch(step, now);
+                    self.expect(next);
+                }
+                Happens::GivesUp(step) => {
+                    let never = self.waiting.give_up(step);
+                    self.never_begin(never, expected);
+                }
+                Happens::Stops => {
+                    let never = self.waiting.end();
+                    self.never_begin(never, expected);
+                }
                 Happens::Begins(step) => return self.begin(step, nodes, faults),
+                Happens::BeginsForEach(step, members) => {
+                    let members = Members::Each(members);
+                    self.go_on_after(step, &members, &[], nodes);
+                    return self.start_round(1, step, members, faults);
+                }
                 Happens::NextRound(round, step, members) => {
                     return self.start_round(round, step, members, faults);
                 }
@@ -303,8 +372,112 @@ impl Timeline {
         self.act_on(due)
     }
 
+    /// Something happens in the run, for which steps may wait.
+    pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Step(_)) = event.kind {
+            self.said(event.id);
+        } else {
+            let begin = self.waiting.observe(event);
+            self.expect(begin);
+        }
+    }
+
+    /// Puts what comes next for steps that wait into the queue. What comes after the end of the
+    /// run never does.
+    fn expect(&mut self, due: impl IntoIterator<Item = waiting::Due>) {
+        for waiting::Due { at, step, next } in due {
+            if at >= self.stop {
+                continue;
+            }
+            let (turn, happens) = match next {
+                Next::Watches => (Turn::Watches, Happens::Watches(step)),
+                Next::GivesUp => (Turn::Watches, Happens::GivesUp(step)),
+                Next::Begins => (self.turn_to_begin(step, at), Happens::Begins(step)),
+            };
+            self.add(at, turn, self.rank(step), happens);
+        }
+    }
+
+    fn turn_to_begin(&self, step: u32, at: Time) -> Turn {
+        let step = self.step(step);
+        let is_link = step.is_some_and(|step| matches!(step.does, Does::Strike));
+        if is_link && at == Time::ZERO {
+            Turn::LinksAtStart
+        } else {
+            Turn::Begun
+        }
+    }
+
+    fn never_begin(&mut self, never: Vec<Never>, expected: &mut Expected) {
+        for never in never {
+            if let Some(step) = self.step(never.step).filter(|_| !never.optional) {
+                let name = step.name.step.clone();
+                expected.missed.insert(name, never.missing.clone());
+            }
+            self.due.push_back(Due::NeverBegan(never));
+        }
+    }
+
+    /// The step begins with these, or in these parts. Those that count from it learn when.
+    fn go_on_after(
+        &mut self,
+        number: u32,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        nodes: &dyn Nodes<AnyNode>,
+    ) {
+        let Some(step) = self.step(number) else {
+            return;
+        };
+        let over = step.over(self.now, members, parts, self.seed);
+        let next = self
+            .waiting
+            .began(number, self.now, over.unwrap_or(self.stop));
+        self.expect(next);
+        let behind = self.waiting.each_after(number);
+        if behind.is_empty() {
+            return;
+        }
+        let Some(step) = self.step(number) else {
+            return;
+        };
+        let times = step.over_for_each(self.now, members, parts, self.seed);
+        for (number, wait) in behind {
+            let Some(step) = self.step(number) else {
+                continue;
+            };
+            let dice = step.dice(self.seed);
+            let members = step.who.choose(dice, Some(&times), &self.begun, nodes);
+            let members = members.into_iter().filter_map(|node| {
+                let at = times.get(&node)?.after(wait);
+                Some((at, node))
+            });
+            let members: Vec<_> = members.collect();
+            // If there is nobody, it still begins, as any other step without members.
+            let first = members.iter().map(|(at, _)| *at).min();
+            let first = first.or_else(|| Some(over?.after(wait)));
+            if let Some(first) = first.filter(|first| *first < self.stop) {
+                let begins = Happens::BeginsForEach(number, members);
+                self.add(first, Turn::Begun, self.rank(number), begins);
+            }
+        }
+    }
+
     fn act_on(&self, due: Due) -> Option<Action<AnyNode>> {
         Some(match due {
+            Due::NeverBegan(Never {
+                step,
+                optional,
+                missing,
+            }) => {
+                let step = self.step(step)?.name.clone();
+                let event = StepEvent::NeverBegan {
+                    step,
+                    optional,
+                    missing,
+                };
+                say(TIMELINE, event)
+            }
             Due::Told { cause, to, message } => Action::Send {
                 cause,
                 from: TIMELINE,
@@ -336,7 +509,7 @@ impl Timeline {
     }
 
     /// Something was said about a step, in the event with this number.
-    pub(crate) fn said(&mut self, id: EventId) {
+    fn said(&mut self, id: EventId) {
         let line = self.announced.take();
         if let Some(line) = line.and_then(|line| self.lines.get_mut(&line)) {
             line.cause = Some(id);
@@ -356,6 +529,12 @@ impl Timeline {
         number
     }
 
+    fn rank(&self, step: u32) -> u32 {
+        let place = usize::try_from(step).ok();
+        let rank = place.and_then(|place| self.ranks.get(place));
+        rank.copied().unwrap_or(step)
+    }
+
     fn step(&self, number: u32) -> Option<&Planned> {
         self.steps.get(usize::try_from(number).ok()?)
     }
@@ -369,12 +548,15 @@ impl Timeline {
     ) -> Option<Action<AnyNode>> {
         let step = self.step(number)?;
         let dice = step.dice(self.seed);
-        let members = step.who.choose(dice, &self.begun, nodes);
+        let members = step.who.choose(dice, None, &self.begun, nodes);
         if step.stages.is_empty() {
+            let members = Members::Together(members);
+            self.go_on_after(number, &members, &[], nodes);
             return self.start_round(1, number, members, faults);
         }
         let until: Vec<_> = step.stages.iter().map(|stage| stage.until).collect();
         let parts = people::divide(&members, &until, dice);
+        self.go_on_after(number, &Members::Together(members), &parts, nodes);
         self.start_stage(1, number, parts.into())
     }
 
@@ -383,43 +565,50 @@ impl Timeline {
         &mut self,
         round: u32,
         number: u32,
-        nodes: Vec<NodeId>,
+        nodes: Members,
         faults: &mut Faults,
     ) -> Option<Action<AnyNode>> {
         let now = self.now;
         let step = self.step(number)?;
-        let times = step.pace.times(&nodes, now, round, step.dice(self.seed));
+        let times = nodes.times(step.pace, now, round, step.dice(self.seed));
         let is_link = matches!(step.does, Does::Strike);
         let members = (!is_link && !step.does.is_of_function()).then_some(nodes.len());
         let name = step.name.clone();
-        let end = step.lasts.map(|lasts| now.after(lasts));
+        let lasts = step.lasts(round, self.seed);
+        let end = lasts.map(|(lasts, _)| now.after(lasts));
+        let for_ns = lasts.and_then(|(lasts, is_drawn)| is_drawn.then(|| nanoseconds(lasts)));
         let next = step.repeat.and_then(|(every, rounds)| {
             let is_last = rounds.is_some_and(|rounds| round >= rounds);
-            (!is_last).then(|| now.after(every))
+            (!is_last).then_some(every)
         });
         if is_link {
             faults.start(number);
         }
         if let Some(end) = end.filter(|end| *end < self.stop) {
-            self.add(end, Turn::Undone, number, Happens::Ends(number));
+            self.add(end, Turn::Undone, self.rank(number), Happens::Ends(number));
         }
-        if let Some(next) = next.filter(|next| *next < self.stop) {
+        if let Some(every) = next.filter(|every| now.after(*every) < self.stop) {
+            let nodes = nodes.later(every);
             let next_round = Happens::NextRound(round.saturating_add(1), number, nodes);
-            self.add(next, Turn::Begun, number, next_round);
+            self.add(now.after(every), Turn::Begun, self.rank(number), next_round);
         }
-        self.announce(number, false, times);
+        self.announce(number, false, times, None);
         Some(say(
             TIMELINE,
             if round == 1 {
                 StepEvent::Began {
                     step: name,
                     members,
+                    event: self.waiting.event(number),
+                    wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
+                    for_ns,
                 }
             } else {
                 StepEvent::NextRound {
                     step: name,
                     round,
                     members,
+                    for_ns,
                 }
             },
         ))
@@ -443,9 +632,9 @@ impl Timeline {
         let next = step.stages.get(place).map(|next| now.after(next.wait));
         if let Some(next) = next.filter(|next| *next < self.stop) {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
-            self.add(next, Turn::Begun, number, next_stage);
+            self.add(next, Turn::Begun, self.rank(number), next_stage);
         }
-        self.announce(number, false, times);
+        self.announce(number, false, times, None);
         let members = nodes.len();
         Some(say(
             TIMELINE,
@@ -453,6 +642,9 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members: Some(members),
+                    event: self.waiting.event(number),
+                    wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
+                    for_ns: None,
                 }
             } else {
                 StepEvent::NextStage {
@@ -468,37 +660,48 @@ impl Timeline {
     fn end(&mut self, number: u32, faults: &mut Faults) -> Option<Action<AnyNode>> {
         let step = self.step(number)?;
         let name = step.name.clone();
-        let (node, times) = match step.does {
-            Does::Withdraw(..) | Does::ChangePolicy(..) => {
+        let node = match step.does {
+            Does::Set(_) => {
                 let node = step.who.first()?;
-                // A change that starts at the same moment replaces this one.
+                // A change that starts at the same moment says what counts then.
                 let is_replaced = self.changes_policy_now(number);
-                (node, (!is_replaced).then_some((self.now, node)))
+                // If newer ones count, nothing goes back.
+                let message = self.changes.end(number)?;
+                if !is_replaced {
+                    self.announce(number, true, vec![(self.now, node)], Some(message));
+                }
+                node
             }
             Does::Strike => {
                 faults.stop(number);
-                (TIMELINE, None)
+                TIMELINE
             }
-            Does::Tell(_) | Does::Restart | Does::Disconnect => (TIMELINE, None),
+            Does::Tell(_) | Does::Restart | Does::Disconnect => TIMELINE,
         };
-        self.announce(number, true, times.into_iter().collect());
         Some(say(node, StepEvent::Undone(name)))
     }
 
     /// Lets these do something because of an event that is about to be published.
-    fn announce(&mut self, step: u32, undoes: bool, left: Vec<(Time, NodeId)>) {
+    fn announce(
+        &mut self,
+        step: u32,
+        undoes: bool,
+        left: Vec<(Time, NodeId)>,
+        message: Option<Message>,
+    ) {
         let Some((first, _)) = left.last() else {
             return;
         };
         let turn = if undoes { Turn::Undone } else { Turn::Begun };
         let line = self.next_number;
-        self.add(*first, turn, step, Happens::Next(line));
+        self.add(*first, turn, self.rank(step), Happens::Next(line));
         self.announced = Some(line);
         let line_of_step = Line {
             step,
             undoes,
             cause: None,
             left,
+            message,
         };
         self.lines.insert(line, line_of_step);
     }
@@ -509,6 +712,7 @@ impl Timeline {
             return;
         };
         let (step, undoes, cause) = (line.step, line.undoes, line.cause);
+        let message = line.message.clone();
         let next = line.left.pop();
         if let Some((at, _)) = line.left.last() {
             let place = Place { at: *at, ..place };
@@ -516,17 +720,20 @@ impl Timeline {
         } else {
             self.lines.remove(&number);
         }
-        if let Some((_, node)) = next {
-            self.apply(step, node, undoes, cause, expected);
+        match (next, message) {
+            (Some((_, to)), Some(message)) => {
+                self.due.push_back(Due::Told { cause, to, message });
+            }
+            (Some((_, node)), None) if !undoes => self.apply(step, node, cause, expected),
+            _ => {}
         }
     }
 
-    /// Does to this node what the step says, or takes it back.
+    /// Does to this node what the step says.
     fn apply(
         &mut self,
         number: u32,
         node: NodeId,
-        undoes: bool,
         cause: Option<EventId>,
         expected: &mut Expected,
     ) {
@@ -534,23 +741,15 @@ impl Timeline {
             return;
         };
         let does = step.does.clone();
-        if step.is_asked_about && !undoes {
+        if step.is_asked_about {
             self.begun.entry(number).or_default().insert(node);
         }
         let step = number;
-        let told = |message| {
-            let to = node;
-            Due::Told { cause, to, message }
-        };
         match does {
             Does::Tell(order) => self.tell(node, &order, cause, expected),
-            Does::Withdraw(withdraw, restore) => {
-                let command = if undoes { restore } else { withdraw };
-                self.due.push_back(told(command.into()));
-            }
-            Does::ChangePolicy(change, revert) => {
-                let command = if undoes { revert } else { change };
-                self.due.push_back(told(command.into()));
+            Does::Set(setting) => {
+                let (to, message) = (node, self.changes.begin(step, &setting));
+                self.due.push_back(Due::Told { cause, to, message });
             }
             Does::Restart => {
                 if node == AMF {
@@ -629,7 +828,7 @@ impl Timeline {
     /// Whether another step changes the policy of the same slice at this moment.
     fn changes_policy_now(&self, number: u32) -> bool {
         let slice = |number| match self.step(number).map(|step| &step.does) {
-            Some(Does::ChangePolicy(_, revert)) => Some(revert),
+            Some(Does::Set(Setting::Policy(slice, _))) => Some(*slice),
             _ => None,
         };
         let own = slice(number);
@@ -651,16 +850,26 @@ impl Timeline {
             || self.rest_of_now().any(|happens| match happens {
                 Happens::Begins(step) => restarts(step).is_some_and(Planned::starts_with_amf),
                 Happens::NextRound(_, step, nodes) => {
-                    restarts(step).is_some_and(Planned::starts_with_amf) && nodes.contains(&AMF)
+                    restarts(step).is_some_and(Planned::starts_with_amf) && nodes.contains(AMF)
                 }
                 Happens::Next(line) => self.lines.get(line).is_some_and(|line| {
                     let now = line.left.iter().rev();
                     let mut now = now.take_while(|(at, _)| *at <= self.now);
                     restarts(&line.step).is_some() && now.any(|(_, node)| *node == AMF)
                 }),
-                Happens::NextStage(..) | Happens::Ends(_) | Happens::Opens(..) => false,
+                Happens::Watches(_)
+                | Happens::GivesUp(_)
+                | Happens::BeginsForEach(..)
+                | Happens::NextStage(..)
+                | Happens::Ends(_)
+                | Happens::Opens(..)
+                | Happens::Stops => false,
             })
     }
+}
+
+fn nanoseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Without a cause, or what waits for a fault would count as a part of it.

@@ -224,20 +224,22 @@ impl Batch {
             }
         };
         let (totals, wrong) = sim::outcome(&simulation);
-        let is_right = !sim::is_failure(&scenario, &wrong);
+        let (failed, excused) = wrong.judge(&scenario);
         let checksum = checksum.map(|checksum| format!(", sha256:{checksum}"));
         let checksum = checksum.unwrap_or_default();
-        let wrong = match &wrong[..] {
+        let shorten = |wrong: &[String]| match wrong {
             [] => String::new(),
             [first] => first.clone(),
             [first, others @ ..] => format!("{first}, and {} more", others.len()),
         };
-        let text = match (wrong.is_empty(), is_right) {
-            (true, _) => format!("{totals}{checksum}"),
-            (false, true) => {
+        let is_right = failed.is_empty();
+        let text = match (is_right, excused.is_empty()) {
+            (false, _) => format!("{}{checksum}", shorten(&failed)),
+            (true, true) => format!("{totals}{checksum}"),
+            (true, false) => {
+                let wrong = shorten(&excused);
                 format!("{totals}, without faults this would be wrong: {wrong}{checksum}")
             }
-            (false, false) => format!("{wrong}{checksum}"),
         };
         Ok(Ended {
             text,

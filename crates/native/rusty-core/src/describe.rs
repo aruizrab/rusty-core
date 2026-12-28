@@ -28,7 +28,7 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
+use rusty_core_setup::{Event, Message, Missing, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -427,6 +427,24 @@ fn step_event(event: &StepEvent) -> String {
             members(Some(*count))
         ),
         StepEvent::Undone(_) => format!("step {step} is undone"),
+        StepEvent::NeverBegan { missing: why, .. } => {
+            format!("step {step} never begins, {}", missing(why))
+        }
+    }
+}
+
+/// Why a step never began.
+pub(crate) fn missing(why: &Missing) -> String {
+    match why {
+        Missing::Event { event, nth, seen } => {
+            let what = event.name.as_deref().unwrap_or("what it waited for");
+            match (nth, seen) {
+                (1, _) => format!("because {what} did not happen in time"),
+                _ => format!("because {what} happened {seen} of {nth} times in time"),
+            }
+        }
+        Missing::Step(step) => format!("because step {step} never began"),
+        Missing::Time => "because the run ended first".to_owned(),
     }
 }
 

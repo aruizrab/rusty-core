@@ -1,5 +1,6 @@
 //! Who does a step, as written.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -8,9 +9,10 @@ use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Vi
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
-use super::timeline::{For, Kind, StepFile};
+use super::start::Windows;
+use super::timeline::{For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, faults::DATA_NETWORK};
+use crate::{FaultInterface, Name, Part, Who, events::Kind, faults::DATA_NETWORK};
 
 /// Who does a step.
 #[derive(JsonSchema)]
@@ -214,35 +216,46 @@ impl Names {
     }
 }
 
-impl WhoFile {
-    /// `None` for a link.
-    pub(super) fn into_who(self) -> Option<Who> {
-        let names = |names: Names| names.all().into_iter().cloned().collect();
+impl Names {
+    pub(super) fn into_who(self) -> Who {
+        Who::all_of(self.into_names())
+    }
+
+    fn into_names(self) -> Vec<Name> {
         match self {
-            Self::Named(of) => Some(Who::all_of(names(of))),
-            Self::Link(_) => None,
-            Self::Choice(choice) => {
-                let share = choice.share.map(|share| Part::Share(share.value.0));
-                let count = choice.count.map(|count| Part::Count(count.value));
-                Some(Who {
-                    of: choice.of.map_or_default(|of| names(of.value)),
-                    at_gnb: choice.at_gnb.map_or_default(|of| names(of.value)),
-                    step: choice.step.map(|step| step.value),
-                    except: choice.except.map(|step| step.value),
-                    part: share.or(count),
-                })
-            }
+            Self::One(name) => vec![name],
+            Self::Several(names) => names.into_iter().map(|name| name.value).collect(),
+        }
+    }
+}
+
+impl ChoiceFile {
+    pub(super) fn into_who(self) -> Who {
+        let names = |of: Option<Spanned<Names>>| of.map_or_default(|of| of.value.into_names());
+        let share = self.share.map(|share| Part::Share(share.value.0));
+        let count = self.count.map(|count| Part::Count(count.value));
+        Who {
+            of: names(self.of),
+            at_gnb: names(self.at_gnb),
+            step: self.step.map(|step| step.value),
+            except: self.except.map(|step| step.value),
+            part: share.or(count),
         }
     }
 }
 
 impl StepFile {
+    fn choice(&self) -> Option<&ChoiceFile> {
+        match self.who.as_ref().map(|who| &who.value) {
+            Some(WhoFile::Choice(choice)) => Some(choice),
+            _ => None,
+        }
+    }
+
     /// How many do it at most, if the step says that.
     pub(super) fn most_members(&self) -> Option<u32> {
-        match &self.who.value {
-            WhoFile::Choice(choice) => choice.count.as_ref().map(|count| count.value),
-            WhoFile::Named(_) | WhoFile::Link(_) => None,
-        }
+        let count = self.choice()?.count.as_ref();
+        count.map(|count| count.value)
     }
 }
 
@@ -266,6 +279,13 @@ impl File {
         (!members.depends).then(|| count.min(total))
     }
 
+    /// Whether the file says exactly how many do this step.
+    pub(super) fn has_exact_number(&self, step: &StepFile) -> bool {
+        let is_by_chance = step.choice().is_some_and(|choice| choice.share.is_some());
+        let members = self.members(step);
+        !members.depends && !is_by_chance && step.reaches_all(self.total(&members.of))
+    }
+
     /// Who may do this step.
     pub(super) fn members<'a>(&'a self, step: &'a StepFile) -> Members<'a> {
         let mut members = Members {
@@ -274,50 +294,115 @@ impl File {
             depends: false,
             is_named: true,
         };
-        let mut who = &step.who.value;
+        let mut is_found = false;
+        let mut next = Some(step);
         // Steps that name each other in a circle are wrong, and this ends then too.
         for _ in 0..=self.timeline.len() {
-            let choice = match who {
-                WhoFile::Named(names) => {
-                    members.of = names.all();
-                    return members;
+            let Some(step) = next else { break };
+            let of = match step.who.as_ref().map(|who| &who.value) {
+                None => None,
+                Some(WhoFile::Link(_)) => return members,
+                Some(WhoFile::Named(names)) => Some(names),
+                Some(WhoFile::Choice(choice)) => {
+                    members.depends |=
+                        choice.at_gnb.is_some() || choice.step.is_some() || choice.except.is_some();
+                    let share = choice.share.as_ref();
+                    members.is_sure &=
+                        !members.depends && share.is_none_or(|share| share.value.0 == 100);
+                    if let (Some(count), Some(of)) = (&choice.count, &choice.of) {
+                        members.is_sure &= count.value >= self.total(&of.value.all());
+                    }
+                    choice.of.as_ref().map(|of| &of.value)
                 }
-                WhoFile::Link(_) => return members,
-                WhoFile::Choice(choice) => choice,
             };
-            members.depends |=
-                choice.at_gnb.is_some() || choice.step.is_some() || choice.except.is_some();
-            let is_all = choice
-                .share
-                .as_ref()
-                .is_none_or(|share| share.value.0 == 100);
-            members.is_sure &= !members.depends && is_all;
-            if let Some(of) = &choice.of {
-                members.of = of.value.all();
-                let total = self.total(&members.of);
-                let is_all = choice
-                    .count
-                    .as_ref()
-                    .is_none_or(|count| count.value >= total);
-                members.is_sure &= is_all;
-                return members;
+            if let Some(of) = of {
+                let of = of.all();
+                if is_found {
+                    members.is_sure &= self.are_among(&members.of, &of);
+                } else {
+                    members.of = of;
+                    is_found = true;
+                }
             }
-            let other = choice.step.as_ref();
-            let Some(other) = other.and_then(|step| self.timeline.get(&step.value)) else {
-                break;
-            };
-            who = &other.who.value;
+            // Only those who did that step do this one.
+            let is_each = step.each_after.is_some();
+            let before = step.each_after.as_ref().or_else(|| {
+                let choice = step.choice().filter(|choice| choice.of.is_none());
+                choice.and_then(|choice| choice.step.as_ref())
+            });
+            next = before.and_then(|before| self.timeline.get(&before.value));
+            if let Some(before) = next.filter(|_| is_each) {
+                // There can be fewer than the names say.
+                let is_all = before.choice().is_none() && before.stages.is_none();
+                members.depends |= !is_all;
+                members.is_sure &= is_all;
+            }
         }
-        members.is_named = false;
-        members.of = self.phones.keys().chain(self.groups.keys()).collect();
+        if !is_found {
+            members.is_named = false;
+            members.is_sure = false;
+            members.of = self.phones.keys().chain(self.groups.keys()).collect();
+        }
         members
     }
 
+    /// Whether all of these are among the others.
+    fn are_among(&self, these: &[&Name], others: &[&Name]) -> bool {
+        let others: BTreeSet<_> = others.iter().copied().collect();
+        these.iter().all(|name| self.is_among(name, &others))
+    }
+
+    fn is_among(&self, name: &Name, others: &BTreeSet<&Name>) -> bool {
+        let group = self.group_of(name);
+        others.contains(name) || group.is_some_and(|group| others.contains(&group))
+    }
+
+    /// Whether somebody can do both of these steps.
+    pub(super) fn can_share_members(&self, step: &StepFile, other: &StepFile) -> bool {
+        if step.who.is_none() {
+            return true;
+        }
+        let [one, two] = [step, other].map(|step| self.members(step));
+        if step.word().is_for() == For::Links || other.word().is_for() == For::Links {
+            return false;
+        }
+        let is_phone = |step: &StepFile| step.word().is_for() == For::Phones;
+        if !one.is_named || !two.is_named {
+            return is_phone(step) == is_phone(other);
+        }
+        let is_apart = |these: &[&Name], others: &[&Name]| {
+            let others: BTreeSet<_> = others.iter().copied().collect();
+            !these.iter().any(|name| self.is_among(name, &others))
+        };
+        !is_apart(&one.of, &two.of) || !is_apart(&two.of, &one.of)
+    }
+
+    /// Those who do each step that does not say it itself.
+    pub(super) fn inherited(&self) -> BTreeMap<Name, Who> {
+        let steps = self.timeline.iter().filter(|(_, step)| step.who.is_none());
+        let who = steps.map(|(name, step)| {
+            let members = self.members(step);
+            let of = members.of.into_iter().filter(|_| members.is_named);
+            (name.clone(), Who::all_of(of.cloned().collect()))
+        });
+        who.collect()
+    }
+
     /// Reports a step for somebody who does not exist or cannot do it.
-    pub(super) fn check_who(&self, own: &Name, step: &StepFile, problems: &mut Problems) {
+    pub(super) fn check_who(
+        &self,
+        own: &Name,
+        step: &StepFile,
+        windows: &Windows<'_>,
+        problems: &mut Problems,
+    ) {
         let is_for = step.word().is_for();
-        let at = step.who.referenced;
-        let message = match (&step.who.value, is_for) {
+        let Some(who) = &step.who else {
+            self.check_inherited(step, problems);
+            return;
+        };
+        let at = who.referenced;
+        let message = match (&who.value, is_for) {
             (WhoFile::Link(link), For::Links) => {
                 self.check_ends(step, link, problems);
                 return;
@@ -334,11 +419,31 @@ impl File {
                 return;
             }
             (WhoFile::Choice(choice), _) => {
-                self.check_choice((own, step), choice, problems);
+                self.check_choice((own, step), choice, windows, problems);
                 return;
             }
         };
         problems.add(at, message.to_owned());
+    }
+
+    /// Reports a step that does not say who does it, if nothing else says it either.
+    fn check_inherited(&self, step: &StepFile, problems: &mut Problems) {
+        let is_for = step.word().is_for();
+        let before = step
+            .each_after
+            .as_ref()
+            .filter(|_| !matches!(is_for, For::Links | For::Function(_)));
+        let Some(before) = before else {
+            let message = "this step needs the key `who`".to_owned();
+            problems.add(step.action.referenced, message);
+            return;
+        };
+        let members = self.members(step);
+        let mut names = members.of.iter();
+        if names.any(|name| self.exists(name) && self.why_not(name, is_for).is_some()) {
+            let message = format!("not everybody who does {} can do this step", before.value);
+            problems.add(before.referenced, message);
+        }
     }
 
     /// Reports names that nobody has who can do such a step, and those that are there twice.
@@ -391,12 +496,27 @@ impl File {
         &self,
         (own, step): (&Name, &StepFile),
         choice: &ChoiceFile,
+        windows: &Windows<'_>,
         problems: &mut Problems,
     ) {
         let is_for = step.word().is_for();
-        if choice.of.is_none() && choice.at_gnb.is_none() && choice.step.is_none() {
+        if step.each_after.is_some() {
+            for (key, found) in [
+                ("at_gnb", choice.at_gnb.as_ref().map(|gnbs| gnbs.referenced)),
+                ("step", choice.step.as_ref().map(|step| step.referenced)),
+                ("except", choice.except.as_ref().map(|step| step.referenced)),
+            ] {
+                let Some(at) = found else { continue };
+                let message = format!(
+                    "`{key}` does not go with `each_after`, because everybody begins at a moment \
+                     of their own"
+                );
+                problems.add(at, message);
+            }
+        } else if choice.of.is_none() && choice.at_gnb.is_none() && choice.step.is_none() {
             let message = "this does not say whom to choose from, so add `of`, `at_gnb` or `step`";
-            problems.add(step.who.referenced, message.to_owned());
+            let at = step.who.as_ref().map(|who| who.referenced);
+            problems.add(at.unwrap_or(step.action.referenced), message.to_owned());
         }
         if let Some(of) = &choice.of {
             self.check_named(&of.value, of.referenced, is_for, problems);
@@ -411,7 +531,8 @@ impl File {
         }
         for (other, is_except) in [(&choice.step, false), (&choice.except, true)] {
             if let Some(other) = other
-                && let Some(message) = self.why_no_step((own, step), &other.value, is_except)
+                && let Some(message) =
+                    self.why_no_step((own, step), &other.value, is_except, windows)
             {
                 problems.add(other.referenced, message);
             }
@@ -439,6 +560,7 @@ impl File {
         (own, step): (&Name, &StepFile),
         other: &Name,
         is_except: bool,
+        windows: &Windows<'_>,
     ) -> Option<String> {
         if other == own {
             return Some("a step cannot ask who has begun it itself".to_owned());
@@ -456,8 +578,10 @@ impl File {
                 "nobody who can do this step can have begun {other}"
             ));
         }
-        let is_later = (found.at.value.0, other) > (step.at.value.0, own);
-        (is_later && !is_except).then(|| {
+        let [begins, own] = [other, own].map(|name| windows.get(name));
+        let (begins, own) = (begins?, own?);
+        let is_later = (begins.first, begins.rank) > (own.last, own.rank);
+        (is_later && !own.is_open && !is_except).then(|| {
             format!(
                 "nobody has begun {other} by then. Steps at the same moment happen in the order \
                  of their names"

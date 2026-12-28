@@ -36,7 +36,7 @@ pub(super) struct GroupFile {
     /// the first gNB, the second phone the second one, and so on. With `mobility`, each phone
     /// can use all of these gNBs, and takes the one that it hears best.
     #[schemars(with = "Vec<Name>", length(min = 1), extend("uniqueItems" = true))]
-    gnbs: Spanned<Vec<Spanned<Name>>>,
+    pub(super) gnbs: Spanned<Vec<Spanned<Name>>>,
     /// What the core knows about these phones.
     #[serde(default, deserialize_with = "word")]
     subscription: Subscription,

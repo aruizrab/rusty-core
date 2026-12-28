@@ -78,8 +78,8 @@ pub enum Command {
     Restore {
         /// The slice.
         slice: Snssai,
-        /// The tracking areas where it comes back, or everywhere. After it was taken away
-        /// everywhere, only everywhere does something.
+        /// The tracking areas where it comes back. If absent, it was taken away everywhere, and
+        /// comes back except in the areas where it was also taken away on their own.
         areas: Option<BTreeSet<Tac>>,
     },
 }
@@ -319,7 +319,7 @@ impl Nssf {
                 if let Some(gone) = self.withdrawn.get_mut(&slice) {
                     match &areas {
                         Some(areas) => gone.areas.retain(|area| !areas.contains(area)),
-                        None => *gone = Withdrawal::default(),
+                        None => gone.everywhere = false,
                     }
                     if *gone == Withdrawal::default() {
                         self.withdrawn.remove(&slice);

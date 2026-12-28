@@ -14,8 +14,8 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, faults::DATA_NETWORK,
-    groups::traffic_end,
+    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, events::TIMELINE,
+    faults::DATA_NETWORK, groups::traffic_end,
 };
 
 mod groups;
@@ -23,6 +23,7 @@ mod old;
 mod order;
 mod radio;
 mod spread;
+mod start;
 mod timeline;
 mod values;
 mod who;
@@ -44,8 +45,6 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
     Err(_) => panic!("1 is a valid number"),
 };
 
-/// What the recording calls the one who tells the others what to do.
-const TIMELINE: &str = "timeline";
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 /// Our choice. With less, the phone could be let go while the core still answers it.
@@ -373,7 +372,8 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
     formats
 }
 
-/// Reads a scenario, or says what has to change in one of an older format.
+/// Reads a scenario, or says what has to change in one of an older format, also if only its
+/// `format` is new.
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
     let file = read::<File>(yaml);
     match file {
@@ -718,7 +718,7 @@ impl File {
         let own = members.map(|(_, own)| own).max().unwrap_or(0);
         let limit = step.most_members().map(|most| u64::from(most) * own);
         let round = all.min(limit.unwrap_or(u64::MAX));
-        round.saturating_mul(step.rounds(self.stop.at.0).into())
+        round.saturating_mul(step.rounds(step.earliest(), self.stop.at.0).into())
     }
 
     /// Reports things that have the same name, because a step names only one of them.
@@ -759,6 +759,7 @@ impl File {
 
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
+        let mut inherited = self.inherited();
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -799,8 +800,10 @@ impl File {
         });
         let groups = self.groups.into_iter();
         let groups = groups.map(|(name, group)| (name, group.into_group()));
-        let timeline = self.timeline.into_iter();
-        let timeline = timeline.filter_map(|(name, step)| Some((name, step.into_step()?)));
+        let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
+            let inherited = inherited.remove(&name);
+            Some((name, step.into_step(inherited)?))
+        });
         Scenario {
             format: self.format.value,
             seed: self.seed.value,

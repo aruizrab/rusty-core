@@ -6,6 +6,7 @@ use std::time::Duration;
 use rusty_core_types::PduSessionId;
 use serde_saphyr::Location;
 
+use super::start::{Window, Windows};
 use super::timeline::{ActionWord, For, StepFile};
 use super::{DEFAULT_SESSION, File, Problems};
 use crate::{Name, Spread};
@@ -31,8 +32,8 @@ struct Part {
 /// A round of a step for one phone, or for all phones of a group.
 struct Planned<'a> {
     step: &'a StepFile,
-    /// Its place among the names of all steps.
-    number: usize,
+    /// Which of the steps at one moment goes first.
+    rank: usize,
     /// The first and the last moment at which it can happen.
     first: Duration,
     last: Duration,
@@ -43,11 +44,11 @@ struct Planned<'a> {
 impl<'a> Planned<'a> {
     /// Every round of the step until the end of the run.
     fn rounds(
-        step: &'a StepFile,
-        number: usize,
+        (step, window): (&'a StepFile, Window),
         part: Part,
         end: Duration,
     ) -> impl Iterator<Item = Self> {
+        let rank = window.rank;
         let (first, last) = match step.spread() {
             _ if step.stages.is_some() => (Duration::ZERO, step.length(part.most)),
             Spread::Gap(gap) => {
@@ -59,15 +60,23 @@ impl<'a> Planned<'a> {
         };
         // Without a limit, a stage could have a queue of any length.
         let last = last.unwrap_or(end);
+        let begins = move |first: Duration, round| first.saturating_add(step.round(round));
         let of_rounds = move |from: u32, to: u32, is_sure| Self {
             step,
-            number,
-            first: step.round(from).saturating_add(first),
-            last: step.round(to).saturating_add(last),
+            rank,
+            first: begins(window.first, from).saturating_add(first),
+            last: if window.is_open {
+                Duration::MAX
+            } else if window.is_each {
+                // Everybody has begun by then.
+                begins(window.done, to)
+            } else {
+                begins(window.last, to).saturating_add(last)
+            },
             is_sure,
             is_named: part.is_named,
         };
-        let rounds = step.rounds(end);
+        let rounds = step.rounds(window.first, end);
         // Those who may do it or not change nothing for sure, so one entry is enough for them.
         let single = if part.is_sure {
             rounds.min(MOST_ROUNDS)
@@ -93,16 +102,20 @@ struct Possible {
 }
 
 /// The steps of one phone or group.
-type Steps<'a> = Vec<(usize, &'a StepFile, Part)>;
+type Steps<'a> = Vec<((&'a StepFile, Window), Part)>;
 
 /// Reports what a phone cannot do because of its steps before that, such as to leave a network in
 /// which it is not.
-pub(super) fn check(file: &File, problems: &mut Problems) {
+pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems) {
     let end = file.stop.at.0;
     let mut by_who = BTreeMap::<&Name, Steps<'_>>::new();
     // Steps for whoever is at a gNB.
     let mut of_any = Vec::new();
-    for (number, step) in file.timeline.values().enumerate() {
+    for (name, step) in &file.timeline {
+        let Some(window) = windows.get(name).copied() else {
+            // It never begins, which has been reported already.
+            continue;
+        };
         if step.word().is_for() != For::Phones {
             continue;
         }
@@ -116,7 +129,7 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
                 is_named: false,
                 most,
             };
-            of_any.push((number, step, part));
+            of_any.push(((step, window), part));
             continue;
         }
         let mut before = 0_u32;
@@ -130,7 +143,7 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
                 most,
             };
             before = before.saturating_add(count);
-            by_who.entry(who).or_default().push((number, step, part));
+            by_who.entry(who).or_default().push(((step, window), part));
         }
     }
     // By their place, because a step of a group can be wrong for several who have steps of
@@ -143,14 +156,14 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
         if !is_alone && let Some(group) = &group {
             let position = who.as_phone_of_group().map_or(0, |(_, number)| number - 1);
             let with_group = by_who.get(group).into_iter().flatten();
-            steps.extend(with_group.map(|&(number, step, part)| {
+            steps.extend(with_group.map(|&(step, part)| {
                 let before = part.before.saturating_add(position);
                 let part = Part {
                     before,
                     count: 1,
                     ..part
                 };
-                (number, step, part)
+                (step, part)
             }));
         } else if !is_alone && !file.groups.contains_key(who) {
             // This has been reported already.
@@ -158,7 +171,7 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
         }
         steps.extend(&of_any);
         let steps = steps.into_iter();
-        let steps = steps.flat_map(|(number, step, part)| Planned::rounds(step, number, part, end));
+        let steps = steps.flat_map(|(step, part)| Planned::rounds(step, part, end));
         let group = file.groups.get(group.as_ref().unwrap_or(who));
         let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
         for (at, message) in check_steps(who, steps.collect(), opens_by_itself) {
@@ -178,7 +191,7 @@ fn check_steps(
     mut steps: Vec<Planned<'_>>,
     opens_by_itself: bool,
 ) -> Vec<(Location, String)> {
-    steps.sort_by_key(|step| (step.first, step.number));
+    steps.sort_by_key(|step| (step.first, step.rank));
     let mut possible = Possible::default();
     let mut found = Vec::new();
     // Until when an earlier step that takes some time can still happen.

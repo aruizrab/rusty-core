@@ -7,24 +7,22 @@ use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, MessageFault, Name, Scenario, as_nanos, as_nanos_if_there};
+use crate::{Action, MessageFault, Name, Scenario, Span, Start, as_nanos, is_off};
 
 /// Something that happens, under its name in [`Scenario::timeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Step {
-    /// When it begins, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub at: Duration,
+    /// When it begins.
+    pub start: Start,
     /// After how long it is undone. Never if absent.
-    #[serde(
-        rename = "for",
-        serialize_with = "as_nanos_if_there",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub lasts: Option<Duration>,
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub lasts: Option<Span>,
     /// Whether the recording marks what follows from it.
     pub fault: bool,
+    /// Whether it is fine if it never begins.
+    #[serde(skip_serializing_if = "is_off")]
+    pub optional: bool,
     /// When each of those who do it does so, if there are no stages.
     pub spread: Spread,
     /// The parts in which they do it, if there are any. Each has more of them than the one before.
