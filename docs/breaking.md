@@ -21,6 +21,7 @@ Unlike [fuzzing](fuzzing.md), it looks for answers that are wrong, not only for 
 | Recordings | Do the events, captures, labels and measurements tell the same story as the run? |
 | Playing | Pause, save, restore and fork in the middle of the above, against an uninterrupted run |
 | `run` | Outside radios, wrong configuration, hostile packets, a full disk, a restart |
+| Many runs | `batch` stopped and started again, the same directory twice, [parts](scenarios.md#several-machines) on several machines, a full disk |
 | Control server | The [control API](control-api.md): odd orders of calls, many clients, clients that vanish |
 | Pages | The console and the landing page |
 
@@ -43,6 +44,9 @@ Whoever starts the round does steps 1 and 3 to 5. The agent that searches does s
 5. **Open an issue** for each other bug as [tracking.md](tracking.md) says, with the scenario, what happens, what should happen and
    the source of that. If there is one already, add only what is new. The fix has the scenario as a test. Then comment on
    issue #687: the commit, the area, a line for each thing that was tried, and the issues. Leave out vulnerabilities.
+
+Look also whether the [nightly fuzzing](fuzzing.md) began within the last 24 hours. If not, start it:
+`gh api -X POST repos/aruizrab/rusty-core/actions/workflows/fuzz.yml/dispatches -f ref=main`.
 
 Delete the scenarios once the issues have what they need. A round that finds nothing is a valid result. A made-up or doubtful bug costs more than a missed one.
 
