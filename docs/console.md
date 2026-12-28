@@ -9,7 +9,7 @@ yourself, see [Work on the web console](../console/README.md#work-on-it).
 
 ## Open a run
 
-- **On a core in the browser:** choose one of the ready scenarios, write your own, or choose a [scenario file](scenarios.md). The address
+- **On a core in the browser:** choose one of the ready scenarios, or [build a network](#build-a-network). The address
   can name a ready one, by its file in [`scenarios`](../scenarios): `console/?run=moving-phones` starts it at once, and again after a reload.
 - **A recorded one:** choose its directory, or drop it on the page. It takes `events.parquet` if it is there, which is several times
   faster, and otherwise `events.jsonl`. A small example comes with the page.
@@ -25,6 +25,20 @@ characters, no part of a Parquet file more than 4 million rows, no run more than
 different names of events, nothing that
 is read at once more than a billion octets of text, and nothing may keep the browser busy for 60 seconds without getting further. If the table of events does not have the size that `manifest.json` says,
 a note above the run says so.
+
+## Build a network
+
+Start with nothing or with a [scenario file](scenarios.md), or press *Change it* while a scenario is open. Drag gNBs, phones and groups to
+their places, or press their buttons. A phone uses the gNB that is next to it. Drop it onto another one to connect it there. Choose something to change
+its name, its gNBs or the number of phones, or to remove it. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
+
+The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as faults, stays as it is, with your
+comments. Only the lines that a change is about become different. After each change, the core checks the file and
+says at the line and on the drawing what is wrong. Above 500 phones it does that only when you run it. More than 100 parts, or more than
+100,000 characters, are not drawn, and you can only change them in the file.
+
+Where phones and most gNBs stand is only for your eyes and is not saved. If the file has the section [`radio`](scenarios.md#movement), the
+places of the gNBs are real ones in meters, and the radio decides which gNB a phone uses. The network is gone when you close the page, so save the file.
 
 ## Play a run
 

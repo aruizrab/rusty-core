@@ -1,0 +1,142 @@
+// Where everything of a scenario stands while people build it, in the units of the canvas.
+import { type Link, linkKey, type Mark, type Place, placesOf } from "../canvas/network.ts";
+import type { Piece, Position } from "./scenario.ts";
+
+/** How meters become places on the canvas. North is up. */
+export interface Scale {
+  /** The position in the middle of the map. */
+  readonly middle: Position;
+  readonly perMeter: number;
+}
+
+/** Where the map is: left of the core, and right of the phones. */
+const MIDDLE: Place = [60, 215];
+const WIDE = 460;
+const HIGH = 340;
+/** Where the first column of phones is next to a map. */
+const LEFT = -290;
+/** So much is in sight at least, in meters, because the next gNB will not stand next to the first one. */
+const LEAST = 1000;
+
+/** A scale with which all gNBs are in sight. It must stay while somebody moves one, or the others would move too. */
+export function scaleOf(elements: readonly Piece[]): Scale {
+  const places = elements.flatMap(({ position }) => (position ? [position] : []));
+  const range = (axis: "x" | "y"): [number, number] => {
+    if (places.length === 0) return [0, 0];
+    const all = places.map((place) => place[axis]);
+    return [Math.min(...all), Math.max(...all)];
+  };
+  const [west, east] = range("x");
+  const [south, north] = range("y");
+  return {
+    middle: { x: (west + east) / 2, y: (south + north) / 2 },
+    perMeter: Math.min(WIDE / Math.max(east - west, LEAST), HIGH / Math.max(north - south, LEAST)),
+  };
+}
+
+export const placeAt = ({ middle, perMeter }: Scale, { x, y }: Position): Place => [
+  MIDDLE[0] + (x - middle.x) * perMeter,
+  MIDDLE[1] - (y - middle.y) * perMeter,
+];
+
+export const positionAt = ({ middle, perMeter }: Scale, [x, y]: Place): Position => ({
+  x: Math.round(middle.x + (x - MIDDLE[0]) / perMeter),
+  y: Math.round(middle.y - (y - MIDDLE[1]) / perMeter),
+});
+
+/** How the functions of the core reach each other, as runs show it. */
+const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
+  ["amf", "ausf", "SBI"],
+  ["ausf", "udm", "SBI"],
+  ["amf", "udm", "SBI"],
+  ["amf", "smf", "SBI"],
+  ["smf", "udm", "SBI"],
+  ["amf", "nssf", "SBI"],
+  ["smf", "pcf", "SBI"],
+  ["smf", "upf", "N4"],
+  ["upf", "internet", "N6"],
+];
+
+export const keyOf = ({ kind, name }: Pick<Piece, "kind" | "name">) => `${kind} ${name}`;
+
+export interface Board {
+  readonly marks: Mark[];
+  readonly links: Link[];
+}
+
+/** `moved` says where people put marks for which the file has no place. `scale` is there only with `radio`. */
+export function boardOf(
+  elements: readonly Piece[],
+  core: readonly string[],
+  scale: Scale | undefined,
+  moved: ReadonlyMap<string, Place>,
+): Board {
+  const mark = (key: string, role: Mark["role"], name: string): Mark => ({
+    key,
+    role,
+    name,
+    nodes: [],
+    isGroup: false,
+    isPlaced: false,
+    x: 0,
+    y: 0,
+  });
+  const marks = [
+    ...elements.map((element) => ({
+      ...mark(keyOf(element), element.kind === "gnbs" ? "gnb" : "phone", element.name),
+      ...(element.kind === "groups" && { isGroup: true, amount: element.count }),
+    })),
+    ...core.map((name) => mark(`core ${name}`, "function", name)),
+  ];
+  const places = placesOf(marks, undefined);
+  // Phones stand left of the map, which is wider than a column of gNBs.
+  const right = Math.max(...marks.flatMap(({ role }, at) => (role === "phone" ? [(places[at] as Place)[0]] : [])));
+  for (const [at, one] of marks.entries()) {
+    const position = scale && elements[at]?.position;
+    const tidy = places[at] as Place;
+    const own: Place = scale && one.role === "phone" ? [tidy[0] - right + LEFT, tidy[1]] : tidy;
+    [one.x, one.y] = position ? placeAt(scale, position) : (moved.get(one.key) ?? own);
+  }
+
+  const at = new Map(marks.map(({ key }, number) => [key, number]));
+  const links: Link[] = [];
+  const link = (from: string, to: string, on: Link["on"]) => {
+    const [a, b] = [at.get(from), at.get(to)];
+    if (a !== undefined && b !== undefined) links.push({ key: linkKey(a, b), a, b, on });
+  };
+  for (const element of elements) {
+    if (element.kind === "gnbs") {
+      link(keyOf(element), "core amf", ["N2"]);
+      link(keyOf(element), "core upf", ["N3"]);
+      // With `radio`, a phone uses the gNB that it hears best, so a line would promise too much.
+    } else if (!scale || element.kind === "phones") {
+      for (const gnb of new Set(element.gnbs)) link(keyOf(element), `gnbs ${gnb}`, ["N1"]);
+    }
+  }
+  for (const [a, b, on] of CORE) link(`core ${a}`, `core ${b}`, [on]);
+  return { marks, links };
+}
+
+/** The gNB on which something was dropped. */
+export function gnbAt({ marks }: Board, [x, y]: Place): string | undefined {
+  const far = (mark: Mark) => Math.hypot(mark.x - x, mark.y - y);
+  const [nearest] = marks.filter(({ role }) => role === "gnb").sort((a, b) => far(a) - far(b));
+  return nearest && far(nearest) <= 48 ? nearest.name : undefined;
+}
+
+/** What is wrong with a scenario, by its elements. The rest is about the whole file. */
+export interface Problem {
+  readonly words: string;
+  readonly line?: number;
+}
+
+/** Takes the lines and words out of what the core says when it refuses a scenario. */
+export function problemsIn(message: string): Problem[] {
+  const lines = message.split("\n").filter((line) => line.trim() !== "");
+  // The first line only says that there are problems.
+  const all = lines.length > 1 && lines[0]?.endsWith(":") ? lines.slice(1) : lines;
+  return all.map((line) => {
+    const [, number, words] = line.match(/^(\d+):\d+: (.*)$/) ?? [];
+    return words === undefined ? { words: line } : { words, line: Number(number) };
+  });
+}
