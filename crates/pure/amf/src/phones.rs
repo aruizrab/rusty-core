@@ -1473,11 +1473,10 @@ impl Phones {
         }
         security.only_once(count);
         let is_moving = phone.handover.is_some() || phone.path_switch.is_some();
-        rest.not_delivered.push(NotDelivered {
-            count,
-            nas,
-            since: (!is_moving).then_some(now),
-        });
+        let waits = &mut rest.not_delivered;
+        let place = waits.partition_point(|it| it.count < count);
+        let since = (!is_moving).then_some(now);
+        waits.insert(place, NotDelivered { count, nas, since });
         true
     }
 
@@ -1519,8 +1518,7 @@ impl Phones {
         let Some(rest) = &mut phone.move_rest else {
             return Vec::new();
         };
-        let mut waited = core::mem::take(&mut rest.not_delivered);
-        waited.sort_unstable_by_key(|it| it.count);
+        let waited = core::mem::take(&mut rest.not_delivered);
         let security = phone.security.as_ref();
         let messages = waited.into_iter().map(|it| {
             let (_, message) = security?.context.open_own(&it.nas.0).ok()?;
