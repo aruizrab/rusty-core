@@ -14,6 +14,9 @@ test("members are as they are written", () => {
     ],
   );
   assert.deepEqual([...members("{}")], []);
+  // The column `data` of a damaged file can hold anything.
+  assert.deepEqual([...members('{"a":1,"b')], [["a", "1"]]);
+  assert.deepEqual([...members("]}{,:")], []);
 });
 
 test("indented JSON has the same content", () => {
@@ -23,5 +26,6 @@ test("indented JSON has the same content", () => {
     '{\n  "a": [],\n  "b": {},\n  "c": [\n    1,\n    "x:{,\\""\n  ],\n  "d": 18446744073709551615\n}',
   );
   assert.equal(indent("7"), "7");
+  assert.equal(indent("}]7"), "\n}\n]7");
   assert.deepEqual(JSON.parse(indent(text)), JSON.parse(text));
 });

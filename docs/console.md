@@ -25,6 +25,10 @@ until something happens that they show. *Run until* lets it run until that happe
 run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
 end. The core has its own [limits](browser.md) for the size of a scenario.
 
+A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
+core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
+characters, no part of a Parquet file more than 4 million rows, and nothing may keep the browser busy for 60 seconds without getting further.
+
 ## Play a run
 
 The network is above, and the same events are below it as a list. At first both follow one phone. *Network* and *Messages* at the top give one of

@@ -1,7 +1,7 @@
 // Lines of a table in JSONL, read without losing digits: numbers can need all 64 bits, and
 // JSON.parse rounds them.
 
-/** The members of an object with their values as they are written. The text has to be valid JSON. */
+/** The members of an object with their values as they are written. Of text that is not JSON, those before the mistake. */
 export function members(text: string): Map<string, string> {
   const found = new Map<string, string>();
   let depth = 0;
@@ -12,7 +12,12 @@ export function members(text: string): Map<string, string> {
     if (sign === '"') {
       const from = at;
       for (at++; text[at] !== '"' && at < text.length; at++) if (text[at] === "\\") at++;
-      if (depth === 1 && start === 0) key = JSON.parse(text.slice(from, at + 1));
+      if (depth !== 1 || start > 0) continue;
+      try {
+        key = JSON.parse(text.slice(from, at + 1));
+      } catch {
+        return found;
+      }
     } else if (sign === "{" || sign === "[") depth++;
     else if (sign === ":" && depth === 1) start = at + 1;
     else if (sign === "}" || sign === "]" || sign === ",") {
@@ -30,7 +35,7 @@ export function members(text: string): Map<string, string> {
 export function indent(text: string): string {
   let out = "";
   let depth = 0;
-  const line = () => `\n${"  ".repeat(Math.min(depth, 40))}`;
+  const line = () => `\n${"  ".repeat(Math.min(Math.max(depth, 0), 40))}`;
   for (let at = 0; at < text.length; at++) {
     const sign = text[at] as string;
     if (sign === '"') {

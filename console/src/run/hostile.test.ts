@@ -1,0 +1,225 @@
+// A recording can come from a stranger. Whatever is in it, the console has to end with the run or
+// with a sentence that says what is wrong.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { describe, mock, test } from "node:test";
+import { capture, messagesOf } from "./capture.ts";
+import type { Dataset } from "./files.ts";
+import { load, open } from "./load.ts";
+import { type Column, parquetFile, varint } from "./parquet-file.ts";
+import { Reader } from "./reader.ts";
+import { TableBuilder } from "./run.ts";
+import { decompress } from "./snappy.ts";
+
+const example = async (name: string) => readFile(new URL(`../../example/${name}`, import.meta.url));
+const read = async (dataset: Omit<Dataset, "name">) => {
+  const { about, source } = await open({ name: "hostile", ...dataset });
+  return { about, source, ...(await load(source, {}, () => {})) };
+};
+const jsonl = (...events: object[]) =>
+  new File([events.map((event) => `${JSON.stringify(event)}\n`).join("")], "events.jsonl");
+const event = { id: 0, time_ns: 0, node: "amf", kind: "sent" };
+
+/** Two events, with something else for some of the columns. */
+function table(lies: Partial<Record<string, Partial<Column>>> = {}, rows?: number, total?: number): File {
+  const names = ["amf", "amf"];
+  const columns = {
+    ...{ id: [1, 2], cause: [0, 1], label: [0, 0], time_ns: [0, 5] },
+    ...{ node: names, peer: names, kind: ["sent", "sent"], interface: ["n1", "n1"], name: ["One", "Two"] },
+  };
+  return parquetFile(
+    Object.entries(columns).map(([name, values]) => ({ name, values, ...lies[name] })),
+    rows,
+    total,
+  );
+}
+/** A page that says to repeat its value so many times. */
+const repeats = (times: number) => ({ encoding: "RLE_DICTIONARY" as const, octets: [1, ...varint(times * 2), 0] });
+
+describe("a Parquet file that lies", () => {
+  test("opens if it does not lie", async () => {
+    const { run } = await read({ parquet: table() });
+    assert.deepEqual([run.count, run.nodes, run.names], [2, ["amf"], ["One", "Two"]]);
+  });
+
+  const huge = 2 ** 31 - 1;
+  for (const [what, file, why] of [
+    ["has more rows than the memory has room for", table({}, 2 ** 30), /a part of it has 1073741824 rows/],
+    ["has less than no rows", table({}, -2), /a part of it has -2 rows/],
+    ["has fewer rows than its parts", table({}, 2, 1), /it says that it has 1 rows, and its parts have 2/],
+    ["has more rows than values", table({}, 3), /damaged/],
+    ["has a page with more values than octets", table({ name: { count: huge } }), /damaged/],
+    ["has a value that repeats a billion times", table({ name: { page: repeats(2 ** 30) } }), /damaged/],
+    [
+      "has a page that gets a million times larger",
+      table({ name: { snappy: { octets: [2, 0, 0], length: huge } } }),
+      /a page of it cannot have 2147483647 octets/,
+    ],
+    [
+      "has a page with a length that could be negative",
+      table({ name: { snappy: { octets: [2, 0xfc, 0xfa, 0xff, 0xff, 0xff, 0, 0, 0, 0], length: 12 } } }),
+      /cannot be decompressed/,
+    ],
+  ] as const) {
+    test(`${what}`, async () => {
+      await assert.rejects(read({ parquet: file }), (error: Error) => {
+        assert.match(error.message, /^events\.parquet is damaged or was cut short \(.+\)\.$/);
+        assert.match(error.message, why);
+        return true;
+      });
+    });
+  }
+});
+
+describe("Snappy", () => {
+  test("copies what it has just written", () => {
+    // "ab", then 10 octets from 2 before, 4 from 12 before, and 3 from 1 before with a place of 4 octets.
+    const input = [19, 1 << 2, 97, 98, (9 << 2) | 2, 2, 0, 1, 12, (2 << 2) | 3, 1, 0, 0, 0];
+    assert.equal(new TextDecoder().decode(decompress(Uint8Array.from(input), 19)), "ababababababababbbb");
+  });
+
+  test("reads long literals", () => {
+    const words = Uint8Array.from({ length: 70_000 }, (_, at) => at % 251);
+    const size = words.length - 1;
+    const input = [0xf0, 0xa2, 4, 62 << 2, size & 255, (size >> 8) & 255, size >> 16, ...words];
+    assert.deepEqual(decompress(Uint8Array.from(input), words.length), words);
+  });
+
+  test("goes nowhere outside of its octets", () => {
+    assert.throws(() => decompress(Uint8Array.from([0]), -1), /cannot have -1 octets/);
+    for (const input of [
+      [200],
+      [4, 1 << 2, 97],
+      [4, 0, 97, (3 << 2) | 2, 2, 0],
+      [4, 0, 97, (3 << 2) | 2, 0, 0],
+      [4, 0, 97, (4 << 2) | 2, 1, 0],
+      [4, 4 << 2, 97, 97, 97, 97, 97],
+      [4, 0, 97],
+      [4, 0, 97, 2, 1],
+    ]) {
+      assert.throws(() => decompress(Uint8Array.from(input), 4), /cannot be decompressed/, String(input));
+    }
+  });
+});
+
+describe("a table with too much in it", () => {
+  test("has a name that is too long", async () => {
+    const long = "A".repeat(1001);
+    for (const key of ["node", "peer", "kind", "interface", "name"]) {
+      await assert.rejects(read({ jsonl: jsonl({ ...event, [key]: long }) }), /a name with 1,001 characters/, key);
+      await read({ jsonl: jsonl({ ...event, [key]: long.slice(1) }) });
+    }
+  });
+
+  test("has more names than the page can hold", () => {
+    const table = new TableBuilder();
+    const add = (id: number) => table.add({ ...event, id, time: 0, place: id, node: String(id).padEnd(1000) });
+    for (let id = 0; id < 100_000; id++) add(id);
+    assert.throws(() => add(100_000), /do not fit/);
+  });
+
+  test("has its events in the wrong order", () => {
+    const table = new TableBuilder();
+    assert.throws(() => {
+      // Each ten thousand backwards, which is as far as one event may be from its place.
+      for (let at = 0; at < 1_000_000; at++) {
+        const id = Math.floor(at / 10_000) * 10_000 + 9999 - (at % 10_000);
+        table.add({ ...event, id, time: 0, place: at });
+      }
+    }, /Too many events are not at their place/);
+  });
+
+  test("has a manifest that is too large, or with words that are", async () => {
+    const table = jsonl(event);
+    for (const text of [JSON.stringify({ version: "1".repeat(201) }), `{}${" ".repeat(1 << 20)}`]) {
+      const { about } = await read({ jsonl: table, manifest: new File([text], "manifest.json") });
+      assert.equal(about.manifest, undefined);
+      assert.match(about.notes.join(), /manifest\.json cannot be read/);
+    }
+    const seed = new File([`{"seed": ${"1".repeat(300)}}`], "manifest.json");
+    assert.equal((await read({ jsonl: table, manifest: seed })).about.manifest?.seed, undefined);
+  });
+});
+
+/** The same numbers from 0 to 1 for the same seed. */
+function random(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+/** Changes a few octets, in a Parquet file mostly those at its end, which say where everything is. */
+function damage(file: Uint8Array, seed: number, end: number): Uint8Array<ArrayBuffer> {
+  const next = random(seed);
+  const damaged = Uint8Array.from(file);
+  for (let times = 1 + Math.floor(next() * 4); times > 0; times--) {
+    const from = next() < 0.6 ? file.length - end : 0;
+    const at = from + Math.floor(next() * (file.length - from));
+    if (next() < 0.7) damaged[at] = Math.floor(next() * 256);
+    else damaged.fill(255, at, at + 1 + Math.floor(next() * 9));
+  }
+  return next() < 0.05 ? damaged.slice(0, Math.floor(next() * file.length)) : damaged;
+}
+
+describe("a damaged recording", () => {
+  const clear =
+    /^(events\.\w+ (is damaged or was cut short \(.+\)|has a line that is too long for an event)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
+  for (const [format, name, end, seeds] of [
+    ["parquet", "events.parquet", 4000, 300],
+    ["jsonl", "events.jsonl", 0, 60],
+  ] as const) {
+    test(`in ${name} opens, or the console says what is wrong`, async () => {
+      const file = await example(name);
+      let opened = 0;
+      for (let seed = 0; seed < seeds; seed++) {
+        try {
+          const { run, source } = await read({ [format]: new File([damage(file, seed, end)], name) });
+          opened += 1;
+          for (let row = 0; row < run.count; row += 500) await source.content(run.content[row] as number);
+          await capture(source, messagesOf(run, Int32Array.from(run.id.keys())));
+        } catch (error) {
+          assert.match((error as Error).message, clear, `seed ${seed}`);
+        }
+      }
+      // Otherwise this would only test what looks at the file first.
+      assert.ok(opened > seeds / 20 && opened < seeds, `${opened} of ${seeds} opened`);
+    });
+  }
+});
+
+test("a worker that gets nowhere is stopped, but not one that is only slow", async () => {
+  let worker: EventTarget | undefined;
+  let isStopped = false;
+  class Busy extends EventTarget {
+    constructor() {
+      super();
+      worker = this;
+    }
+    postMessage() {}
+    terminate() {
+      isStopped = true;
+    }
+  }
+  const { Worker } = globalThis;
+  Object.assign(globalThis, { Worker: Busy });
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    const reader = new Reader();
+    // Nothing waits for it yet.
+    mock.timers.tick(100_000);
+    const loaded = reader.load({}, () => {});
+    mock.timers.tick(59_000);
+    worker?.dispatchEvent(new MessageEvent("message", { data: { number: 0, progress: 0.5 } }));
+    mock.timers.tick(59_000);
+    assert.equal(isStopped, false);
+    mock.timers.tick(1000);
+    await assert.rejects(loaded, /got nowhere with this run for 60 seconds/);
+    assert.equal(isStopped, true);
+    await assert.rejects(reader.content(0), /got nowhere/);
+  } finally {
+    mock.timers.reset();
+    Object.assign(globalThis, { Worker });
+  }
+});

@@ -540,11 +540,15 @@ input.seconds {
 }
 
 .line .on b {
-  display: inline-block;
+  display: block;
+  overflow: hidden;
+  margin-right: 6px;
   padding-left: 6px;
   border-left: 4px solid var(--group);
   font-size: 13px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .line .on svg {

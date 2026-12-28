@@ -107,7 +107,7 @@ missing.
 |---|---|---|---|---|
 | A scenario crashes the program or takes over the computer | Low | High | No `unsafe` code of ours. The parser refuses unknown keys, custom tags and merged keys. Names cannot hold a path or control characters, and errors show control characters as text. Files with 2 million open brackets and 200 MB of comment were refused within a second | Fuzzing: [#83](https://github.com/aruizrab/rusty-core/issues/83) |
 | A valid scenario runs forever or fills the memory | High | Low today, **high** on the API | The user stops it | **[#300](https://github.com/aruizrab/rusty-core/issues/300)** |
-| A recording from a stranger runs a script in the console | Medium | **High** | The page shows what it reads as text only, which CI checks, and a [policy](../console/src/index.html) forbids scripts that are not its own. A broken table ends in a message. No test tries hostile text or Parquet files yet | **[#299](https://github.com/aruizrab/rusty-core/issues/299)** |
+| A recording from a stranger runs a script in the console | Medium | **High** | The page shows what it reads as text only, which CI checks, and a [policy](../console/src/index.html) forbids scripts that are not its own. A broken table, and one made to freeze the page, ends in a message. Tests open runs with markup and scripts in every name in a browser, and hundreds of damaged tables. A run cannot start an action on a core | |
 | A recording was changed to mislead | Low | Medium | `manifest.json` has a checksum of each file. That finds damage, not forgery, but anyone can repeat a simulation and compare | |
 | A recording harms Wireshark or another tool | Low | Medium | Not in our hands. Keep the tool up to date | |
 

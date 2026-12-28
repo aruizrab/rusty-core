@@ -1,4 +1,6 @@
 import { type FileMetaData, parquetMetadataAsync, parquetRead } from "hyparquet";
+import { LIMIT } from "./run.ts";
+import { decompress } from "./snappy.ts";
 import type { Content, Source } from "./source.ts";
 
 const COLUMNS = ["id", "cause", "label", "time_ns", "node", "peer", "kind", "interface", "name"];
@@ -8,14 +10,35 @@ const EARLIER = ["node", "peer", "kind", "interface", "name"];
 // Without these, hyparquet takes octets for text and rounds the numbers in `data`.
 const AS_WRITTEN = { utf8: false, parsers: { jsonFromBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes) } };
 
-export async function openParquet(file: File): Promise<Source> {
+/** Reads something of the file. What Hyparquet says about a damaged one helps nobody alone. */
+async function reading<T>(file: File, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    throw new Error(`${file.name} is damaged or was cut short (${why}).`);
+  }
+}
+
+export function openParquet(file: File): Promise<Source> {
+  return reading(file, () => open(file));
+}
+
+async function open(file: File): Promise<Source> {
   const buffer = {
     byteLength: file.size,
     slice: (start: number, end?: number) => file.slice(start, end).arrayBuffer(),
   };
   const metadata = await parquetMetadataAsync(buffer);
   const events = Number(metadata.num_rows);
-  const rows = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
+  let inGroups = 0;
+  for (const { num_rows: some } of metadata.row_groups) {
+    // One group is in memory at a time, and a number costs nothing to write.
+    if (some < 0 || some > LIMIT) throw new Error(`a part of it has ${some} rows`);
+    inGroups += Number(some);
+  }
+  if (events !== inGroups) throw new Error(`it says that it has ${events} rows, and its parts have ${inGroups}`);
+  const rowsOf = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
     let found: unknown[][] = [];
     await parquetRead({
       file: buffer,
@@ -24,12 +47,16 @@ export async function openParquet(file: File): Promise<Source> {
       rowStart,
       rowEnd,
       ...AS_WRITTEN,
+      compressors: { SNAPPY: decompress },
       onComplete: (complete) => {
         found = complete;
       },
     });
+    // A column with fewer values than rows leaves the last ones open.
+    if (found.length !== rowEnd - rowStart || found.at(-1)?.includes(undefined)) throw new Error("rows are missing");
     return found;
   };
+  const rows = (...what: Parameters<typeof rowsOf>) => reading(file, () => rowsOf(...what));
   /** One column of some rows, reading no more groups than it has to. */
   const column = async (name: string, places: number[]): Promise<unknown[]> => {
     const found: unknown[] = [];
@@ -48,7 +75,7 @@ export async function openParquet(file: File): Promise<Source> {
     }
     return found;
   };
-  const last = events > 0 ? await rows(["time_ns"], events - 1, events) : [];
+  const last = events > 0 ? await rowsOf(["time_ns"], events - 1, events) : [];
   const schema = metadata.key_value_metadata?.find(({ key }) => key === "rusty_core.schema")?.value;
   return {
     format: "Parquet",

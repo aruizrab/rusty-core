@@ -116,6 +116,56 @@ async function visit() {
       failures.push("a scenario that came late took the place of the one that was opened after it");
     }
     if (address() !== "?run=one-ping") failures.push(`the address names another scenario: ${address()}`);
+
+    // A recording from a stranger is text, whatever it says.
+    const choose = async (name, content, place = -1) => {
+      button("Open another")?.click();
+      await until("the start page is not there", () => button("Choose files"));
+      const { DataTransfer, File, Event } = frame.contentWindow;
+      const chosen = new DataTransfer();
+      chosen.items.add(new File([content], name));
+      const input = [...page.querySelectorAll("input[type=file]")].at(place);
+      input.files = chosen.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const attacks = [
+      "<img src=/hostile onerror=top.isHarmed=1>",
+      // With a backslash, because this function is itself in a script of the page.
+      "<script>top.isHarmed=1<\/script>",
+      "<a href=javascript:top.isHarmed=1>x</a>",
+      '"><svg onload=top.isHarmed=1>',
+      "javascript:top.isHarmed=1",
+    ];
+    const events = attacks.flatMap((text, at) => [
+      { id: 2 * at, time_ns: at, node: text, peer: `gnb${text}`, kind: "sent", interface: text, name: text,
+        octets: "00", data: { [text]: [text] } },
+      { id: 2 * at + 1, time_ns: at, node: `gnb${text}`, peer: text, kind: text, interface: "n2", name: text, cause: 2 * at },
+    ]);
+    await choose("events.jsonl", events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    await until("the hostile run did not open", () => page.querySelectorAll(".messages .line").length >= events.length);
+    const own = page.querySelectorAll("img, script, iframe, a").length;
+    for (const [at, text] of attacks.entries()) {
+      page.querySelectorAll(".messages .line")[2 * at].click();
+      const detail = () => page.querySelector(".detail").innerText;
+      await until(`it does not show ${text} as text`, () =>
+        detail().includes(`${text} sends ${text} to gnb${text}`) && detail().includes(JSON.stringify(text)));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (page.querySelectorAll("img, script, iframe, a").length !== own || page.querySelector("[onload], [onerror]")) {
+      failures.push("text of a run became a part of the page");
+    }
+    if (window.isHarmed) failures.push("text of a run ran as a script");
+    // What cannot be shown ends in a sentence and with a page that still works.
+    const refuses = (why) => until(`it does not say ${why}`, () => why.test(page.querySelector(".problem")?.innerText));
+    await choose("events.jsonl", `${JSON.stringify({ ...events[0], name: "A".repeat(3_000_000) })}\n`);
+    await refuses(/a name with 3,000,000 characters/);
+    const example = new Uint8Array(await (await fetch("/console/example/events.parquet")).arrayBuffer());
+    await choose("events.parquet", example.fill(255, 4, 4000));
+    await refuses(/events\.parquet is damaged or was cut short/);
+    await choose("scenario.yaml", "#".repeat(2_000_000), 0);
+    await refuses(/scenario\.yaml is too large for a scenario/);
+    button("Open the example").click();
+    await until("the example did not open after that", () => button("Play"));
   } catch (error) {
     failures.push(error.message);
   }

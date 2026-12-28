@@ -10,6 +10,9 @@ import { type Numbers, radioOf, type Site, siteOf } from "./radio.ts";
 import { kindNumber, LIMIT, type Run, SEARCHED, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
 
+/** One of a real run has a few thousand octets. */
+const LARGEST_MANIFEST = 1 << 20;
+
 /** What part of a run to open. */
 export interface Part {
   span?: Span;
@@ -39,6 +42,7 @@ export async function open(dataset: Dataset): Promise<{ about: About; source: So
   let manifest: Manifest | undefined;
   if (dataset.manifest) {
     try {
+      if (dataset.manifest.size > LARGEST_MANIFEST) throw new Error("It is too large.");
       manifest = readManifest(await dataset.manifest.text());
     } catch {
       notes.push("manifest.json cannot be read, so the recording was probably cut short.");
@@ -61,7 +65,7 @@ async function openTable({ parquet, jsonl }: Dataset, notes: string[]): Promise<
     try {
       return await openParquet(parquet);
     } catch (error) {
-      if (!jsonl) throw new Error(`${parquet.name} is damaged or was cut short (${messageOf(error)}).`);
+      if (!jsonl) throw error;
       // A recording that was cut short has no end, where Parquet keeps what is needed to read it.
       notes.push(`${parquet.name} cannot be read, so this comes from ${jsonl.name}.`);
     }

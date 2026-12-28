@@ -7,6 +7,13 @@ export const LIMIT = 4_000_000;
 /** Only the whole run says which phone an event is about, so all of it is in memory for a while, also for a part. This many events take about 2 GB. */
 export const SEARCHED = 16_000_000;
 
+/** No name that Rusty Core writes has more characters than this. Longer ones would only stop the page that shows them. */
+const LONGEST_NAME = 1000;
+/** All different names of a run together, which are in the memory of the page. A million phones need 14 million. */
+const MOST_NAMES = 100_000_000;
+/** So many times can the number of an event be put before that of another one. */
+const MOST_MOVES = 1_000_000_000;
+
 /** In a column of rows or names: there is none. */
 export const NONE = -1;
 /** In a column of rows: there is one, but it is outside of the part that was opened. */
@@ -95,6 +102,7 @@ export interface Run extends Table {
 class Texts {
   readonly list: string[];
   readonly #numbers: Map<string, number>;
+  #length = 0;
 
   constructor(known: readonly string[] = []) {
     this.list = [...known];
@@ -106,6 +114,13 @@ class Texts {
     if (typeof text !== "string") throw new Error("An event has something else where a name should be.");
     const known = this.#numbers.get(text);
     if (known !== undefined) return known;
+    if (text.length > LONGEST_NAME) {
+      throw new Error(
+        `An event has a name with ${text.length.toLocaleString("en")} characters, so it is not from Rusty Core.`,
+      );
+    }
+    this.#length += text.length;
+    if (this.#length > MOST_NAMES) throw new Error("The names in the table do not fit into the memory of the page.");
     this.list.push(text);
     this.#numbers.set(text, this.list.length - 1);
     return this.list.length - 1;
@@ -142,6 +157,7 @@ export class TableBuilder {
   /** All ids in order, and the row of each. */
   #ids = new Float64Array(1 << 16);
   #rows = new Int32Array(1 << 16);
+  #moves = 0;
   readonly #nodes = new Texts();
   readonly #kinds = new Texts(KINDS);
   readonly #interfaces = new Texts();
@@ -186,6 +202,8 @@ export class TableBuilder {
     }
     this.#ids[at] = id;
     this.#rows[at] = row;
+    this.#moves += this.count - at;
+    if (this.#moves > MOST_MOVES) throw new Error("Too many events are not at their place in the table.");
   }
 
   /** The row of an earlier event. */
