@@ -23,6 +23,7 @@ use rusty_core_codec::{
     rrc,
     xnap::{self, UeXnapId},
 };
+use rusty_core_crypto::key::{KGnb, MacI, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
@@ -31,7 +32,7 @@ use crate::{
     CELL, Ctx, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor, ReleaseReason,
     Setup, Timer,
     connections::{Connection, Lost},
-    context::Context,
+    context::{Context, key_from},
     n2::WRONG_STATE,
     sessions::{failure, listed},
     user_plane::Link,
@@ -56,6 +57,9 @@ const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(15);
 /// long after each failure, up to [`LONGEST_PAUSE`].
 const PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// The gNB cannot take a phone, and no other cause says why.
+const FAILED: Cause =
+    Cause::RadioNetwork(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
 /// The most cells that a history can have (TS 38.413 §9.3.1.95).
 const MAX_HISTORY: usize = 16;
 
@@ -64,7 +68,7 @@ const MAX_HISTORY: usize = 16;
 pub(crate) struct Handovers {
     leaving: BTreeMap<RanUeNgapId, Leaving>,
     /// The phones that are on their way here, by the identity that they show when they arrive.
-    coming: BTreeMap<u16, RanUeNgapId>,
+    coming: BTreeMap<u16, Coming>,
     last_identity: u16,
     /// The phones for which another gNB was asked over Xn, by the number of each try.
     pub(crate) asked: BTreeMap<UeXnapId, RanUeNgapId>,
@@ -79,6 +83,15 @@ pub(crate) struct Handovers {
     pub(crate) histories: BTreeMap<RanUeNgapId, Vec<VisitedCell>>,
     /// The gNBs to which phones could not go.
     refusals: BTreeMap<RanUeNgapId, BTreeMap<NodeId, Refusal>>,
+}
+
+/// A phone that is on its way here.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Coming {
+    id: RanUeNgapId,
+    /// What it says if it has the right key.
+    #[serde(with = "exposed")]
+    code: MacI,
 }
 
 /// A phone had to stay that wanted to go to a certain gNB.
@@ -217,13 +230,19 @@ impl Handovers {
 
     /// Whether the gNB waits for the phone, which is still at another one.
     pub(crate) fn is_coming(&self, id: RanUeNgapId) -> bool {
-        self.coming.values().any(|other| *other == id)
+        self.coming.values().any(|coming| coming.id == id)
+    }
+
+    /// Whether a phone on its way has this identity, and says what only that one can say.
+    fn is_expected(&self, identity: u16, code: [u8; 4]) -> bool {
+        let coming = self.coming.get(&identity);
+        coming.is_some_and(|coming| coming.code == MacI::from_bytes(code))
     }
 
     /// Whether the phone was not there yet. It is not expected any more.
     pub(crate) fn stop_expecting(&mut self, id: RanUeNgapId) -> bool {
         let expected = self.coming.len();
-        self.coming.retain(|_, other| *other != id);
+        self.coming.retain(|_, coming| coming.id != id);
         self.coming.len() < expected
     }
 
@@ -413,7 +432,7 @@ impl Gnb {
             return;
         };
         let container = TargetContainer::decode(&command.container.0).ok();
-        let Some(rrc::HandoverCommand { identity, .. }) =
+        let Some(for_phone) =
             container.and_then(|container| rrc::HandoverCommand::decode(&container.rrc.0))
         else {
             self.cancel_handover(connection, to, Stop::Unreadable, ctx);
@@ -426,7 +445,7 @@ impl Gnb {
         let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to,
-            identity,
+            command: for_phone,
             without,
         };
         ctx.send(phone, Message::Downlink(downlink));
@@ -583,23 +602,24 @@ impl Gnb {
         } else {
             None
         };
-        if let Some(cause) = refusal {
+        let (None, Some(here)) = (refusal, self.config.cell.as_target()) else {
+            let cause = refusal.unwrap_or(FAILED);
             self.refuse_phone(amf_ue_id, cause, ignored, ctx);
             return;
-        }
+        };
         let ran_ue_id = self.connections.reserve();
         // A container that this gNB cannot read has nothing that it needs.
         let source = SourceContainer::decode(&request.container.0).ok();
         let to_move = source.as_ref().map(|source| &source.sessions[..]);
         let (admitted, failed) = self.take_over(ran_ue_id, request, to_move.unwrap_or_default());
         if admitted.is_empty() {
-            let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
-            self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
+            self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         }
         self.connections
             .expect(ran_ue_id, amf_ue_id, request.ue_ambr, ctx.now());
-        let identity = self.await_phone(ran_ue_id, ctx);
+        let key = key_from(&request.security_context, here);
+        let identity = self.await_phone(ran_ue_id, &key, ctx);
         let command = rrc::HandoverCommand {
             identity,
             chaining_count: request.security_context.chaining_count,
@@ -610,11 +630,10 @@ impl Gnb {
         };
         let Ok(container) = container.encode() else {
             self.forget_unknown(ran_ue_id, ctx);
-            let cause = CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem;
-            self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
+            self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         };
-        self.keep_context(ran_ue_id, request);
+        self.keep_context(ran_ue_id, request, key);
         if let Some(source) = source {
             self.handovers.histories.insert(ran_ue_id, source.history);
         }
@@ -630,8 +649,14 @@ impl Gnb {
         ctx.emit(|| Event::PhoneExpected { ran_ue_id });
     }
 
-    /// Waits for a phone that is still at another gNB. Returns the identity that it has to show.
-    pub(crate) fn await_phone(&mut self, ran_ue_id: RanUeNgapId, ctx: &mut Ctx<'_>) -> u16 {
+    /// Waits for a phone that is still at another gNB, and that will have this key here. Returns
+    /// the identity that it has to show.
+    pub(crate) fn await_phone(
+        &mut self,
+        ran_ue_id: RanUeNgapId,
+        key: &KGnb,
+        ctx: &mut Ctx<'_>,
+    ) -> u16 {
         let identity = self.handovers.new_identity();
         let lost = Lost {
             timer: ctx.set_timer(ARRIVAL_TIMEOUT, Timer::Release(ran_ue_id)),
@@ -639,23 +664,25 @@ impl Gnb {
             sessions: Vec::new(),
         };
         self.connections.wait_for(ran_ue_id, lost);
-        self.handovers.coming.insert(identity, ran_ue_id);
+        let coming = Coming {
+            id: ran_ue_id,
+            code: rrc::arrival_code(key),
+        };
+        self.handovers.coming.insert(identity, coming);
         identity
     }
 
     /// Keeps what the next gNB of a phone has to know, if there can be one on Xn.
-    fn keep_context(&mut self, ran_ue_id: RanUeNgapId, request: &HandoverRequest) {
-        let here = self.config.cell.as_target();
-        let Some(here) = here.filter(|_| self.config.has_xn()) else {
+    fn keep_context(&mut self, ran_ue_id: RanUeNgapId, request: &HandoverRequest, key: KGnb) {
+        if !self.config.has_xn() {
             return;
-        };
-        let mut context = Context::new(
+        }
+        let context = Context::new(
             request.guami,
             request.security_capabilities,
-            &request.security_context.next_hop,
+            key,
             request.security_context.chaining_count,
         );
-        context.take_key(&request.security_context, here);
         self.handovers.contexts.insert(ran_ue_id, context);
     }
 
@@ -732,18 +759,34 @@ impl Gnb {
 
     /// A phone comes from another gNB (§8.4.3). If it is not expected any more, it has to connect
     /// anew. If it is here already, this is an old message, or came twice.
-    pub(crate) fn arrive(&mut self, phone: NodeId, identity: u16, ctx: &mut Ctx<'_>) {
+    ///
+    /// One that does not have the key of the phone with this identity is not expected either, and
+    /// the right one can still arrive.
+    pub(crate) fn arrive(
+        &mut self,
+        phone: NodeId,
+        identity: u16,
+        code: [u8; 4],
+        ctx: &mut Ctx<'_>,
+    ) {
         let is_here = self.connections.of_phone(phone).is_some();
-        if is_here && !self.handovers.coming.contains_key(&identity) {
-            ctx.emit(|| Event::Unexpected { from: phone });
+        let is_expected = self.handovers.is_expected(identity, code);
+        let refused = if self.handovers.coming.contains_key(&identity) {
+            Event::ArrivalRefused { phone }
+        } else {
+            Event::Unexpected { from: phone }
+        };
+        if is_here && !is_expected {
+            ctx.emit(|| refused);
             return;
         }
         self.lose(phone, ReleaseReason::Reconnected, ctx);
-        let ran_ue_id = self.handovers.coming.remove(&identity);
-        let arrived = ran_ue_id.and_then(|id| self.connections.arrive(id, phone, ctx.now()));
+        let coming = &mut self.handovers.coming;
+        let coming = is_expected.then(|| coming.remove(&identity)).flatten();
+        let arrived = coming.and_then(|it| self.connections.arrive(it.id, phone, ctx.now()));
         let Some((amf_ue_id, ran_ue_id, lost)) = arrived else {
             ctx.send(phone, Message::Downlink(Downlink::Release));
-            ctx.emit(|| Event::Unexpected { from: phone });
+            ctx.emit(|| refused);
             return;
         };
         ctx.cancel_timer(lost.timer);

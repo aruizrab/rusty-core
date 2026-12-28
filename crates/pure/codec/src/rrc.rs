@@ -1,8 +1,15 @@
-//! The little of RRC that gNBs tell each other when a phone moves (TS 38.331 §11.2.2).
+//! The little of RRC that gNBs tell each other when a phone moves (TS 38.331 §11.2.2), and what
+//! protects the answer of the phone.
 //!
 //! The radio itself is simulated without RRC. But the messages about a handover carry RRC from
 //! one gNB to the other, so what is in there is encoded too. It holds only what the simulated
 //! radio needs. What a real gNB would set up for a phone is absent. All of that is optional.
+
+use rusty_core_crypto::{
+    Direction, NasAlgorithm,
+    key::{KGnb, KRrcInt, MacI},
+};
+use serde::{Deserialize, Serialize};
 
 use crate::ngap::ChainingCount;
 
@@ -11,9 +18,23 @@ use crate::ngap::ChainingCount;
 /// sets up nothing.
 pub const HANDOVER_PREPARATION: [u8; 4] = [0x10, 0, 0x10, 0];
 
+/// `RRCReconfigurationComplete` (TS 38.331 §6.2.2), which answers a [`HandoverCommand`], as the
+/// phone sends it on the signaling radio bearer 1. In front is the header of the first packet
+/// there, with the number 0 (TS 38.323 §6.2.2.1).
+const RECONFIGURATION_COMPLETE: [u8; 4] = [0, 0, 0x08, 0];
+
+/// The code with which a phone proves to its new gNB that it has the key for that gNB
+/// (TS 38.331 §5.3.5.3, TS 33.501 §6.5.1). It is that of its first message there, in which nothing
+/// else differs from phone to phone. The algorithm is 128-NIA2, the only one that we have.
+#[must_use]
+pub fn arrival_code(key: &KGnb) -> MacI {
+    let key = KRrcInt::derive(key, NasAlgorithm::Aes);
+    key.nia2(0, Direction::Uplink, &RECONFIGURATION_COMPLETE)
+}
+
 /// `HandoverCommand`, with which the new gNB sends a phone into its cell. The old gNB passes it
 /// on. The message inside, an `RRCReconfiguration` (§6.2.2), is for the phone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoverCommand {
     /// How the new gNB recognizes the phone, `newUE-Identity`.
     pub identity: u16,
@@ -101,6 +122,13 @@ impl HandoverCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The expected code comes from a computation in Python with OpenSSL.
+    #[test]
+    fn an_arrival_has_the_code_of_the_specification() {
+        let key = KGnb::from_bytes([0xAB; 32]);
+        assert_eq!(arrival_code(&key).as_bytes(), &[0xDC, 0x73, 0x00, 0x96]);
+    }
 
     /// Wireshark reads the same values in it.
     #[test]
