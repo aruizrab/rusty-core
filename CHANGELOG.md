@@ -21,6 +21,13 @@ says how a new section is made.
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
 - `sim` names the UPF that the SMF lost or cannot use, and says why.
+- The PCF can also limit how much all data sessions of a phone may use together, with
+  [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
+  `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
+  `NoPolicy` of the AMF are new.
+- The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
+  the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
+  said 4 Tbit/s.
 
 ## [0.3.0] - 2026-12-28
 

@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, Ping, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
+    OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
@@ -131,6 +131,26 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FiveQiNumber", transform = without_default)]
     five_qi: Option<Spanned<FiveQiNumber>>,
+    /// The most that all data sessions of a phone may use together after `change_policy`, for
+    /// all phones. In a step without `slice`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "PhoneRateFile", transform = without_default)]
+    phone_rate: Option<Spanned<PhoneRateFile>>,
+}
+
+/// What a phone may use in both directions. At least one of them.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "PhoneRate")]
+struct PhoneRateFile {
+    /// The most that it may send. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    uplink: Option<Rate>,
+    /// The most that it may receive. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    downlink: Option<Rate>,
 }
 
 /// Who does a step.
@@ -234,7 +254,8 @@ pub(super) enum ActionWord {
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
-    /// Needs at least one of `uplink`, `downlink` and `five_qi`.
+    /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
+    /// or less, with `phone_rate`.
     ChangePolicy,
 }
 
@@ -402,6 +423,7 @@ impl StepFile {
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";
+        let policy = "`change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ending),
             ("gap", place(self.gap.as_ref()), phones, of_phones),
@@ -458,23 +480,14 @@ impl StepFile {
                 withdraws,
                 "`withdraw_slice`",
             ),
+            ("uplink", place(self.uplink.as_ref()), changes, policy),
+            ("downlink", place(self.downlink.as_ref()), changes, policy),
+            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
             (
-                "uplink",
-                place(self.uplink.as_ref()),
+                "phone_rate",
+                place(self.phone_rate.as_ref()),
                 changes,
-                "`change_policy`",
-            ),
-            (
-                "downlink",
-                place(self.downlink.as_ref()),
-                changes,
-                "`change_policy`",
-            ),
-            (
-                "five_qi",
-                place(self.five_qi.as_ref()),
-                changes,
-                "`change_policy`",
+                policy,
             ),
         ] {
             if let Some(at) = found
@@ -494,10 +507,28 @@ impl StepFile {
         if word == ActionWord::Delay && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
         }
-        if (changes || word == ActionWord::WithdrawSlice) && self.slice.is_none() {
+        let rates = self.uplink.is_some() || self.downlink.is_some();
+        let for_sessions = rates || self.five_qi.is_some();
+        if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
+            if self.slice.is_some() || for_sessions {
+                let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
+                               step without `slice`, `uplink`, `downlink` and `five_qi`";
+                problems.add(rate.referenced, message.to_owned());
+            }
+            if rate.value.uplink.is_none() && rate.value.downlink.is_none() {
+                let message = "this changes nothing, so add `uplink` or `downlink`";
+                problems.add(rate.referenced, message.to_owned());
+            }
+            return;
+        }
+        if word == ActionWord::WithdrawSlice && self.slice.is_none() {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
-        if changes && self.uplink.is_none() && self.downlink.is_none() && self.five_qi.is_none() {
+        if changes && self.slice.is_none() {
+            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            problems.add(at, message.to_owned());
+        }
+        if changes && !for_sessions {
             let message = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
             problems.add(at, message.to_owned());
         }
@@ -656,12 +687,18 @@ impl StepFile {
                     areas.collect()
                 }),
             }),
-            For::Function(_) => What::ChangePolicy(PolicyChange {
-                slice: slice?,
-                uplink: self.uplink.map(|rate| rate.value.0),
-                downlink: self.downlink.map(|rate| rate.value.0),
-                five_qi: self.five_qi.map(|number| number.value.0),
-            }),
+            For::Function(_) => match self.phone_rate {
+                Some(rate) => What::ChangePhoneRate(PhoneRate {
+                    uplink: rate.value.uplink.map(|Rate(rate)| rate),
+                    downlink: rate.value.downlink.map(|Rate(rate)| rate),
+                }),
+                None => What::ChangePolicy(PolicyChange {
+                    slice: slice?,
+                    uplink: self.uplink.map(|rate| rate.value.0),
+                    downlink: self.downlink.map(|rate| rate.value.0),
+                    five_qi: self.five_qi.map(|number| number.value.0),
+                }),
+            },
         };
         Some(Step {
             at,
@@ -705,6 +742,7 @@ impl File {
             }
         }
         self.check_slices_taken_twice(problems);
+        self.check_phone_rates(problems);
         self.check_order(problems);
     }
 
@@ -973,6 +1011,26 @@ impl File {
                     )
                 };
                 problems.add(slice.referenced, message);
+            }
+        }
+    }
+
+    /// Reports steps that change what phones may use at the same time.
+    fn check_phone_rates(&self, problems: &mut Problems) {
+        let steps = self.timeline.values();
+        let mut rates: Vec<_> = steps
+            .filter(|step| step.word() == ActionWord::ChangePolicy)
+            .filter_map(|step| Some((step, step.phone_rate.as_ref()?.referenced)))
+            .collect();
+        rates.sort_by_key(|(_, at)| (at.line(), at.column()));
+        for (number, (step, at)) in rates.iter().enumerate() {
+            let mut earlier = rates.iter().take(number);
+            if let Some((_, other)) = earlier.find(|(other, _)| other.overlaps(step)) {
+                let line = other.line();
+                let message = format!(
+                    "phones have another `phone_rate` at that time already, on line {line}"
+                );
+                problems.add(*at, message);
             }
         }
     }

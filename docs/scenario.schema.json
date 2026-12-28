@@ -100,7 +100,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
         }
       ]
@@ -736,6 +736,21 @@
       ],
       "type": "object"
     },
+    "PhoneRate": {
+      "additionalProperties": false,
+      "description": "What a phone may use in both directions. At least one of them.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may receive. As before if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may send. As before if absent."
+        }
+      },
+      "type": "object"
+    },
     "Position": {
       "additionalProperties": false,
       "description": "A place on the ground, in whole meters from an origin of your choice.",
@@ -925,6 +940,10 @@
         "over": {
           "$ref": "#/$defs/Time",
           "description": "Each phone does it at a random time of its own before this much has passed."
+        },
+        "phone_rate": {
+          "$ref": "#/$defs/PhoneRate",
+          "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
         },
         "server": {
           "$ref": "#/$defs/Name",
