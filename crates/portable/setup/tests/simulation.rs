@@ -1178,3 +1178,36 @@ fn steps_at_the_start_find_a_network_that_works() {
     });
     assert_eq!(began.collect::<Vec<_>>(), ["s101", "s100"]);
 }
+
+/// Also for links. What would only be undone when the run stops is not.
+#[test]
+fn steps_at_the_same_moment_go_in_the_order_of_their_names() {
+    let link = "at: 1500ms, do: delay, by: 1ms";
+    let yaml = with_steps(&[
+        "at: 1500ms, do: open_session",
+        &format!("{link}, for: 100ms"),
+        "at: 1600ms, do: close_session",
+        &format!("{link}, for: 500ms"),
+    ]);
+    let yaml = yaml.replace(
+        &format!("who: phone-1, {link}"),
+        &format!("who: {{interface: n4}}, {link}"),
+    );
+    assert!(yaml.contains("stop:\n  at: 2s"), "{yaml}");
+    let mut simulation = simulation(&yaml);
+    let log = run(&mut simulation.sim);
+    let said = log.reports.iter().filter_map(|report| match report {
+        Event::Step(StepEvent::Began(step)) => Some(format!("{} begins", step.step)),
+        Event::Step(StepEvent::Undone(step)) => Some(format!("{} is undone", step.step)),
+        _ => None,
+    });
+    let expected = [
+        "join begins",
+        "s100 begins",
+        "s101 begins",
+        "s103 begins",
+        "s101 is undone",
+        "s102 begins",
+    ];
+    assert_eq!(said.collect::<Vec<_>>(), expected);
+}
