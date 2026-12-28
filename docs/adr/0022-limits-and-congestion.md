@@ -288,6 +288,7 @@ hold, it is the newest of them. What follows from them has it too, by its causes
 
 - **This is the one exception to labels that [come from causes alone](0020-one-timeline.md#what-the-recording-says).**
   The cause of such a row stays the message, because a row has one cause, and a message has many limits on its way.
+  The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way.
 - **A message that only waits gets no label from this.** Its `received` row names the limit and the steps.
 - **A refusal gets none either.** It names the limit, and the row `Full` of the limit has the label.
 - **After `Undone`, new rows get no such label**, also if the queue is still full from before.
