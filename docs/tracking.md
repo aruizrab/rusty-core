@@ -35,8 +35,9 @@ A priority says how soon an issue should be done, whether or not it has a milest
 | `medium` | Worth doing when there is room |
 | `low` | Can wait, such as a small bug, a chore or a rare 3GPP feature |
 
-At the same priority, bugs come before missing features, and missing features before chores. Between work for two
-goals, their order counts first. A priority can change, for example when a `low` issue starts to block something.
+At the same priority, bugs come before missing features, and missing features before chores. Within step 3 below, the
+order of the goals counts first, then the priority. A priority can change, for example when a `low` issue starts to
+block something.
 
 `high` without a goal stays rare, and such an issue says whom it hurts or what it blocks.
 
