@@ -10,8 +10,10 @@ on:
 
 permissions: {}
 
+# The run of a draft has a group of its own. Otherwise the run that starts when it is ready would
+# cancel it, which leaves a failed check, and wait until the last job of the draft has a machine.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
