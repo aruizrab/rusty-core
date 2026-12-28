@@ -121,7 +121,11 @@ enum Stage {
         terms: Terms,
         /// The message that accepts the session.
         accept: NasContainer,
+        /// Whether it waited for the UPF before that. It does not wait twice.
+        is_repeated: bool,
     },
+    /// The UPF had restarted. It is asked, or asked again, after the next association.
+    Waiting(Terms),
     /// The AMF was asked to tell the phone and the gNB.
     Offering(Offer),
     /// The phone was registering, so the AMF has to be asked again.
@@ -259,6 +263,8 @@ pub(crate) enum Change {
     Modified,
     Refused(Operation, pfcp::Cause),
     Gone,
+    /// It is gone because the UPF restarted, which works again.
+    Forgotten,
 }
 
 /// Why a data session ends.
@@ -553,7 +559,10 @@ impl Smf {
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
             // The UPF or the loss of its association ends these.
-            Stage::Creating { .. } | Stage::Connecting { .. } | Stage::Suspending { .. } => {}
+            Stage::Creating { .. }
+            | Stage::Waiting(_)
+            | Stage::Connecting { .. }
+            | Stage::Suspending { .. } => {}
         }
     }
 
@@ -568,7 +577,7 @@ impl Smf {
             return;
         };
         let context = plane.context;
-        if let Change::Gone | Change::Refused(Operation::Establish, _) = change
+        if let Change::Gone | Change::Forgotten | Change::Refused(Operation::Establish, _) = change
             && let Some(plane) = self.data_sessions.user_planes.remove(&seid)
         {
             let UserPlane {
@@ -593,7 +602,10 @@ impl Smf {
             Change::Created(created) => self.user_plane_created(id, created, ctx),
             Change::Modified => self.user_plane_modified(id, ctx),
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
-            Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
+            Change::Forgotten if self.try_again(id, ctx) => {}
+            Change::Gone | Change::Forgotten => {
+                self.user_plane_failed(id, SmCause::InsufficientResources, ctx);
+            }
         }
     }
 
@@ -622,7 +634,10 @@ impl Smf {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.
-            Stage::Checking { .. } | Stage::Authorizing { .. } | Stage::Releasing(_) => {}
+            Stage::Checking { .. }
+            | Stage::Authorizing { .. }
+            | Stage::Waiting(_)
+            | Stage::Releasing(_) => {}
         }
     }
 

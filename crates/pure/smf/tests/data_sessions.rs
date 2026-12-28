@@ -552,6 +552,17 @@ impl Core {
         caught
     }
 
+    /// The first phone asks for a session, and the UPF says that it restarted.
+    fn waits_for_upf(&mut self) -> SmContextRef {
+        let caught = self.catch(common::ESTABLISHMENT);
+        self.create(1);
+        self.answer_question(Ok(subscription()));
+        let context = self.created().unwrap();
+        self.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
+        assert_eq!(self.sent(), []);
+        context
+    }
+
     /// The UPF refuses the request that was caught. The real one accepts all that the SMF
     /// asks for.
     fn upf_refuses(&mut self, caught: &RefCell<Vec<u8>>, cause: pfcp::Cause) {
@@ -3877,4 +3888,131 @@ fn a_gnb_can_fail_to_set_up_a_session_that_ends() {
     core.transfer();
     let (answer, _) = core.gnb_says(context, gnb_failed());
     assert_eq!(answer, Ok(Updated::default()));
+}
+
+/// TS 23.527 §4.3.2. The phone waits for 16 seconds, so it does not notice that the UPF restarted.
+#[test]
+fn the_first_sessions_after_a_restart_of_the_upf_are_opened() {
+    let mut core = Core::new();
+    core.network.restart_upf(SECONDS);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let first = core.created().unwrap();
+    // The SMF knows by now, and this one comes before the next association.
+    core.create(2);
+    core.answer_question(Ok(subscription()));
+    let second = core.created().unwrap();
+    assert_eq!(core.sent(), []);
+
+    core.network.run(SECONDS * 5);
+    let sent = core.sent();
+    assert_eq!(sent.len(), 2);
+    for ((_, message), (context, phone)) in sent.into_iter().zip([(first, 1), (second, 2)]) {
+        let transfer = transfer_in(message);
+        assert_eq!(transfer.operation.supi, supi(phone));
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        let (answer, _) = core.gnb_says(context, gnb_is_ready());
+        assert_eq!(answer, Ok(Updated::default()));
+    }
+    assert_eq!(core.network.sessions_of_upf().len(), 2);
+    for context in [first, second] {
+        core.release(context);
+        core.sent();
+    }
+    core.assert_nothing_is_left();
+}
+
+/// Otherwise the two could go on for ever.
+#[test]
+fn a_session_waits_only_once_for_a_upf() {
+    let mut core = Core::new();
+    let context = core.waits_for_upf();
+    let caught = core.catch(common::ESTABLISHMENT);
+    core.network.run(SECONDS * 5);
+    core.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
+    assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
+    core.network.run(SECONDS * 60);
+    core.assert_nothing_is_left();
+}
+
+#[test]
+fn a_session_does_not_wait_for_a_upf_that_stays_away() {
+    // The UPF answers nothing any more.
+    let mut core = Core::new();
+    let context = core.waits_for_upf();
+    core.network.fate = Box::new(|_, _| vec![]);
+    core.network.run(SECONDS * 30);
+    assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
+    // The next phone is refused at once.
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::PeerNotResponding);
+    core.reported();
+    core.network.fate = Box::new(deliver);
+    core.network.run(SECONDS * 60);
+    core.assert_nothing_is_left();
+
+    // It works, but its answer to the setup of the association never arrives.
+    let mut core = Core::new();
+    let context = core.waits_for_upf();
+    core.network.fate = Box::new(|from, octets| {
+        if octets[1] == 6 {
+            vec![]
+        } else {
+            deliver(from, octets)
+        }
+    });
+    core.network.run(SECONDS * 30);
+    assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
+
+    // The operator ends the association.
+    let mut core = Core::new();
+    let context = core.waits_for_upf();
+    core.network.run(SECONDS * 4);
+    core.network.fate = Box::new(|_, _| vec![]);
+    core.network.run(SECONDS * 2);
+    core.network.smf_does(|smf, ctx| smf.release(UPF, ctx));
+    core.network.run(SECONDS * 30);
+    assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
+}
+
+#[test]
+fn a_session_can_end_while_it_waits_for_the_upf() {
+    let mut core = Core::new();
+    let context = core.waits_for_upf();
+    core.release(context);
+    assert_eq!(core.sent().len(), 1);
+    core.reported();
+    core.network.run(SECONDS * 6);
+    core.assert_nothing_is_left();
+
+    let mut core = Core::new();
+    let context = core.waits_for_upf();
+    core.suspend(context);
+    assert_eq!(core.updated(), (Ok(Updated::default()), vec![]));
+    core.lose_slice(context);
+    let (answer, sent) = core.updated();
+    assert_eq!((answer, sent.len()), (Ok(Updated::default()), 2));
+    core.reported();
+    core.network.run(SECONDS * 6);
+    core.assert_nothing_is_left();
+}
+
+/// Another UPF never answers. The SMF tries it again and again, also while the session waits.
+#[test]
+fn a_session_waits_only_for_its_own_upf() {
+    for start in 0..25 {
+        let mut config = config();
+        config.upfs.insert(NodeId::new(2, 1));
+        let mut core = Core::with(config);
+        core.network.run(SECONDS * start);
+        core.waits_for_upf();
+        core.network.fate = Box::new(deliver);
+        core.network.run(SECONDS * 5);
+        let transfer = core.transfer();
+        assert_eq!(transfer.operation.supi, supi(1), "{start}");
+        assert_eq!(core.network.sessions_of_upf().len(), 1, "{start}");
+        assert_eq!(core.reported(), [], "{start}");
+    }
 }

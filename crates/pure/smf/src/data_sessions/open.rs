@@ -224,7 +224,13 @@ impl Smf {
         terms: Result<Terms, Refusal>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        match terms.and_then(|terms| self.create_user_plane(id, terms, ctx)) {
+        let stage = terms.and_then(|terms| {
+            if self.has_to_wait(id) {
+                return Ok(Stage::Waiting(terms));
+            }
+            self.create_user_plane(id, terms, false, ctx)
+        });
+        match stage {
             Ok(stage) => {
                 self.enter(id, stage, None, ctx);
                 self.answer_creation(create, Ok(id), ctx);
@@ -237,6 +243,7 @@ impl Smf {
         &mut self,
         id: SmContextRef,
         terms: Terms,
+        is_repeated: bool,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
@@ -290,7 +297,91 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
         }
-        Ok(Stage::Creating { terms, accept })
+        Ok(Stage::Creating {
+            terms,
+            accept,
+            is_repeated,
+        })
+    }
+
+    /// The UPF restarted before it created the user plane, and the phone still waits. The SMF asks
+    /// once more: another UPF at once, or the same one when they are associated again. Returns
+    /// whether it does. The phone does not have to know, because it gives up only after 16 seconds
+    /// (T3580 of TS 24.501 §10.3).
+    pub(super) fn try_again(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) -> bool {
+        let session = self.data_sessions.contexts.get(&id);
+        let Some(&Stage::Creating {
+            terms,
+            is_repeated: false,
+            ..
+        }) = session.map(|session| &session.stage)
+        else {
+            return false;
+        };
+        if self.reaches(id, |upf| self.is_associated(upf)) {
+            self.create_again(id, terms, ctx);
+        } else {
+            self.enter(id, Stage::Waiting(terms), None, ctx);
+        }
+        true
+    }
+
+    fn create_again(&mut self, id: SmContextRef, terms: Terms, ctx: &mut Ctx<'_, Self>) {
+        match self.create_user_plane(id, terms, true, ctx) {
+            Ok(stage) => self.enter(id, stage, None, ctx),
+            Err(refusal) => self.reject_late(id, refusal.reject.cause, ctx),
+        }
+    }
+
+    /// Whether a session has to wait: a UPF for it restarted, with which the SMF will soon set up a
+    /// new association, and there is no other one.
+    fn has_to_wait(&self, id: SmContextRef) -> bool {
+        !self.reaches(id, |upf| self.is_associated(upf)) && self.is_returning(id)
+    }
+
+    fn is_returning(&self, id: SmContextRef) -> bool {
+        self.reaches(id, |upf| self.returning.contains(&upf))
+    }
+
+    /// Whether one of the UPFs for a session is like this.
+    fn reaches(&self, id: SmContextRef, is_usable: impl Fn(NodeId) -> bool) -> bool {
+        let upf = self.data_sessions.contexts.get(&id).and_then(|session| {
+            let networks = self.config.networks.get(&session.slice)?;
+            let network = networks.get(&session.dnn)?;
+            // It prefers such a UPF to all others.
+            network.anchor_for(session.gnb, &is_usable)
+        });
+        upf.is_some_and(|anchor| is_usable(anchor.upf))
+    }
+
+    /// The sessions that wait for the next association.
+    fn waiting(&self) -> Vec<(SmContextRef, Terms)> {
+        let all = self.data_sessions.contexts.iter();
+        let waiting = all.filter_map(|(id, session)| match session.stage {
+            Stage::Waiting(terms) => Some((*id, terms)),
+            _ => None,
+        });
+        waiting.collect()
+    }
+
+    /// The association after a restart works.
+    pub(crate) fn upf_is_back(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        self.returning.remove(&upf);
+        for (id, terms) in self.waiting() {
+            if self.reaches(id, |upf| self.is_associated(upf)) {
+                self.create_again(id, terms, ctx);
+            }
+        }
+    }
+
+    /// There will be no association very soon.
+    pub(crate) fn upf_stays_away(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        self.returning.remove(&upf);
+        for (id, _) in self.waiting() {
+            if !self.is_returning(id) {
+                self.reject_late(id, SmCause::InsufficientResources, ctx);
+            }
+        }
     }
 
     /// Refuses a session before the AMF knows its context (TS 29.502 §5.2.2.2.1).
@@ -345,7 +436,7 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let Stage::Creating { terms, accept } = &session.stage else {
+        let Stage::Creating { terms, accept, .. } = &session.stage else {
             return;
         };
         let transfer = rules::uplink_tunnel(created)

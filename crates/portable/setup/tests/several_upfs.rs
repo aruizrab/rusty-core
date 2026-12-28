@@ -174,6 +174,28 @@ fn a_upf_that_restarted_takes_new_sessions() {
     assert!(run.answers.contains(&("sensors-3".to_owned(), CACHE)));
 }
 
+/// Its first session shows that the UPF restarted, and does not wait for it.
+#[test]
+fn a_new_phone_gets_the_other_upf_at_once_after_a_restart() {
+    let steps = "timeline:
+  crash: {at: 8s, who: edge, do: restart}
+  join: {at: 10s, who: newcomer, do: register}
+  connect: {at: 11s, who: newcomer, do: open_session}
+  after: {at: 12s, who: newcomer, do: ping}";
+    let phones = "phones:
+  newcomer: {supi: imsi-999700000009999, gnb: west}";
+    let run = run(&edited(&[("timeline:", steps), ("phones: {}", phones)]));
+    let addresses = &run.addresses["newcomer"];
+    assert_eq!(
+        addresses
+            .iter()
+            .map(|it| it.octets()[1])
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert!(run.answers.contains(&("newcomer".to_owned(), INTERNET)));
+}
+
 /// The one that reaches fewer gNBs is nearer.
 #[test]
 fn the_nearest_upf_is_taken() {
