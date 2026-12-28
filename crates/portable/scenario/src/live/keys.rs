@@ -138,8 +138,8 @@ impl KeyFile {
                 home_network.insert(id, key);
             }
         }
-        problems.repeats(lines, |id, line| {
-            format!("there is already a key {id} on line {line}")
+        problems.repeats(lines, |id, place| {
+            format!("there is already a key {id} {place}")
         });
 
         let mut subscribers = BTreeMap::new();
@@ -172,8 +172,8 @@ impl KeyFile {
                 subscribers.insert(supi, subscriber);
             }
         }
-        problems.repeats(lines, |_, line| {
-            format!("this subscriber is already on line {line}")
+        problems.repeats(lines, |_, place| {
+            format!("this subscriber is already {place}")
         });
 
         problems.into_result()?;
@@ -216,8 +216,8 @@ impl SubscriberFile {
         }
         let mut slices: Vec<_> = found.iter().map(|(_, slice)| *slice).collect();
         slices.sort();
-        problems.repeats(found, |slice, line| {
-            format!("slice {slice} is already on line {line}")
+        problems.repeats(found, |slice, place| {
+            format!("slice {slice} is already {place}")
         });
         slices
     }
