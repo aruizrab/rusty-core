@@ -193,6 +193,21 @@ function firstRowAfter(run: Run, time: number): number {
 }
 
 /** The line of a row, or `NONE` if the filters hide it. */
+/** Whom to show first, so that a fault can be seen if there is one. Without a phone, it is the whole network. */
+export function firstToFollow(run: Run): number | undefined {
+  const struck = run.phones.find(({ faults }) => faults > 0);
+  if (struck) return struck.node;
+  return run.kind.includes(kinds.fault) ? undefined : run.phones[0]?.node;
+}
+
+/**
+ * Where the cross of a lost message is, between the places of two nodes: right before the one that it was for. Halfway
+ * would often be at another node.
+ */
+export function endOfLost(from: number, to: number, lane: number): number {
+  return to > from ? to - lane / 2 : to + lane / 2;
+}
+
 export function lineOf({ lines }: Shown, row: number): number {
   let low = 0;
   let high = lines.length - 1;

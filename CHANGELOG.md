@@ -18,6 +18,8 @@ says how a new section is made.
   yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
+- The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
+  message was going.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.

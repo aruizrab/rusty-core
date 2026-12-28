@@ -8,7 +8,7 @@ import type { Dataset } from "./run/files.ts";
 import { type About, type Loaded, messageOf, type Part } from "./run/load.ts";
 import { Reader } from "./run/reader.ts";
 import { LIMIT, NONE } from "./run/run.ts";
-import { type Filter, type Group, show, spanOf } from "./run/view.ts";
+import { type Filter, firstToFollow, type Group, show, spanOf } from "./run/view.ts";
 
 export type Screen =
   | { is: "start" }
@@ -238,9 +238,8 @@ function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void
   const { run } = loaded;
   const { start, end } = spanOf(run);
   const wanted = part.phones?.[0];
-  const first =
-    run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase()) ?? run.phones[0];
-  phone.value = first?.node;
+  const found = run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase());
+  phone.value = found ? found.node : firstToFollow(run);
   windows.value = [];
   groups.value = new Set();
   procedure.value = undefined;

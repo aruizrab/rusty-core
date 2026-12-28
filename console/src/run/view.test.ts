@@ -4,11 +4,13 @@ import { describe, test } from "node:test";
 import { sentence } from "../text.ts";
 import { PROCEDURES } from "./derive.ts";
 import { load, open } from "./load.ts";
-import { NONE } from "./run.ts";
+import { kindNumber, NONE } from "./run.ts";
 import {
   causesOf,
   effectsOf,
+  endOfLost,
   type Filter,
+  firstToFollow,
   groupsIn,
   histogram,
   lineOf,
@@ -121,6 +123,40 @@ describe("the list", () => {
     );
     assert.deepEqual(spanOf(run), { start: 0, end: 48e9 });
   });
+});
+
+describe("what is shown first", () => {
+  const phones = (...faults: number[]) => faults.map((faults, node) => ({ node, messages: 9, faults }));
+
+  test("is a phone that a fault strikes, if there is one", () => {
+    assert.equal(firstToFollow({ ...run, phones: phones(0, 0, 2, 1) }), 2);
+  });
+
+  test("is the whole network if a fault strikes no phone", () => {
+    assert.equal(firstToFollow({ ...run, phones: phones(0, 0) }), undefined);
+  });
+
+  test("is the first phone if nothing goes wrong", () => {
+    const kind = run.kind.map((kind) => (kind === kindNumber.fault ? kindNumber.sent : kind));
+    assert.equal(firstToFollow({ ...run, kind, phones: phones(0, 0) }), 0);
+    assert.equal(firstToFollow({ ...run, kind, phones: [] }), undefined);
+  });
+});
+
+test("the cross of a lost message is next to its receiver, and never at another node", () => {
+  for (const lanes of [2, 3, 5, 12]) {
+    const lane = 100 / lanes;
+    const x = (at: number) => (at + 0.5) * lane;
+    for (let from = 0; from < lanes; from++) {
+      for (let to = 0; to < lanes; to++) {
+        if (from === to) continue;
+        const place = endOfLost(x(from), x(to), lane) / lane;
+        // Whole numbers are between two nodes.
+        assert.ok(Math.abs(place - Math.round(place)) < 1e-9, `${from} to ${to} of ${lanes}`);
+        assert.equal(Math.round(place), to > from ? to : to + 1);
+      }
+    }
+  }
 });
 
 describe("why something happened", () => {
