@@ -41,8 +41,6 @@
 //! - It has one cell, one network and one AMF.
 //! - It does not check whether it supports the slice of a session that comes from the AMF, because
 //!   the AMF did.
-//! - It keeps a session whose tunnel the UPF does not know, and only reports it
-//!   (issue #176).
 //! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
 //!   §8.4.6), and ignores what another says about that.
 //! - It knows how much the data sessions of a phone may use, but does not limit the rate of

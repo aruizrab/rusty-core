@@ -4,6 +4,9 @@ import { members } from "./json.ts";
 const FORMAT = 1;
 export const SCHEMA = 2;
 
+/** Nothing in it that the page shows is longer. A hash has 64 characters. */
+const LONGEST = 200;
+
 /** What manifest.json says about a run, see docs/datasets.md. */
 export interface Manifest {
   version?: string;
@@ -18,15 +21,23 @@ export interface Manifest {
   hiddenUserPackets: boolean;
   isFork: boolean;
   wasStopped: boolean;
+  /** How many octets each table of events has. */
+  octets?: { parquet: unknown; jsonl: unknown };
 }
 
 export function readManifest(text: string): Manifest {
   const known: unknown = JSON.parse(text);
   if (typeof known !== "object" || known === null || Array.isArray(known)) throw new Error("It is not an object.");
   const says = known as Record<string, unknown>;
-  const word = (key: string) => (typeof says[key] === "string" ? { [key]: says[key] } : {});
+  const word = (key: string) => {
+    const value = says[key];
+    if (typeof value !== "string") return {};
+    if (value.length > LONGEST) throw new Error(`Its ${key} is too long.`);
+    return { [key]: value };
+  };
   const tables = (says.tables ?? {}) as Record<string, unknown>;
-  const seed = members(text).get("seed");
+  const files = (says.files ?? {}) as Record<string, { octets?: unknown } | null | undefined>;
+  const seed = /^\d{1,20}$/.exec(members(text).get("seed") ?? "")?.[0];
   return {
     ...word("version"),
     ...word("commit"),
@@ -38,5 +49,6 @@ export function readManifest(text: string): Manifest {
     hiddenUserPackets: says.hidden_user_packets === true,
     isFork: "parent" in says,
     wasStopped: "stopped" in says,
+    octets: { parquet: files["events.parquet"]?.octets, jsonl: files["events.jsonl"]?.octets },
   };
 }
