@@ -26,6 +26,14 @@
 //! 38.413 §8.4). A phone without a session cannot move like this, because the messages have to name
 //! one.
 //!
+//! # When a phone uses two gNBs
+//!
+//! A [`Command`] makes the gNB ask another one over Xn to serve a phone too (TS 37.340 §10.2.2). The
+//! first gNB still carries all signaling, and the AMF does not notice the second one. That one gets
+//! some of the sessions, with a key of its own from the first (TS 33.501 §6.10.3), and either of
+//! them can change that, end it or bring in a third gNB. `docs/adr/0024-two-gnbs.md` says why it is
+//! built like this.
+//!
 //! # When N2 fails
 //!
 //! If the AMF resets phones, the gNB lets them go (TS 38.413 §8.7.4). If the association with
@@ -53,6 +61,9 @@
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone.
+//! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
+//!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
+//!   gNB, although TS 37.340 §10.7 could keep it.
 
 #![no_std]
 
@@ -61,6 +72,7 @@ extern crate alloc;
 mod connections;
 mod context;
 mod forwarding;
+mod guests;
 mod handover;
 mod message;
 mod modification;
@@ -68,13 +80,15 @@ mod n2;
 mod paging;
 mod release;
 mod reset;
+mod second;
 mod sessions;
 mod user_plane;
 mod xn;
 mod xn_handover;
 
 pub use message::{
-    Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Timer, Uplink,
+    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason,
+    Timer, Uplink,
 };
 pub use sessions::DataSession;
 
@@ -88,6 +102,7 @@ use rusty_core_codec::{
     },
     session::Ambr,
     traffic::Amount,
+    xnap::CauseRadioNetwork,
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
@@ -95,8 +110,10 @@ use serde::{Deserialize, Serialize};
 
 use connections::Connections;
 use forwarding::Forwards;
+use guests::Guests;
 use handover::Handovers;
 use paging::Listeners;
+use second::Seconds;
 use sessions::DataSessions;
 use user_plane::Link;
 use xn::Links;
@@ -245,6 +262,12 @@ pub struct Gnb {
     /// The same for phones that are not here yet, or did not come.
     lost_before_arrival: Amount,
     forwards: Forwards,
+    /// The phones that use another gNB too.
+    #[serde(default)]
+    seconds: Seconds,
+    /// The phones of other gNBs that use this one too.
+    #[serde(default)]
+    guests: Guests,
 }
 
 impl Gnb {
@@ -260,6 +283,8 @@ impl Gnb {
             lost_between_gnbs: BTreeMap::new(),
             lost_before_arrival: Amount::default(),
             forwards: Forwards::default(),
+            seconds: Seconds::default(),
+            guests: Guests::default(),
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
@@ -352,6 +377,7 @@ impl Gnb {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { cause, s_tmsi, nas } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
+                self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
                 let ran_ue_id = self.connections.add(phone, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
@@ -400,10 +426,14 @@ impl Gnb {
             } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::HearsBetter(gnb) => self.hears_better(phone, gnb, ctx),
             Uplink::Arrive { identity, code } => self.arrive(phone, identity, code, ctx),
+            Uplink::UsesSecond { identity } => self.uses_second(phone, identity, ctx),
+            Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Release => {
-                if !self.lose(phone, ReleaseReason::PhoneLost, ctx) {
+                let was_guest =
+                    self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
+                if !self.lose(phone, ReleaseReason::PhoneLost, ctx) && !was_guest {
                     ctx.emit(|| Event::Unexpected { from: phone });
                 }
             }
@@ -443,6 +473,8 @@ impl Node for Gnb {
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
+            Input::Timer(Timer::SecondGnb(number)) => self.second_expired(number, ctx),
+            Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
@@ -459,12 +491,14 @@ impl Node for Gnb {
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
                 }
+                Message::Command(command) if from == ctx.node() => self.obey(command, ctx),
                 Message::N2(_)
                 | Message::N2Lost
                 | Message::N3(_)
                 | Message::Xn(_)
                 | Message::XnU(_)
                 | Message::Uplink(_)
+                | Message::Command(_)
                 | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }

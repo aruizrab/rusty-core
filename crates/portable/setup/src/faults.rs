@@ -203,7 +203,8 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => {
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => {
             return None;
         }
     })
@@ -224,6 +225,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         Message::Uplink(
             Uplink::HearsBetter(_)
             | Uplink::Arrive { .. }
+            | Uplink::UsesSecond { .. }
+            | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release,
@@ -234,6 +237,9 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::HandOver { .. }
             | Downlink::NewKey(_)
             | Downlink::Arrived
+            | Downlink::UseSecond { .. }
+            | Downlink::SecondServes(_)
+            | Downlink::LeaveSecond
             | Downlink::Page(_)
             | Downlink::Release
             | Downlink::NoConnection,
@@ -249,6 +255,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }

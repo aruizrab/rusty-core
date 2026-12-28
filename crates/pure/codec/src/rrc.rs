@@ -37,6 +37,10 @@ pub fn arrival_code(key: &KGnb) -> MacI {
 /// It has to say what the phone can do. That is an empty list here.
 pub const SECOND_GNB_REQUEST: [u8; 4] = [0x10, 0, 1, 0];
 
+/// An empty `CG-Config` (TS 38.331 §11.2.2), with which a second gNB asks for another one in its
+/// place. That one sets up its radio without knowing how this one did.
+pub const SECOND_GNB_STATE: [u8; 2] = [0; 2];
+
 /// `RRCReconfigurationComplete` (TS 38.331 §6.2.2), with which a phone answers a
 /// [`SecondGnbCommand`]. The first gNB passes it on.
 pub const SECOND_GNB_COMPLETE: [u8; 1] = [0];

@@ -15,76 +15,93 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 
 **What the second gNB carries**
 
-- A flow is at one gNB at a time. The second gNB has a tunnel of its own from the UPF for the flows that it
-  carries. TS 37.340 calls that a bearer that ends at the second gNB and uses only its radio (§4.2.2).
-- No flow is split packet by packet, and the first gNB does not pass packets on, except those under way while
-  a flow changes sides.
+- A flow is at one gNB at a time. The second gNB has a tunnel of its own from the UPF for the flows
+  that it carries. TS 37.340 calls that a bearer that ends at the second gNB and uses only its radio
+  (§4.2.2).
+- No flow is split packet by packet, and the first gNB does not pass packets on, except those under
+  way while a flow changes sides.
 
 **Who talks to whom**
 
-- All signaling of the phone goes through the first gNB. So does what the second one says to the phone.
-- Only the first gNB talks to the AMF about the phone. The core sees one phone at one place, and a second tunnel for
-  some of its flows.
+- All signaling of the phone goes through the first gNB. So does what the second one says to the
+  phone.
+- Only the first gNB talks to the AMF about the phone. The core sees one phone at one place, and a
+  second tunnel for some of its flows.
 - The phone sends packets of a flow to the gNB that has the flow. It accepts packets from both.
 
 **What each gNB keeps**
 
-- The first one keeps, for each second gNB of a phone, the numbers that name the phone on Xn, the sessions there, and the
-  procedure under way. Phones without a second gNB have none of that.
-- The second one keeps the phone as a guest, apart from its own phones. A guest has sessions and tunnels like any
-  phone, but no connection to the AMF. The same gNB can be the first of one phone and the second of another.
-- Each try to add a second gNB has a new number at the first one, as each handover has. So an answer that comes
-  late is never taken for that to another try.
+- The first one keeps, for each second gNB of a phone, the numbers that name the phone on Xn, the
+  sessions there, and the procedure under way. Phones without a second gNB have none of that.
+- The second one keeps the phone as a guest, apart from its own phones. A guest has sessions and
+  tunnels like any phone, but no connection to the AMF. The same gNB can be the first of one phone
+  and the second of another.
+- Each try to add a second gNB has a new number at the first one, as each handover has. So an answer
+  that comes late is never taken for that to another try.
 
 **Procedures**
 
-- One procedure at a time for each phone. A second one waits for nobody: the first gNB refuses what the second asks
-  for while it has a request of its own open (TS 38.423 §8.3.3.4, §8.3.4.4 and §8.3.5.4).
-- To end the second gNB always goes first, and nobody can refuse it. TS 38.423 §8.3.6.3 would allow a refusal.
-- A handover of the phone goes before anything about its second gNB.
-- A swap adds the new second gNB before it releases the old one (TS 37.340 §10.5.2). If the new one does not take the phone, the old
-  one stays.
-- Each request that is not answered ends by a timer at the side that sent it. The second gNB also has a timer until the phone has
-  arrived. So either gNB forgets the phone without the help of the other.
+- One procedure at a time for each phone. What the core changes meanwhile waits for its end. The
+  first gNB refuses what the second asks for while it has a request of its own open, for which TS
+  38.423 §8.3.3.4 has an example.
+- To end the second gNB always goes first, and nobody can refuse it. TS 38.423 §8.3.6.3 would allow
+  a refusal.
+- A handover of the phone goes before anything about its second gNB (§8.3.4.4 and §8.3.5.4).
+- A swap adds the new second gNB before it releases the old one (TS 37.340 §10.5.2). If the new one
+  does not take the phone, the old one stays.
+- Each request that is not answered ends by a timer at the side that sent it. The second gNB also
+  has a timer until the phone has arrived. So either gNB forgets the phone without the help of the
+  other.
+- If the two do not agree, for example because a message came twice, the first one ends it. Nothing
+  tries to repair it.
 
 **Keys**
 
-- The key for the second gNB comes from that of the first and a counter (TS 33.501 §6.10.3 and Annex A.16). The counter
-  goes up with each try, also with one that fails, and starts again when the first gNB gets a new key.
-- The phone proves to the second gNB that it has the key, in the same way as after a handover.
+- The key for the second gNB comes from that of the first and a counter (TS 33.501 §6.10.3 and Annex
+  A.16). The counter goes up with each try, also with one that fails, and starts again when the
+  first gNB gets a new key. That never happens while the phone has a second gNB, so no message
+  changes the key of a guest. The second gNB refuses one that wants to.
+- The phone proves to the second gNB that it has the key, in the same way as after a handover. So
+  only a phone with a place on the map can use two gNBs, because the others have no keys for the
+  radio.
 
 **When something is lost**
 
-- If the phone loses the second gNB, it tells the first, which takes the traffic back (TS 37.340 §7.7).
+- If the phone loses the second gNB, it tells the first, which takes the traffic back (TS 37.340
+  §7.7).
 - If it loses the first, it connects anew, and the second gNB lets it go. It does not ask for help
   through the second one, which TS 37.340 §7.7 leaves optional.
 
 **Who decides**
 
-- The first gNB decides, from what the phone reports or a step of the timeline says. The second one asks for a change
-  only if a step says so, if it cannot serve the phone any longer, or if the phone did not come.
+- The first gNB decides, from what the phone reports or a step of the timeline says. The second one
+  asks for a change only if a step says so, if it cannot serve the phone any longer, or if the phone
+  did not come.
 
 ## Consequences
 
-- A session with one flow can use either gNB, but not both. To split it needs sessions with several flows (#600).
+- A session with one flow can use either gNB, but not both. To split it needs sessions with several
+  flows (#600).
 - The recording shows the real way of each packet, because each tunnel ends where the flow is.
-- A flow that changes sides changes its tunnel in the UPF. The core has to take part in that, as in a
-  handover, and packets under way need the same care.
-- More throughput for one flow, and sending each packet twice for reliability, are impossible. Either would need a
-  model of the radio layers, which would have to say that it is one.
-- A gNB has two kinds of phones. Code that asks whether a phone is here has to say which kind it means.
+- A flow that changes sides changes its tunnel in the UPF. The core has to take part in that, as in
+  a handover, and packets under way need the same care.
+- More throughput for one flow, and sending each packet twice for reliability, are impossible.
+  Either would need a model of the radio layers, which would have to say that it is one.
+- A gNB has two kinds of phones. Code that asks whether a phone is here has to say which kind it
+  means.
 - 4G with 5G (EN-DC) can use the same roles, but other messages.
 
 ## Alternatives
 
-- **Tunnels that end at the first gNB,** which passes packets on over Xn. The core would notice nothing, and it needs
-  no change of the tunnel. But the goal wants the core to send traffic to either gNB, and the recording
-  would show only a detour.
-- **Split bearers.** They are what most networks use for speed. Without radio layers, the share of each gNB would be
-  made up.
-- **Signaling over the second gNB too** (SRB3, split SRB). It saves a step for some changes, and helps when the first gNB is
-  lost. It doubles the ways that a message can take, for little that shows in the data.
-- **A guest as a normal connection.** Less code at first, but each place that talks to the AMF would have to
-  leave guests out, and forgetting one would be a fault in the core.
-- **The second gNB decides about changes itself,** from reports that the phone sends to it. Real networks do so
-  within its own cells. A simulated gNB has only one cell.
+- **Tunnels that end at the first gNB,** which passes packets on over Xn. The core would notice
+  nothing, and it needs no change of the tunnel. But the goal wants the core to send traffic to
+  either gNB, and the recording would show only a detour.
+- **Split bearers.** They are what most networks use for speed. Without radio layers, the share of
+  each gNB would be made up.
+- **Signaling over the second gNB too** (SRB3, split SRB). It saves a step for some changes, and
+  helps when the first gNB is lost. It doubles the ways that a message can take, for little that
+  shows in the data.
+- **A guest as a normal connection.** Less code at first, but each place that talks to the AMF would
+  have to leave guests out, and forgetting one would be a fault in the core.
+- **The second gNB decides about changes itself,** from reports that the phone sends to it. Real
+  networks do so within its own cells. A simulated gNB has only one cell.
