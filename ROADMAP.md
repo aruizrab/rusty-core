@@ -55,11 +55,15 @@ that breaks the scenario, dataset or API formats needs a new major version, and 
 minor one.
 
 So 1.0 is a promise about the formats, not the end of the list of features. It comes when the formats have settled and
-labs start to rely on them, and the maintainer decides when that is. It does not come before all milestones
-up to "The core analyses its own data" in the [list](docs/goals.md#milestones) are achieved, because they still
-change the formats, nor before "Labs can rely on speed and formats", which makes the promise.
+labs start to rely on them, and the maintainer decides when that is. It does not come before all milestones up to
+"Labs can rely on speed and formats" in the [list](docs/goals.md#milestones) are achieved. Those before it still change
+the formats, and that one makes the promise.
 
-What is achieved after that comes in a 1.x release, unless it breaks a format.
+The milestones after it mostly add things: core functions that take over for each other, a checker for recordings, roaming,
+4G, calls and text messages. They come in 1.x releases, unless one breaks a format. Some bring new kinds of networks and
+functions into a scenario, so before 1.0 we [check on paper](https://github.com/aruizrab/rusty-core/issues/760) that the
+formats have room for them. If that turns out wrong, they need a 2.0.
+
 There is no rush to 1.0, and work goes on until everything in the [goals](docs/goals.md) is there.
 
 ## What is hard
