@@ -29,12 +29,13 @@ impl Timer {
     /// What to wait for in a step.
     const fn of(step: &Step, id: AmfUeNgapId) -> Option<Self> {
         Some(match step {
-            Step::Identity(_) => Self::Identity(id),
+            Step::Identity(_) | Step::DeviceIdentity { .. } => Self::Identity(id),
             Step::Answer { .. } | Step::SecurityMode { .. } => Self::Authentication(id),
             Step::Accepted { .. } => Self::Accept(id),
             Step::Removal(_) => Self::Removal(id),
             Step::Challenge { .. }
             | Step::Confirmation { .. }
+            | Step::EquipmentCheck { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
             | Step::SliceSelection { .. } => Self::Function(id),
@@ -135,8 +136,17 @@ impl Amf {
             Timer::Function(_) => {
                 if let Some(step) = self.phones.take_step(id) {
                     self.phones.drop_question(id);
-                    let cause = GmmCause::ProtocolErrorUnspecified;
-                    self.refuse(id, &step, cause, ctx);
+                    if let Step::EquipmentCheck {
+                        request,
+                        k_gnb,
+                        pei,
+                    } = step
+                    {
+                        self.skip_device_check(id, request, k_gnb, pei, ctx);
+                    } else {
+                        let cause = GmmCause::ProtocolErrorUnspecified;
+                        self.refuse(id, &step, cause, ctx);
+                    }
                 }
             }
             // The command or the answer may be lost. A gNB that has let the phone go already
@@ -165,6 +175,7 @@ impl Amf {
                 let identity = IdentityType::Suci;
                 self.send(id, IdentityRequest { identity }, ctx);
             }
+            Step::DeviceIdentity { .. } => self.ask_device(id, ctx),
             Step::Answer {
                 request,
                 authentication,
@@ -181,6 +192,7 @@ impl Amf {
             // The phone was not asked for anything.
             Step::Challenge { .. }
             | Step::Confirmation { .. }
+            | Step::EquipmentCheck { .. }
             | Step::UdmRegistration { .. }
             | Step::AccessData { .. }
             | Step::SliceSelection { .. }

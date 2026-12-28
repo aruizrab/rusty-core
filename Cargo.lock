@@ -1946,6 +1946,7 @@ dependencies = [
  "rusty-core-crypto",
  "rusty-core-data-network",
  "rusty-core-dataset",
+ "rusty-core-eir",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-nssf",
@@ -2100,6 +2101,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-eir"
+version = "0.2.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-types",
+ "serde",
+]
+
+[[package]]
 name = "rusty-core-gnb"
 version = "0.2.0"
 dependencies = [
@@ -2233,6 +2244,7 @@ dependencies = [
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-data-network",
+ "rusty-core-eir",
  "rusty-core-gnb",
  "rusty-core-node",
  "rusty-core-nssf",

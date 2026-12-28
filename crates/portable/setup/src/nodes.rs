@@ -10,11 +10,12 @@ use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::{
     ngap,
     pfcp::delivery::Datagram,
-    sbi::{namf, nausf, nnssf, npcf, nsmf, nudm},
+    sbi::{namf, nausf, neir, nnssf, npcf, nsmf, nudm},
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
 use rusty_core_data_network::{self as data_network, DataNetwork};
+use rusty_core_eir::{self as eir, Eir};
 use rusty_core_gnb::{self as gnb, Downlink, Gnb, Uplink};
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
@@ -45,6 +46,8 @@ pub enum AnyNode {
     Nssf(Box<Nssf>),
     /// The policy control function.
     Pcf(Box<Pcf>),
+    /// The equipment identity register.
+    Eir(Box<Eir>),
     /// The session management function.
     Smf(Box<Smf>),
     /// The user plane function.
@@ -80,6 +83,8 @@ pub enum Message {
     Nnssf(nnssf::Message),
     /// Between an SMF and the PCF.
     Npcf(npcf::Message),
+    /// Between the AMF and the equipment identity register.
+    Neir(neir::Message),
     /// Between the AMF and an SMF, about its sessions.
     Nsmf(nsmf::Message),
     /// Between the UDM and a function that asks it.
@@ -118,6 +123,7 @@ impl HideKeys for Message {
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
+            Self::Neir(message) => Self::Neir(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
@@ -176,6 +182,7 @@ impl std::fmt::Debug for Message {
             Self::Nausf(message) => message.fmt(f),
             Self::Nnssf(message) => message.fmt(f),
             Self::Npcf(message) => message.fmt(f),
+            Self::Neir(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
             Self::N4(datagram) => datagram.fmt(f),
@@ -225,6 +232,8 @@ pub enum Event {
     Nssf(nssf::Event),
     /// From the PCF.
     Pcf(pcf::Event),
+    /// From the equipment identity register.
+    Eir(eir::Event),
     /// From the SMF.
     Smf(smf::Event),
     /// From the UPF.
@@ -283,6 +292,11 @@ impl Node for AnyNode {
             Self::Pcf(pcf) => {
                 if let Some(input) = accept(input, to_pcf, |_| None, ctx) {
                     ctx.delegate(|ctx| pcf.handle(input, ctx));
+                }
+            }
+            Self::Eir(eir) => {
+                if let Some(input) = accept(input, to_eir, |_| None, ctx) {
+                    ctx.delegate(|ctx| eir.handle(input, ctx));
                 }
             }
             Self::Smf(smf) => {
@@ -353,6 +367,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
+        Message::Neir(message) => Some(amf::Message::Neir(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
         Message::Xn(_)
         | Message::XnU(_)
@@ -390,6 +405,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -415,6 +431,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -440,6 +457,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -465,7 +483,34 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
+        | Message::Neir(_)
         | Message::NssfCommand(_) => None,
+    }
+}
+
+fn to_eir(message: Message) -> Option<eir::Message> {
+    match message {
+        Message::Neir(message) => Some(eir::Message::Neir(message)),
+        Message::N2(_)
+        | Message::N2Lost
+        | Message::Xn(_)
+        | Message::XnU(_)
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nnssf(_)
+        | Message::Npcf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_)
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_)
+        | Message::NssfCommand(_)
+        | Message::PcfCommand(_) => None,
     }
 }
 
@@ -483,6 +528,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::XnU(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
+        | Message::Neir(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -515,6 +561,7 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -540,6 +587,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -565,6 +613,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -590,6 +639,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -732,6 +782,7 @@ impl From<amf::Message> for Message {
             amf::Message::N2Lost => Self::N2Lost,
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
+            amf::Message::Neir(message) => Self::Neir(message),
             amf::Message::Nnssf(message) => Self::Nnssf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
@@ -762,6 +813,14 @@ impl From<nssf::Message> for Message {
         match message {
             nssf::Message::Command(command) => Self::NssfCommand(command),
             nssf::Message::Nnssf(message) => Self::Nnssf(message),
+        }
+    }
+}
+
+impl From<eir::Message> for Message {
+    fn from(message: eir::Message) -> Self {
+        match message {
+            eir::Message::Neir(message) => Self::Neir(message),
         }
     }
 }
@@ -898,6 +957,12 @@ impl From<nssf::Timer> for Timer {
     }
 }
 
+impl From<eir::Timer> for Timer {
+    fn from(timer: eir::Timer) -> Self {
+        match timer {}
+    }
+}
+
 impl From<pcf::Timer> for Timer {
     fn from(timer: pcf::Timer) -> Self {
         match timer {}
@@ -961,6 +1026,12 @@ impl From<udm::Event> for Event {
 impl From<nssf::Event> for Event {
     fn from(event: nssf::Event) -> Self {
         Self::Nssf(event)
+    }
+}
+
+impl From<eir::Event> for Event {
+    fn from(event: eir::Event) -> Self {
+        Self::Eir(event)
     }
 }
 

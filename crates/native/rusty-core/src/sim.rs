@@ -140,6 +140,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::Udm(_)
             | AnyNode::Nssf(_)
             | AnyNode::Pcf(_)
+            | AnyNode::Eir(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
             | AnyNode::DataNetwork(_)

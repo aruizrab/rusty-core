@@ -455,6 +455,7 @@ impl Sent {
             }
             Message::Namf(message) => in_words("namf", tagged(&message)?),
             Message::Nausf(message) => in_words("nausf", tagged(&message)?),
+            Message::Neir(message) => in_words("neir", tagged(&message)?),
             Message::Nnssf(message) => in_words("nnssf", tagged(&message)?),
             Message::Npcf(message) => in_words("npcf", tagged(&message)?),
             Message::Nsmf(message) => in_words("nsmf", tagged(&message)?),
@@ -597,6 +598,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Udm(event) => tagged(event),
         Event::Nssf(event) => tagged(event),
         Event::Pcf(event) => tagged(event),
+        Event::Eir(event) => tagged(event),
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),

@@ -360,7 +360,7 @@ impl Amf {
             }
             None => {}
         }
-        self.register_in_udm(id, request, k_gnb, ctx);
+        self.check_device(id, request, k_gnb, ctx);
     }
 
     /// Gives a phone new keys if the counters of the old ones get close to their end

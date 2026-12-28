@@ -1013,6 +1013,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(NssfFile::into_nssf),
+                eir: None,
                 pcf: self.network.pcf.map(PcfFile::into_pcf),
                 security: self.network.security,
             },

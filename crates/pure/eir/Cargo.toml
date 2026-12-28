@@ -1,0 +1,18 @@
+[package]
+name = "rusty-core-eir"
+description = "5G equipment identity register"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-codec = { path = "../codec" }
+rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
+serde.workspace = true
+
+[lints]
+workspace = true

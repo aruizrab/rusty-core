@@ -18,7 +18,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
+use rusty_core_types::{Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -220,6 +220,19 @@ pub(crate) enum Step {
         /// That the authentication succeeded, if it was with EAP.
         eap: Option<eap::Packet>,
     },
+    /// The phone was asked which device it uses.
+    DeviceIdentity {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
+    /// The equipment identity register was asked about that device.
+    EquipmentCheck {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+        pei: Imeisv,
+    },
     /// The UDM was told that this AMF serves the phone.
     UdmRegistration {
         request: Request,
@@ -264,6 +277,8 @@ impl Step {
             | Self::Answer { request, .. }
             | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
+            | Self::DeviceIdentity { request, .. }
+            | Self::EquipmentCheck { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
@@ -290,6 +305,8 @@ impl Step {
             | Self::Answer { request, .. }
             | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
+            | Self::DeviceIdentity { request, .. }
+            | Self::EquipmentCheck { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }

@@ -19,6 +19,11 @@
 //!  │── Registration Complete ─>│                            │
 //! ```
 //!
+//! If there is an equipment identity register ([`Config::eir`]), the AMF asks the phone for the
+//! IMEISV of its device after the security mode control, and asks the register before it tells
+//! the UDM (TS 23.502 §4.2.2.2.2, steps 11 and 12). It refuses a device that is not permitted
+//! with cause #6, and lets the phone in if the register does not answer.
+//!
 //! If there is an NSSF ([`Config::nssf`]), the AMF asks it which of these slices the phone gets,
 //! before it accepts the phone (TS 29.531 §5.2.2.2.2). It tells the NSSF which slices its gNBs
 //! support, and hears from it when one goes away or comes back (§5.3). It does not ask again
@@ -191,6 +196,9 @@
 //! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
 //!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
 //! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
+//! - It checks the device only when a phone registers from the start, not when it updates its
+//!   registration or asks for a service. It does not tell the UDM, the SMF or a PCF which
+//!   device a phone uses (TS 23.502 §4.2.2.2.2).
 //! - There are no periodic registrations, so the AMF does not notice that a phone is gone
 //!   unless the gNB says so (issue #120).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
@@ -223,6 +231,7 @@ mod authentication;
 mod availability;
 mod configuration;
 mod deregistration;
+mod equipment;
 mod handover;
 mod interface;
 mod n2;
@@ -278,6 +287,9 @@ pub struct Config {
     /// The NSSF to ask which slices a phone gets. If this is absent, the AMF decides it by
     /// itself.
     pub nssf: Option<NodeId>,
+    /// The equipment identity register to ask about the device of each phone that registers.
+    /// Without one, the AMF does not ask which device a phone uses.
+    pub eir: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
@@ -402,7 +414,10 @@ impl Node for Amf {
                 Message::Nnssf(message) if Some(from) == self.config.nssf => {
                     self.receive_nnssf(from, message, ctx);
                 }
-                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) => {
+                Message::Neir(message) if Some(from) == self.config.eir => {
+                    self.receive_neir(message, ctx);
+                }
+                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) | Message::Neir(_) => {
                     ctx.emit(|| Event::Ignored);
                 }
             },

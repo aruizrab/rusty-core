@@ -308,6 +308,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         Message::N6(_) => FaultInterface::N6,
         Message::Namf(_)
         | Message::Nausf(_)
+        | Message::Neir(_)
         | Message::Nnssf(_)
         | Message::Npcf(_)
         | Message::Nsmf(_)
@@ -354,6 +355,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::N2Lost
         | Message::Namf(_)
         | Message::Nausf(_)
+        | Message::Neir(_)
         | Message::Nnssf(_)
         | Message::Npcf(_)
         | Message::Nsmf(_)

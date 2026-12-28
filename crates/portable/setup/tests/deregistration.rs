@@ -123,6 +123,7 @@ impl Network {
                 }
                 AnyNode::Nssf(_)
                 | AnyNode::Pcf(_)
+                | AnyNode::Eir(_)
                 | AnyNode::DataNetwork(_)
                 | AnyNode::Timeline(_) => {}
             }

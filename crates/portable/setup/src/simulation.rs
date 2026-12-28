@@ -24,7 +24,7 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
-use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Supi};
+use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Supi};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Gnbs;
@@ -32,8 +32,8 @@ use rusty_core_upf::Gnbs;
 use crate::{
     AnyNode, Between, Faults, SimKeys,
     core::{
-        AMF, AMF_NAME, AUSF_NAME, Core, NSSF, NSSF_NAME, PCF, PCF_NAME, SMF, SMF_NAME, UDM_NAME,
-        UPF, UPF_NAME,
+        AMF, AMF_NAME, AUSF_NAME, Core, EIR_NAME, NSSF, NSSF_NAME, PCF, PCF_NAME, SMF, SMF_NAME,
+        UDM_NAME, UPF, UPF_NAME,
     },
     home_network_key,
     measurements::Measurements,
@@ -129,6 +129,7 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
@@ -186,7 +187,9 @@ impl Simulation {
             let node = AnyNode::Phone(Box::new(node));
             simulation.add(phone_node(phone.supi), name.as_str(), node)?;
         }
-        simulation.add_timeline(operator_steps(network), scenario.every_step(), &phones)?;
+        let prohibited = network.eir.as_ref();
+        let (by_operator, planned) = (operator_steps(network), scenario.every_step());
+        simulation.add_timeline(by_operator, planned, &phones, prohibited)?;
         simulation.expect_outages(network, &phones);
         let faults = Faults::new(
             &scenario.faults,
@@ -212,6 +215,7 @@ impl Simulation {
         by_operator: Vec<Step>,
         planned: Vec<scenario::Step>,
         phones: &BTreeMap<Name, PhoneSection>,
+        prohibited: Option<&scenario::Eir>,
     ) -> Result<(), SetupError> {
         // At the same time, these come first.
         let mut steps = by_operator;
@@ -225,7 +229,7 @@ impl Simulation {
             let phone = phones.get(&step.phone);
             let phone = phone.ok_or(SetupError::UnknownName)?;
             let node = phone_node(phone.supi);
-            let is_valid = phone.subscription == Subscription::Valid;
+            let is_valid = may_register(phone, prohibited);
             // It has lost its sessions, and does not ask for new ones before it is registered.
             let is_registering = last.registrations.get(&node) == Some(&step.at);
             let mut target = node;
@@ -597,6 +601,33 @@ fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
     ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
 }
 
+/// Whether the network lets the phone in: its key is right, and its device is allowed.
+fn may_register(phone: &PhoneSection, prohibited: Option<&scenario::Eir>) -> bool {
+    phone.subscription == Subscription::Valid
+        && !prohibited.is_some_and(|eir| eir.prohibited.contains(&phone.supi))
+}
+
+/// The devices that the register of the scenario knows as not allowed, if it has one.
+fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, InvalidIdentifier> {
+    let Some(eir) = &scenario.network.eir else {
+        return Ok(None);
+    };
+    let devices = eir
+        .prohibited
+        .iter()
+        .map(|supi| device(*supi).map(Imeisv::imei));
+    devices.collect::<Result<_, _>>().map(Some)
+}
+
+/// The device that a simulated phone is in, which follows from its subscription: the last 12
+/// digits of the IMSI are its serial number, after two zeros. Phones of one network never
+/// share a device.
+fn device(supi: Supi) -> Result<Imeisv, InvalidIdentifier> {
+    let digits = format!("{:0>12}", supi.without_prefix());
+    let serial = digits.get(digits.len() - 12..).unwrap_or_default();
+    Imeisv::new(format!("00{serial}").parse()?, 0)
+}
+
 /// The phone always has the right key. If the scenario wants a wrong one, the core
 /// has it.
 fn create_phone(
@@ -614,6 +645,7 @@ fn create_phone(
         gnb: gnb_node(gnb.id),
         supi: phone.supi,
         network: scenario.network.plmn,
+        device: device(phone.supi)?,
         k,
         opc,
         concealment_key,
@@ -695,7 +727,8 @@ fn check_names(
         let both = scenario.gnbs.contains_key(*name) && phones.contains_key(*name);
         let is_nssf = scenario.network.nssf.is_some() && name.as_str() == NSSF_NAME;
         let is_pcf = scenario.network.pcf.is_some() && name.as_str() == PCF_NAME;
-        both || is_nssf || is_pcf || core.contains(&name.as_str())
+        let is_eir = scenario.network.eir.is_some() && name.as_str() == EIR_NAME;
+        both || is_nssf || is_pcf || is_eir || core.contains(&name.as_str())
     });
     taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
 }

@@ -17,7 +17,7 @@ use rusty_core_codec::{
     sbi::{
         Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
-        nnssf,
+        neir, nnssf,
         nudm::{self, AccessData, SubscribedSlices},
     },
 };
@@ -34,6 +34,7 @@ pub(crate) const GNB: NodeId = NodeId::new(2, 0);
 pub(crate) const OTHER_GNB: NodeId = NodeId::new(2, 1);
 pub(crate) const AUSF: NodeId = NodeId::new(3, 0);
 pub(crate) const UDM: NodeId = NodeId::new(4, 0);
+pub(crate) const EIR: NodeId = NodeId::new(9, 0);
 /// Serves slice 1.
 pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
@@ -155,6 +156,7 @@ pub(crate) struct Log {
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
     pub nssf: Vec<nnssf::Message>,
+    pub eir: Vec<neir::Message>,
     pub reported: Vec<Event>,
     /// The reports that are only there to be counted.
     pub counted: Vec<Event>,
@@ -168,6 +170,7 @@ impl Observer<Amf> for Log {
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
                 Sent::Nnssf(message) => self.nssf.push(message.clone()),
+                Sent::Neir(message) => self.eir.push(message.clone()),
                 message @ (Sent::Command(_) | Sent::N2Lost) => {
                     panic!("the AMF sent {message:?}")
                 }
@@ -229,6 +232,7 @@ impl Log {
         assert_eq!(self.smf, []);
         assert_eq!(self.other_smf, []);
         assert_eq!(self.nssf, []);
+        assert_eq!(self.eir, []);
     }
 }
 
@@ -265,6 +269,20 @@ impl Network {
         limits: Option<Limits>,
         nssf: Option<NodeId>,
     ) -> Self {
+        Self::with_functions(ciphering, limits, nssf, None)
+    }
+
+    /// With an equipment identity register.
+    pub(crate) fn with_eir() -> Self {
+        Self::with_functions(NasAlgorithm::Aes, None, None, Some(EIR))
+    }
+
+    fn with_functions(
+        ciphering: NasAlgorithm,
+        limits: Option<Limits>,
+        nssf: Option<NodeId>,
+        eir: Option<NodeId>,
+    ) -> Self {
         let mut sim = Sim::new(1);
         let amf = Amf::new(Config {
             name: "amf-1".try_into().unwrap(),
@@ -276,6 +294,7 @@ impl Network {
             ausf: AUSF,
             udm: UDM,
             nssf,
+            eir,
             smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
                 .map(|(slice, smf, dnn)| {
                     let default_dnn = dnn.parse().unwrap();

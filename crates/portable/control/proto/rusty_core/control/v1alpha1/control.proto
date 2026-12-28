@@ -224,6 +224,7 @@ enum NodeKind {
   NODE_KIND_TIMELINE = 9;
   NODE_KIND_NSSF = 10;
   NODE_KIND_PCF = 11;
+  NODE_KIND_EIR = 12;
 }
 
 message Node {

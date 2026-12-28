@@ -57,6 +57,7 @@ pub(crate) fn radio(
         gnb: GNB,
         supi,
         network: configuration.plmn,
+        device: "imeisv-0099970000000101".parse().unwrap(),
         k: keys.subscribers[&supi].k.clone(),
         opc: keys.subscribers[&supi].opc.clone(),
         concealment_key,
