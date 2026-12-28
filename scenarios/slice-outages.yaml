@@ -5,16 +5,13 @@
 # before, during and after that get different slices, and those that are registered learn what
 # changes. The meters have their data sessions in slice 2, so they lose them.
 # The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
   plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
   slices: ["1", "2", "3"]
-  nssf:
-    outages:
-      - {slice: "2", from: 3s, until: 7s}
-      - {slice: "3", from: 0s, tracking_areas: ["000002"]}
+  nssf: {}
 
 gnbs:
   gnb-1:
@@ -27,22 +24,24 @@ gnbs:
 phones: {}
 
 groups:
-  tablets: # One second apart, in turns at the two gNBs.
+  tablets:
     count: 8
     first_supi: imsi-999700000000001
     gnbs: [gnb-1, gnb-2]
     requested_slices: ["1", "2", "3"]
-    arrival: {start: 1s, pattern: steady, every: 1s}
     open_session_after: 500ms
-  meters: # Both before the outage.
+  meters:
     count: 2
     first_supi: imsi-999700000000101
     gnbs: [gnb-1]
     requested_slices: ["2", "3"]
-    arrival: {start: 1s, pattern: steady, every: 1s}
     open_session_after: 500ms
 
-timeline: []
+timeline:
+  tablets-start: {at: 1s, who: tablets, do: register, gap: 1s} # In turns at the two gNBs.
+  meters-start: {at: 1s, who: meters, do: register, gap: 1s} # Both before slice 2 is away.
+  no-slice-2: {at: 3s, for: 4s, who: nssf, do: withdraw_slice, slice: "2"}
+  no-slice-3: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
 
 capture:
   interfaces: [n1, n2, n3, n4]

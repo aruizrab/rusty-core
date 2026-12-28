@@ -347,6 +347,25 @@ fn change_of_a_session(
     }
 }
 
+/// With its answer.
+fn change_of_a_phone(
+    amf_ue_id: ngap::AmfUeNgapId,
+    ran_ue_id: ngap::RanUeNgapId,
+) -> [ngap::Message; 2] {
+    let request = ngap::UeContextModificationRequest {
+        amf_ue_id,
+        ran_ue_id,
+        ue_ambr: None,
+    };
+    let failure = ngap::UeContextModificationFailure {
+        amf_ue_id,
+        ran_ue_id,
+        cause: Some(WRONG_STATE),
+        diagnostics: None,
+    };
+    [request.into(), failure.into()]
+}
+
 /// §10.4. Only an AMF sends these requests.
 #[test]
 fn refuses_requests_that_only_an_amf_sends() {
@@ -421,7 +440,9 @@ fn refuses_requests_that_only_an_amf_sends() {
         cause: Some(WRONG_STATE),
         diagnostics: None,
     };
-    let messages: [(ngap::Message, ngap::Message); 7] = [
+    let [limit, not_limited] = change_of_a_phone(amf, ran);
+    let messages: [(ngap::Message, ngap::Message); 8] = [
+        (limit, not_limited),
         (downlink.into(), both(4)),
         (command(UeNgapIds::Pair { amf, ran }).into(), both(41)),
         (

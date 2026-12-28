@@ -25,10 +25,7 @@ use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    measurements::Measured,
-    timeline::{NoEvent, StepDue, Timeline},
-};
+use crate::{measurements::Measured, timeline::StepEvent};
 
 /// Any node of a run.
 ///
@@ -55,8 +52,6 @@ pub enum AnyNode {
     Gnb(Box<Gnb>),
     /// A simulated phone.
     Phone(Box<Phone>),
-    /// What tells the phones and the AMF what to do.
-    Timeline(Timeline),
 }
 
 const _: () = assert!(
@@ -78,7 +73,7 @@ pub enum Message {
     Nausf(nausf::Message),
     /// Between the AMF and the NSSF.
     Nnssf(nnssf::Message),
-    /// Between an SMF and the PCF.
+    /// Between the PCF and an SMF or the AMF.
     Npcf(npcf::Message),
     /// Between the AMF and an SMF, about its sessions.
     Nsmf(nsmf::Message),
@@ -159,7 +154,12 @@ impl HideKeys for Message {
                             five_qi: _,
                         },
                 }
-                | pcf::Command::Revert { slice: _ },
+                | pcf::Command::Revert { slice: _ }
+                | pcf::Command::LimitPhones(pcf::Limit {
+                    uplink: _,
+                    downlink: _,
+                })
+                | pcf::Command::EndLimit,
             ) => self.clone(),
         }
     }
@@ -208,8 +208,6 @@ pub enum Timer {
     Gnb(gnb::Timer),
     /// A timer of a phone.
     Phone(ue::Timer),
-    /// The timeline has something to do.
-    Timeline(StepDue),
 }
 
 /// What a node reports about itself, or what is measured of it.
@@ -240,6 +238,8 @@ pub enum Event {
         /// The node that sent it.
         from: NodeId,
     },
+    /// What the timeline says about a step.
+    Step(StepEvent),
     /// What was measured of the node in an interval that ends now.
     Measured(Measured),
 }
@@ -310,11 +310,6 @@ impl Node for AnyNode {
                     ctx.delegate(|ctx| phone.handle(input, ctx));
                 }
             }
-            Self::Timeline(timeline) => {
-                if let Some(input) = accept(input, |_| None, timeline_timer, ctx) {
-                    ctx.delegate(|ctx| timeline.handle(input, ctx));
-                }
-            }
         }
     }
 }
@@ -351,6 +346,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
+        Message::Npcf(message) => Some(amf::Message::Npcf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
@@ -364,7 +360,6 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::Command(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::Npcf(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -597,84 +592,42 @@ fn to_phone(message: Message) -> Option<ue::Message> {
 fn amf_timer(timer: Timer) -> Option<amf::Timer> {
     match timer {
         Timer::Amf(timer) => Some(timer),
-        Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
     match timer {
         Timer::Ausf(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn smf_timer(timer: Timer) -> Option<smf::Timer> {
     match timer {
         Timer::Smf(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn upf_timer(timer: Timer) -> Option<upf::Timer> {
     match timer {
         Timer::Upf(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
     match timer {
         Timer::Gnb(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Phone(_) => None,
     }
 }
 
 fn phone_timer(timer: Timer) -> Option<ue::Timer> {
     match timer {
         Timer::Phone(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Timeline(_) => None,
-    }
-}
-
-fn timeline_timer(timer: Timer) -> Option<StepDue> {
-    match timer {
-        Timer::Timeline(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) => None,
     }
 }
 
@@ -688,13 +641,14 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
         Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         } => ue::Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         },
+        Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
@@ -710,13 +664,14 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
         ue::Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         } => Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         },
+        ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
@@ -733,6 +688,7 @@ impl From<amf::Message> for Message {
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Nnssf(message) => Self::Nnssf(message),
+            amf::Message::Npcf(message) => Self::Npcf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
         }
@@ -864,7 +820,7 @@ impl From<ue::Message> for Message {
                     packet,
                 },
                 ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-                ue::Uplink::Arrive(identity) => Uplink::Arrive(identity),
+                ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
                 ue::Uplink::Listen(identity) => Uplink::Listen(identity),
                 ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
                 ue::Uplink::Release => Uplink::Release,
@@ -934,12 +890,6 @@ impl From<ue::Timer> for Timer {
     }
 }
 
-impl From<StepDue> for Timer {
-    fn from(timer: StepDue) -> Self {
-        Self::Timeline(timer)
-    }
-}
-
 impl From<amf::Event> for Event {
     fn from(event: amf::Event) -> Self {
         Self::Amf(event)
@@ -997,11 +947,5 @@ impl From<gnb::Event> for Event {
 impl From<ue::Event> for Event {
     fn from(event: ue::Event) -> Self {
         Self::Phone(event)
-    }
-}
-
-impl From<NoEvent> for Event {
-    fn from(event: NoEvent) -> Self {
-        match event {}
     }
 }

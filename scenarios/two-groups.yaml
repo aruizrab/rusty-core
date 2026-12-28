@@ -2,7 +2,7 @@
 #
 # Two groups of phones, each with a slice of its own, register over two gNBs and open data
 # sessions. The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -27,23 +27,17 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1, gnb-2]
     slice: "1"
-    arrival:
-      start: 1s
-      pattern: random
-      within: 8s
     open_session_after: 500ms
   sensors:
     count: 30
     first_supi: imsi-999700000001001
     gnbs: [gnb-2]
     slice: "3"
-    arrival:
-      start: 2s
-      pattern: steady
-      every: 100ms
     open_session_after: 1s
 
-timeline: []
+timeline:
+  people-arrive: {at: 1s, who: people, do: register, over: 8s}
+  sensors-start: {at: 2s, who: sensors, do: register, gap: 100ms}
 
 capture:
   interfaces: [n2, n3, n4]

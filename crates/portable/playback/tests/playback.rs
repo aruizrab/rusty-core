@@ -356,10 +356,10 @@ fn says_how_an_advance_ended() {
 
 #[test]
 fn names_what_is_wrong_with_a_scenario() {
-    let error = Playback::new("format: 1\n").err().unwrap();
-    assert!(matches!(error, StartError::Scenario(_)), "{error}");
-    let error = Playback::new(&PING.replace("gnb-1", "amf")).err().unwrap();
-    assert!(matches!(error, StartError::Setup(_)), "{error}");
+    for scenario in ["format: 2\n", &PING.replace("gnb-1", "amf")] {
+        let error = Playback::new(scenario).err().unwrap();
+        assert!(matches!(error, StartError::Scenario(_)), "{error}");
+    }
 }
 
 /// The snapshot of a run that has made some steps, as a file.
@@ -449,7 +449,7 @@ fn refuses_a_changed_snapshot() {
     }
 
     let mut changed = original;
-    changed["scenario"] = "format: 1".into();
+    changed["scenario"] = "format: 2".into();
     let refused = error(changed.to_string().as_bytes());
     assert!(matches!(refused, RestoreError::Start(_)), "{refused}");
 }

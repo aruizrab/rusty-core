@@ -227,8 +227,8 @@ fn the_scenario_sets_the_interval() {
 
 #[test]
 fn what_happens_when_the_run_stops_is_still_measured() {
-    let faults = "faults:\n  slow: {at: 0s, do: delay, by: 50ms, interface: n3}\n\ncapture:";
-    let yaml = changed(PING, "capture:", faults);
+    let faults = "timeline:\n  slow: {at: 0s, do: delay, by: 50ms, who: {interface: n3}}";
+    let yaml = changed(PING, "timeline:", faults);
     let run = run(&changed(
         &changed(&yaml, "at: 4s", "at: 3950ms"),
         "at: 5s",
@@ -241,8 +241,8 @@ fn what_happens_when_the_run_stops_is_still_measured() {
 
 #[test]
 fn slow_messages_take_time() {
-    let faults = "faults:\n  slow: {at: 0s, do: delay, by: 50ms, interface: n2}\n\ncapture:";
-    let run = run(&changed(PING, "capture:", faults));
+    let faults = "timeline:\n  slow: {at: 0s, do: delay, by: 50ms, who: {interface: n2}}";
+    let run = run(&changed(PING, "timeline:", faults));
     // The AMF sends a challenge and the start of encryption, and gets an answer to both.
     for name in ["RM.RegTimeMean.InitialReg", "RM.RegTimeMax.InitialReg"] {
         assert_eq!(run.values(name), [(2, 200)]);
@@ -255,8 +255,8 @@ fn slow_messages_take_time() {
 
 #[test]
 fn a_refused_session_says_why() {
-    let step = "at: 2s\n    phone: phone-1\n    do: open_session";
-    let twice = format!("{step}\n    dnn: nowhere\n  - {step}");
+    let step = "at: 2s\n    who: phone-1\n    do: open_session";
+    let twice = format!("{step}\n    dnn: nowhere\n  connect-again:\n    {step}");
     let run = run(&changed(PING, step, &twice));
     let failures = run.values("SM.PduSessionCreationFail");
     // There is no value before the first failure.
@@ -273,12 +273,12 @@ fn a_refused_session_says_why() {
 #[test]
 fn a_function_that_restarts_has_nothing_left() {
     // No phone has anything to send or to ask again, so none notices.
-    let calm = changed(FAULTS, "every: 5s", "every: 1h");
-    let (before, faults) = calm.split_once("faults:\n").unwrap();
-    let (faults, after) = faults.split_once("\ncapture:").unwrap();
-    let crash = faults.lines().find(|line| line.starts_with("  crash:"));
+    let calm = changed(FAULTS, "every: 5s", "every: 1h\n      timing: steady");
+    let (before, others) = calm.split_once("  lost-setup:").unwrap();
+    let (others, after) = others.split_once("\ncapture:").unwrap();
+    let crash = others.lines().find(|line| line.starts_with("  crash:"));
     let crash = crash.unwrap();
-    let run = run(&format!("{before}faults:\n{crash}\n\ncapture:{after}"));
+    let run = run(&format!("{before}{crash}\n\ncapture:{after}"));
     let registered = run.values("RM.RegisteredSubNbrMax");
     // It restarts at 30 s, and had them until then.
     let before = registered[29].1;
@@ -306,12 +306,10 @@ fn phones_with_traffic_come_back_after_a_restart() {
 /// both. The first answer is lost here, so the AMF goes on with the session.
 #[test]
 fn a_request_that_arrives_twice_is_answered_twice() {
-    let faults = "faults:
-  double: {at: 0s, do: duplicate, interface: sbi, from: amf, to: smf, count: 1}
-  lost: {at: 2s, do: drop, interface: sbi, from: smf, to: amf, count: 1}
-
-capture:";
-    let run = run(&changed(PING, "capture:", faults));
+    let faults = "timeline:
+  double: {at: 0s, do: duplicate, who: {interface: sbi, from: amf, to: smf}, count: 1}
+  lost: {at: 2s, do: drop, who: {interface: sbi, from: smf, to: amf}, count: 1}";
+    let run = run(&changed(PING, "timeline:", faults));
     let opened = run
         .events
         .iter()
@@ -330,7 +328,7 @@ capture:";
 
 /// A car drives from one gNB to the other and back.
 const CAR: &str = "
-format: 1
+format: 2
 seed: 1
 network: {plmn: 999-70, slices: [\"1\"]}
 radio: {environment: urban_macro}
@@ -343,12 +341,11 @@ groups:
     count: 1
     first_supi: imsi-999700000000001
     gnbs: [west, east]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 1s
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 200km/h}
-timeline: []
-faults:
-  slow: {at: 0s, do: delay, by: 50ms, interface: xn}
+timeline:
+  start: {at: 1s, who: car, do: register}
+  slow: {at: 0s, do: delay, by: 50ms, who: {interface: xn}}
 capture:
   interfaces: [xn]
 stop: {at: 30s}
@@ -382,8 +379,8 @@ fn handovers_are_measured_at_each_gnb() {
     let through_the_core = changed(CAR, "{id: 000001/24,", "{id: 000001/24, xn: [],");
     let through_the_core = changed(
         &through_the_core,
-        "50ms, interface: xn",
-        "50ms, interface: n2",
+        "50ms, who: {interface: xn}",
+        "50ms, who: {interface: n2}",
     );
     // On N2, the new gNB tells the AMF, which tells the old one a second later.
     for (yaml, asks, agrees, arrived, time) in [
@@ -435,8 +432,8 @@ fn a_failed_handover_says_why() {
     // The other gNB never answers.
     let unanswered = run(&changed(
         CAR,
-        "at: 0s, do: delay, by: 50ms",
-        "at: 5s, do: drop, from: east",
+        "at: 0s, do: delay, by: 50ms, who: {interface: xn}",
+        "at: 5s, do: drop, who: {interface: xn, from: east}",
     ));
     let west = unanswered.handovers("west");
     let cause = r#"MM.HoPrepInterFail {"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}"#;

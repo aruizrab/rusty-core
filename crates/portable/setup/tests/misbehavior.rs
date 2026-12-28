@@ -36,11 +36,12 @@ fn scenario(seed: u64, steps: &[(u32, &str)]) -> Scenario {
     all.extend(steps.iter().map(|(at, action)| (*at, VILLAIN, *action)));
     all.sort_by_key(|(at, ..)| *at);
     let mut timeline = String::new();
-    for (at, phone, action) in all {
-        writeln!(timeline, "  - {{at: {at}ms, phone: {phone}, do: {action}}}").unwrap();
+    for (number, (at, phone, action)) in (100..).zip(all) {
+        let who = format!("who: {phone}");
+        writeln!(timeline, "  s{number}: {{at: {at}ms, {who}, do: {action}}}").unwrap();
     }
     let yaml = format!(
-        "format: 1
+        "format: 2
 seed: {seed}
 network: {{plmn: 999-70, slices: [\"1\"]}}
 gnbs:
@@ -138,36 +139,41 @@ fn does_no_harm_at_any_time(misbehavior: &str) {
 
 #[test]
 fn replayed_messages_do_no_harm() {
-    does_no_harm_at_any_time("replay, count: 1000, every: 20ms");
+    does_no_harm_at_any_time("replay, times: 1000, every: 20ms");
 }
 
 #[test]
 fn a_flood_does_no_harm() {
-    does_no_harm_at_any_time("flood, count: 2000, every: 10ms");
+    does_no_harm_at_any_time("flood, times: 2000, every: 10ms");
 }
 
 #[test]
 fn malformed_messages_do_no_harm() {
-    does_no_harm_at_any_time("malformed, count: 2000, every: 10ms");
+    does_no_harm_at_any_time("malformed, times: 2000, every: 10ms");
 }
 
 #[test]
 fn wrong_keys_do_no_harm() {
-    does_no_harm_at_any_time("wrong_keys, count: 1000, every: 20ms");
+    does_no_harm_at_any_time("wrong_keys, times: 1000, every: 20ms");
+}
+
+#[test]
+fn claims_to_come_from_another_gnb_do_no_harm() {
+    does_no_harm_at_any_time("take_over, times: 1000, every: 20ms");
 }
 
 /// The answers to its last messages must not end its new registration, also if it sends them at
 /// the very moment when it has to register, or if another command comes first.
 #[test]
 fn a_phone_that_is_interrupted_is_served() {
-    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
-        let endless = format!("{misbehavior}, count: 10000, every: 20ms");
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
+        let endless = format!("{misbehavior}, times: 10000, every: 20ms");
         does_no_harm(&[
             (900, "register"),
             (2000, "open_session"),
             (35_000, &endless),
         ]);
-        let last = format!("{misbehavior}, count: 251, every: 20ms");
+        let last = format!("{misbehavior}, times: 251, every: 20ms");
         does_no_harm(&[(900, "register"), (35_000, &last)]);
         for first in ["deregister", "switch_off", "register"] {
             let start = [(900, "register"), (2000, "open_session")];
@@ -182,8 +188,8 @@ fn a_phone_that_is_interrupted_is_served() {
 fn an_answer_that_misbehavior_can_lose_is_not_expected() {
     let start = [(900, "register"), (2000, "open_session"), (3000, "ping")];
     let mut lost = 0;
-    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
-        let misbehavior = format!("{misbehavior}, count: 5, every: 1ms");
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
+        let misbehavior = format!("{misbehavior}, times: 5, every: 1ms");
         for later in [false, true] {
             let at = 5000 + u32::from(later);
             let steps = [&start[..], &[(5000, "ping"), (at, &misbehavior)]].concat();
@@ -224,8 +230,8 @@ fn the_core_believes_neither_replays_nor_wrong_keys() {
     let without_connection = [(900, "register"), (2000, "deregister")];
     let from = Time::ZERO.after(Duration::from_secs(20));
     for misbehavior in [
-        "replay, count: 1000, every: 20ms",
-        "wrong_keys, count: 1000, every: 20ms",
+        "replay, times: 1000, every: 20ms",
+        "wrong_keys, times: 1000, every: 20ms",
     ] {
         for start in [&start[..], &without_connection] {
             let steps = [start, &[(20_000, misbehavior)]].concat();

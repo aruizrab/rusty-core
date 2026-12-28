@@ -27,7 +27,8 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_scenario::NamedStep;
+use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -41,7 +42,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
-    faults: &[String],
+    steps: &[NamedStep],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -64,14 +65,25 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
+        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
+            format!("step {step} begins")
+        }
+        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
+            format!("step {step} is undone")
+        }
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
-            let fault = number.and_then(|number| faults.get(number));
-            let fault = fault.map_or("without a name", String::as_str);
-            format!("fault {fault}: {}", fault_effect(effect, names))
+            let step = number.and_then(|number| steps.get(number));
+            let kind = if step.is_none_or(|step| step.fault) {
+                "fault"
+            } else {
+                "step"
+            };
+            let name = step.map_or("without a name", |step| &step.name);
+            format!("{kind} {name}: {}", fault_effect(effect, names))
         }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
@@ -148,31 +160,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
-        Message::Nausf(message) => match message {
-            nausf::Message::Authenticate(_) => "authentication request",
-            nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-                "authentication challenge"
-            }
-            nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-                "authentication error"
-            }
-            nausf::Message::Confirm(_) => "authentication confirmation request",
-            nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => {
-                "authentication result"
-            }
-            nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-                "authentication confirmation error"
-            }
-            nausf::Message::ContinueEap(_) => "EAP response",
-            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-                Ok(nausf::EapStep::Request(_)) => "EAP request",
-                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                    "authentication result"
-                }
-                Err(_) => "authentication error",
-            },
-        }
-        .to_owned(),
+        Message::Nausf(message) => nausf_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -204,6 +192,12 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::Revert { slice }) => {
             format!("command to end the change for slice {slice}")
         }
+        Message::PcfCommand(pcf::Command::LimitPhones(limit)) => {
+            format!("command to limit each phone: {}", limit_of_phones(limit))
+        }
+        Message::PcfCommand(pcf::Command::EndLimit) => {
+            "command to end the limit for phones".to_owned()
+        }
         Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
             format!(
                 "command to take slice {slice} away {}",
@@ -216,6 +210,31 @@ fn message_name(message: &Message) -> String {
                 places(areas.as_ref())
             )
         }
+    }
+}
+
+const fn nausf_name(message: &nausf::Message) -> &'static str {
+    match message {
+        nausf::Message::Authenticate(_) => "authentication request",
+        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
+            "authentication challenge"
+        }
+        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
+            "authentication error"
+        }
+        nausf::Message::Confirm(_) => "authentication confirmation request",
+        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
+        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
+            "authentication confirmation error"
+        }
+        nausf::Message::ContinueEap(_) => "EAP response",
+        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+            Ok(nausf::EapStep::Request(_)) => "EAP request",
+            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                "authentication result"
+            }
+            Err(_) => "authentication error",
+        },
     }
 }
 
@@ -273,7 +292,27 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
         npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
         npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
+        npcf::Message::CreateAmPolicy(_) => "phone policy request",
+        npcf::Message::CreateAmPolicyResponse(Response { result: Ok(_), .. }) => {
+            "phone policy response"
+        }
+        npcf::Message::CreateAmPolicyResponse(Response { result: Err(_), .. }) => {
+            "phone policy error"
+        }
+        npcf::Message::UpdateAmPolicy(_) => "notice that a phone policy changed",
+        npcf::Message::UpdateAmPolicyResponse(_) => "answer to the notice about a phone policy",
+        npcf::Message::DeleteAmPolicy(_) => "phone policy deletion request",
+        npcf::Message::DeleteAmPolicyResponse(_) => "phone policy deletion response",
     }
+}
+
+/// How much all data sessions of a phone may use together.
+fn limit_of_phones(limit: &pcf::Limit) -> String {
+    policy(&pcf::Change {
+        uplink: limit.uplink,
+        downlink: limit.downlink,
+        five_qi: None,
+    })
 }
 
 /// What a policy changes.
@@ -309,7 +348,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Nas(_) => "NAS message",
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
-        gnb::Uplink::Arrive(_) => "arrival from another gNB",
+        gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
         gnb::Uplink::Release => "loss of the radio connection",
@@ -324,6 +363,7 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
+        gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
         gnb::Downlink::Page(_) => "page",
         gnb::Downlink::Release => "radio connection release",
@@ -406,6 +446,7 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
         ue::Misbehavior::Flood => "flood the core with registrations",
         ue::Misbehavior::Malformed => "send malformed messages",
         ue::Misbehavior::WrongKeys => "use wrong keys",
+        ue::Misbehavior::TakeOver => "take over connections of others",
     }
 }
 
@@ -424,6 +465,17 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 phone.get(),
                 all_slices(allowed)
             )
+        }
+        amf::Event::LimitChanged(phone) => format!("changed the limit of phone {}", phone.get()),
+        amf::Event::LimitNotChanged { phone, cause } => {
+            format!(
+                "could not change the limit of phone {}: {}",
+                phone.get(),
+                reason(*cause)
+            )
+        }
+        amf::Event::NoPolicy { error, .. } => {
+            format!("got no policy for a phone: {error:?}")
         }
         amf::Event::SlicesNotConfirmed(phone) => {
             format!(
@@ -641,6 +693,17 @@ fn pcf_event(event: &pcf::Event) -> String {
         pcf::Event::ChangeRefused { session, error, .. } => {
             format!("could not change the policy of session {session} of a phone: {error:?}")
         }
+        pcf::Event::PhonesLimited { limit, phones } => format!(
+            "limited each phone to {}, which changes it for {phones} registered phones",
+            limit_of_phones(limit)
+        ),
+        pcf::Event::LimitEnded { phones } => {
+            format!("ended the limit for phones, which changes it for {phones} registered phones")
+        }
+        pcf::Event::LimitRefused { error, .. } => {
+            format!("could not change the limit of a phone: {error:?}")
+        }
+        pcf::Event::AmfRefused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
         _ => format!("{event:?}"),
@@ -879,7 +942,8 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
-        gnb::Event::SessionSetUp { .. }
+        gnb::Event::PhoneLimited { .. }
+        | gnb::Event::SessionSetUp { .. }
         | gnb::Event::SessionNotSetUp { .. }
         | gnb::Event::SessionModified { .. }
         | gnb::Event::SessionNotModified { .. }
@@ -923,6 +987,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(from))
         }
+        gnb::Event::ArrivalRefused { phone } => {
+            format!(
+                "refused {}, which does not have the key of the phone that it claims to be",
+                name(phone)
+            )
+        }
         gnb::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
         gnb::Event::WrongPhone(cause) => {
             format!("got a message for a phone it does not know: {cause:?}")
@@ -947,6 +1017,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
 fn radio_session_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     let name = |id: &NodeId| name(names, *id);
     match event {
+        gnb::Event::PhoneLimited { phone, limit } => format!(
+            "limits all data sessions of {} together to {} up, {} down",
+            name(phone),
+            rate(limit.uplink),
+            rate(limit.downlink)
+        ),
         gnb::Event::SessionSetUp { phone, session } => {
             format!("set up data session {session} of {}", name(phone))
         }
