@@ -22,7 +22,7 @@ env:
   # are built, such as a profile or a feature, it restores builds that Cargo cannot use, in
   # every run until something else changes its key. So set RUST_CACHE_GENERATION: 1 here in
   # the same pull request, or raise it: names that start with RUST are part of the key.
-  RUST_CACHE_GENERATION: 1
+  RUST_CACHE_GENERATION: 2
 
 # A draft cannot be merged. So it gets only the quick jobs, and all of them once it is ready for
 # review, because all branches together share 20 machines.
