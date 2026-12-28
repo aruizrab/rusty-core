@@ -8,26 +8,25 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
-use super::order;
 use super::spread::{StageFile, check_more_than_zero};
 use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, TacText};
 use super::who::{Link, WhoFile};
 use super::{
-    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, present,
+    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, TIMELINE, Time, Word, present,
     without_default,
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
     OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What, Withdrawal,
-    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
+    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
 };
 
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
 /// Something that happens.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StepFile {
     /// Virtual time since the start of the run, such as "250ms".
@@ -143,7 +142,7 @@ pub(super) struct StepFile {
 }
 
 /// What a phone may use in both directions. At least one of them.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "PhoneRate")]
 struct PhoneRateFile {
@@ -615,7 +614,6 @@ impl File {
         }
         self.check_slices_taken_twice(problems);
         self.check_phone_rates(problems);
-        order::check(self, problems);
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that
@@ -805,6 +803,15 @@ impl File {
         FUNCTIONS.into_iter().chain(nssf).chain(pcf)
     }
 
+    /// Whether a gNB, function or anything else that is no phone has this name.
+    pub(super) fn has_node(&self, name: &Name) -> bool {
+        let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
+        self.gnbs.contains_key(name)
+            || self.is_upf(name.as_str())
+            || self.network.servers.contains_key(name)
+            || parts.any(|part| part == name.as_str())
+    }
+
     pub(super) fn kind_of(&self, name: &Name) -> Option<Kind> {
         if self.gnbs.contains_key(name) {
             return Some(Kind::Gnb);
@@ -850,7 +857,7 @@ impl File {
         let each = areas.value.iter();
         problems.repeats(
             each.map(|area| (area.referenced, area.value)).collect(),
-            |area, line| format!("tracking area {area} is already on line {line}"),
+            |area, place| format!("tracking area {area} is already {place}"),
         );
     }
 
@@ -872,15 +879,17 @@ impl File {
                     && other.overlaps(step, self.stop.at.0)
             });
             if let Some((_, other)) = other {
-                let (slice_id, line) = (slice.value, other.referenced.line());
+                let slice_id = slice.value;
                 let message = if word == ActionWord::WithdrawSlice {
-                    format!(
-                        "slice {slice_id} is already away then, because of the step on line {line}"
-                    )
+                    let step = if problems.is_known(other.referenced) {
+                        "a step of the run".to_owned()
+                    } else {
+                        format!("the step on line {}", problems.line(other.referenced))
+                    };
+                    format!("slice {slice_id} is already away then, because of {step}")
                 } else {
-                    format!(
-                        "slice {slice_id} has another change at that time already, on line {line}"
-                    )
+                    let place = problems.place(other.referenced);
+                    format!("slice {slice_id} has another change at that time already, {place}")
                 };
                 problems.add(slice.referenced, message);
             }
@@ -900,10 +909,9 @@ impl File {
             if let Some((_, other)) =
                 earlier.find(|(other, _)| other.overlaps(step, self.stop.at.0))
             {
-                let line = other.line();
-                let message = format!(
-                    "phones have another `phone_rate` at that time already, on line {line}"
-                );
+                let place = problems.place(*other);
+                let message =
+                    format!("phones have another `phone_rate` at that time already, {place}");
                 problems.add(*at, message);
             }
         }

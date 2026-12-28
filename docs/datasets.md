@@ -116,7 +116,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 
 | `kind` | Means | `cause` |
 |---|---|---|
-| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again |
+| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again. For a phone that was [added later](control-api.md#calls), the `Changed` row |
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived | Its `sent` row, or the last `fault` that struck it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
@@ -124,7 +124,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
-| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, otherwise as for `fault` |
+| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -142,6 +142,9 @@ a `fault`, the number of the `round` or `stage` (not with `Undone`, which ends t
 cause, so the rows with this cause also say who did it. If the run ends while a round goes on,
 `members` also counts those whose turn had not come yet. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
+
+A `reported` row of the `timeline` named `Changed` says what somebody [added to a live run](control-api.md#calls): `data` has
+the names of the new `phones`, `groups` and `steps`.
 
 `data` of a `fault` row has the name of the step as `fault`. A step with
 [`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:
@@ -164,6 +167,7 @@ cause, so the rows with this cause also say who did it. If the run ends while a 
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
+| `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 

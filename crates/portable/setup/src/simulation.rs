@@ -9,23 +9,24 @@ use rusty_core_codec::{
     ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
 };
 use rusty_core_gnb::{self as gnb, Gnb};
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    Gnb as GnbSection, Name, NamedStep, Phone as PhoneSection, Radio, Scenario, Subscription,
+    Added, Gnb as GnbSection, Name, NamedStep, Phone as PhoneSection, Radio, Scenario,
+    Subscription, What,
 };
-use rusty_core_sim::{DuplicateNode, Sim};
+use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_types::{GnbId, InvalidIdentifier, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
-    AnyNode, Between, Expected, Faults, SimKeys,
-    core::{AMF, Core, SMF, UPF},
+    AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
+    core::{AMF, Core, SMF, UDM, UPF},
     home_network_key,
     measurements::Measurements,
     nas_ciphering, subscribers,
-    timeline::{ByPhone, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
+    timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
     user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
@@ -66,7 +67,41 @@ impl Simulation {
     /// error is impossible for a scenario that comes unchanged from
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
-        let phones = scenario.every_phone();
+        let network = &scenario.network;
+        let mut simulation = Self::without_phones(scenario)?;
+        let directory = directory(scenario, &simulation.names);
+        let steps = scenario.timeline.keys();
+        let numbers: BTreeMap<_, _> = steps.zip(0..).collect();
+        let number = |name: &Name| numbers.get(name).copied();
+        let steps = Addition::new(scenario, &directory, number, &simulation.sim)?;
+        let timeline = Timeline::new(scenario, &simulation.sim, steps);
+        let misbehaving = timeline.may_misbehave();
+        for (name, id, mut node) in phone_nodes(scenario, &scenario.every_phone())? {
+            if misbehaving.contains(&id) {
+                node.remember();
+            }
+            simulation.add(id, name.as_str(), AnyNode::Phone(Box::new(node)))?;
+        }
+        if !scenario.timeline.is_empty() {
+            simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
+        }
+        let refused = refused(scenario, &directory)?;
+        *simulation.sim.hook_mut() = Between {
+            expected: Expected::new(scenario, refused),
+            timeline,
+            faults: Faults::new(scenario, 0, |name| directory.node(name))?,
+            measurements: Measurements::new(
+                &network.slices,
+                (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                scenario.capture.measure_every,
+                Some(scenario.stop.at),
+            ),
+        };
+        Ok(simulation)
+    }
+
+    /// The core and the gNBs. No step does anything, and nothing is measured.
+    fn without_phones(scenario: &Scenario) -> Result<Self, SetupError> {
         let network = &scenario.network;
         let mut simulation = Self {
             sim: Sim::with_hook(scenario.seed, Between::default()),
@@ -76,14 +111,11 @@ impl Simulation {
         };
 
         let home_network_key = home_network_key(scenario);
-        let concealment_key = home_network_key.as_ref().map(concealment_key);
         let gnbs = scenario.gnbs.iter().zip(0..).map(|((name, gnb), number)| {
             let place = (gnb_node(gnb.id), gnb.id, gnb_address(number));
             (name, place)
         });
         let servers = user_plane::servers(network);
-        let hosts = servers.iter().map(|it| (it.name.clone(), it.address));
-        let hosts = hosts.collect();
         let upfs = user_plane::upfs(network, &servers, &gnbs.collect());
         let addresses = upfs.iter().map(|upf| (upf.node, upf.address));
         simulation.addresses.extend(addresses);
@@ -110,17 +142,6 @@ impl Simulation {
         }
 
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
-            let neighbors = scenario.neighbors(name).filter_map(|(other, has_xn)| {
-                let gnb = scenario.gnbs.get(other)?;
-                let neighbor = gnb::Neighbor {
-                    plmn: network.plmn,
-                    id: gnb.id,
-                    cell: cell(scenario, other),
-                    tracking_area: gnb.tracking_area,
-                    has_xn,
-                };
-                Some((gnb_node(gnb.id), neighbor))
-            });
             let node = Gnb::new(gnb::Config {
                 amf: AMF,
                 amf_address: TunnelAddress::V6(signaling_address(AMF)),
@@ -133,41 +154,111 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
-                neighbors: neighbors.collect(),
+                neighbors: neighbors(scenario, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
             simulation.addresses.insert(id, gnb_address(number));
         }
-        let directory = directory(scenario, &simulation.names, hosts);
-        let timeline = Timeline::new(scenario, &directory, &simulation.sim)?;
-        let misbehaving = timeline.may_misbehave();
-        let mut movements = Movements::new(scenario);
-        for (name, phone) in &phones {
-            let movement = movements.of(phone);
-            let mut node = create_phone(scenario, phone, concealment_key.clone(), movement)?;
-            if misbehaving.contains(&phone_node(phone.supi)) {
-                node.remember();
-            }
-            let node = AnyNode::Phone(Box::new(node));
-            simulation.add(phone_node(phone.supi), name.as_str(), node)?;
-        }
-        if !scenario.timeline.is_empty() {
-            simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
-        }
-        let refused = refused(scenario, &directory)?;
-        *simulation.sim.hook_mut() = Between {
-            expected: Expected::new(scenario, refused),
-            timeline,
-            faults: Faults::new(scenario, |name| directory.node(name))?,
-            measurements: Measurements::new(
-                &network.slices,
-                (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
-                scenario.capture.measure_every,
-                Some(scenario.stop.at),
-            ),
-        };
         Ok(simulation)
+    }
+
+    /// Remembers what a change can ask for later: what every phone sent last, so that it can
+    /// replay that, and who has begun each step.
+    pub fn remember(&mut self) {
+        let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
+        for id in ids {
+            if let Some(AnyNode::Phone(phone)) = self.sim.node_mut(id) {
+                phone.remember();
+            }
+        }
+        self.sim.hook_mut().timeline.remember();
+    }
+
+    /// Adds phones and steps while the run goes on. That is an event, which the answer names, and
+    /// everything that follows from it goes back to it.
+    ///
+    /// The timeline says so. Whoever has a copy of [`Self::names`] needs the name of [`TIMELINE`]
+    /// before, and the new names after it. Call [`Self::remember`] before the run starts.
+    ///
+    /// # Errors
+    ///
+    /// If something new cannot be simulated. Then nothing has changed. This is impossible for
+    /// most of what [`OpenScenario::add`](scenario::OpenScenario::add) accepts.
+    pub fn change(
+        &mut self,
+        added: &Added,
+        observer: &mut (impl Observer<AnyNode> + ?Sized),
+    ) -> Result<EventId, SetupError> {
+        let new = &added.new;
+        let all = added.grown.scenario();
+        let mut nodes = Vec::new();
+        for (name, id, mut node) in phone_nodes(new, &new.every_phone())? {
+            if self.sim.node(id).is_some() {
+                return Err(DuplicateNode(id).into());
+            }
+            node.remember();
+            nodes.push((id, name.to_string(), AnyNode::Phone(Box::new(node))));
+        }
+        let subscribers = subscribers(new)?;
+        // A function or a gNB that restarts is then as it would be at the start of a run, but the
+        // UDM knows the new phones.
+        let mut restarts = new.timeline.values();
+        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_)));
+        let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
+        let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
+        let directory = directory(&all, &self.names);
+        let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;
+        let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        let faults = Faults::new(new, first, |name| directory.node(name))?;
+        let refused = refused(new, &directory)?;
+
+        let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
+        let neighbors = self.new_neighbors(&all);
+        self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
+        let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
+        self.names.extend(names);
+        self.steps.extend(new.named_steps());
+        let change = Report {
+            node: TIMELINE,
+            cause: None,
+            event: Event::Changed(Change {
+                phones: texts(new.phones.keys().collect()),
+                groups: texts(new.groups.keys().collect()),
+                steps: texts(new.timeline.keys().collect()),
+            }),
+        };
+        let event = self.sim.announce(change, observer);
+        for (gnb, command) in neighbors {
+            let command = Message::GnbCommand(command);
+            (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);
+        }
+        for (id, _, node) in nodes {
+            self.sim.join(id, node, event)?;
+        }
+        if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
+            udm.add_subscribers(subscribers.clone());
+        }
+        let now = self.sim.now();
+        let between = self.sim.hook_mut();
+        between.faults.add(faults);
+        between.timeline.add(steps, now, Some(event));
+        between.timeline.add_subscribers(&subscribers);
+        between.expected.change(&all, refused, now);
+        Ok(event)
+    }
+
+    /// What gNBs have to learn, because phones that move can now go where nobody went before.
+    fn new_neighbors(&self, all: &Scenario) -> Vec<(NodeId, gnb::Command)> {
+        let gnbs = all.gnbs.iter().flat_map(|(name, gnb)| {
+            neighbors(all, name).map(|(other, neighbor)| (gnb_node(gnb.id), other, neighbor))
+        });
+        let new = gnbs.filter(|(gnb, other, _)| match self.sim.node(*gnb) {
+            Some(AnyNode::Gnb(gnb)) => !gnb.has_neighbor(*other),
+            _ => false,
+        });
+        new.map(|(to, gnb, neighbor)| (to, gnb::Command::AddNeighbor { gnb, neighbor }))
+            .collect()
     }
 
     /// What should come out of what the phones were told so far.
@@ -185,11 +276,8 @@ impl Simulation {
 
 /// Where everybody is whom a step can name. Phones of a group follow each other. `names` has
 /// all other nodes.
-fn directory(
-    scenario: &Scenario,
-    names: &BTreeMap<NodeId, String>,
-    hosts: BTreeMap<String, Ipv4Addr>,
-) -> Directory {
+fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory {
+    let servers = user_plane::servers(&scenario.network).into_iter();
     let phones = scenario.phones.iter();
     let phones = phones.map(|(name, phone)| (name, Row::one(phone_node(phone.supi))));
     let groups = scenario.groups.iter().map(|(name, group)| {
@@ -205,7 +293,7 @@ fn directory(
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
-        hosts,
+        hosts: servers.map(|it| (it.name, it.address)).collect(),
     }
 }
 
@@ -266,6 +354,22 @@ fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
     let public_key = key.private_key.public_key(key.profile);
     let public_key = public_key.expect("the key was made for its profile");
     ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
+}
+
+/// All phones of a scenario, with their names and identifiers.
+fn phone_nodes<'a>(
+    scenario: &Scenario,
+    phones: &'a BTreeMap<Name, PhoneSection>,
+) -> Result<Vec<(&'a Name, NodeId, Phone)>, SetupError> {
+    let home_network_key = home_network_key(scenario);
+    let concealment_key = home_network_key.as_ref().map(concealment_key);
+    let mut movements = Movements::new(scenario);
+    let phones = phones.iter().map(|(name, phone)| {
+        let movement = movements.of(phone);
+        let node = create_phone(scenario, phone, concealment_key.clone(), movement)?;
+        Ok((name, phone_node(phone.supi), node))
+    });
+    phones.collect()
 }
 
 /// The phone always has the right key. If the scenario wants a wrong one, the core
@@ -466,4 +570,22 @@ impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
     }
+}
+
+/// The gNBs to which phones can go from this one.
+fn neighbors<'a>(
+    scenario: &'a Scenario,
+    name: &'a Name,
+) -> impl Iterator<Item = (NodeId, gnb::Neighbor)> + 'a {
+    scenario.neighbors(name).filter_map(|(other, has_xn)| {
+        let gnb = scenario.gnbs.get(other)?;
+        let neighbor = gnb::Neighbor {
+            plmn: scenario.network.plmn,
+            id: gnb.id,
+            cell: cell(scenario, other),
+            tracking_area: gnb.tracking_area,
+            has_xn,
+        };
+        Some((gnb_node(gnb.id), neighbor))
+    })
 }

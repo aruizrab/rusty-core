@@ -2,6 +2,7 @@
 //!
 //! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
 //! reference is known to resolve. `docs/scenarios.md` describes the format.
+//! An [`OpenScenario`] can grow while it runs.
 //! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to, and
 //! [`ServerConfiguration`] is for the server of the control API.
 
@@ -28,6 +29,7 @@ mod traffic;
 mod user_plane;
 
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
+pub use file::{Added, Growth, OpenScenario};
 pub use groups::Group;
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
@@ -557,7 +559,7 @@ impl Scenario {
     ///
     /// Returns the first syntax or type error, or what is different in an older format.
     pub fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
-        file::size(yaml)
+        Growth::start(yaml).map(|growth| growth.size())
     }
 
     /// Like [`Scenario::parse`], but with this seed instead of the one in the file. Also returns

@@ -13,7 +13,7 @@ use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
 use crate::{FaultInterface, Name, Part, Who};
 
 /// Who does a step.
-#[derive(JsonSchema)]
+#[derive(Clone, JsonSchema)]
 #[schemars(untagged, rename = "Who")]
 pub(super) enum WhoFile {
     /// These.
@@ -25,7 +25,7 @@ pub(super) enum WhoFile {
 }
 
 /// A name, or several.
-#[derive(JsonSchema)]
+#[derive(Clone, JsonSchema)]
 #[schemars(untagged)]
 pub(super) enum Names {
     /// One phone, group of phones, gNB or core function.
@@ -38,7 +38,7 @@ pub(super) enum Names {
 }
 
 /// Some of many. They are chosen when the step begins, and stay the same if it repeats.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Choice")]
 pub(super) struct ChoiceFile {
@@ -70,7 +70,7 @@ pub(super) struct ChoiceFile {
 }
 
 /// Messages on one interface.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Link {
     /// The interface that they are on.
@@ -239,7 +239,30 @@ impl WhoFile {
     }
 }
 
+/// Where to find the names of those whom a step may concern.
+pub(super) enum Named<'a> {
+    /// Here.
+    These(Vec<&'a Name>),
+    /// They are those of another step.
+    OfStep(&'a Name),
+    /// The file does not say them, so it can be any phone.
+    Anybody,
+}
+
 impl StepFile {
+    pub(super) fn named(&self) -> Named<'_> {
+        let choice = match &self.who.value {
+            WhoFile::Named(names) => return Named::These(names.all()),
+            WhoFile::Link(_) => return Named::These(Vec::new()),
+            WhoFile::Choice(choice) => choice,
+        };
+        match (&choice.of, &choice.step) {
+            (Some(of), _) => Named::These(of.value.all()),
+            (None, Some(step)) => Named::OfStep(&step.value),
+            (None, None) => Named::Anybody,
+        }
+    }
+
     /// How many do it at most, if the step says that.
     pub(super) fn most_members(&self) -> Option<u32> {
         match &self.who.value {
@@ -396,7 +419,7 @@ impl File {
             problems.add(at, "this list needs at least one name".to_owned());
         }
         for &(at, name) in &places {
-            if let Some(message) = self.why_not(name, is_for) {
+            if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
                 problems.add(at, message);
             }
             let group = self.group_of(name);
@@ -405,13 +428,11 @@ impl File {
                 problems.add(at, message);
             }
         }
-        problems.repeats(places, |name, line| {
-            format!("{name} is already on line {line}")
-        });
+        problems.repeats(places, |name, place| format!("{name} is already {place}"));
     }
 
     /// Why nobody with this name can do a step of this kind.
-    fn why_not(&self, name: &Name, is_for: For) -> Option<String> {
+    fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
         let is_group = self.groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
@@ -427,6 +448,9 @@ impl File {
             (For::Gnbs, _) => no_gnb(name),
             (For::Function(function), _) if function != name.as_str() => {
                 format!("only `{function}` can do this")
+            }
+            (For::Function(_) | For::Links, _) if is_in_run => {
+                format!("the network of the run has no {name}, and that cannot change")
             }
             (For::Function(_) | For::Links, _) => {
                 format!("the network has no {name}, so add `{name}: {{}}` to `network`")
@@ -509,7 +533,12 @@ impl File {
                 "nobody who can do this step can have begun {other}"
             ));
         }
-        let is_later = (found.at.value.0, other) > (step.at.value.0, own);
+        // What a run has already comes before what is added to it.
+        let order = |step: &StepFile, name: &Name| {
+            let number = self.numbers.get(name).copied();
+            (step.at.value.0, number.unwrap_or(u32::MAX), name.clone())
+        };
+        let is_later = order(found, other) > order(step, own);
         (is_later && !is_except).then(|| {
             format!(
                 "nobody has begun {other} by then. Steps at the same moment happen in the order \

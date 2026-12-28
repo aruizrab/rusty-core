@@ -61,6 +61,9 @@ struct Now {
     /// How many pings should be answered.
     #[serde(with = "crate::pairs")]
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
+    /// The phones that were told something before a change of the run, which came at the same
+    /// moment. Nobody knows how far they got with it.
+    halfway: BTreeSet<NodeId>,
 }
 
 impl Expected {
@@ -72,6 +75,26 @@ impl Expected {
         };
         expected.expect_outages(scenario);
         expected
+    }
+
+    /// Something is added to the run now. `all` has everything, and `refused` the new phones that
+    /// the core refuses.
+    pub(crate) fn change(&mut self, all: &Scenario, refused: ByPhone<()>, now: Time) {
+        self.refused.extend(refused);
+        self.expect_outages(all);
+        if self.now.time == now {
+            let Now {
+                registering,
+                opened,
+                closed,
+                pings,
+                ..
+            } = &self.now;
+            let sessions = opened.iter().chain(closed).chain(pings.keys());
+            let halfway = sessions.map(|(phone, _)| phone).chain(registering);
+            let halfway: Vec<_> = halfway.copied().collect();
+            self.now.halfway.extend(halfway);
+        }
     }
 
     /// A phone, or the network about it, is told this.
@@ -130,6 +153,11 @@ impl Expected {
         }
         if self.without_slices.contains(&node) {
             self.expect_anything(node);
+        }
+        if self.now.halfway.contains(&node) {
+            self.expect_anything(node);
+            self.uncounted_pings.insert(node);
+            self.uncounted_traffic.insert(node);
         }
     }
 

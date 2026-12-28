@@ -12,8 +12,10 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rusty_core_node::{EventId, NodeId, Time};
-use rusty_core_scenario::{Scenario, What};
+use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
+use rusty_core_types::Supi;
+use rusty_core_udm::Subscriber;
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +27,9 @@ use crate::{AnyNode, Between, Event, Expected, Faults, Message, SetupError, core
 
 /// The user of all phones and the operator of the network, who do what the scenario says. No node
 /// has this number, but messages and events do.
-pub(crate) const TIMELINE: NodeId = NodeId::new(0, 0);
-pub(crate) const TIMELINE_NAME: &str = "timeline";
+pub const TIMELINE: NodeId = NodeId::new(0, 0);
+/// Its name.
+pub const TIMELINE_NAME: &str = "timeline";
 
 /// What there is to say about a step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -87,6 +90,68 @@ pub struct StepName {
     pub fault: bool,
 }
 
+/// What somebody added to a run while it goes on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Change {
+    /// The names of the new phones that are listed one by one.
+    pub phones: Vec<String>,
+    /// The names of the new groups of phones.
+    pub groups: Vec<String>,
+    /// The names of the new steps.
+    pub steps: Vec<String>,
+}
+
+/// What a scenario, or a piece of one, brings to the timeline.
+pub(crate) struct Addition {
+    /// Each with the time at which it begins, in the order of their numbers.
+    steps: Vec<(Time, Planned)>,
+    habits: ByPhone<Habit>,
+    /// How the nodes start that one of the steps can restart.
+    fresh: BTreeMap<NodeId, AnyNode>,
+}
+
+impl Addition {
+    /// `number` knows the numbers of all steps. In `sim`, every core function and gNB is as it
+    /// starts, if a step can restart it.
+    ///
+    /// # Errors
+    ///
+    /// If a name belongs to no node.
+    pub(crate) fn new(
+        scenario: &Scenario,
+        directory: &Directory,
+        number: impl Fn(&Name) -> Option<u32>,
+        sim: &Sim<AnyNode, Between>,
+    ) -> Result<Self, SetupError> {
+        let steps = scenario.timeline.iter().map(|(name, step)| {
+            let planned = Planned::new((name, step), directory, &number)?;
+            Ok((Time::ZERO.after(step.at), planned))
+        });
+        let steps: Vec<_> = steps.collect::<Result<_, SetupError>>()?;
+        let mut habits = ByPhone::default();
+        for (name, group) in &scenario.groups {
+            if let Some(wait) = group.open_session_after {
+                let traffic = group.traffic.as_ref();
+                let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
+                let habit = Habit::new(wait, traffic, to, scenario.traffic_end());
+                habits.insert(directory.find(name)?, habit);
+            }
+        }
+        let restarts = |step: &&(Time, Planned)| matches!(step.1.does, Does::Restart);
+        let restarting: Vec<_> = steps.iter().filter(restarts).collect();
+        let fresh = sim.nodes().filter(|(id, node)| {
+            !matches!(node, AnyNode::Phone(_))
+                && restarting.iter().any(|(_, step)| step.who.can_have(*id))
+        });
+        let fresh = fresh.map(|(id, node)| (id, node.clone())).collect();
+        Ok(Self {
+            steps,
+            habits,
+            fresh,
+        })
+    }
+}
+
 /// Everything that is still to come. It is saved with the run.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Timeline {
@@ -109,11 +174,17 @@ pub(crate) struct Timeline {
     /// The line that waits for the event that was just announced.
     announced: Option<u64>,
     now: Time,
-    /// Whether something happened that waits for the network at the start.
-    has_begun: bool,
+    /// The moment at which nodes start, until the first step that waits for them begins.
+    starting: Option<Time>,
     /// When the AMF restarted last.
     amf_restarted: Option<Time>,
-    /// Who has begun the steps that others ask about.
+    /// What added each step, if somebody did while the run went on.
+    added_by: BTreeMap<u32, EventId>,
+    /// The steps of which others ask who has begun them.
+    asked_about: BTreeSet<u32>,
+    /// Whether that can be any step, because more can be added.
+    remembers: bool,
+    /// Who has begun those steps.
     begun: BTreeMap<u32, BTreeSet<NodeId>>,
     /// The phones that will open a data session by themselves, with the number of that in the
     /// queue, and when they were told to register.
@@ -136,6 +207,7 @@ enum Turn {
     /// What comes back, because it can go away again then.
     Undone,
     /// What is wrong with links from the start, which also strikes what nodes send as they start.
+    /// The same for what is added to a run and strikes from then on.
     LinksAtStart,
     Begun,
     /// What phones do by themselves, because a step can keep them from it.
@@ -193,54 +265,59 @@ enum Due {
 }
 
 impl Timeline {
-    /// Prepares the steps for a run in which every node is as it starts.
-    ///
-    /// # Errors
-    ///
-    /// If a name belongs to no node.
-    pub(crate) fn new(
-        scenario: &Scenario,
-        directory: &Directory,
-        sim: &Sim<AnyNode, Between>,
-    ) -> Result<Self, SetupError> {
-        let steps = scenario.timeline.iter();
-        let steps = steps.map(|step| Planned::new(step, scenario, directory));
-        let mut habits = ByPhone::default();
-        for (name, group) in &scenario.groups {
-            if let Some(wait) = group.open_session_after {
-                let traffic = group.traffic.as_ref();
-                let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
-                let habit = Habit::new(wait, traffic, to, scenario.traffic_end());
-                habits.insert(directory.find(name)?, habit);
-            }
-        }
+    /// Prepares a run that has not started.
+    pub(crate) fn new(scenario: &Scenario, sim: &Sim<AnyNode, Between>, steps: Addition) -> Self {
         let gnbs = sim.nodes().filter(|(_, node)| is_gnb(node));
         let mut timeline = Self {
             seed: scenario.seed,
             stop: Time::ZERO.after(scenario.stop.at),
-            steps: steps.collect::<Result<_, _>>()?,
-            habits,
             gnbs: gnbs.map(|(id, _)| id).collect(),
             ..Self::default()
         };
-        let restarts = |step: &&Planned| matches!(step.does, Does::Restart);
-        let restarting: Vec<_> = timeline.steps.iter().filter(restarts).collect();
-        let fresh = sim.nodes().filter(|(id, node)| {
-            !matches!(node, AnyNode::Phone(_))
-                && restarting.iter().any(|step| step.who.can_have(*id))
-        });
-        timeline.fresh = fresh.map(|(id, node)| (id, node.clone())).collect();
-        for (step, number) in scenario.timeline.values().zip(0..) {
-            let at = Time::ZERO.after(step.at);
-            let is_link = matches!(step.what, What::Messages(_));
-            let turn = if is_link && at == Time::ZERO {
+        timeline.add(steps, Time::ZERO, None);
+        timeline
+    }
+
+    /// Remembers who begins each step, because a step that is added later can ask for that.
+    pub(crate) fn remember(&mut self) {
+        self.remembers = true;
+    }
+
+    /// Adds steps, and what new phones do by themselves. The run is at `now`. What comes from the
+    /// steps that it has already is first at the same moment. `cause` is the event that adds them.
+    pub(crate) fn add(&mut self, new: Addition, now: Time, cause: Option<EventId>) {
+        let Addition {
+            steps,
+            habits,
+            fresh,
+        } = new;
+        self.habits.extend(habits);
+        self.fresh.extend(fresh);
+        for (at, step) in steps {
+            let number = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+            let turn = if matches!(step.does, Does::Strike) && at == now {
                 Turn::LinksAtStart
             } else {
                 Turn::Begun
             };
-            timeline.add(at, turn, number, Happens::Begins(number));
+            if at == now {
+                self.starting = Some(now);
+            }
+            self.asked_about.extend(step.who.step);
+            self.asked_about.extend(step.who.except);
+            self.added_by.extend(cause.map(|cause| (number, cause)));
+            self.steps.push(step);
+            self.enqueue(at, turn, number, Happens::Begins(number));
         }
-        Ok(timeline)
+    }
+
+    /// Lets a UDM that is still to restart know them.
+    pub(crate) fn add_subscribers(&mut self, subscribers: &BTreeMap<Supi, Subscriber>) {
+        for node in self.fresh.values_mut() {
+            if let AnyNode::Udm(udm) = node {
+                udm.add_subscribers(subscribers.clone());
+            }
+        }
     }
 
     /// The phones that some step may tell to misbehave.
@@ -261,12 +338,11 @@ impl Timeline {
         }
     }
 
-    /// Whether that comes after everything else at the same time. The network starts before
-    /// anybody uses it, or a gNB would turn phones away.
+    /// Whether that comes after everything else at the same time. New nodes start before
+    /// anybody uses them, or a gNB would turn phones away.
     pub(crate) fn gives_way(&self) -> bool {
         let first = self.queue.first_key_value();
-        !self.has_begun
-            && first.is_some_and(|(place, _)| place.at == Time::ZERO && place.turn >= Turn::Begun)
+        first.is_some_and(|(place, _)| self.starting == Some(place.at) && place.turn >= Turn::Begun)
     }
 
     pub(crate) fn act(
@@ -280,7 +356,9 @@ impl Timeline {
         if self.due.is_empty()
             && let Some((place, happens)) = self.queue.pop_first()
         {
-            self.has_begun |= place.turn >= Turn::Begun;
+            if place.turn >= Turn::Begun {
+                self.starting = None;
+            }
             match happens {
                 Happens::Begins(step) => return self.begin(step, nodes, faults),
                 Happens::NextRound(round, step, members) => {
@@ -345,7 +423,7 @@ impl Timeline {
         }
     }
 
-    fn add(&mut self, at: Time, turn: Turn, rank: u32, happens: Happens) -> u64 {
+    fn enqueue(&mut self, at: Time, turn: Turn, rank: u32, happens: Happens) -> u64 {
         let number = self.next_number;
         self.next_number += 1;
         let place = Place {
@@ -412,14 +490,15 @@ impl Timeline {
             faults.start(number);
         }
         if let Some(end) = end.filter(|end| *end < self.stop) {
-            self.add(end, Turn::Undone, number, Happens::Ends(number));
+            self.enqueue(end, Turn::Undone, number, Happens::Ends(number));
         }
         if let Some(next) = next.filter(|next| *next < self.stop) {
             let next_round = Happens::NextRound(round.saturating_add(1), number, nodes);
-            self.add(next, Turn::Begun, number, next_round);
+            self.enqueue(next, Turn::Begun, number, next_round);
         }
         self.announce(number, false, times);
-        Some(say(
+        Some(self.say(
+            number,
             TIMELINE,
             if round == 1 {
                 StepEvent::Began {
@@ -454,11 +533,12 @@ impl Timeline {
         let next = next.map(|next| now.after(next.wait));
         if let Some(next) = next.filter(|next| *next < self.stop) {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
-            self.add(next, Turn::Begun, number, next_stage);
+            self.enqueue(next, Turn::Begun, number, next_stage);
         }
         self.announce(number, false, times);
         let members = nodes.len();
-        Some(say(
+        Some(self.say(
+            number,
             TIMELINE,
             if stage == 1 {
                 StepEvent::Began {
@@ -493,7 +573,17 @@ impl Timeline {
             Does::Tell(_) | Does::Restart | Does::Disconnect => (TIMELINE, None),
         };
         self.announce(number, true, times.into_iter().collect());
-        Some(say(node, StepEvent::Undone(name)))
+        Some(self.say(number, node, StepEvent::Undone(name)))
+    }
+
+    /// The only cause is what added the step. It never names what it waited for, or what waits for
+    /// a fault would count as a part of it.
+    fn say(&self, step: u32, node: NodeId, event: StepEvent) -> Action<AnyNode> {
+        Action::Report(Report {
+            node,
+            cause: self.added_by.get(&step).copied(),
+            event: Event::Step(event),
+        })
     }
 
     /// Lets these do something because of an event that is about to be published.
@@ -503,7 +593,7 @@ impl Timeline {
         };
         let turn = if undoes { Turn::Undone } else { Turn::Begun };
         let line = self.next_number;
-        self.add(*first, turn, step, Happens::Next(line));
+        self.enqueue(*first, turn, step, Happens::Next(line));
         self.announced = Some(line);
         let line_of_step = Line {
             step,
@@ -567,7 +657,7 @@ impl Timeline {
             return;
         };
         let does = step.does.clone();
-        if step.is_asked_about {
+        if self.remembers || self.asked_about.contains(&number) {
             self.begun.entry(number).or_default().insert(node);
         }
         let step = number;
@@ -628,7 +718,7 @@ impl Timeline {
             && let Some(habit) = self.habits.get(phone)
         {
             let at = self.now.after(habit.wait);
-            let number = self.add(at, Turn::Habits, 0, Happens::Opens(phone, cause));
+            let number = self.enqueue(at, Turn::Habits, 0, Happens::Opens(phone, cause));
             self.opening.insert(phone, (number, self.now));
         }
         expected.told(self.now, phone, order);
@@ -709,15 +799,6 @@ impl Timeline {
         let mut turns = turns.iter();
         turns.any(|(at, node)| *at <= self.now && *node == AMF)
     }
-}
-
-/// Without a cause, or what waits for a fault would count as a part of it.
-fn say(node: NodeId, event: StepEvent) -> Action<AnyNode> {
-    Action::Report(Report {
-        node,
-        cause: None,
-        event: Event::Step(event),
-    })
 }
 
 const fn is_gnb(node: &AnyNode) -> bool {

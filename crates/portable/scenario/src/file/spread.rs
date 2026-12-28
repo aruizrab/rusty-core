@@ -15,7 +15,7 @@ use crate::{Part, Repeat, Spread, Stage};
 const MOST_ROUNDS: u32 = 1_000_000;
 
 /// One of the parts in which a step happens. It has either `share` or `count`.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Stage")]
 pub(super) struct StageFile {

@@ -105,6 +105,10 @@ impl<T> ByPhone<T> {
         let position = node.as_u64() - first.as_u64();
         (position < u64::from(*count)).then_some(about)
     }
+
+    pub(crate) fn extend(&mut self, more: Self) {
+        self.0.extend(more.0);
+    }
 }
 
 impl Directory {

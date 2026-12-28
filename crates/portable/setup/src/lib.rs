@@ -3,6 +3,7 @@
 //! [`Simulation::new`] turns a scenario into nodes that are ready to run. All
 //! of them are of the type [`AnyNode`], which joins the state machines of the
 //! core, the radio and the phones. [`Between`] tells the phones what to do.
+//! [`Simulation::change`] adds phones and steps while it runs.
 //!
 //! A scenario does not contain keys, only the seed from which both sides get
 //! them: the simulated phone through [`SimKeys::derive`], and the core through
@@ -43,4 +44,4 @@ pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use simulation::{SetupError, Simulation, signaling_address};
 pub use subscribers::subscribers;
-pub use timeline::{StepEvent, StepName};
+pub use timeline::{Change, StepEvent, StepName, TIMELINE, TIMELINE_NAME};

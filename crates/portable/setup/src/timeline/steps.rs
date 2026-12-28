@@ -7,7 +7,7 @@ use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
     self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Scenario, Spread, Step, What, Withdrawal, chance,
+    Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -41,8 +41,6 @@ pub(super) struct Planned {
     /// The time from one round to the next, and how many there are.
     pub(super) repeat: Option<(Duration, Option<u32>)>,
     pub(super) lasts: Option<Duration>,
-    /// Whether other steps choose by who has begun this one.
-    pub(super) is_asked_about: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,17 +100,10 @@ pub(super) struct Habit {
 impl Planned {
     pub(super) fn new(
         (name, step): (&Name, &Step),
-        scenario: &Scenario,
         directory: &Directory,
+        number: impl Fn(&Name) -> Option<u32>,
     ) -> Result<Self, SetupError> {
-        let steps = || scenario.timeline.keys().zip(0..);
-        let number = |name: &Name| {
-            let mut steps = steps();
-            steps
-                .find(|(other, _)| *other == name)
-                .map(|(_, number)| number)
-        };
-        let choice = |who| Choice::new(who, directory, number);
+        let choice = |who| Choice::new(who, directory, &number);
         let (who, does) = match &step.what {
             What::Phones { who, action } => {
                 (choice(who)?, Does::Tell(Order::new(action, directory)?))
@@ -161,15 +152,6 @@ impl Planned {
                 (Choice::only(PCF), Does::ChangePolicy(change, revert))
             }
         };
-        let asks = |other: &Step| match &other.what {
-            What::Phones { who, .. } | What::Restart(who) | What::Disconnect(who) => {
-                who.step.as_ref() == Some(name) || who.except.as_ref() == Some(name)
-            }
-            What::Messages(_)
-            | What::WithdrawSlice(_)
-            | What::ChangePolicy(_)
-            | What::ChangePhoneRate(_) => false,
-        };
         let stages = step.stages.iter().map(|stage| Stage {
             until: stage.until,
             wait: stage.wait,
@@ -188,7 +170,6 @@ impl Planned {
                 .repeat
                 .map(|Repeat { every, times, .. }| (every, times)),
             lasts: step.lasts,
-            is_asked_about: scenario.timeline.values().any(asks),
         })
     }
 
