@@ -8,7 +8,7 @@
 use rusty_core_node::{
     Ctx, EventId, EventKind, HideKeys, Input, Node, NodeId, Observer, RunEvent, Time,
 };
-use rusty_core_sim::{Action, Hook, Interference, Report, Sending, Sim};
+use rusty_core_sim::{Action, Hook, Interference, Nodes, Report, Sending, Sim};
 use serde::{Deserialize, Serialize};
 
 const NODE: NodeId = NodeId::new(1, 0);
@@ -65,7 +65,7 @@ impl Hook<Echo> for Counter {
         None
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<Echo>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<Echo>) -> Option<Action<Echo>> {
         None
     }
 

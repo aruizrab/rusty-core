@@ -10,10 +10,11 @@ Usage:
   rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
                                        it in a new directory
   rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
-                   [--record <directory>] <file>...
+                   [--part <index>/<count>] [--record <directory>] <file>...
                                        Run many scenarios side by side, each with
                                        every seed, and record each in a directory
-                                       of its own
+                                       of its own. With --part, do only one of
+                                       several parts, counted from 0
   rusty-core run <configuration> <keys> [<directory>]
                                        Run a core for radios outside until it is
                                        interrupted, and record it in a new directory
@@ -49,6 +50,7 @@ Only the program for Linux has `run`. `--help` works only without a command befo
 
 - **Recording:** `sim`, `play`, `restore`, `fork` and `run` record if a directory is their last argument, and `batch` with
   `--record`. The directory must not exist yet, so nothing is overwritten. The directory above it is made if it is missing.
+  Only the directory of `batch` may exist, because a batch [goes on where it was](scenarios.md#many-at-once).
   [Datasets](datasets.md) describes the files.
 - **Exit code:** 0 if it worked, 1 if it did not, and 2 if the command itself is wrong. For `sim`, `play` and `batch`, a
   run in which a phone or gNB [did not get what it should](scenarios.md#run) counts as failed, unless the scenario has a step
