@@ -304,10 +304,7 @@ impl Udm {
     fn forget_former_amf(&mut self, amf: NodeId, guami: Guami, ctx: &mut Ctx<'_, Self>) {
         ctx.emit(|| Event::PeerRestarted(amf));
         self.serving_amfs.retain(|supi, known| {
-            let Some(by) = known.by else {
-                return known.said_by.0 != amf;
-            };
-            let is_served = by != guami;
+            let is_served = known.by != Some(guami);
             if !is_served {
                 ctx.emit(|| Event::AmfDeregistered(*supi));
             }

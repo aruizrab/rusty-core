@@ -540,3 +540,62 @@ fn slow_messages_undo_nothing() {
         stays_consistent(seed, xn, &fault);
     }
 }
+
+/// The first change of a policy arrives when the SMF has gone back to what was before.
+#[test]
+fn a_late_change_of_a_policy_does_not_bring_old_limits_back() {
+    // The ping keeps it connected, or it would get the limits when it comes back.
+    let phone = [(1000, "register"), (2000, "open_session"), (15_000, "ping")];
+    let change = "do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps";
+    let timeline = format!(
+        "{}  slower: {{at: 6s, for: 6s, who: pcf, {change}}}\n",
+        in_order(steps("p1", &phone))
+    );
+    let fault = on_sbi("smf", "amf", 6000, "do: delay, by: 17s");
+    let mut run = Run::new(&["p1"], &timeline, &fault, 30);
+    let limits = |run: &Run| run.phone("p1").data_sessions().next().unwrap().1.ambr;
+    run.until(5000);
+    let before = limits(&run);
+    run.until(30_000);
+    assert_eq!(limits(&run), before);
+    run.all_agree("in the end");
+}
+
+/// The AMF gives up after a second, and the phone comes back over the new gNB. Then the request
+/// arrives that would have packets go to the tunnel from before.
+#[test]
+fn a_late_path_switch_does_not_cut_a_phone_off() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro, measure_every: 100ms}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 36km/h}
+timeline:
+  go: {at: 1s, who: bus, do: register}
+";
+    let end = "capture: {interfaces: []}\nstop: {at: 80s}\n";
+    for by in ["900ms", "1100ms", "1500ms", "4s"] {
+        let fault = on_sbi("amf", "smf", 31_700, &format!("do: delay, by: {by}"));
+        let scenario = Scenario::parse(&format!("{yaml}{fault}{end}")).unwrap();
+        let mut run = Run {
+            simulation: Simulation::new(&scenario).unwrap(),
+            phones: Vec::new(),
+        };
+        run.until(40_000);
+        let received = |run: &Run| run.phone("bus-1").traffic().received.packets;
+        let before = received(&run);
+        run.until(60_000);
+        assert_eq!(received(&run) - before, 100, "{by}");
+    }
+}
