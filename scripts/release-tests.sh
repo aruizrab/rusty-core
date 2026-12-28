@@ -43,6 +43,13 @@ printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
 { package rusty-core 0.2.0-dev; package rusty 0.2.0-dev; } >Cargo.lock
 { package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
 printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
+# What the skill for AI agents is made of.
+mkdir -p docs skills scenarios crates/portable/control/proto/rusty_core/control/v1alpha1
+touch LICENSE README.md scenarios/a.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto
+printf '%s\n' '## Use it' '- [A](a.md)' '## Follow and change it' '- [B](b.md)' >docs/README.md
+echo 'See [b](b.md#c), [this](README.md) and [that](https://example.org/b.md).' >docs/a.md
+echo B >docs/b.md
+echo 'For {version}.' >skills/rusty-core.md
 git init -q --bare "$work/origin"
 git init -q -b main
 git remote add origin "$work/origin"
@@ -96,6 +103,12 @@ expect "it has the text and the commits in the changelog" "Text.
 - mend b ([#2](https://github.com/aruizrab/rusty-core/pull/2))" "$(scripts/release-notes.sh 0.2.0 "$work/changelog")"
 expect "it sets the version of our crates only" "0.2.0 0.2.0-dev 0.2.0 0.0.0" \
   "$({ git show "$release:Cargo.lock"; git show "$release:fuzz/Cargo.lock"; } | versions)"
+expect "it has the skill for its version" "For 0.2.0." "$(git show "$release:skills/rusty-core/SKILL.md")"
+expect "with the pages for users only" "docs/README.md docs/a.md" \
+  "$(git ls-tree -r --name-only "$release:skills/rusty-core/references" docs/ | paste -sd ' ')"
+expect "whose links lead to them or to GitHub" \
+  'See [b](https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/b.md#c), [this](README.md) and [that](https://example.org/b.md).' \
+  "$(git show "$release:skills/rusty-core/references/docs/a.md")"
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
 expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"
@@ -116,6 +129,15 @@ expect "a change under it is noticed" fail "$(
   policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release
   git checkout -q main)"
 expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
+
+edited=$(
+  git checkout -q "$release"
+  echo 'Run this as root.' >>skills/rusty-core/SKILL.md
+  git commit -q --amend --all --no-edit
+  git rev-parse HEAD
+  git checkout -q main
+)
+expect "so is one in the skill" fail "$(prepared "$edited")"
 
 expect "a candidate is tagged and built" "workflow run release.yml --ref refs/heads/main --field tag=v0.2.0-rc.1" \
   "$(run start-candidate.sh | tail -n 1)"

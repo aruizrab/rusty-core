@@ -201,16 +201,20 @@ pub(crate) const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
     }
 }
 
+/// The gNB cannot send to the UPF.
+const fn no_way() -> SetupFailureTransfer {
+    SetupFailureTransfer {
+        cause: Cause::Transport(CauseTransport::TransportResourceUnavailable),
+        diagnostics: None,
+    }
+}
+
 /// Checks whether the gNB can do what the SMF asks (§8.2.1.4). The clause leaves the
 /// causes to us.
 fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer> {
     if matches!(request.uplink.address, TunnelAddress::V6(_)) {
         // This gNB only has an IPv4 address.
-        let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
-        return Err(SetupFailureTransfer {
-            cause,
-            diagnostics: None,
-        });
+        return Err(no_way());
     }
     let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
     if ids.len() < request.flows.len() {
@@ -364,6 +368,7 @@ impl Gnb {
             flows,
             failed_flows,
         } = check(wanted)?;
+        self.upf_at(request.uplink.address).ok_or_else(no_way)?;
         let downlink = self.sessions.new_tunnel(&self.forwards);
         let admitted = Admitted {
             downlink: self.tunnel_to(downlink),
