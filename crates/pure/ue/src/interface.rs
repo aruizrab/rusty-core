@@ -650,6 +650,9 @@ pub enum SessionFailure {
     Aborted(SmCause),
     /// The network did not answer, however often the phone asked.
     NoAnswer,
+    /// The phone did not ask, because T3525 runs: the network did not answer its last service
+    /// requests (TS 24.501 §5.6.1.7 a).
+    Pausing,
     /// The connection ended before the network answered.
     ConnectionLost,
     /// The phone is not registered any more, or registers again.
@@ -688,6 +691,9 @@ impl fmt::Display for SessionFailure {
             }
             Self::UnknownToNetwork => "the network does not have it",
             Self::NoAnswer => "the network did not answer",
+            Self::Pausing => {
+                "the phone asks for nothing for a minute, because the network did not answer"
+            }
             Self::ConnectionLost => "the connection ended too early",
             Self::RegistrationEnded => "the registration ended",
             Self::NotConnected => "the phone is not registered or has no connection",

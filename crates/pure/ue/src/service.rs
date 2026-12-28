@@ -172,7 +172,7 @@ impl Registered {
     pub(crate) fn needs_connection(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
         let service = self.service.get_or_insert_default();
         match service.limit {
-            Limit::Pausing(_) => errand.fail(SessionFailure::NoAnswer, ctx),
+            Limit::Pausing(_) => errand.fail(SessionFailure::Pausing, ctx),
             Limit::Barred { cause, .. } => errand.fail(SessionFailure::ServiceRejected(cause), ctx),
             Limit::None => service.errands.push(errand),
         }

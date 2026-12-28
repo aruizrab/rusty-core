@@ -34,10 +34,31 @@ const PING: &str = concat!(
 );
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
         .args(args)
         .output()
-        .expect("the binary should start")
+        .expect("the binary should start");
+    if args.first() == Some(&"sim") {
+        assert_tells_in_words(&String::from_utf8_lossy(&output.stdout));
+    }
+    output
+}
+
+/// No line about an event is the debug text of a type, which starts with its name, and none has the
+/// fields of a type in it.
+fn assert_tells_in_words(printed: &str) {
+    for line in printed.lines() {
+        let mut words = line.split_whitespace();
+        if words.next().is_none_or(|time| time.parse::<f64>().is_err()) {
+            // It is not about an event.
+            continue;
+        }
+        let first = words.nth(1).unwrap_or_default();
+        assert!(!first.starts_with(char::is_uppercase), "{line}");
+        for sign in ["{", "Some(", "<redacted>"] {
+            assert!(!line.contains(sign), "{line}");
+        }
+    }
 }
 
 #[test]
@@ -308,6 +329,44 @@ fn a_phone_without_a_data_session_gets_no_answer() {
     assert!(text.ends_with("1 of 1 phones registered\n"), "{text}");
 }
 
+/// The core calls a sleeping phone, and the UPF keeps the packet meanwhile. Later the core restarts,
+/// and the phone asks for nothing after five requests without an answer.
+#[test]
+fn a_sleeping_phone_is_shown_in_words() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let (network, _) = example.split_once("\ncapture:").unwrap();
+    let gnb = "    tracking_area: \"000001\"\n";
+    assert!(network.contains(gnb), "{network}");
+    let network = network.replace(gnb, &format!("{gnb}    inactivity_timer: 10s\n"));
+    let steps = "
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  connect: {at: 2s, who: phone-1, do: open_session}
+  ping: {at: 3s, who: phone-1, do: ping}
+  late: {at: 3s, for: 1ms, do: delay, by: 27s, who: {interface: n6, from: internet}}
+  silence: {at: 50s, do: drop, who: {interface: n2, from: gnb-1}}
+  ping-again: {at: 60s, who: phone-1, do: ping}
+  second: {at: 140s, who: phone-1, do: open_session, session: 2}
+
+capture: {interfaces: []}
+stop: {at: 150s}
+";
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sleeping.yaml");
+    std::fs::write(&path, format!("{network}{steps}")).unwrap();
+
+    let output = run(&["sim", path.to_str().unwrap()]);
+
+    let text = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "amf       calls a phone that is not connected\n",
+        "upf       keeps 1 packet (84 octets) for session ",
+        "phone-1   could not open data session 2: the phone asks for nothing for a minute, \
+         because the network did not answer\n",
+    ] {
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
 /// The run does what it should, so it is a success.
 #[test]
 fn a_phone_can_leave_in_every_way() {
@@ -353,7 +412,7 @@ fn a_phone_can_leave_in_every_way() {
             "udm       recorded that no AMF serves a phone any more\n",
             "smf       ended session 1 of a phone\n",
             "phone-1   has no data session 1 any more: ",
-            "gnb-1     released phone-1: Command(Some(Nas(Deregister)))\n",
+            "gnb-1     released phone-1: the AMF wanted it (Nas(Deregister))\n",
             ", 0 of 1 phones registered, 2 pings answered\n",
         ]) {
             assert!(text.contains(line), "{line} is not in {text}");
