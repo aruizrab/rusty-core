@@ -91,6 +91,9 @@ The canvas plays what the filters let through, and nothing else.
   line to the next.
 - **About this run** has the hash of the scenario, the seed and the version, to [repeat the run](datasets.md#repeat-a-run).
 
+If a recording of `run` has [gaps](run.md), the console does not say so yet
+([#658](https://github.com/aruizrab/rusty-core/issues/658)). A message whose arrival is in a gap looks like a lost one.
+
 ## What the console works out by itself
 
 The table does not say two things, so the console derives them from the causes. They can be wrong where the table says too little. For example, the AMF

@@ -57,6 +57,7 @@ pub(crate) fn accept() -> EstablishmentAccept {
         flows: vec![FlowDescription {
             flow,
             five_qi: FiveQi::new(9).unwrap(),
+            rates: None,
         }],
         dnn: None,
     }

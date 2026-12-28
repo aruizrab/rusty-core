@@ -68,6 +68,7 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
+| `missing` | Only if a [core in real time](run.md) with `allow_gaps` did not wait for its recording. A list of gaps, each with the numbers of its first and last event (`first_event`, `last_event`), how many `events` are missing, and the times of these two (`from_ns`, `until_ns`). These events are neither in the tables nor in the captures, and `cause` of others can name them. Measurements in a gap are there, so their totals are right |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
 

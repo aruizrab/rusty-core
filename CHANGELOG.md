@@ -38,11 +38,14 @@ says how a new section is made.
   [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
   `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
   `NoPolicy` of the AMF are new.
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
+- The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
-- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
-- The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
+- On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
+  a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
+  `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
 
 ## [0.3.0] - 2026-12-28
 

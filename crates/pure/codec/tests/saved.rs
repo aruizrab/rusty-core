@@ -3,13 +3,12 @@
 
 use std::fmt::Debug;
 
-use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_codec::{
     nas::sm::{
         Direction, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, Transaction,
     },
     ngap::{AmfUeNgapId, Cause, CauseNas, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause},
-    session::FiveQi,
+    session::{Ambr, BitRate, FiveQi, FlowRates},
 };
 use rusty_core_types::Qfi;
 use serde::{Serialize, de::DeserializeOwned};
@@ -66,8 +65,26 @@ fn values_survive() {
         &FlowDescription {
             flow: Qfi::new(1).unwrap(),
             five_qi: FiveQi::new(9).unwrap(),
+            rates: None,
         },
         r#"{"flow":1,"five_qi":9}"#,
+    );
+    let rate = |rate| BitRate::new(rate).unwrap();
+    check(
+        &FlowDescription {
+            flow: Qfi::new(1).unwrap(),
+            five_qi: FiveQi::new(1).unwrap(),
+            rates: Some(FlowRates {
+                guaranteed_downlink: rate(1),
+                guaranteed_uplink: rate(2),
+                maximum_downlink: rate(3),
+                maximum_uplink: rate(4),
+            }),
+        },
+        concat!(
+            r#"{"flow":1,"five_qi":1,"rates":{"guaranteed_downlink":1,"#,
+            r#""guaranteed_uplink":2,"maximum_downlink":3,"maximum_uplink":4}}"#
+        ),
     );
 }
 
