@@ -140,8 +140,7 @@ Files are found from the directory of the configuration. Both kinds of files wit
 
 ## Who can use it
 
-**Whoever has the token can do everything that the API can do.** There are no roles yet
-([#195](https://github.com/aruizrab/rusty-core/issues/195)).
+**Whoever has the token can do everything that the API can do.** There are no roles.
 
 - By default, only programs on the same machine reach it, and they need the token too, because others can use the same machine.
 - It refuses to listen where other machines could reach it without TLS, because they could read the token on its way. It speaks TLS 1.3.
