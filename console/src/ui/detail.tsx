@@ -7,7 +7,16 @@ import { messageOf } from "../run/load.ts";
 import { betterAt } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import type { Content } from "../run/source.ts";
-import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival, withRepeats } from "../run/view.ts";
+import {
+  answersLostBefore,
+  causesOf,
+  effectsOf,
+  groupOf,
+  lostBefore,
+  neverArrived,
+  withoutArrival,
+  withRepeats,
+} from "../run/view.ts";
 import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
 import { count, decibels, duration, nameOf, seconds, sentence } from "../text.ts";
 
@@ -189,6 +198,7 @@ const MOST_STEPS = 30;
 function Causes({ run, row }: { run: Run; row: number }) {
   const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
   const lost = useMemo(() => lostBefore(run, row), [run, row]);
+  const answers = useMemo(() => answersLostBefore(run, row), [run, row]);
   const most = useSignal(FIRST_STEPS);
   /** The first rows of the repeated timers that somebody opened. */
   const opened = useSignal<ReadonlySet<number>>(new Set());
@@ -206,20 +216,13 @@ function Causes({ run, row }: { run: Run; row: number }) {
   return (
     <section>
       <h3>Why it happened</h3>
-      {lost.length > 0 && (
-        <>
-          <p>When this timer was set, this was sent and never arrived:</p>
-          <ul class="steps">
-            {lost.slice(0, MOST_STEPS).map((other) => (
-              <li key={other}>
-                <Step run={run} row={other} />
-              </li>
-            ))}
-          </ul>
-          {lost.length > MOST_STEPS && <p class="soft">And {count(lost.length - MOST_STEPS, "other message")}.</p>}
-          <p>The causes, from the last to the first:</p>
-        </>
-      )}
+      <Lost run={run} rows={lost}>
+        When this timer was set, this was sent and never arrived:
+      </Lost>
+      <Lost run={run} rows={answers}>
+        What was sent when this timer was set led to this, which never arrived:
+      </Lost>
+      {lost.length + answers.length > 0 && <p>The causes, from the last to the first:</p>}
       {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
       <ol class="steps">
         {steps.map((part, at) => {
@@ -273,6 +276,23 @@ function repeated(run: Run, rows: number[]): string {
   const times = rows.filter((row) => run.kind[row] === kinds.timer_expired).length;
   const length = duration((run.time[row] as number) - (run.time[first] as number));
   return `The timer ${nameOf(run, row)} of ${run.nodes[run.node[row] as number]} ran out ${count(times, "time")} in ${length}`;
+}
+
+function Lost({ run, rows, children }: { run: Run; rows: number[]; children: ComponentChildren }) {
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <p>{children}</p>
+      <ul class="steps">
+        {rows.slice(0, MOST_STEPS).map((row) => (
+          <li key={row}>
+            <Step run={run} row={row} />
+          </li>
+        ))}
+      </ul>
+      {rows.length > MOST_STEPS && <p class="soft">And {count(rows.length - MOST_STEPS, "other message")}.</p>}
+    </>
+  );
 }
 
 function Effects({ run, row }: { run: Run; row: number }) {

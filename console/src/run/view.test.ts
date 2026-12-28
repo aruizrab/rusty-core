@@ -8,6 +8,7 @@ import { PROCEDURES } from "./derive.ts";
 import { load, open } from "./load.ts";
 import { kindNumber, NONE } from "./run.ts";
 import {
+  answersLostBefore,
   causesOf,
   effectsOf,
   endOfLost,
@@ -252,6 +253,34 @@ describe("why something happened", () => {
     assert.deepEqual(lengths(off, on, off, on, [expired, 1, 2], [set, 1, 2]), [4, 1, 1]);
     assert.deepEqual(lengths([sent, 1, 1], [sent, 1, 1], [sent, 1, 1], [sent, 1, 1]), [1, 1, 1, 1]);
     assert.deepEqual(lengths(), []);
+  });
+
+  test("names the lost answer to what was sent, but nothing after the node had one", async () => {
+    // gnb-1 asks twice. The first answer is lost. The second one arrives, and what gnb-1 then causes is lost.
+    const sent = (id: number, cause: number, node: string, peer: string, name: string) =>
+      ({ id, cause, node, peer, name, kind: "sent", interface: "n2" }) as const;
+    const arrives = (id: number, cause: number, node: string) => ({ id, cause, node, kind: "received" });
+    const drop = (id: number, cause: number) => ({ id, cause, node: "amf", kind: "fault", name: "Dropped" });
+    const timer = (id: number, cause: number, kind: string) => ({ id, cause, node: "gnb-1", kind, name: "Retry" });
+    const events = [
+      { id: 0, node: "gnb-1", kind: "started" },
+      ...[sent(1, 0, "gnb-1", "amf", "Ask"), timer(2, 0, "timer_set"), arrives(3, 1, "amf")],
+      ...[sent(4, 3, "amf", "smf", "Look"), drop(5, 4)],
+      ...[sent(6, 3, "amf", "gnb-1", "Answer"), drop(7, 6)],
+      timer(8, 2, "timer_expired"),
+      ...[sent(9, 8, "gnb-1", "amf", "Ask"), timer(10, 8, "timer_set"), arrives(11, 9, "amf")],
+      ...[sent(12, 11, "amf", "gnb-1", "Answer"), arrives(13, 12, "gnb-1")],
+      ...[sent(14, 13, "gnb-1", "amf", "Done"), arrives(15, 14, "amf")],
+      ...[sent(16, 15, "amf", "gnb-1", "Thanks"), drop(17, 16)],
+      timer(18, 10, "timer_expired"),
+    ];
+    const lines = events.map((event) => `${JSON.stringify({ time_ns: event.id >= 8 ? 1 : 0, ...event })}\n`);
+    const { source } = await open({ name: "answers", jsonl: new File(lines, "events.jsonl") });
+    const { run } = await load(source, {}, () => {});
+    assert.deepEqual([...answersLostBefore(run, 8)], [6]);
+    assert.deepEqual(lostBefore(run, 8), []);
+    assert.deepEqual(answersLostBefore(run, 18), []);
+    assert.deepEqual(answersLostBefore(run, 6), []);
   });
 
   test("goes forward too", () => {

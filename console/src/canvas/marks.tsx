@@ -35,8 +35,14 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
  * Wide lines that nobody sees, for the pointer and the keys. They are one place in the order of tabs, and the arrow
  * keys go from one to the next.
  */
-export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link, event?: MouseEvent) => void }) {
-  const { links, marks, onOpen } = props;
+export function Grips(props: {
+  links: Link[];
+  marks: Mark[];
+  /** The one that a click would open. */
+  under: string | undefined;
+  onOpen: (link: Link, event?: MouseEvent) => void;
+}) {
+  const { links, marks, under, onOpen } = props;
   const current = useSignal<string | undefined>(undefined);
   const at = Math.max(
     links.findIndex(({ key }) => key === current.value),
@@ -64,7 +70,7 @@ export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link
           // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
           <line
             key={link.key}
-            class="grip"
+            class={`grip${link.key === under ? " under" : ""}`}
             data-line={link.key}
             role="button"
             tabindex={nth === at ? 0 : -1}

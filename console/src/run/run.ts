@@ -91,7 +91,7 @@ export interface Run extends Table {
   procedure: Int8Array;
   /**
    * For a message that was sent, the row in which it arrived first, or `OUTSIDE` if it could have
-   * arrived after the open part. For what happened to it, the row in which it was sent.
+   * arrived after the open part. For what happened to it, the row in which it was sent. For a fault that struck one outside of the part, `OUTSIDE`.
    */
   message: Int32Array;
   /** Where the octets and `data` of an event are in the file. The table has those of a message only where it was sent or changed. */
