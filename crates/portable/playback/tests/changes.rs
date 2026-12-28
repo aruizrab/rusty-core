@@ -510,6 +510,12 @@ fn slices_and_policies_change_live_too() {
             "pcf",
             "PolicyChanged",
         ),
+        (
+            POLICIES,
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, phone_rate: {uplink: 3Mbps, downlink: 3Mbps}}}",
+            "pcf",
+            "PhonesLimited",
+        ),
     ] {
         let mut playback = start(yaml);
         let mut lines = Lines::new(&playback);

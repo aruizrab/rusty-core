@@ -346,34 +346,9 @@ fn list(things: impl IntoIterator<Item = impl fmt::Display>) -> String {
     things.join(", ")
 }
 
-const fn nausf_name(message: &nausf::Message) -> &'static str {
-    match message {
-        nausf::Message::Authenticate(_) => "authentication request",
-        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-            "authentication challenge"
-        }
-        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-            "authentication error"
-        }
-        nausf::Message::Confirm(_) => "authentication confirmation request",
-        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
-        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-            "authentication confirmation error"
-        }
-        nausf::Message::ContinueEap(_) => "EAP response",
-        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-            Ok(nausf::EapStep::Request(_)) => "EAP request",
-            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                "authentication result"
-            }
-            Err(_) => "authentication error",
-        },
-    }
-}
-
 fn change_name(change: &Change) -> String {
     let named = |what: &str, names: &[String]| {
-        (!names.is_empty()).then(|| format!("{what} {}", names.join(", ")))
+        (!names.is_empty()).then(|| format!("{what} {}", list(names)))
     };
     let parts = [
         named("phones", &change.phones),
