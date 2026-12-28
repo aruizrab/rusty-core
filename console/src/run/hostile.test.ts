@@ -9,7 +9,7 @@ import { capture, messagesOf } from "./capture.ts";
 import { Glimpses } from "./derive.ts";
 import type { Dataset } from "./files.ts";
 import { openJsonl } from "./jsonl.ts";
-import { load, open } from "./load.ts";
+import { load, messageOf, open } from "./load.ts";
 import { openParquet } from "./parquet.ts";
 import { type Column, little, pageOf, parquetFile, varint } from "./parquet-file.ts";
 import { siteOf } from "./radio.ts";
@@ -179,6 +179,23 @@ describe("a table with too much in it", () => {
     const add = (id: number) => table.add({ ...event, id, time: 0, place: id, node: String(id).padEnd(1000) });
     for (let id = 0; id < 100_000; id++) add(id);
     assert.throws(() => add(100_000), /do not fit/);
+  });
+
+  test("has more names of messages than the page needs", () => {
+    const table = new TableBuilder();
+    const add = (id: number) => table.add({ ...event, id, time: 0, place: id, name: `n${id}` });
+    for (let id = 0; id < 100_000; id++) add(id);
+    assert.throws(() => add(100_000), /more than 100,000 different names/);
+  });
+
+  test("has a long text where the console says what is wrong", async () => {
+    const long = "A".repeat(2_000_000);
+    await assert.rejects(read({ jsonl: jsonl({ ...event, id: long }) }), /^Error: An event has no number\.$/);
+    const { source } = await open({ name: "hostile", jsonl: jsonl({ ...event, id: long, octets: "zz" }) });
+    const error = await source.content(0).catch((error) => error);
+    assert.equal(messageOf(error), `The octets of event "${"A".repeat(479)}…`);
+    assert.equal(messageOf(new Error("Short.")), "Short.");
+    assert.equal(messageOf(long).length, 501);
   });
 
   test("has more nodes than the page can look at", () => {

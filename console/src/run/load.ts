@@ -12,6 +12,8 @@ import type { Source, Span } from "./source.ts";
 
 /** One of a real run has a few thousand octets. */
 const LARGEST_MANIFEST = 1 << 20;
+/** What the console says itself is much shorter. */
+const LONGEST_MESSAGE = 500;
 
 /** What part of a run to open. */
 export interface Part {
@@ -234,5 +236,7 @@ async function nameByNumber(run: Run, source: Source, numbers: Numbers): Promise
 }
 
 export function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  // It can quote the file, and the page would need minutes for a word with millions of characters.
+  return message.length > LONGEST_MESSAGE ? `${copied(message.slice(0, LONGEST_MESSAGE))}…` : message;
 }

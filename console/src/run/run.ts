@@ -11,6 +11,8 @@ export const SEARCHED = 16_000_000;
 const LONGEST_NAME = 1000;
 /** The different names of all nodes together, and those of everything else that has one. All are in the memory of the page. A million phones need 14 million. */
 const MOST_NAMES = 100_000_000;
+/** What messages, timers and steps are called. Rusty Core has a few hundred names of its own, and a scenario names its steps. */
+const MOST_OTHERS = 100_000;
 /** The page looks at each of them more than once. The largest runs have 500,000 phones. */
 const MOST_NODES = 1_000_000;
 /** So many times can the number of an event be put before that of another one. */
@@ -186,7 +188,7 @@ export class TableBuilder {
     const at = this.count;
     if (at === this.#id.length) this.#grow();
     // The file can come from a stranger. Everything else relies on causes that lead backwards.
-    if (Number.isNaN(row.id)) throw new Error("An event has no number.");
+    if (typeof row.id !== "number" || Number.isNaN(row.id)) throw new Error("An event has no number.");
     if (!Number.isSafeInteger(row.id) || row.id < 0) throw new Error(`${row.id} is not the number of an event.`);
     if (!Number.isFinite(row.time)) throw new Error(`Event ${row.id} does not say when it happened.`);
     if (!(row.time >= (at === 0 ? 0 : (this.#time[at - 1] as number)))) {
@@ -207,6 +209,11 @@ export class TableBuilder {
     this.#place[at] = row.place;
     if (this.#kinds.list.length > 1000 || this.#interfaces.list.length > 1000) {
       throw new Error("The table has more than 1,000 kinds of events or interfaces, so it is not from Rusty Core.");
+    }
+    if (this.#names.list.length > MOST_OTHERS) {
+      throw new Error(
+        "The events in the table have more than 100,000 different names, which is too much for the page.",
+      );
     }
     this.#remember(row.id, at);
     this.count += 1;

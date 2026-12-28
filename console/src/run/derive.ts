@@ -225,19 +225,20 @@ function phonesOf({ count, kind, node, peer, cause, name, names }: Table, roles:
 function proceduresOf(table: Table, roles: Role[], phone: Int32Array): Int8Array {
   const { count, kind, name, node, cause, interfaces, names } = table;
   const width = names.length + 1;
-  const begins = new Int8Array(interfaces.length * width).fill(NONE);
+  // Few pairs of an interface and a name begin something, and a table can have very many.
+  const begins = new Map<number, number>();
   for (const [message, procedure] of Object.entries(BEGINS)) {
     const [on, called] = message.split(" ") as [string, string];
     const place = interfaces.indexOf(on) * width + names.indexOf(called);
-    if (interfaces.includes(on) && names.includes(called)) begins[place] = PROCEDURES.indexOf(procedure);
+    if (interfaces.includes(on) && names.includes(called)) begins.set(place, PROCEDURES.indexOf(procedure));
   }
   const n1 = interfaces.indexOf("n1");
   const carriers = [names.indexOf("UplinkNasTransport"), names.indexOf("InitialUeMessage")];
   const found = new Int8Array(count).fill(NONE);
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.sent || table.interface[row] === NONE || name[row] === NONE) continue;
-    const procedure = begins[(table.interface[row] as number) * width + (name[row] as number)] as number;
-    if (procedure === NONE) continue;
+    const procedure = begins.get((table.interface[row] as number) * width + (name[row] as number));
+    if (procedure === undefined) continue;
     found[row] = procedure;
     // A message that cannot be read has no name, and a timer does not say what for. What they lead to does.
     for (let from = cause[row] as number; from >= 0; from = cause[from] as number) {
