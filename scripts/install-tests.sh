@@ -172,7 +172,7 @@ for shell in "${@:-sh}"; do
     [[ $file != .bash_profile:no ]] || echo true >"$home/.bash_profile"
     [[ $file != *:yes ]] || echo '. ~/.bashrc' >"$home/.bash_profile"
     installer >/dev/null
-    expect "a login shell finds it with $file" "$one" "$(env -i HOME="$home" PATH="$work/bin" bash -lc 'rusty-core --version')"
+    expect "a login shell finds it with $file" "$one" "$(env -i HOME="$home" PATH="$work/bin" bash -lc 'rusty-core --version' 2>/dev/null)"
     expect "with one line in $file" "$([[ $file == *:yes ]] && echo 0 || echo 1)" "$(grep -c installer "$home/${file%:*}")"
     installer --uninstall >/dev/null
     expect "which goes again" "" "$(grep -rs installer "$home" || true)"
@@ -185,6 +185,7 @@ for shell in "${@:-sh}"; do
     installer --uninstall >/dev/null
     expect "and removes that too" "" "$(left)"
   done
+  unset login
   fresh
   installer --no-path >/dev/null
   expect "it can leave the startup file alone" no "$([[ -e $home/.bashrc ]] && echo yes || echo no)"
