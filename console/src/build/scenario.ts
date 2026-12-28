@@ -13,6 +13,7 @@ import {
   type Pair,
   parseDocument,
   Scalar,
+  visit,
   YAMLMap,
   YAMLSeq,
 } from "yaml";
@@ -86,6 +87,22 @@ stop:
   at: 30s
 `;
 
+/** A function that forwards the packets of phones. What is not there says that it reaches everything. */
+export interface Upf {
+  readonly name: string;
+  readonly gnbs?: readonly string[];
+  readonly servers?: readonly string[];
+}
+
+/** What is behind the gNBs. */
+export interface Core {
+  /** All functions but the UPFs. */
+  readonly functions: readonly string[];
+  readonly upfs: readonly Upf[];
+  /** The hosts in the data network. */
+  readonly servers: readonly string[];
+}
+
 /** What a file says, for a drawing of it. */
 export interface Content {
   /** All gNBs, phones and groups in the order of the file. */
@@ -96,8 +113,7 @@ export interface Content {
   readonly steps: Step[];
   /** When the run ends, as in the file. */
   readonly end: string;
-  /** The functions of the core, and the data network behind it. */
-  readonly core: string[];
+  readonly core: Core;
   /** The piece that a line is about, counted from 1 as in the errors of the core. A step is about who does it. */
   pieceAt(line: number): Piece | undefined;
 }
@@ -119,7 +135,11 @@ export function read(text: string): Content {
       })
       .sort((a, b) => secondsOf(a.at) - secondsOf(b.at)),
     end: wordOf(file.get("stop", true), "at") ?? "",
-    core: ["ausf", "udm", "amf", "smf", "upf", "internet", ...extra],
+    core: {
+      functions: ["ausf", "udm", "amf", "smf", ...extra],
+      upfs: upfsOf(file),
+      servers: ["internet", ...entries(file, "servers").map(([name]) => name)],
+    },
     pieceAt(line) {
       const isHere = ([, node, key]: Entry) => line >= lineOf(key.range?.[0]) && line <= lineOf(endOf(node ?? key));
       for (const kind of KINDS) {
@@ -273,6 +293,11 @@ export function remove(text: string, name: string): string {
       const xn = node?.get("xn", true);
       if (isSeq(xn)) without(xn, name);
     }
+    for (const [, node] of entries(file, "upfs")) {
+      const gnbs = node?.get("gnbs", true);
+      // Without any, it would reach all of them.
+      if (isSeq(gnbs) && gnbs.items.length > 1) without(gnbs, name);
+    }
   });
 }
 
@@ -342,18 +367,37 @@ function open(text: string, lineCounter?: LineCounter): Document {
 
 function change<T>(text: string, work: (file: Document) => T): { text: string; name: T } {
   const file = open(text);
+  keepComments(file, text);
   const name = work(file);
   // Nothing is folded or spaced in another way than people wrote it.
-  return { text: file.toString({ lineWidth: 0, flowCollectionPadding: false }), name };
+  return { text: file.toString({ lineWidth: 0, flowCollectionPadding: false }).replaceAll(MARKED, " #"), name };
+}
+
+/** No file can have this octet, so nobody wrote it. */
+const MARK = "\0";
+const MARKED = new RegExp(`\n *#${MARK}`, "g");
+
+/** The library puts a comment behind the name of a list or map on a line of its own. This marks it, to take it back. */
+function keepComments(file: Document, text: string): void {
+  visit(file, {
+    Pair(_, { key, value }) {
+      if (!isScalar(key) || !(isMap(value) || isSeq(value)) || !value.commentBefore) return;
+      if (/^:[ \t]+#/.test(text.slice(key.range?.[1]).slice(0, 100))) value.commentBefore = MARK + value.commentBefore;
+    },
+  });
 }
 
 const edit = (text: string, work: (file: Document) => void) => change(text, work).text;
 
 type Entry = [name: string, node: YAMLMap | undefined, key: Scalar];
 
+/** What a file has names for. The last two are in the section `network`. */
+type Section = Kind | "timeline" | "upfs" | "servers";
+
 /** What a section maps names to. A value that is no map belongs to a file that the core refuses. */
-function entries(file: Document, section: Kind | "timeline"): Entry[] {
-  const map = file.get(section, true);
+function entries(file: Document, section: Section): Entry[] {
+  const network = section === "upfs" || section === "servers" ? file.get("network", true) : undefined;
+  const map = isMap(network) ? network.get(section, true) : file.get(section, true);
   if (!isMap(map)) return [];
   return map.items.flatMap(({ key, value }): Entry[] =>
     isScalar(key) ? [[String(key.value), isMap(value) ? value : undefined, key]] : [],
@@ -371,6 +415,18 @@ function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
     count: kind === "groups" ? Number(wordOf(node, "count")) || 0 : 1,
     ...(kind === "gnbs" && Number.isFinite(x) && Number.isFinite(y) && { position: { x, y } }),
   };
+}
+
+function upfsOf(file: Document): Upf[] {
+  const network = file.get("network", true);
+  if (!isMap(network) || !network.has("upfs")) return [{ name: "upf" }];
+  return entries(file, "upfs").map(([name, node]) => {
+    const [gnbs, servers] = (["gnbs", "servers"] as const).map((key) => {
+      const all = node?.get(key, true);
+      return isSeq(all) ? all.items.flatMap((one) => wordIn(one) ?? []) : undefined;
+    });
+    return { name, ...(gnbs && { gnbs }), ...(servers && { servers }) };
+  });
 }
 
 function find(file: Document, name: string): { kind: Kind; node: YAMLMap } {
@@ -395,6 +451,8 @@ function numberIn(name: string, group: string): number | undefined {
 /** If something else than `self` has this name, or would have that of one of the `count` phones of a group with it. */
 function isTaken(file: Document, name: string, count = 0, self?: string): boolean {
   if (TAKEN.has(name)) return true;
+  const beyond = (["upfs", "servers"] as const).flatMap((section) => entries(file, section));
+  if (beyond.some(([one]) => one === name || (numberIn(one, name) ?? Number.POSITIVE_INFINITY) <= count)) return true;
   const isIn = (one: string, group: string, many: number) => (numberIn(one, group) ?? Number.POSITIVE_INFINITY) <= many;
   return KINDS.some((kind) =>
     entries(file, kind).some(
@@ -524,6 +582,10 @@ function namesIn(file: Document): Scalar[] {
         if (isSeq(all)) found.push(...all.items);
       }
     }
+  }
+  for (const [, node] of entries(file, "upfs")) {
+    const gnbs = node?.get("gnbs", true);
+    if (isSeq(gnbs)) found.push(...gnbs.items);
   }
   for (const [, node] of entries(file, "timeline")) {
     const who = node?.get("who", true);

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { boardOf, gnbAt, keyOf, placeAt, positionAt, problemsIn, scaleOf } from "./board.ts";
 import { addGnb, addGroup, addPhone, EMPTY, type Piece, read } from "./scenario.ts";
 
-const CORE = ["ausf", "udm", "amf", "smf", "upf", "internet"];
+const { core: CORE } = read(EMPTY);
 const gnb = (name: string, x?: number, y = 0): Piece => ({
   kind: "gnbs",
   name,
@@ -30,8 +30,27 @@ describe("the board of a scenario", () => {
     assert.ok(named.includes("smf upf N4"));
     assert.equal(marks.find(({ name }) => name === "group-1")?.amount, 1000);
     // A phone of a gNB that is gone has no line, and nothing of the core that the network lacks.
-    const lost = boardOf([phone("anna", "gone")], ["amf"], undefined, new Map());
+    const lost = boardOf([phone("anna", "gone")], { functions: ["amf"], upfs: [], servers: [] }, undefined, new Map());
     assert.deepEqual([lost.marks.length, lost.links.length], [2, 0]);
+  });
+
+  it("shows which UPF reaches what", () => {
+    const upfs =
+      "upfs: {central: {servers: [internet]}, edge: {gnbs: [gnb-1], servers: [cache]}}\n  servers: {cache: {}}";
+    const text = addGnb(addGnb(EMPTY.replace("slices:", `${upfs}\n  slices:`)).text).text;
+    const { marks, links } = boardOf(read(text).pieces, read(text).core, undefined, new Map());
+    const named = links.map(({ a, b, on }) => `${marks[a]?.name} ${marks[b]?.name} ${on}`);
+    assert.deepEqual(
+      named.filter((one) => /N[346]$/.test(one)),
+      [
+        ...["gnb-1 central N3", "gnb-1 edge N3", "gnb-2 central N3"],
+        ...["smf central N4", "central internet N6", "smf edge N4", "edge cache N6"],
+      ],
+    );
+    assert.ok(!marks.some(({ name }) => name === "upf"));
+    const at = (name: string) => marks.find((mark) => mark.name === name);
+    assert.equal(at("central")?.x, at("edge")?.x);
+    assert.equal(at("edge")?.y, at("cache")?.y);
   });
 
   it("puts nothing on something else", () => {
