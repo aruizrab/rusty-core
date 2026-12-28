@@ -12,7 +12,7 @@ use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer as _};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::options::MergeKeyPolicy;
-use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
+use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
@@ -20,6 +20,7 @@ use crate::{
     events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
+    spanned::Spanned,
 };
 
 mod groups;

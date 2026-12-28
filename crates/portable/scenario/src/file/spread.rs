@@ -4,13 +4,12 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_saphyr::Spanned;
 
 use super::start::{SpanFile, Window};
 use super::timeline::{For, StepFile, place, time};
 use super::who::{check_count, check_share};
 use super::{File, Percent, Problems, Time, present, without_default};
-use crate::{Part, Repeat, Span, Spread, Stage};
+use crate::{Part, Repeat, Span, Spread, Stage, spanned::Spanned};
 
 /// One of the parts in which a step happens. It has either `share` or `count`.
 #[derive(Clone, Deserialize, JsonSchema)]

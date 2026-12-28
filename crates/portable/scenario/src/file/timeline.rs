@@ -6,7 +6,7 @@ use std::time::Duration;
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
@@ -22,6 +22,7 @@ use crate::{
     OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
+    spanned::Spanned,
 };
 
 /// The time between two messages of a phone that misbehaves only once does not matter.

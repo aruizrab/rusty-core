@@ -8,12 +8,12 @@ use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, events::Kind, start::in_order};
+use crate::{FaultInterface, Name, Part, Who, events::Kind, spanned::Spanned, start::in_order};
 
 /// Who does a step.
 #[derive(Clone, JsonSchema)]

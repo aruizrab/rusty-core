@@ -8,10 +8,10 @@ use std::time::Duration;
 use rusty_core_types::Supi;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::{File, GroupFile, PhoneFile, Problems, StepFile, order, present, read, read_scenario};
-use crate::{Name, Problem, Scenario};
+use crate::{Name, Problem, Scenario, spanned::Spanned};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
@@ -275,11 +275,7 @@ impl File {
                 let value = highest_supi(all)?.plus(1)?;
                 let last = value.plus(copy.count.value - 1)?;
                 self.has_supi(last).then_some(())?;
-                Some(Spanned::new(
-                    value,
-                    copy.count.referenced,
-                    copy.count.defined,
-                ))
+                Some(Spanned::new(value, copy.count.referenced))
             });
             let Some(first_supi) = first_supi else {
                 let message =

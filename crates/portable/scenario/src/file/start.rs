@@ -8,13 +8,14 @@ use schemars::JsonSchema;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
     Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
     events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
+    spanned::Spanned,
     start::in_order,
 };
 
@@ -215,7 +216,7 @@ impl StepFile {
             && let Some(when) = &self.when
         {
             let now = SpanFile::Fixed(Time(now));
-            self.at = Some(Spanned::new(now, when.referenced, when.defined));
+            self.at = Some(Spanned::new(now, when.referenced));
         }
     }
 
