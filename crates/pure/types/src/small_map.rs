@@ -130,6 +130,13 @@ impl<K: Ord, V> SmallMap<K, V> {
             Err(_) => self.many.remove(key),
         }
     }
+
+    /// Keeps the entries for which this returns true.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        self.few.retain_mut(|(key, value)| keep(key, value));
+        self.few.shrink_to_fit();
+        self.many.retain(|key, value| keep(key, value));
+    }
 }
 
 impl<K, V> Default for SmallMap<K, V> {
@@ -237,6 +244,12 @@ mod tests {
                 }
                 prop_assert_eq!(format!("{map:?}"), format!("{model:?}"));
             }
+            let mut kept = map.clone();
+            kept.retain(|key, _| key % 3 == 0);
+            model.retain(|key, _| key % 3 == 0);
+            prop_assert!(kept.iter().eq(&model));
+            prop_assert_eq!(kept.few.capacity(), kept.few.len());
+            let map = kept;
             let saved = serde_json::to_string(&map).unwrap();
             prop_assert_eq!(&saved, &serde_json::to_string(&model).unwrap());
             // It may be stored in another way after that, and is still equal.

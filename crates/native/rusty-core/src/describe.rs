@@ -55,9 +55,9 @@ pub(crate) fn describe(
         EventKind::Lost(_) => "does not exist, so a message for it was lost".to_owned(),
         EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
-        EventKind::Reported(Event::Udm(event)) => udm_event(event),
+        EventKind::Reported(Event::Udm(event)) => udm_event(event, names),
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
-        EventKind::Reported(Event::Pcf(event)) => pcf_event(event),
+        EventKind::Reported(Event::Pcf(event)) => pcf_event(event, names),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
@@ -387,6 +387,7 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
+        gnb::Downlink::SessionReleased { .. } => "radio release of a session",
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
         gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
@@ -398,6 +399,11 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::NoConnection => "missing connection",
     }
     .to_owned()
+}
+
+fn peer_restarted(names: &BTreeMap<NodeId, String>, peer: NodeId) -> String {
+    let peer = name(names, peer);
+    format!("noticed that {peer} restarted, and dropped what it had before")
 }
 
 fn packet_name(packet: &IpPacket) -> String {
@@ -508,6 +514,7 @@ fn step_event(event: &StepEvent) -> String {
 #[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        amf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         amf::Event::SlicesChanged { phone, allowed } if allowed.is_empty() => {
             format!(
                 "took all slices from phone {}, which registers again",
@@ -730,8 +737,9 @@ fn nssf_event(event: &nssf::Event) -> String {
     }
 }
 
-fn pcf_event(event: &pcf::Event) -> String {
+fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        pcf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         pcf::Event::PolicyChanged {
             slice,
             change,
@@ -787,8 +795,9 @@ fn ausf_event(event: &ausf::Event) -> String {
 }
 
 /// Leaves out which subscriber it is about.
-fn udm_event(event: &udm::Event) -> String {
+fn udm_event(event: &udm::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        udm::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         udm::Event::ChallengeMade(_) => "made a challenge".to_owned(),
         udm::Event::Resynchronized(_) => "goes on with the sequence number of the phone".to_owned(),
         udm::Event::ResultRecorded(result) if result.success => {
@@ -815,11 +824,39 @@ fn udm_event(event: &udm::Event) -> String {
 /// Leaves out which subscriber it is about.
 fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        smf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         smf::Event::DataSessionOpened {
             session, address, ..
         } => format!("opened session {session} of a phone with address {address}"),
         smf::Event::DataSessionRefused { session, cause, .. } => {
             format!("refused session {session} of a phone: {cause:?}")
+        }
+        smf::Event::UpfChosen {
+            session,
+            upf,
+            reason,
+            ..
+        } => {
+            let reason = match reason {
+                smf::UpfReason::OnlyOneInReach => "no other one for the slice reaches the gNB",
+                smf::UpfReason::OnlyOneWorking => "it cannot use the others",
+                smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
+                smf::UpfReason::OnlyOneNotSpare => "the others are spares",
+                smf::UpfReason::Nearest => "it is the nearest",
+                smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
+            };
+            let upf = name(names, *upf);
+            format!("chose {upf} for session {session} of a phone, because {reason}")
+        }
+        smf::Event::NoUpf {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NoUpf::OutOfReach => "none for the slice reaches the gNB",
+                smf::NoUpf::NotWorking => "it cannot use any that reaches the gNB",
+                smf::NoUpf::NoAddresses => "those that reach the gNB have no address left",
+            };
+            format!("has no UPF for session {session} of a phone, because {reason}")
         }
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
@@ -861,6 +898,13 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 "moves session {session} of a phone without the packets on their way, because {reason}"
             )
         }
+        other => n4_event(other, names),
+    }
+}
+
+/// What the SMF says about the UPFs and what it has there.
+fn n4_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
         smf::Event::NotAssociated { upf, reason } => {
             format!("cannot use {}: {reason:?}", name(names, *upf))
@@ -1659,8 +1703,29 @@ timeline:
         let upf = NodeId::new(5, 1);
         let names = BTreeMap::from([(upf, "edge".to_owned())]);
         let lost = |reason| smf::Event::AssociationLost { upf, reason };
+        let (supi, session) = (
+            "imsi-999700000000001".parse().unwrap(),
+            PduSessionId::new(1).unwrap(),
+        );
         for (event, text) in [
             (smf::Event::Associated(upf), "can use edge"),
+            (
+                smf::Event::UpfChosen {
+                    supi,
+                    session,
+                    upf,
+                    reason: smf::UpfReason::Nearest,
+                },
+                "chose edge for session 1 of a phone, because it is the nearest",
+            ),
+            (
+                smf::Event::NoUpf {
+                    supi,
+                    session,
+                    reason: smf::NoUpf::OutOfReach,
+                },
+                "has no UPF for session 1 of a phone, because none for the slice reaches the gNB",
+            ),
             (
                 smf::Event::NotAssociated {
                     upf,

@@ -95,6 +95,8 @@ rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml s
 | `--jobs` | How many runs go on at the same time | As many as there are processors |
 | `--part` | Which part of the runs to do, such as `0/50`, see [Several machines](#several-machines) | All of them |
 | `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7`, and [a line about it](#which-runs-there-are) | Nothing is recorded |
+| `--then` | A program that gets each recording, see [A program of your own](#a-program-of-your-own) | |
+| `--then-delete` | That a recording is deleted once this program had it | They stay |
 
 It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`:
 what `sim` says at the end, and the checksum of the recording. The last line says how many succeeded, and how fast that
@@ -125,6 +127,8 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `succeeded` | Whether it ended as it should |
 | `result` | The text that `batch` prints about it |
 | `sha256` | The checksum of the recording |
+| `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
+| `deleted` | Whether `--then-delete` applied to it |
 
 A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
 directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
@@ -137,6 +141,43 @@ All these files together are the table of the batch: `cat runs/many/*.json` puts
 SELECT name, seed, result FROM 'runs/many/*.json' WHERE NOT succeeded;
 SELECT filename, count(*) FROM read_parquet('runs/many/*/events.parquet', filename = true) GROUP BY ALL;
 ```
+
+#### A program of your own
+
+`--then` starts a program for each recording as soon as it is complete, for example to compress it and send it away:
+
+```sh
+cat >send.sh <<'END'
+#!/bin/sh
+set -e
+name=$(basename "$1")
+part=$ARCHIVE/$name.$$.part
+tar -czf "$part" -C "$(dirname "$1")" "$name"
+mv "$part" "$ARCHIVE/$name.tar.gz"
+END
+chmod +x send.sh
+mkdir -p archive
+ARCHIVE=$PWD/archive rusty-core batch --seeds 1-100 --record runs/many --then ./send.sh --then-delete scenarios/one-ping.yaml
+```
+
+- **What it gets:** the directory, with its whole path, as its only argument. Everything else, such as addresses and
+  passwords, it can take from the environment, which is that of `batch`. It is started directly and not through a shell, so no name of a file becomes
+  a command. The [line about the run](#which-runs-there-are) is next to the directory, in `"$1.json"`, and says
+  whether the run succeeded. The program gets the runs that failed too.
+- **If it fails**, which it says with an exit code other than 0, the recording stays, also with `--then-delete`. The batch goes on, names these
+  recordings at the end, and its exit code is 1. Start it again, and it calls only the program for them.
+- **If it is slow**, the batch waits: as many programs run at the same time as `--jobs` allows runs, and each has to end before the next run starts in its place.
+  So no more than that many recordings wait on the disk.
+- **It can get a recording twice**, for example if the machine dies before `batch` could write down that it had it. If only
+  `batch` was killed, the first call may even still go on. So it should put its result in place only when it is whole, and
+  replace what is there, as above.
+- **Another program gets the recordings too.** `batch` remembers each program as you wrote it after `--then`. So you can first
+  try one, or call several, one command after the other. Use `--then-delete` only for the last.
+- **It has only one recording at a time** and should change nothing but this one. No run reads the files of another, so it cannot change what they record.
+- **What it prints** goes to the standard error of `batch`, so that the standard output has only the lines of the runs.
+- A recording that is gone is given to nobody, and that is no failure. One that was made without `--then` is handed over when you add it later.
+
+[In a container](container.md#a-program-for-each-recording), the program has to be in the image.
 
 #### Several machines
 
@@ -224,8 +265,9 @@ network:
   plmn: 999-70
   slices: ["1"]
   upfs:
-    central: {servers: [internet]}
+    central: {servers: [internet], weight: 3}
     edge: {gnbs: [west], servers: [cache, internet], upfs: [central]}
+    spare: {servers: [internet], weight: 0}
   servers:
     cache: {}
 ```
@@ -235,25 +277,41 @@ network:
 | `gnbs` | The gNBs that it reaches (N3) | All |
 | `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
 | `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
+| `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
+| `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
-- **The core chooses the UPF when a data session opens.** It takes the nearest one, which is the one that reaches the
-  fewest gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first
-  name wins. It takes a UPF that the SMF cannot use, for example because it does not answer, only if there is no other.
-  The core does not know which server a phone is going to use, so give a UPF near the phones all that they need.
+- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach the gNB of the
+  phone and a server, serve the slice, work, and have an address left. It takes the nearest one, which is the one that
+  reaches the fewest gNBs.
+  Equally near ones share the data sessions by `weight`: the next one goes where, counted with it, there are the fewest open
+  ones of the slice for the weight, and to the first name if that is equal. So with the same weights, they take turns.
+- **The core chooses once for each data session.** If the UPF does not answer then, or has just lost its state, the core
+  refuses the data session and does not try another UPF
+  ([#868](https://github.com/aruizrab/rusty-core/issues/868)). Later ones go to others once the core has noticed.
+- **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
+  `nearest`.
+- **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
+- **If no UPF is left, the core refuses the data session.** That also happens in a slice that no UPF near the phone serves,
+  which `validate` does not report if the slice has a UPF elsewhere.
+- **The events say what was chosen and why.** In a scenario with more than one UPF, the SMF reports `UpfChosen` with a
+  `reason`, such as `Nearest` or `OnlyOneWorking`, or `NoUpf`. [Events](datasets.md#events) lists them.
+- **The core does not know which server a phone is going to use**, so give a UPF near the phones all that they need.
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
   `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
   if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
-  packets with the reason `NoRoute`.
+  packets with the reason `NoRoute`. It also goes by the slice if the [group](#groups) has the key `slice`. The core
+  decides on the slice of other phones during the run, so only `sim` finds out that no UPF near them serves it.
 - **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
   ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
-- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. If the slices times the UPFs are at
-  most 16, that is 524,286 in each slice, and half as many each time that this product doubles. With 256 UPFs, it is
-  32,766 with one slice and 2,046 with 16. More data sessions are refused.
+- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. Count the slices of
+  each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
+  as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
+  sessions go to other UPFs, or are refused if none is left.
 - **The core does not send packets from one UPF to another yet**
   ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
   a gNB that would need it to get to a server.
@@ -892,7 +950,22 @@ A few things to know:
   The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
   which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
   phone only learns that its gNB restarted when it uses its connection the next time.
-
+- The other functions notice a restart when they next hear from the restarted function, and then
+  drop everything of its former life. Until then, they still count on it:
+  - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the
+    next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
+    phone is not told, so `open_session` with the same number still says that the session is in use. The phone
+    learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
+    If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
+    seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
+  - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
+    that it registers at the UDM or the PCF. The phones have to register again.
+  - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
+    ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
+    at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
+    UPF can be refused ([#685](https://github.com/aruizrab/rusty-core/issues/685)).
+  - The UDM does not learn again who serves a phone, until the phone registers or opens a session
+    ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
   `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.

@@ -629,6 +629,7 @@ impl Phone {
                 state,
                 Downlink::Nas(_)
                 | Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::Reject
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
@@ -655,6 +656,7 @@ impl Phone {
                 without,
             } => self.hand_over(to, command, &without, ctx),
             Downlink::NewKey(count) => self.take_new_key(count, ctx),
+            Downlink::SessionReleased { session } => self.lose_user_plane(session),
             Downlink::Arrived => self.check_area(ctx),
             Downlink::UseSecond {
                 gnb,
@@ -669,6 +671,14 @@ impl Phone {
             other => return Some(other),
         }
         None
+    }
+
+    /// The phone finds out why when it wants to use the session. In any other state, it has given
+    /// the session up already.
+    fn lose_user_plane(&mut self, session: PduSessionId) {
+        if let State::Registered(registered) = &mut self.state {
+            registered.sessions.deactivate(&[session]);
+        }
     }
 
     fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {

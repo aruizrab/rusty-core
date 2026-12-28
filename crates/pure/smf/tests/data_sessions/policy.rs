@@ -1,8 +1,11 @@
 use rusty_core_codec::{
     nas::sm::{FlowChange, ModificationCommand, ModificationCommandReject, ModificationComplete},
     ngap::{ModifyRequestTransfer, ModifyResponseTransfer, SetupFailureTransfer},
-    sbi::npcf::{
-        self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
+    sbi::{
+        RecoveryTime,
+        npcf::{
+            self, CreateSmPolicy, DeleteSmPolicy, SessionRule, SmPolicy, SmPolicyRef, UpdateNotify,
+        },
     },
 };
 use rusty_core_node::Time;
@@ -158,7 +161,7 @@ impl Core {
         else {
             panic!("not created");
         };
-        let context = created.result.unwrap();
+        let context = created.result.unwrap().context;
         core.answer_transfer(
             &transfer_in(sent.next().unwrap()),
             Ok(Transferred::Initiated),
@@ -253,6 +256,7 @@ fn the_pcf_decides_what_a_new_session_may_do() {
         subscribed,
         notify,
         originated,
+        recovery_time,
     } = &request.operation;
     assert_eq!((*of, *session), (supi(1), number()));
     assert_eq!(*session_type, SessionType::Ipv4);
@@ -261,13 +265,14 @@ fn the_pcf_decides_what_a_new_session_may_do() {
     assert_eq!(*plmn, "999-70".parse().unwrap());
     assert_eq!(*subscribed, rule(100, 9));
     assert_eq!(*originated, core.network.now.since(Time::ZERO));
+    assert_eq!(*recovery_time, RecoveryTime::ZERO);
 
     core.decide(&request, Ok(rule(20, 8)));
     let mut sent = core.sent().into_iter().map(|(_, message)| message);
     let Some(Message::Nsmf(nsmf::Message::CreateSmContextResponse(created))) = sent.next() else {
         panic!("not created");
     };
-    assert_eq!(created.result, Ok(*notify));
+    assert_eq!(created.result.unwrap().context, *notify);
     let transfer = transfer_in(sent.next().unwrap()).operation;
     let (_, Body::EstablishmentAccept(accept)) = read(transfer.nas.as_ref()) else {
         panic!("{:?}", transfer.nas);

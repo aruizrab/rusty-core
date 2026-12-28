@@ -61,9 +61,10 @@ risks we accept for that reason.
 
 | Interface | What goes in and out | Described in |
 |---|---|---|
-| Command line | `sim`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
+| Command line | `sim`, `batch`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
-| Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
+| Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten. `batch` deletes only what one of its processes left unfinished there, and with `--then-delete` what a program of the user took | [datasets.md](datasets.md) |
+| Program of the user | Only if `batch --then` names one. It is started without a shell, with the user's rights and the path of a recording. No scenario or recording can name it | [scenarios.md](scenarios.md#a-program-of-your-own) |
 | Saved runs | One JSON file, from `play` or the control API, which holds a scenario, what was added to its run and a place in it, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
 | N1, N2, N3, N4, N6 and Xn of `sim`, also the tunnels between gNBs | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only `run` opens them, on Linux. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
@@ -71,6 +72,7 @@ risks we accept for that reason.
 | N6 to real networks | Only in `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
 | Control API: gRPC and REST on one TCP port, 5117 by default | Only while `serve` runs. Calls to create, play, change, save, restore and read simulated runs. Whoever reaches the port can send to it, but only holders of the token get an answer to a call. Without a configuration, only the same machine reaches it, and elsewhere it needs TLS | [control-api.md](control-api.md) |
 | Configuration, token and TLS key of `serve` | Files, read before a socket opens. It warns if others can read the token or the key | [control-api.md](control-api.md#configuration) |
+| The command `call` | A client of the control API. It takes the token only from a file, sends it without TLS only to the same machine, and trusts only the certificates that it is given. What a core answers cannot steer the terminal | [control-api.md](control-api.md#command-line) |
 | Measurements for Prometheus (TCP 9464) | Only in `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine. `run` warns if others can | [run.md](run.md#prometheus) |
 | Recordings opened in the [console](console.md) | Files that the user chose, read in the page. Whoever made the recording can write anything into them | [console.md](console.md) |
 | [Skill for AI agents](ai-agents.md) | Text that an agent of the user obeys, with the rights that the user gave it. In the repository and in the archives of releases after v0.3.0 | [ai-agents.md](ai-agents.md) |

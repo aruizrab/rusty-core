@@ -14,6 +14,7 @@ use rusty_core_data_network::{self as data_network, DataNetwork};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
+use rusty_core_smf::UpfChoice;
 use rusty_core_types::{AmfId, GnbId, Guami, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;
@@ -69,6 +70,8 @@ pub(crate) struct Core<'a> {
     pub(crate) checks_senders: bool,
     /// At least one, in the order of their nodes.
     pub(crate) upfs: Vec<UpfPlace>,
+    /// What decides which of them a session gets.
+    pub(crate) upf_choice: UpfChoice,
     /// In the data network.
     pub(crate) servers: Vec<Server>,
     /// On N4.
@@ -93,6 +96,7 @@ impl Core<'_> {
             limits,
             checks_senders,
             upfs,
+            upf_choice,
             servers,
             smf_address,
             epoch,
@@ -123,6 +127,7 @@ impl Core<'_> {
             slices,
             smf_address,
             &upfs,
+            upf_choice,
             UDM,
             has_pcf.then_some(PCF),
             epoch,

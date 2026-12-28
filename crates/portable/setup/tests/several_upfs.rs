@@ -9,6 +9,7 @@ use rusty_core_data_network as data_network;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_smf::{self as smf, NoUpf, UpfReason};
 use rusty_core_ue as ue;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/several-upfs.yaml");
@@ -43,6 +44,8 @@ struct Run {
     names_gnbs: BTreeSet<bool>,
     /// The hosts that got packets for others.
     dropped: BTreeSet<String>,
+    /// The UPFs that the SMF chose and why, or why there was none, in order.
+    choices: Vec<Result<(String, UpfReason), NoUpf>>,
 }
 
 struct Watch<'a>(&'a BTreeMap<NodeId, String>, Run);
@@ -66,6 +69,12 @@ impl Observer<AnyNode> for Watch<'_> {
             }
             EventKind::Reported(Event::DataNetwork(data_network::Event::Dropped)) => {
                 run.dropped.insert(node);
+            }
+            EventKind::Reported(Event::Smf(smf::Event::UpfChosen { upf, reason, .. })) => {
+                run.choices.push(Ok((names[upf].clone(), *reason)));
+            }
+            EventKind::Reported(Event::Smf(smf::Event::NoUpf { reason, .. })) => {
+                run.choices.push(Err(*reason));
             }
             EventKind::Reported(Event::Phone(report)) => match report {
                 ue::Event::SessionOpened { address, .. } => {
@@ -260,4 +269,147 @@ fn a_moving_phone_does_not_leave_the_gnbs_of_its_upf() {
         assert!(run.n3.contains(&(last.to_owned(), "edge".to_owned())));
         assert!(!run.n3.contains(&("east".to_owned(), "edge".to_owned())));
     }
+}
+
+/// How often each choice was made.
+fn counted(run: &Run) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for choice in &run.choices {
+        *counts.entry(format!("{choice:?}")).or_default() += 1;
+    }
+    counts
+}
+
+fn counts<const N: usize>(counts: [(&str, usize); N]) -> BTreeMap<String, usize> {
+    let counts = counts.map(|(choice, count)| (choice.to_owned(), count));
+    counts.into()
+}
+
+#[test]
+fn the_dataset_says_why_a_upf_was_chosen() {
+    let expected = counts([
+        (r#"Ok(("edge", Nearest))"#, 10),
+        (r#"Ok(("central", OnlyOneInReach))"#, 5),
+    ]);
+    assert_eq!(counted(&run(&edited(&[]))), expected);
+}
+
+/// Nothing was chosen, and older datasets keep their bytes.
+#[test]
+fn one_upf_is_not_a_choice() {
+    let run = run(include_str!("../../../../scenarios/one-ping.yaml"));
+    assert_eq!(run.open.len(), 1);
+    assert_eq!(run.choices, []);
+}
+
+/// Five viewers and five sensors are in the west, and five sensors in the east.
+#[test]
+fn upfs_share_sessions_by_weight() {
+    let run = run(&edited(&[
+        ("  upfs:\n", "  upf_choice: weighted\n  upfs:\n"),
+        ("      gnbs: [west]\n", "      weight: 4\n"),
+    ]));
+    let expected = counts([
+        (r#"Ok(("edge", FewestSessions))"#, 12),
+        (r#"Ok(("central", FewestSessions))"#, 3),
+    ]);
+    assert_eq!(counted(&run), expected);
+}
+
+/// The UPF at the edge is nearer to the phones in the west, but gets only some of them.
+#[test]
+fn a_scenario_can_turn_off_the_preference_for_the_nearest_upf() {
+    let run = run(&edited(&[(
+        "  upfs:\n",
+        "  upf_choice: weighted\n  upfs:\n",
+    )]));
+    let expected = counts([
+        (r#"Ok(("edge", FewestSessions))"#, 7),
+        (r#"Ok(("central", FewestSessions))"#, 3),
+        (r#"Ok(("central", OnlyOneInReach))"#, 5),
+    ]);
+    assert_eq!(counted(&run), expected);
+}
+
+/// Only the pairs of a slice and a UPF that serves it count for how many addresses each has. Here
+/// they are nine, and with as many addresses as nine can have, the last range begins at 10.64.0.1.
+#[test]
+fn slices_that_a_upf_does_not_serve_take_no_addresses() {
+    let others = (1..8).map(|number| format!("    other-{number}: {{slices: [\"1\"]}}\n"));
+    let others: String = others.collect();
+    let run = run(&edited(&[
+        (r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#),
+        (
+            "    central:\n",
+            &format!("{others}    central:\n      slices: [\"1\"]\n"),
+        ),
+        (
+            "      gnbs: [west]\n",
+            "      gnbs: [west]\n      slices: [\"2\"]\n",
+        ),
+        (
+            "    first_supi: imsi-999700000000001\n",
+            "    first_supi: imsi-999700000000001\n    slice: \"2\"\n",
+        ),
+        (", server: cache}", "}"),
+    ]));
+    assert_eq!(run.addresses["viewers-1"], [Ipv4Addr::new(10, 64, 0, 1)]);
+}
+
+#[test]
+fn a_session_gets_a_upf_of_its_slice() {
+    let run = run(&edited(&[
+        (r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#),
+        (
+            "      gnbs: [west]\n",
+            "      gnbs: [west]\n      slices: [\"2\"]\n",
+        ),
+        (
+            "    first_supi: imsi-999700000000001\n",
+            "    first_supi: imsi-999700000000001\n    slice: \"2\"\n",
+        ),
+        (", server: cache}", "}"),
+    ]));
+    let expected = counts([
+        (r#"Ok(("edge", Nearest))"#, 5),
+        (r#"Ok(("central", OnlyOneInReach))"#, 10),
+    ]);
+    assert_eq!(counted(&run), expected);
+    let mut addresses = BTreeSet::new();
+    assert!(
+        run.addresses
+            .values()
+            .flatten()
+            .all(|it| addresses.insert(*it))
+    );
+}
+
+/// The west has a UPF, but not for the slice of the sensors.
+#[test]
+fn a_session_without_a_upf_for_its_slice_is_refused() {
+    let run = run(&edited(&[
+        (r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#),
+        (
+            "      gnbs: [west]\n",
+            "      gnbs: [west]\n      slices: [\"2\"]\n",
+        ),
+        (
+            "    central:\n",
+            "    central:\n      gnbs: [east]\n      slices: [\"1\"]\n",
+        ),
+        (
+            "    first_supi: imsi-999700000000001\n",
+            "    first_supi: imsi-999700000000001\n    slice: \"2\"\n",
+        ),
+        (
+            "  near: {at: 6s, who: sensors-1, do: ping, server: cache}\n",
+            "",
+        ),
+        ("  far: {at: 6s, who: sensors-1, do: ping}\n", ""),
+    ]));
+    let of = |choice| run.choices.iter().filter(|it| **it == choice).count();
+    assert_eq!(of(Ok(("edge".to_owned(), UpfReason::OnlyOneInReach))), 5);
+    assert_eq!(of(Ok(("central".to_owned(), UpfReason::OnlyOneInReach))), 5);
+    assert!(of(Err(NoUpf::OutOfReach)) >= 5);
+    assert_eq!(run.open.len(), 10);
 }
