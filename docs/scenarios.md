@@ -951,6 +951,11 @@ A few things to know:
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
+- During a registration, the AMF repeats a request to the AUSF, the UDM or the NSSF every 2 seconds until it has an
+  answer, and the AUSF repeats its request for authentication data to the UDM every second. So a phone still gets in if
+  some of these messages are lost. After 10 seconds without an answer, or 5 for the AUSF, the core rejects the phone with
+  cause 111, and the phone tries again after 12 minutes (TS 24.501 §5.5.1.2.7). A phone that is registered already and
+  only needs new keys keeps its old ones.
 - Messages of a procedure often happen at the same time. To hit one of them, use `skip` and `count`. For
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
