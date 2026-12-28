@@ -97,7 +97,9 @@ impl Lines {
 
 impl Observer<AnyNode> for Lines {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let row = self.rows.next(event, &self.names).unwrap();
+        let Some(row) = self.rows.next(event, &self.names).unwrap() else {
+            return;
+        };
         let content = row.content;
         let data = content
             .data

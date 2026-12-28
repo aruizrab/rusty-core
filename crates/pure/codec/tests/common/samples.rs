@@ -585,6 +585,15 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             location: Some(location()),
         }
         .into(),
+        ngap::NasNonDeliveryIndication {
+            amf_ue_id,
+            ran_ue_id,
+            nas: Some(nas.clone()),
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::XnHandoverTriggered,
+            )),
+        }
+        .into(),
         ngap::InitialContextSetupRequest {
             amf_ue_id,
             ran_ue_id,

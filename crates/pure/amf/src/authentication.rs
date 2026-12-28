@@ -261,11 +261,8 @@ impl Amf {
             self.replace(old, ctx);
         }
         self.is_back(id, ctx);
-        let mut new = Security {
-            key_set: new_key_set(&request).id(),
-            context: SecurityContext::new(Side::Network, &k_amf, self.config.ciphering),
-            k_amf,
-        };
+        let context = SecurityContext::new(Side::Network, &k_amf, self.config.ciphering);
+        let mut new = Security::new(new_key_set(&request).id(), k_amf, context);
         self.send_security_mode(id, &request, &mut new, eap.as_ref(), ctx);
         self.enter(id, Step::SecurityMode { request, new, eap }, ctx);
     }

@@ -1306,7 +1306,7 @@ fn repeats_requests_only_four_times() {
     // The phone gets none, and tries again only after a while.
     let has_none: fn(&mut Bench, &[Did]) -> Vec<Did> = |bench, did| {
         service_request(bench, did);
-        assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+        assert_eq!(bench.radio(Downlink::Reject { wait: None }), NOTHING);
         assert_eq!(bench.wait(TIMER.checked_sub(MOMENT).unwrap()), NOTHING);
         bench.wait(MOMENT)
     };
@@ -1473,7 +1473,10 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
 #[test]
 fn gives_up_a_service_request_without_a_connection() {
     for (downlink, reason) in [
-        (Downlink::Reject, SessionFailure::NotConnected),
+        (
+            Downlink::Reject { wait: None },
+            SessionFailure::NotConnected,
+        ),
         (Downlink::Release, SessionFailure::ConnectionLost),
     ] {
         let mut bench = asking();
