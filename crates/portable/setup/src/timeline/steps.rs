@@ -52,6 +52,8 @@ pub(super) struct Planned {
 pub(super) struct Stage {
     pub(super) until: scenario::Part,
     pub(super) wait: Duration,
+    /// Whether the seed drew that from a range.
+    pub(super) is_drawn: bool,
     pub(super) pace: Pace,
 }
 
@@ -151,11 +153,16 @@ impl Planned {
             }
             What::Messages(_) | What::WithdrawSlice(_) | What::ChangePolicy(_) => false,
         };
-        let stages = step.stages.iter().map(|stage| Stage {
-            until: stage.until,
-            wait: stage.wait,
-            pace: stage.spread.into(),
-        });
+        let stages = step
+            .stages
+            .iter()
+            .zip(1_u32..)
+            .map(|(stage, number)| Stage {
+                until: stage.until,
+                wait: (stage.wait).draw(&format!("wait/{number}"), scenario.seed, name.as_str()),
+                is_drawn: !stage.wait.is_fixed(),
+                pace: stage.spread.into(),
+            });
         Ok(Self {
             name: StepName {
                 step: name.to_string(),

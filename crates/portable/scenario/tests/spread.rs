@@ -98,7 +98,7 @@ fn a_step_can_have_stages() {
     );
     let stages = step.stages.iter();
     let stages: Vec<_> = stages
-        .map(|stage| (stage.until, stage.wait.as_secs(), stage.spread))
+        .map(|stage| (stage.until, stage.wait.from.as_secs(), stage.spread))
         .collect();
     let expected = [
         (Part::Share(1), 0, Spread::Together),
@@ -491,6 +491,40 @@ fn checks_what_everybody_does_at_a_moment_of_their_own() {
             }
             (found, _) => panic!("{steps:?}: {:?}", found.map(|_| "accepted")),
         }
+    }
+}
+
+#[test]
+fn the_wait_of_a_stage_can_be_a_range() {
+    let stages = |wait: &str| {
+        format!(
+            "a: {{at: 8s, who: people, do: ping, stages: [{{count: 1}}, {{count: 9, wait: {wait}}}]}}"
+        )
+    };
+    let found = Scenario::parse(&written(&[&stages("{from: 1s, to: 2s}")])).unwrap();
+    let wait = found.timeline["a"].stages[1].wait;
+    assert_eq!(
+        (wait.from, wait.to),
+        (Duration::from_secs(1), Duration::from_secs(2))
+    );
+    for (wait, place, message) in [
+        (
+            "{from: 2s, to: 1s}",
+            "{from",
+            "`from` has to be less than `to`",
+        ),
+        (
+            "{from: 0s, to: 1s}",
+            "{from",
+            "`wait` has to be more than zero",
+        ),
+        (
+            "{from: 1s, to: 3s}",
+            "8s",
+            "the run can stop before all of these phones have done this",
+        ),
+    ] {
+        rejects(&[&stages(wait)], &[(place, message)]);
     }
 }
 

@@ -377,7 +377,10 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
     let file = read::<File>(yaml);
     match file {
-        Ok(file) if file.format.value == FORMAT => Ok(file),
+        Ok(mut file) if file.format.value == FORMAT => {
+            file.find_members();
+            Ok(file)
+        }
         file => Err(old::problems(yaml).unwrap_or_else(|| file.err().into_iter().collect())),
     }
 }
@@ -702,21 +705,15 @@ impl File {
         if step.word().is_for() != For::Phones {
             return 0;
         }
-        let registers = step.word() == ActionWord::Register;
-        // How many phones, and how much each of them does.
-        let each = |who: &Name| {
-            let group = self.group_of(who);
-            let group = self.groups.get(group.as_ref().unwrap_or(who));
-            let opens = group.filter(|group| registers && group.open_session_after.is_some());
-            let sends = opens.is_some_and(GroupFile::sends);
-            let own = 1 + u64::from(opens.is_some()) + u64::from(sends);
-            (u64::from(self.count_of(who)), own)
+        let of = &step.members.of;
+        let (all, most) = if step.word() == ActionWord::Register {
+            (of.habits, of.most_habits)
+        } else {
+            (0, 0)
         };
-        let members = self.members(step).of.into_iter().map(each);
-        let all = members.clone().map(|(count, own)| count * own);
-        let all = all.fold(0, u64::saturating_add);
-        let own = members.map(|(_, own)| own).max().unwrap_or(0);
-        let limit = step.most_members().map(|most| u64::from(most) * own);
+        let all = all.saturating_add(of.total.into());
+        let limit = step.most_members();
+        let limit = limit.map(|count| u64::from(count).saturating_mul(1 + most));
         let round = all.min(limit.unwrap_or(u64::MAX));
         round.saturating_mul(step.rounds(step.earliest(), self.stop.at.0).into())
     }

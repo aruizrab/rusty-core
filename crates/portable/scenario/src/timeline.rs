@@ -113,8 +113,7 @@ pub struct Stage {
     /// How many have done the step once this stage is over, with those of the stages before.
     pub until: Part,
     /// How long after the stage before it begins. Zero for the first one.
-    #[serde(serialize_with = "as_nanos")]
-    pub wait: Duration,
+    pub wait: Span,
     /// When each of those who are new does it.
     pub spread: Spread,
 }

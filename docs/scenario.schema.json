@@ -1036,8 +1036,8 @@
           "description": "The share of all who have done the step after this stage, such as \"10%\". More than after\nthe one before."
         },
         "wait": {
-          "$ref": "#/$defs/Time",
-          "description": "How long after the stage before it begins. The first one has none."
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "How long after the stage before it begins, which can be a range. The first one has none."
         }
       },
       "type": "object"
