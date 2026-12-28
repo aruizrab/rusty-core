@@ -80,8 +80,9 @@ pub(crate) struct Seen {
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
     associated: BTreeSet<NodeId>,
-    /// What phones could not do: when first, and how often.
-    undone: BTreeMap<(NodeId, Undone), (Time, u64)>,
+    /// What phones could not do: when first, and how often. It is apart for what came after
+    /// something had struck, because only that can have been caused by it.
+    undone: BTreeMap<(NodeId, Undone, bool), (Time, u64)>,
     /// How many messages were sent on each interface.
     sent: BTreeMap<&'static str, u64>,
 }
@@ -115,7 +116,9 @@ impl Seen {
             },
             EventKind::Reported(Event::Phone(report)) => {
                 if let Some(undone) = Undone::of(report) {
-                    let entry = self.undone.entry((event.node, undone));
+                    let may_be_struck = !self.struck.is_empty();
+                    let key = (event.node, undone, may_be_struck);
+                    let entry = self.undone.entry(key);
                     entry.or_insert((event.time, 0)).1 += 1;
                 }
             }
@@ -198,7 +201,7 @@ impl Seen {
     }
 
     /// Every step has to happen. What a phone then could not do counts against the dataset
-    /// only if no interference can be why.
+    /// only if no fault can be why.
     fn steps(&self, end: &Simulation) -> Check {
         // It knows the names of all nodes, also of those that were added while it went on.
         let names = &end.names;
@@ -226,17 +229,16 @@ impl Seen {
                 problems.add(|| format!("the step `{name}` had nobody to do it"));
             }
         }
-        let interfered = is_interfered(end);
         let expected = end.expected();
-        for (&(node, undone), &(first, times)) in &self.undone {
+        for (&(node, undone, may_be_struck), &(first, times)) in &self.undone {
             // The core is not to serve these, so they cannot do most of what they are told.
             if expected.is_refused(node) {
                 continue;
             }
             // Nobody can say what a phone can do once it has misbehaved. That it has nothing to
             // replay is about the step itself.
-            let is_open =
-                interfered || (expected.unpredictable.contains(&node) && undone != Undone::Replay);
+            let is_open = may_be_struck
+                || (expected.unpredictable.contains(&node) && undone != Undone::Replay);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());

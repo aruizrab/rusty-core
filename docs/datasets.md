@@ -108,11 +108,12 @@ many there are.
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
-With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say what a phone
-can do, or how the run should end. So what a phone could not do and what differs at the end are then only `notes`.
-A step that never ran and a fault that struck nothing still make the dataset invalid. The same holds for what a phone
-could not do after it [misbehaved](scenarios.md#misbehaving-phones), except that it had nothing to replay. Phones
-whose `subscription` is not `valid` are expected to be unable, so nothing is said about them.
+With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
+should end, so what differs at the end is then only a `note`. So is what a phone could not do after something had been
+struck. What it could not do before that cannot be the fault's doing, and makes the dataset invalid. A step that never
+ran and a fault that struck nothing do too. What a phone could not do after it
+[misbehaved](scenarios.md#misbehaving-phones) is a `note`, except that it had nothing to replay. Phones whose
+`subscription` is not `valid` are expected to be unable, so nothing is said about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.
 
@@ -126,6 +127,8 @@ What the report does not say:
   `network_close_session` of a session that does not exist.
 - **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
   such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+- **That a recording of `run` reached the end of the run.** One that ended at its
+  [size limit](run.md) passes, because what it has is complete. Only `run` says that it ended there.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
   look for.
 

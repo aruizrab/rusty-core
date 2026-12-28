@@ -193,3 +193,20 @@ fn a_run_that_was_stopped_names_the_rounds_that_never_ran() {
         "{report}"
     );
 }
+
+/// A fault excuses only what came after it struck.
+#[test]
+fn what_failed_before_a_fault_struck_makes_a_run_invalid() {
+    let yaml = with_steps(
+        "  early: {at: 500ms, who: phone-1, do: ping}\n  \
+         later: {at: 900ms, who: {interface: n2}, do: duplicate}",
+    );
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["steps: phone-1 could not send a ping at 0.500000000 s"],
+        "{report}"
+    );
+}
