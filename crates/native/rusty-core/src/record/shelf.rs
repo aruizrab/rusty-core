@@ -1,0 +1,447 @@
+//! Records the runs of the control API, side by side in one directory.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use rusty_core_control::{self as control, Code, Error, Recorded, RecordingLimits, State};
+use rusty_core_dataset::{History, News};
+use rusty_core_node::{Observer as _, RunEvent};
+use rusty_core_playback::{Playback, Rest};
+use rusty_core_scenario::RecordingsConfiguration;
+use rusty_core_setup::{Event, Message, Timer};
+
+use super::{Options, Recording, complete, join};
+
+/// What the names of recordings start with, before their number.
+const NAME: &str = "recording-";
+/// With less space than this, it makes no sense to start one, unless each may only have less.
+const LEAST: u64 = 1 << 20;
+/// How often somebody else can take the next name before this gives up.
+const ATTEMPTS: usize = 100;
+
+/// Where the recordings are, and how much they may take.
+pub(crate) struct Shelf {
+    directory: PathBuf,
+    limits: RecordingLimits,
+    /// How much of the disk has to stay free.
+    keep_free: u64,
+    open: Open,
+}
+
+/// The recordings that go on, and how large they may become.
+#[derive(Clone, Default)]
+struct Open(Arc<Mutex<BTreeMap<String, u64>>>);
+
+impl Open {
+    fn get(&self) -> MutexGuard<'_, BTreeMap<String, u64>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Shelf {
+    /// `directory` is there already, or is made for the first recording.
+    pub(crate) fn new(directory: PathBuf, configuration: &RecordingsConfiguration) -> Self {
+        Self {
+            directory,
+            limits: RecordingLimits {
+                each: configuration.size_limit,
+                all: configuration.total_limit,
+            },
+            keep_free: configuration.keep_free,
+            open: Open::default(),
+        }
+    }
+
+    /// How large the next recording may become. Those that go on count with all that they may still
+    /// take, and everything else in the directory with what it has.
+    fn room(&self) -> Result<u64, Error> {
+        fs::create_dir_all(&self.directory).map_err(|error| cannot_record(&error))?;
+        if !has_free(&self.directory, self.keep_free).map_err(|error| cannot_record(&error))? {
+            let least = self.keep_free >> 20;
+            return Err(full(format!(
+                "less than {least} MiB of the disk are free, which have to stay so"
+            )));
+        }
+        let mut used = 0_u64;
+        let open = self.open.get();
+        for entry in fs::read_dir(&self.directory).map_err(|error| cannot_record(&error))? {
+            let entry = entry.map_err(|error| cannot_record(&error))?;
+            let limit = entry.file_name().to_str().and_then(|it| open.get(it));
+            let size = match limit {
+                Some(&limit) => limit,
+                None => size(&entry).map_err(|error| cannot_record(&error))?,
+            };
+            used = used.saturating_add(size);
+        }
+        let RecordingLimits { each, all } = self.limits;
+        let room = all.saturating_sub(used).min(each);
+        if room < LEAST.min(each) {
+            return Err(full(format!(
+                "all recordings together may take {} MiB, and nothing is left of that. Whoever \
+                 started the core can delete some",
+                all >> 20
+            )));
+        }
+        Ok(room)
+    }
+
+    /// The first number that no recording has, also none before that is gone, if a later one is
+    /// there.
+    fn next(&self) -> io::Result<u64> {
+        let mut next = 1;
+        for entry in fs::read_dir(&self.directory)? {
+            let name = entry?.file_name();
+            let number = name.to_str().and_then(|name| name.strip_prefix(NAME));
+            let number = number.and_then(|number| number.parse::<u64>().ok());
+            next = next.max(number.map_or(0, |number| number.saturating_add(1)));
+        }
+        Ok(next)
+    }
+}
+
+impl control::Recordings for Shelf {
+    fn limits(&self) -> RecordingLimits {
+        self.limits
+    }
+
+    fn start(
+        &mut self,
+        run: &Playback,
+        history: &History,
+    ) -> Result<Box<dyn control::Recording>, Error> {
+        let limit = self.room()?;
+        let options = Options::simulation(1);
+        for number in (self.next().map_err(|error| cannot_record(&error))?..).take(ATTEMPTS) {
+            let name = format!("{NAME}{number}");
+            match join(&self.directory.join(&name), options, run, history) {
+                Ok(recording) => {
+                    self.open.get().insert(name.clone(), limit);
+                    return Ok(Box::new(Reel {
+                        recording: Some(recording),
+                        limit,
+                        keep_free: self.keep_free,
+                        name,
+                        open: self.open.clone(),
+                    }));
+                }
+                // Another program that records here was faster.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(cannot_record(&error)),
+            }
+        }
+        let message = "others take every name for a recording".to_owned();
+        Err(Error::new(Code::Internal, message))
+    }
+}
+
+/// One of the recordings, while it goes on.
+struct Reel {
+    /// `None` only while it ends.
+    recording: Option<Recording>,
+    limit: u64,
+    keep_free: u64,
+    name: String,
+    open: Open,
+}
+
+impl control::Recording for Reel {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let Some(mut recording) = self.recording.as_mut()
+            && recording.wants_events()
+        {
+            recording.event(event);
+        }
+    }
+
+    fn learn(&mut self, news: News) {
+        if let Some(recording) = &mut self.recording {
+            recording.learn(news);
+        }
+    }
+
+    fn rest(&mut self) {
+        if let Some(recording) = &mut self.recording {
+            recording.flush();
+        }
+    }
+
+    fn is_behind(&self) -> bool {
+        self.recording.as_ref().is_some_and(Recording::is_behind)
+    }
+
+    fn octets(&self) -> u64 {
+        self.recording.as_ref().map_or(0, Recording::octets)
+    }
+
+    fn state(&mut self) -> State {
+        let Some(recording) = &mut self.recording else {
+            return State::Failed;
+        };
+        if recording.problem().is_some() {
+            State::Failed
+        } else if recording.octets() >= self.limit
+            // If nobody can tell, writing will fail once the disk is full.
+            || !has_free(recording.directory(), self.keep_free).unwrap_or(true)
+        {
+            State::Full
+        } else {
+            State::Open
+        }
+    }
+
+    fn finish(mut self: Box<Self>, run: &Playback, rest: Rest) -> Result<Recorded, String> {
+        let recording = self.recording.take();
+        let recording = recording.ok_or_else(|| "it has ended already".to_owned())?;
+        let size = recording.size();
+        let completed = complete(recording, run, rest);
+        let completed = completed.map_err(|error| format!("cannot write it: {error}"))?;
+        Ok(Recorded {
+            sha256: completed.checksum,
+            invalid: completed.problems,
+            octets: size.octets(),
+        })
+    }
+}
+
+/// From now on, only what it has counts.
+impl Drop for Reel {
+    fn drop(&mut self) {
+        self.open.get().remove(&self.name);
+    }
+}
+
+/// Without the path, because only the owner of the core chose it.
+fn cannot_record(error: &io::Error) -> Error {
+    Error::new(Code::Internal, format!("cannot record: {error}"))
+}
+
+fn full(why: String) -> Error {
+    Error::new(Code::ResourceExhausted, why)
+}
+
+/// How many octets a file has, or all files in a directory. It follows no links.
+fn size(entry: &fs::DirEntry) -> io::Result<u64> {
+    let metadata = match entry.metadata() {
+        // Somebody deletes it at the moment.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        metadata => metadata?,
+    };
+    if !metadata.is_dir() {
+        return Ok(metadata.len());
+    }
+    let entries = match fs::read_dir(entry.path()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        entries => entries?,
+    };
+    let mut sum = 0_u64;
+    for entry in entries {
+        sum = sum.saturating_add(size(&entry?)?);
+    }
+    Ok(sum)
+}
+
+/// Whether this program can still write as many octets where the directory is.
+#[cfg(unix)]
+fn has_free(directory: &Path, octets: u64) -> io::Result<bool> {
+    let disk = rustix::fs::statvfs(directory)?;
+    Ok(disk.f_bavail.saturating_mul(disk.f_frsize) >= octets)
+}
+
+/// Nobody looks here.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "elsewhere, this can fail")]
+fn has_free(_: &Path, _: u64) -> io::Result<bool> {
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_control::Recordings as _;
+    use rusty_core_playback::Until;
+    use rusty_core_setup::AnyNode;
+
+    use super::*;
+
+    const PING: &str = include_str!("../../../../../scenarios/one-ping.yaml");
+    const TRAFFIC: &str = include_str!("../../../../../scenarios/traffic.yaml");
+    const MEBIBYTE: u64 = 1 << 20;
+
+    /// A shelf in a directory that does not exist yet.
+    fn shelf(name: &str, each: u64, all: u64) -> Shelf {
+        let name = format!("rusty-core-shelf-{name}-{}", std::process::id());
+        Shelf {
+            directory: std::env::temp_dir().join(name).join("runs"),
+            limits: RecordingLimits { each, all },
+            keep_free: 0,
+            open: Open::default(),
+        }
+    }
+
+    fn remove(shelf: &Shelf) {
+        fs::remove_dir_all(shelf.directory.parent().unwrap()).unwrap();
+    }
+
+    fn run(yaml: &str) -> (Playback, History) {
+        let run = Playback::new(yaml).unwrap();
+        let history = History::new(run.scenario(), run.simulation());
+        (run, history)
+    }
+
+    fn start(shelf: &mut Shelf) -> Result<Box<dyn control::Recording>, Error> {
+        let (run, history) = run(PING);
+        shelf.start(&run, &history)
+    }
+
+    #[test]
+    fn names_go_up_also_after_some_are_gone() {
+        let mut shelf = shelf("names", 100 * MEBIBYTE, 100_000 * MEBIBYTE);
+        let first = start(&mut shelf).unwrap();
+        assert_eq!(first.name(), "recording-1");
+        // What others put there is not touched, and has no number.
+        fs::create_dir(shelf.directory.join("recording-7")).unwrap();
+        fs::write(shelf.directory.join("recording-x"), "").unwrap();
+        fs::write(shelf.directory.join("notes"), "").unwrap();
+        let second = start(&mut shelf).unwrap();
+        assert_eq!(second.name(), "recording-8");
+        let (run, _) = run(PING);
+        first.finish(&run, Rest::Never).unwrap();
+        fs::remove_dir_all(shelf.directory.join("recording-1")).unwrap();
+        assert_eq!(start(&mut shelf).unwrap().name(), "recording-9");
+        remove(&shelf);
+    }
+
+    #[test]
+    fn all_recordings_together_have_a_limit() {
+        let mut shelf = shelf("all", 4 * MEBIBYTE, 10 * MEBIBYTE);
+        let room = |shelf: &Shelf| shelf.room().map(|room| room / MEBIBYTE).ok();
+        assert_eq!(room(&shelf), Some(4));
+        // While they go on, they count with all that they may take.
+        let first = start(&mut shelf).unwrap();
+        assert_eq!(room(&shelf), Some(4));
+        let second = start(&mut shelf).unwrap();
+        assert_eq!(room(&shelf), Some(2));
+        let third = start(&mut shelf).unwrap();
+        assert_eq!(room(&shelf), None);
+        let error = start(&mut shelf).err().unwrap();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains("10 MiB"), "{error}");
+        // Afterwards only with what they have.
+        let (run, _) = run(PING);
+        third.finish(&run, Rest::Never).unwrap();
+        assert_eq!(room(&shelf), Some(1));
+        drop(second);
+        assert_eq!(room(&shelf), Some(4));
+        first.finish(&run, Rest::Never).unwrap();
+        // Everything in the directory counts, wherever it is.
+        let deep = shelf.directory.join("more/and/more");
+        fs::create_dir_all(&deep).unwrap();
+        let file = fs::File::create(deep.join("file")).unwrap();
+        file.set_len(7 * MEBIBYTE).unwrap();
+        assert_eq!(room(&shelf), Some(2));
+        remove(&shelf);
+    }
+
+    #[test]
+    fn a_small_limit_leaves_room_for_one() {
+        let mut shelf = shelf("small", 1000, 1000);
+        let first = start(&mut shelf).unwrap();
+        assert!(start(&mut shelf).is_err());
+        drop(first);
+        remove(&shelf);
+    }
+
+    struct Watch<'a>(&'a mut dyn control::Recording);
+
+    impl rusty_core_node::Observer<AnyNode> for Watch<'_> {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            self.0.event(event);
+        }
+    }
+
+    #[test]
+    fn a_recording_says_when_it_is_full() {
+        // Its size is only known once the other thread has written something.
+        let state = |limit: u64, keep_free: u64| {
+            let mut shelf = shelf(&format!("full-{limit}-{keep_free}"), limit, u64::MAX);
+            let (mut run, history) = run(TRAFFIC);
+            let mut recording = shelf.start(&run, &history).unwrap();
+            assert_eq!(recording.state(), State::Open);
+            run.advance(Until::Steps(3000), u64::MAX, &mut Watch(&mut *recording));
+            let before = recording.octets();
+            recording.rest();
+            // Everything was handed over, and is recorded in a moment.
+            let since = std::time::Instant::now();
+            while recording.octets() == before && since.elapsed().as_secs() < 20 {
+                std::thread::yield_now();
+            }
+            let state = recording.state();
+            let recorded = recording.finish(&run, Rest::Unrecorded).unwrap();
+            assert_eq!(recorded.invalid, [""; 0]);
+            let written = size_of_all(&shelf);
+            remove(&shelf);
+            // Two small files do not go through the recorder.
+            assert!(recorded.octets <= written && written < recorded.octets + 1000);
+            state
+        };
+        assert_eq!(state(100 * MEBIBYTE, 0), State::Open);
+        assert_eq!(state(20_000, 0), State::Full);
+    }
+
+    fn size_of_all(shelf: &Shelf) -> u64 {
+        let entries = fs::read_dir(&shelf.directory).unwrap();
+        entries.map(|entry| size(&entry.unwrap()).unwrap()).sum()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn some_of_the_disk_stays_free() {
+        let mut shelf = shelf("free", 100 * MEBIBYTE, 1000 * MEBIBYTE);
+        let (run, history) = run(PING);
+        let recording = shelf.start(&run, &history);
+        assert!(recording.is_ok_and(|mut it| it.state() == State::Open));
+        shelf.keep_free = u64::MAX;
+        let error = start(&mut shelf).err().unwrap();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains("have to stay so"), "{error}");
+        // The disk gets full while it goes on.
+        shelf.keep_free = 0;
+        let options = Options::simulation(1);
+        let recording = join(&shelf.directory.join("other"), options, &run, &history);
+        let mut reel = Reel {
+            recording: Some(recording.unwrap()),
+            limit: u64::MAX,
+            keep_free: u64::MAX,
+            name: "other".to_owned(),
+            open: shelf.open.clone(),
+        };
+        assert_eq!(control::Recording::state(&mut reel), State::Full);
+        remove(&shelf);
+    }
+
+    #[test]
+    fn a_failure_does_not_tell_the_path() {
+        let mut shelf = shelf("failure", 100 * MEBIBYTE, 1000 * MEBIBYTE);
+        let parent = shelf.directory.parent().unwrap().to_owned();
+        fs::write(&parent, "a file, not a directory").unwrap();
+        let error = start(&mut shelf).err().unwrap();
+        assert_eq!(error.code, Code::Internal);
+        assert!(!error.message.contains("rusty-core-shelf"), "{error}");
+        fs::remove_file(&parent).unwrap();
+
+        let recording = start(&mut shelf).unwrap();
+        fs::remove_dir_all(shelf.directory.join(recording.name())).unwrap();
+        let (run, _) = run(PING);
+        let problem = recording.finish(&run, Rest::Never).unwrap_err();
+        assert!(problem.starts_with("cannot write it: "), "{problem}");
+        assert!(!problem.contains("rusty-core-shelf"), "{problem}");
+        assert_eq!(shelf.room().unwrap(), 100 * MEBIBYTE);
+        remove(&shelf);
+    }
+}

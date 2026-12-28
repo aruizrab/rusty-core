@@ -1,6 +1,7 @@
 //! Records a run in a directory.
 
 mod beside;
+mod shelf;
 
 use std::env::consts;
 use std::fs::{self, File};
@@ -12,8 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{Missing, News, Recorder};
+use rusty_core_dataset::{History, Missing, News, Recorder};
 use rusty_core_node::{EventId, Observer, RunEvent};
+use rusty_core_playback::{Playback, Rest};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use serde::Serialize;
@@ -22,6 +24,7 @@ use crate::STACK;
 
 use beside::Beside;
 pub(crate) use beside::Queue;
+pub(crate) use shelf::Shelf;
 
 /// A run that is being recorded.
 pub(crate) struct Recording {
@@ -32,6 +35,7 @@ pub(crate) struct Recording {
     place: Option<Place>,
     /// Whether events are missing.
     has_gaps: bool,
+    size: Size,
 }
 
 /// Where the events of a run become files.
@@ -48,8 +52,7 @@ struct Keeper {
     directory: PathBuf,
     started_at: SystemTime,
     started: Instant,
-    /// How many octets its files have so far.
-    size: Arc<AtomicU64>,
+    size: Size,
     limit: Option<u64>,
     /// What completing it gave, if it is complete because it was full.
     full: Option<io::Result<Completed>>,
@@ -57,7 +60,23 @@ struct Keeper {
 
 type FileRecorder = Recorder<BufWriter<Counted>, Create>;
 
+/// How many octets a recording has.
+#[derive(Clone, Default)]
+pub(crate) struct Size {
+    /// Those of its files so far.
+    written: Arc<AtomicU64>,
+    /// Those that are written at the end, as far as somebody has looked.
+    waiting: Arc<AtomicU64>,
+}
+
+impl Size {
+    pub(crate) fn octets(&self) -> u64 {
+        self.written.load(Ordering::Relaxed) + self.waiting.load(Ordering::Relaxed)
+    }
+}
+
 /// How to record.
+#[derive(Clone, Copy)]
 pub(crate) struct Options {
     pub(crate) readers: Readers,
     /// How many octets the files may have before the recording ends.
@@ -199,6 +218,41 @@ pub(crate) fn record<T>(
     Ok((result, completed))
 }
 
+/// Starts to record a run as it is now, in a new directory. `history` is what happened before.
+pub(crate) fn join(
+    directory: &Path,
+    options: Options,
+    run: &Playback,
+    history: &History,
+) -> io::Result<Recording> {
+    let new = |create| {
+        Recorder::join(
+            history,
+            run.simulation(),
+            run.scenario(),
+            run.yaml(),
+            create,
+        )
+    };
+    let options = Options {
+        joined: Some(run.moment().next_event),
+        ..options
+    };
+    Recording::start(directory, &options, new)
+}
+
+/// Ends a recording where the run is now.
+pub(crate) fn complete(
+    mut recording: Recording,
+    run: &Playback,
+    rest: Rest,
+) -> io::Result<Completed> {
+    if let Some(recorder) = recording.recorder() {
+        run.describe(recorder, rest)?;
+    }
+    recording.finish(Some(run.simulation()))
+}
+
 /// Who can read a recording.
 #[derive(Clone, Copy)]
 pub(crate) enum Readers {
@@ -255,8 +309,8 @@ impl Recording {
         })?;
         let directory = directory.to_owned();
         let files = directory.clone();
-        let size = Arc::<AtomicU64>::default();
-        let sum = Arc::clone(&size);
+        let size = Size::default();
+        let sum = Arc::clone(&size.written);
         let create: Create = Box::new(move |name| {
             let file = File::create_new(files.join(name))?;
             let size = Arc::clone(&sum);
@@ -268,7 +322,7 @@ impl Recording {
                 directory: directory.clone(),
                 started_at: SystemTime::now(),
                 started: Instant::now(),
-                size,
+                size: size.clone(),
                 limit,
                 full: None,
             };
@@ -292,6 +346,7 @@ impl Recording {
             above,
             place: Some(place),
             has_gaps: false,
+            size,
         })
     }
 
@@ -316,9 +371,27 @@ impl Recording {
 
     /// Records what was seen so far, unless that is happening already.
     pub(crate) fn flush(&mut self) {
-        if let Some(Place::Beside(beside)) = &mut self.place {
-            beside.flush();
+        match &mut self.place {
+            Some(Place::Beside(beside)) => beside.flush(),
+            Some(Place::Here(keeper)) => keeper.measure(),
+            None => {}
         }
+    }
+
+    /// Whether the next events may have to wait until others are recorded.
+    pub(crate) fn is_behind(&self) -> bool {
+        matches!(&self.place, Some(Place::Beside(beside)) if beside.is_behind())
+    }
+
+    /// How many octets it has, with what is written at the end. It is a moment behind, and up to
+    /// 16 MiB of rows for the event table in Parquet are missing.
+    pub(crate) fn octets(&self) -> u64 {
+        self.size.octets()
+    }
+
+    /// To look at its size also once it is complete.
+    pub(crate) fn size(&self) -> Size {
+        self.size.clone()
     }
 
     /// Waits until everything is recorded that was seen so far. The rest is then recorded on this
@@ -441,10 +514,17 @@ impl Keeper {
     /// counted.
     fn is_full(&self) -> bool {
         self.limit.is_some_and(|limit| {
-            let size = self.size.load(Ordering::Relaxed);
+            let size = self.size.written.load(Ordering::Relaxed);
             let recorder = self.recorder.as_ref();
             recorder.is_some_and(|it| it.problem().is_none() && size + it.waiting() >= limit)
         })
+    }
+
+    /// Lets others know how much is written at the end.
+    fn measure(&self) {
+        if let Some(recorder) = &self.recorder {
+            (self.size.waiting).store(recorder.waiting(), Ordering::Relaxed);
+        }
     }
 
     /// Completes the files, unless that has happened already.
@@ -461,6 +541,7 @@ impl Keeper {
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
         let dataset = recorder.finish(end)?;
+        self.size.waiting.store(0, Ordering::Relaxed);
         Ok(Completed {
             checksum: dataset.checksum,
             problems: dataset.problems,

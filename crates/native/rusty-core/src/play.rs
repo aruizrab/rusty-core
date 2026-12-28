@@ -18,14 +18,14 @@ use std::time::{Duration, Instant};
 use prost::Message;
 use rusty_core_control::v1alpha1::{self as api, step_request::To};
 use rusty_core_control::{Control, Limits};
-use rusty_core_dataset::{Known, Recorder};
+use rusty_core_dataset::Known;
 use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Rest, Snapshot};
 use rusty_core_setup::AnyNode;
 
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
-    record::{Completed, Options, Recording},
+    record::{Options, Recording, complete, join},
     sim::{Printer, conclude},
 };
 
@@ -56,7 +56,11 @@ const FRAME: Duration = Duration::from_millis(20);
 /// Plays a scenario from its start, and records it if there is a directory.
 pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let (scenario, _) = load(path)?;
-    let core = Core::new("CreateRun", &api::CreateRunRequest { scenario });
+    let create = api::CreateRunRequest {
+        scenario,
+        record: false,
+    };
+    let core = Core::new("CreateRun", &create);
     let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
     session(path, core, false, directory)
 }
@@ -65,7 +69,11 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> 
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
     let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
-    let core = Core::new("RestoreRun", &api::RestoreRunRequest { snapshot });
+    let restore = api::RestoreRunRequest {
+        snapshot,
+        record: false,
+    };
+    let core = Core::new("RestoreRun", &restore);
     session(
         path,
         core.map_err(|error| explain(&error))?,
@@ -116,27 +124,9 @@ impl Core {
 
     /// Starts to record the run as it is now, in a new directory.
     fn record(&self, directory: &Path) -> io::Result<Recording> {
-        let playback = self.playback();
         let history = self.control.history(&self.run);
         let history = history.expect("nobody else can delete the run");
-        let new = |create| {
-            let (scenario, yaml) = (playback.scenario(), playback.yaml());
-            Recorder::join(history, playback.simulation(), scenario, yaml, create)
-        };
-        let options = Options {
-            joined: Some(playback.moment().next_event),
-            ..Options::simulation(1)
-        };
-        Recording::start(directory, &options, new)
-    }
-
-    /// Ends a recording where the run is now.
-    fn complete(&self, mut recording: Recording, rest: Rest) -> io::Result<Completed> {
-        let playback = self.playback();
-        if let Some(recorder) = recording.recorder() {
-            playback.describe(recorder, rest)?;
-        }
-        recording.finish(Some(playback.simulation()))
+        join(directory, Options::simulation(1), self.playback(), history)
     }
 
     fn playback(&self) -> &Playback {
@@ -251,7 +241,7 @@ fn session(
     };
     let directory = recording.directory().to_owned();
     // A run that did not end as it should is worth keeping too.
-    let completed = core.complete(recording, Rest::Never);
+    let completed = complete(recording, core.playback(), Rest::Never);
     let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
     let printed = print_recorded(&directory, &completed);
     result.and(printed)
@@ -499,7 +489,7 @@ impl Session<'_> {
             return Ok(());
         };
         let directory = recording.directory().to_owned();
-        let completed = self.core.complete(recording, Rest::Unrecorded);
+        let completed = complete(recording, self.core.playback(), Rest::Unrecorded);
         let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
         for problem in &completed.problems {
             tell(&format!("invalid dataset: {problem}"));

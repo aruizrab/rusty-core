@@ -53,14 +53,14 @@ impl Events {
         }
     }
 
-    /// Learns the names of what was added to the run.
-    pub(crate) fn learn(&mut self, simulation: &Simulation) {
-        if let Some(News { steps, names }) = self.known.learn(simulation) {
-            self.history.add_steps(steps);
-            if let Some(names) = names {
-                self.names = with_timeline(names);
-            }
+    /// Learns the names of what was added to the run, and tells what is new.
+    pub(crate) fn learn(&mut self, simulation: &Simulation) -> Option<News> {
+        let news = self.known.learn(simulation)?;
+        self.history.add_steps(news.steps.clone());
+        if let Some(names) = &news.names {
+            self.names = with_timeline(names.clone());
         }
+        Some(news)
     }
 
     /// What a recording has to know if it starts now.

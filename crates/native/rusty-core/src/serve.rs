@@ -9,6 +9,7 @@ use rusty_core_control::{Control, Limits};
 use rusty_core_scenario::ServerConfiguration;
 use rusty_core_server::{Server, Settings, Tls, Token};
 
+use crate::record::Shelf;
 use crate::{explain, print, read, warn_if_others_can_read};
 
 /// Serves with this configuration, or else with one for this machine only.
@@ -54,8 +55,17 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
     });
     let server = server.map_err(cannot_listen)?;
     let address = server.address().map_err(cannot_listen)?;
-    print(format_args!("listening at {scheme}://{address}\n{shown}\n"))?;
-    server.run(Control::new(Limits::default()), end());
+    let mut control = Control::new(Limits::default());
+    let mut recorded = String::new();
+    if let Some(recordings) = &parsed.recordings {
+        let directory = directory.join(&recordings.directory);
+        recorded = format!("recordings go to {}\n", directory.display());
+        control = control.with_recordings(Box::new(Shelf::new(directory, recordings)));
+    }
+    print(format_args!(
+        "listening at {scheme}://{address}\n{shown}\n{recorded}"
+    ))?;
+    server.run(control, end());
     Ok(())
 }
 

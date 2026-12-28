@@ -36,7 +36,7 @@ pub use live::{
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
 pub use radio::{Movement, Radio, Site};
-pub use server::{ServerConfiguration, TlsFiles};
+pub use server::{RecordingsConfiguration, ServerConfiguration, TlsFiles};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };

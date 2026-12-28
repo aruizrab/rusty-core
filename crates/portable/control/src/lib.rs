@@ -10,6 +10,7 @@
 mod error;
 mod events;
 mod nodes;
+mod recording;
 mod run;
 mod words;
 
@@ -38,6 +39,7 @@ use rusty_core_setup::AnyNode;
 
 pub use error::{Code, Error};
 use events::{Filter, MAX_SEEN};
+pub use recording::{Recorded, Recording, RecordingLimits, Recordings, State};
 use run::Run;
 use v1alpha1 as api;
 
@@ -127,6 +129,8 @@ enum Unary {
     ForkRun,
     SaveRun,
     RestoreRun,
+    StartRecording,
+    StopRecording,
     ListNodes,
 }
 
@@ -145,6 +149,8 @@ impl Unary {
             "ForkRun" => Self::ForkRun,
             "SaveRun" => Self::SaveRun,
             "RestoreRun" => Self::RestoreRun,
+            "StartRecording" => Self::StartRecording,
+            "StopRecording" => Self::StopRecording,
             "ListNodes" => Self::ListNodes,
             _ => return None,
         })
@@ -165,6 +171,10 @@ pub struct Control {
     /// By the number in their names, which is never used again.
     runs: BTreeMap<u64, Run>,
     last_run: u64,
+    /// Who records them, if anybody does.
+    recordings: Option<Box<dyn Recordings>>,
+    /// Why nobody does, if there is a better reason than that nobody was named.
+    why_not: Option<String>,
 }
 
 /// A stream of answers that somebody reads.
@@ -200,6 +210,27 @@ impl Control {
         }
     }
 
+    /// Lets callers record runs.
+    #[must_use]
+    pub fn with_recordings(mut self, recordings: Box<dyn Recordings>) -> Self {
+        self.recordings = Some(recordings);
+        self
+    }
+
+    /// Tells callers who want to record how else that is possible.
+    #[must_use]
+    pub fn without_recordings(mut self, why_not: String) -> Self {
+        self.why_not = Some(why_not);
+        self
+    }
+
+    /// Completes all recordings. Whoever owns the core calls it before that ends.
+    pub fn close(&mut self) {
+        for run in self.runs.values_mut() {
+            run.close();
+        }
+    }
+
     /// Answers a call that is not a stream. `method` is its name in the definition.
     ///
     /// # Errors
@@ -227,16 +258,16 @@ impl Control {
                 Ok(self.hello().encode_to_vec())
             }
             Unary::CreateRun => {
-                let api::CreateRunRequest { scenario } = decode(request)?;
-                self.add(|control| Run::new(&scenario, &control.limits))
+                let api::CreateRunRequest { scenario, record } = decode(request)?;
+                self.add(record, |control| Run::new(&scenario, &control.limits))
             }
             Unary::RestoreRun => {
-                let api::RestoreRunRequest { snapshot } = decode(request)?;
-                self.add(|control| Run::restore(&snapshot, &control.limits))
+                let api::RestoreRunRequest { snapshot, record } = decode(request)?;
+                self.add(record, |control| Run::restore(&snapshot, &control.limits))
             }
             Unary::ForkRun => {
                 let api::ForkRunRequest { run } = decode(request)?;
-                self.add(|control| control.run(&run)?.fork(&run))
+                self.add(false, |control| control.run(&run)?.fork(&run))
             }
             Unary::SaveRun => {
                 let api::SaveRunRequest { run } = decode(request)?;
@@ -275,7 +306,9 @@ impl Control {
                 let api::DeleteRunRequest { run } = decode(request)?;
                 let number = number(&run).filter(|number| self.runs.contains_key(number));
                 let number = number.ok_or_else(|| no_such_run(&run))?;
-                self.runs.remove(&number);
+                if let Some(mut run) = self.runs.remove(&number) {
+                    run.close();
+                }
                 Ok(api::DeleteRunResponse {}.encode_to_vec())
             }
             Unary::Play => {
@@ -289,6 +322,20 @@ impl Control {
                 let run = self.run_mut(&request.run)?;
                 run.pause()?;
                 Ok(run.describe(request.run).encode_to_vec())
+            }
+            Unary::StartRecording => {
+                let api::StartRecordingRequest { run: name } = decode(request)?;
+                let run = find(&mut self.runs, &name)?;
+                run.start_recording(
+                    recordings(&mut self.recordings, self.why_not.as_ref())?.as_mut(),
+                )?;
+                Ok(run.describe(name).encode_to_vec())
+            }
+            Unary::StopRecording => {
+                let api::StopRecordingRequest { run: name } = decode(request)?;
+                let run = self.run_mut(&name)?;
+                run.stop_recording();
+                Ok(run.describe(name).encode_to_vec())
             }
             Unary::ListNodes => {
                 let request: api::ListNodesRequest = decode(request)?;
@@ -409,13 +456,18 @@ impl Control {
     }
 
     fn hello(&self) -> api::HelloResponse {
-        let capabilities = [
+        let mut capabilities = vec![
             api::Capability::CreateRuns,
             api::Capability::Play,
             api::Capability::Fork,
             api::Capability::Save,
             api::Capability::Change,
         ];
+        let recorded = self.recordings.as_ref().map(|it| it.limits());
+        if recorded.is_some() {
+            capabilities.push(api::Capability::Record);
+        }
+        let recorded = recorded.unwrap_or_default();
         let Limits {
             runs,
             phones,
@@ -434,7 +486,7 @@ impl Control {
             version: VERSION.to_owned(),
             mode: api::Mode::Sim.into(),
             role: api::Role::Owner.into(),
-            capabilities: capabilities.map(Into::into).to_vec(),
+            capabilities: capabilities.into_iter().map(Into::into).collect(),
             limits: Some(api::Limits {
                 runs,
                 phones,
@@ -448,12 +500,18 @@ impl Control {
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,
                 changes,
+                recording_octets: recorded.each,
+                all_recordings_octets: recorded.all,
             }),
         }
     }
 
-    /// Adds a run if there is room for one, and describes it.
-    fn add(&mut self, make: impl FnOnce(&Self) -> Result<Run, Error>) -> Result<Vec<u8>, Error> {
+    /// Adds a run if there is room for one, records it if somebody wants that, and describes it.
+    fn add(
+        &mut self,
+        record: bool,
+        make: impl FnOnce(&Self) -> Result<Run, Error>,
+    ) -> Result<Vec<u8>, Error> {
         if self.runs.len() >= self.limits.runs as usize {
             let message = format!(
                 "there are {} runs already, which is the limit. Delete one first",
@@ -461,7 +519,10 @@ impl Control {
             );
             return Err(Error::new(Code::ResourceExhausted, message));
         }
-        let run = make(self)?;
+        let mut run = make(self)?;
+        if record {
+            run.record(recordings(&mut self.recordings, self.why_not.as_ref())?.as_mut())?;
+        }
         self.last_run += 1;
         let described = run.describe(name(self.last_run));
         self.runs.insert(self.last_run, run);
@@ -474,9 +535,26 @@ impl Control {
     }
 
     fn run_mut(&mut self, name: &str) -> Result<&mut Run, Error> {
-        let run = number(name).and_then(|number| self.runs.get_mut(&number));
-        run.ok_or_else(|| no_such_run(name))
+        find(&mut self.runs, name)
     }
+}
+
+fn find<'a>(runs: &'a mut BTreeMap<u64, Run>, name: &str) -> Result<&'a mut Run, Error> {
+    let run = number(name).and_then(|number| runs.get_mut(&number));
+    run.ok_or_else(|| no_such_run(name))
+}
+
+/// Who records, if anybody does.
+fn recordings<'a>(
+    recordings: &'a mut Option<Box<dyn Recordings>>,
+    why_not: Option<&String>,
+) -> Result<&'a mut Box<dyn Recordings>, Error> {
+    recordings.as_mut().ok_or_else(|| {
+        let message = why_not.cloned().unwrap_or_else(|| {
+            "this core does not record, because whoever started it did not say where".to_owned()
+        });
+        Error::new(Code::Unimplemented, message)
+    })
 }
 
 /// What the start of the name of a run is, before its number.

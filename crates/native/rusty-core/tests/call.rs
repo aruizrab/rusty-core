@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::process::Command;
 
 use live::{Core, TOKEN};
@@ -40,6 +41,14 @@ impl Core {
         let (status, printed, errors) = self.enter(args, "");
         assert_eq!((status, &*printed), (expected, ""), "{args:?} {errors}");
         errors
+    }
+
+    /// Ends the core as somebody would who stops a service.
+    fn end(&mut self) {
+        let id = self.server.id().to_string();
+        let sent = Command::new("kill").args(["-TERM", &id]).status();
+        assert!(sent.unwrap().success());
+        assert!(self.server.wait().unwrap().success());
     }
 
     fn with_ping(name: &str) -> Self {
@@ -119,6 +128,96 @@ fn files_go_in_and_out() {
     // Two mean one that belongs to the text.
     let text = core.fail(&["get-run", "run=@@none"], 1);
     assert_eq!(text, "NOT_FOUND: there is no run \"@none\"\n");
+}
+
+/// The recordings of a core in this directory, with the names of their files.
+fn recordings(directory: &Path) -> Vec<(String, Vec<String>)> {
+    let names = |directory: &Path| {
+        let entries = fs::read_dir(directory).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    let all = names(directory).into_iter();
+    all.map(|name| {
+        let files = names(&directory.join(&name));
+        (name, files)
+    })
+    .collect()
+}
+
+#[test]
+fn runs_are_recorded_where_the_configuration_says() {
+    let mut core = Core::start_with("call-record", "recordings: {directory: runs/all}\n");
+    let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scenarios/traffic.yaml");
+    let scenario = scenario.to_str().unwrap();
+    let (status, _, errors) = core.run(&["sim", scenario, "expected"], "");
+    assert_eq!(status, 0, "{errors}");
+    let made = core.call(&[
+        "create-run",
+        &format!("scenario=@{scenario}"),
+        "record=true",
+    ]);
+    assert!(made.contains("RECORDING_STATE_RECORDING"), "{made}");
+    core.call(&["play", "run=run-1"]);
+    let get = ["--json", "get-run", "run=run-1"];
+    let run = loop {
+        let run: Value = serde_json::from_str(&core.call(&get)).unwrap();
+        if run["state"] != "RUN_STATE_PLAYING" {
+            break run;
+        }
+    };
+    assert_eq!(run["state"], "RUN_STATE_ENDED");
+    let recording = &run["recording"];
+    assert_eq!(recording["state"], "RECORDING_STATE_COMPLETE");
+    assert_eq!(recording["name"], "recording-1");
+    // Nothing differs from what the command `sim` records, except when and where that was.
+    let all = core.directory.join("runs/all");
+    let files = recordings(&all).remove(0).1;
+    let expected = core.directory.join("expected");
+    assert!(files.contains(&"events.parquet".to_owned()), "{files:?}");
+    for file in &files {
+        let same = fs::read(all.join("recording-1").join(file)).unwrap()
+            == fs::read(expected.join(file)).unwrap();
+        assert!(same || file == "host.json", "{file}");
+    }
+    assert_eq!(files.len(), fs::read_dir(&expected).unwrap().count());
+
+    // Another one starts and ends in the middle, and the last one is complete once the core ends.
+    core.call(&["create-run", &format!("scenario=@{scenario}")]);
+    for call in ["start-recording", "stop-recording", "start-recording"] {
+        core.call(&["step", "run=run-2", "steps=500"]);
+        core.call(&[call, "run=run-2"]);
+    }
+    core.call(&["step", "run=run-2", "steps=500"]);
+    let refused = core.fail(&["start-recording", "run=run-2"], 1);
+    assert!(refused.contains("recording-3"), "{refused}");
+    core.end();
+    let recorded = recordings(&all);
+    let names: Vec<_> = recorded.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(names, ["recording-1", "recording-2", "recording-3"]);
+    for (name, files) in recorded {
+        assert_eq!(
+            files.contains(&"start.json".to_owned()),
+            name != "recording-1"
+        );
+        let read = |file| fs::read(all.join(&name).join(file)).unwrap();
+        let report: Value = serde_json::from_slice(&read("validation.json")).unwrap();
+        // The run had more to do when the core ended.
+        assert_eq!(report["valid"], name != "recording-3", "{name}: {report}");
+        let manifest: Value = serde_json::from_slice(&read("manifest.json")).unwrap();
+        let ends = |key| manifest.get(key).is_some();
+        assert_eq!(ends("ended"), name == "recording-2", "{name}");
+        assert_eq!(ends("stopped"), name == "recording-3", "{name}");
+    }
+}
+
+#[test]
+fn a_core_that_does_not_record_says_so() {
+    let core = Core::with_ping("call-no-record");
+    let refused = core.fail(&["start-recording", "run=run-1"], 1);
+    assert!(refused.contains("this core does not record"), "{refused}");
 }
 
 #[test]

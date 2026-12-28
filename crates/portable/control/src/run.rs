@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use rusty_core_node::{EventId, Observer, Time};
 use rusty_core_playback::{
-    ChangeError, Pace, Playback, Progress, RestoreError, Restoring, Snapshot, Speed, StartError,
-    Until,
+    ChangeError, Pace, Playback, Progress, Rest, RestoreError, Restoring, Snapshot, Speed,
+    StartError, Until,
 };
 use rusty_core_scenario::{Growth, Problem, Scenario, Size};
 use rusty_core_setup::{AnyNode, Simulation};
 
 use crate::events::Events;
+use crate::recording::{Recordings, Tape};
 use crate::{Code, Error, Limits, v1alpha1 as api};
 
 pub(crate) struct Run {
@@ -27,6 +28,7 @@ pub(crate) struct Run {
     problem: Option<String>,
     /// The name of the run that it was forked from, or nothing.
     parent: String,
+    tape: Tape,
 }
 
 enum Stage {
@@ -59,6 +61,8 @@ enum Goal {
 
 /// How many events take as long as one input. It usually leads to two or three.
 const EVENTS_PER_INPUT: u64 = 10;
+/// How long a run waits for its recording before it looks again.
+const BEHIND: Duration = Duration::from_millis(1);
 /// Nobody reads more of them at once.
 const MAX_PROBLEMS: usize = 50;
 
@@ -75,6 +79,7 @@ impl Run {
             max_waiting: limits.waiting as usize,
             problem: None,
             parent: String::new(),
+            tape: Tape::default(),
         })
     }
 
@@ -105,6 +110,7 @@ impl Run {
             max_waiting: limits.waiting as usize,
             problem: None,
             parent: String::new(),
+            tape: Tape::default(),
         })
     }
 
@@ -122,6 +128,7 @@ impl Run {
             max_waiting: self.max_waiting,
             problem: None,
             parent: name.to_owned(),
+            tape: Tape::default(),
         })
     }
 
@@ -138,9 +145,10 @@ impl Run {
         let octets = octets.saturating_add(change.len());
         check_changes(actions.len() + 1, run.yaml().len(), octets, limits)?;
         let size = grown(&self.size, change, limits)?;
-        let event = self
-            .playback
-            .change(change, &mut (self.events.watch(), observer));
+        let event = self.playback.change(
+            change,
+            &mut ((self.events.watch(), &mut self.tape), observer),
+        );
         let event = event.map_err(|error| match error {
             ChangeError::Ended => Error::new(Code::FailedPrecondition, error.to_string()),
             ChangeError::Scenario(problems) => cannot_change(&problems),
@@ -148,9 +156,56 @@ impl Run {
                 Error::invalid(format!("this cannot be added to the run: {error}"))
             }
         })?;
-        self.events.learn(self.playback.simulation());
+        self.learn();
         self.size = size;
+        self.check_tape();
         Ok(event)
+    }
+
+    /// Learns what was added to the run.
+    fn learn(&mut self) {
+        let news = self.events.learn(self.playback.simulation());
+        if let Some(news) = news {
+            self.tape.learn(news);
+        }
+    }
+
+    /// Records it from now on.
+    pub(crate) fn start_recording(&mut self, recordings: &mut dyn Recordings) -> Result<(), Error> {
+        if let Some(name) = self.tape.name() {
+            let message = format!("the run is recorded already, as {name}");
+            return Err(Error::new(Code::FailedPrecondition, message));
+        }
+        if self.ready()?.has_ended() {
+            return Err(has_ended());
+        }
+        self.record(recordings)
+    }
+
+    /// The same for a run of which nothing has happened yet, also if it goes to where it was saved.
+    pub(crate) fn record(&mut self, recordings: &mut dyn Recordings) -> Result<(), Error> {
+        let recording = recordings.start(&self.playback, self.events.history())?;
+        self.tape = Tape::new(recording, self.playback.place().time);
+        Ok(())
+    }
+
+    /// Ends the recording, if there is one. The run can go on.
+    pub(crate) fn stop_recording(&mut self) {
+        self.tape.finish(&self.playback, Rest::Unrecorded);
+    }
+
+    /// Ends the recording, if there is one, because the run never goes on.
+    pub(crate) fn close(&mut self) {
+        self.tape.finish(&self.playback, Rest::Never);
+    }
+
+    /// Ends the recording if it has to.
+    fn check_tape(&mut self) {
+        if self.has_ended() {
+            self.close();
+        } else {
+            self.tape.check(&self.playback);
+        }
     }
 
     pub(crate) fn save(&self) -> Result<String, Error> {
@@ -246,8 +301,7 @@ impl Run {
 
     fn start(&mut self, goal: Goal, speed: Option<Speed>) -> Result<(), Error> {
         if self.ready()?.has_ended() {
-            let message = "the run has ended".to_owned();
-            return Err(Error::new(Code::FailedPrecondition, message));
+            return Err(has_ended());
         }
         let pace = None;
         self.stage = Stage::Playing(Play { goal, speed, pace });
@@ -281,6 +335,7 @@ impl Run {
             problem: self.problem.clone().unwrap_or_default(),
             parent: self.parent.clone(),
             changes: crate::nodes::number(run.actions().len()),
+            recording: self.tape.describe(),
             ..api::Run::default()
         };
         for (_, node) in run.simulation().sim.nodes() {
@@ -313,9 +368,24 @@ impl Run {
         inputs: u32,
         observer: &mut impl Observer<AnyNode>,
     ) -> Option<Duration> {
-        if self.problem.is_some() {
+        if self.problem.is_some() || matches!(self.stage, Stage::Paused) {
             return None;
         }
+        // Everybody would wait for the disk if the run did.
+        if self.tape.is_behind() {
+            return Some(BEHIND);
+        }
+        let pause = self.go_on(now, inputs, observer);
+        self.check_tape();
+        pause
+    }
+
+    fn go_on(
+        &mut self,
+        now: Duration,
+        inputs: u32,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Option<Duration> {
         let enough = self.events.count() + u64::from(inputs) * EVENTS_PER_INPUT;
         let changes = self.playback.actions().len();
         // One at a time, because a single one can lead to thousands of messages.
@@ -330,7 +400,7 @@ impl Run {
             // To repeat a change can take as long as hundreds of steps.
             let has_changed = self.playback.actions().len() > changes;
             if has_changed {
-                self.events.learn(self.playback.simulation());
+                self.learn();
             }
             if pause > Duration::ZERO || has_changed || self.events.count() >= enough {
                 return Some(pause);
@@ -345,7 +415,7 @@ impl Run {
         now: Duration,
         observer: &mut impl Observer<AnyNode>,
     ) -> Result<Option<Duration>, String> {
-        let mut events = (self.events.watch(), observer);
+        let mut events = ((self.events.watch(), &mut self.tape), observer);
         let pause = match &mut self.stage {
             Stage::Paused => return Ok(None),
             Stage::Playing(play) => play.make_step(&mut self.playback, now, &mut events),
@@ -407,6 +477,10 @@ impl Play {
         let next = run.next_time().map_or(end, |next| next.min(end));
         Some(pace.until(next).saturating_sub(now.saturating_sub(since)))
     }
+}
+
+fn has_ended() -> Error {
+    Error::new(Code::FailedPrecondition, "the run has ended".to_owned())
 }
 
 fn events(run: &Playback, limits: &Limits) -> Events {

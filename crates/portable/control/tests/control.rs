@@ -34,7 +34,14 @@ fn call<A: Message + Default>(
 
 fn create(control: &mut Control, scenario: &str) -> Result<Run, Error> {
     let scenario = scenario.to_owned();
-    call(control, "CreateRun", &CreateRunRequest { scenario })
+    call(
+        control,
+        "CreateRun",
+        &CreateRunRequest {
+            scenario,
+            record: false,
+        },
+    )
 }
 
 fn get(control: &mut Control, run: &str) -> Result<Run, Error> {
@@ -1131,7 +1138,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 14);
+    assert_eq!(methods.len(), 16);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());
@@ -1189,7 +1196,14 @@ fn save(control: &mut Control, run: &str) -> Result<String, Error> {
 }
 
 fn restore(control: &mut Control, snapshot: String) -> Result<Run, Error> {
-    call(control, "RestoreRun", &RestoreRunRequest { snapshot })
+    call(
+        control,
+        "RestoreRun",
+        &RestoreRunRequest {
+            snapshot,
+            record: false,
+        },
+    )
 }
 
 fn fork(control: &mut Control, run: &str) -> Result<Run, Error> {
