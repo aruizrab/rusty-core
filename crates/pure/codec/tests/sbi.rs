@@ -302,6 +302,7 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
             gnb,
             skip_if_idle: true,
             notify: Some(SmContextRef(7)),
+            recovery_time: RecoveryTime::ZERO,
         },
     };
     let nas = Some(NasContainer(vec![0x2E, 5, 1, 0xC2]));
@@ -355,12 +356,20 @@ fn what_an_smf_starts_is_saved_and_has_no_keys() {
     };
     let deregister = Request {
         id: ID,
-        operation: DeregisterSmf { supi, session },
+        operation: DeregisterSmf {
+            supi,
+            session,
+            recovery_time: RecoveryTime::ZERO,
+        },
     };
     let guami = "999-70-010041".parse().unwrap();
     let leave = Request {
         id: ID,
-        operation: DeregisterAmf { supi, guami },
+        operation: DeregisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        },
     };
     check_without_keys(vec![
         nudm::Message::DeregisterAmfResponse(leave.respond(Err(nudm::Error::InvalidGuami))),

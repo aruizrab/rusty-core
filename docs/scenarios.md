@@ -734,10 +734,12 @@ A few things to know:
   phone only learns that its gNB restarted when it uses its connection the next time.
 - The other functions notice a restart when they next hear from the restarted function, and then
   drop everything of its former life. Until then, they still count on it:
-  - After a restart of the SMF, that is the next time the SMF answers the AMF about any session, and the
+  - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the
     next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
     phone is not told, so `open_session` with the same number still says that the session is in use. The phone
     learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
+    If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
+    seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
   - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they

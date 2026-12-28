@@ -440,7 +440,11 @@ fn forgets_the_amf_only_for_that_amf() {
     let mut leave = |supi, guami: &str| {
         network.send(register(self::supi()));
         let guami = guami.parse().unwrap();
-        let operation = DeregisterAmf { supi, guami };
+        let operation = DeregisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
         let request = Request { id: ID, operation };
         let first = network.send(Message::DeregisterAmf(request.clone()));
         let serves = network.udm().serving_amf(self::supi()).is_some();
@@ -493,7 +497,11 @@ fn remembers_which_smf_serves_a_session() {
     let registered = |result| Message::RegisterSmfResponse(Response { id: ID, result });
     let deregister = |supi, session: &str| {
         let session = session.parse().unwrap();
-        let operation = DeregisterSmf { supi, session };
+        let operation = DeregisterSmf {
+            supi,
+            session,
+            recovery_time: RecoveryTime::ZERO,
+        };
         Message::DeregisterSmf(Request { id: ID, operation })
     };
     let deregistered = |result| Message::DeregisterSmfResponse(Response { id: ID, result });
@@ -724,4 +732,92 @@ fn an_amf_or_smf_that_restarted_serves_nobody() {
     let (error, events) = refused();
     let answer = serve_session(smf, phones[0], "5", 5);
     assert_eq!(answer, (error, events, serving));
+}
+
+/// The restarted function serves the phone again when the request of its former life arrives.
+#[test]
+fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
+    let started = |second| RecoveryTime(Duration::from_secs(second));
+    let (amf, smf) = (NodeId::new(4, 0), NodeId::new(3, 0));
+    let (supi, session) = (supi(), "5".parse().unwrap());
+    let guami = "999-70-010041".parse().unwrap();
+    let mut network = Network::new(subscriber(0));
+    let ask = |network: &mut Network, node, message| {
+        let log = network.send_from(node, message);
+        assert_eq!(log.sent.len(), 1);
+        let is_served = (
+            network.udm().serving_amf(supi).is_some(),
+            network.udm().serving_smf(supi, session).is_some(),
+        );
+        (log.reported, is_served)
+    };
+    let register = |network: &mut Network, second| {
+        let recovery_time = started(second);
+        let operation = RegisterAmf {
+            supi,
+            guami,
+            recovery_time,
+        };
+        ask(
+            network,
+            amf,
+            Message::RegisterAmf(Request { id: ID, operation }),
+        );
+        let operation = RegisterSmf {
+            supi,
+            session,
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+            recovery_time,
+        };
+        ask(
+            network,
+            smf,
+            Message::RegisterSmf(Request { id: ID, operation }),
+        )
+        .1
+    };
+    let amf_leaves = |second| {
+        let operation = DeregisterAmf {
+            supi,
+            guami,
+            recovery_time: started(second),
+        };
+        Message::DeregisterAmf(Request { id: ID, operation })
+    };
+    let smf_leaves = |second| {
+        let operation = DeregisterSmf {
+            supi,
+            session,
+            recovery_time: started(second),
+        };
+        Message::DeregisterSmf(Request { id: ID, operation })
+    };
+    register(&mut network, 5);
+    assert_eq!(register(&mut network, 9), (true, true));
+    let refused = vec![Event::Refused(Error::ContextNotFound)];
+    let expected = (refused.clone(), (true, true));
+    assert_eq!(ask(&mut network, amf, amf_leaves(5)), expected);
+    assert_eq!(ask(&mut network, smf, smf_leaves(5)), expected);
+
+    // It restarted once more, which this shows too.
+    let after = |node, gone| {
+        let error = Event::Refused(Error::ContextNotFound);
+        vec![Event::PeerRestarted(node), gone, error]
+    };
+    let (reported, served) = ask(&mut network, amf, amf_leaves(12));
+    assert_eq!(reported, after(amf, Event::AmfDeregistered(supi)));
+    assert_eq!(served, (false, true));
+    let (reported, served) = ask(&mut network, smf, smf_leaves(12));
+    assert_eq!(
+        reported,
+        after(smf, Event::SmfDeregistered { supi, session })
+    );
+    assert_eq!(served, (false, false));
+
+    // In time, it ends what it says.
+    assert_eq!(register(&mut network, 12), (true, true));
+    assert_eq!(ask(&mut network, amf, amf_leaves(12)).1, (false, true));
+    assert_eq!(ask(&mut network, smf, smf_leaves(12)).1, (false, false));
 }

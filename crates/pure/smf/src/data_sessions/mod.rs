@@ -661,7 +661,11 @@ impl Smf {
             ctx.cancel_timer(timer);
         }
         if data.is_registered {
-            let operation = DeregisterSmf { supi, session };
+            let operation = DeregisterSmf {
+                supi,
+                session,
+                recovery_time: self.recovery_time,
+            };
             let request = |id| nudm::Message::DeregisterSmf(Request { id, operation }).into();
             self.tell(self.config.udm, request, ctx);
         }

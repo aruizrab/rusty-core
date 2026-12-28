@@ -7,7 +7,9 @@ use rusty_core_codec::{
     nas::{self, SecurityContext, UlNasTransport},
     ngap::{self, AmfUeNgapId, Cause, CauseNas, HandoverCancel, NasPdu, Transfer},
     sbi::{
-        RecoveryTime, Request, nausf,
+        RecoveryTime, Request, RequestId,
+        namf::{self, N1N2MessageTransfer, Transferred},
+        nausf,
         nsmf::{
             self, CreateError, CreateSmContext, Error, ReleaseError, SmContextCreated,
             SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
@@ -326,4 +328,57 @@ fn a_release_shows_that_an_smf_lost_all_sessions() {
         let stay: Vec<_> = stay.iter().copied().map(session).collect();
         assert_eq!(known(&network), stay);
     }
+}
+
+/// Has a message for a phone with a session of this number, from an SMF that started then.
+fn transfer_in(network: &mut Network, number: u8, recovery_time: RecoveryTime) -> Log {
+    let operation = N1N2MessageTransfer {
+        supi: supi(),
+        session: session(number),
+        slice: "1".parse().unwrap(),
+        nas: None,
+        gnb: Some(ToGnb::SetUp(Transfer(vec![3]))),
+        skip_if_idle: false,
+        notify: None,
+        recovery_time,
+    };
+    let id = RequestId(7);
+    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
+    network.send(SMF, Sent::Namf(message))
+}
+
+/// It means the session that had the number before.
+#[test]
+fn a_late_message_of_a_former_smf_does_not_reach_the_new_session() {
+    let (mut network, mut phone) = with_two_smfs();
+    let asked = say(&mut network, &mut phone, wish(5));
+    let (_, others) = releases(&asked.smf);
+    answer_creation_in(&mut network, creation(others), Ok(THIRD), RESTARTED);
+    let error = namf::Error::ContextNotFound;
+    let log = transfer_in(&mut network, 5, RecoveryTime::ZERO);
+    assert_eq!(log.n2, []);
+    assert_eq!(log.smf, transferred(Err(error)));
+    assert_eq!(log.reported, [Event::TransferRefused(error)]);
+    // The new one can have the same.
+    let log = transfer_in(&mut network, 5, RESTARTED);
+    assert_eq!(log.n2.len(), 1);
+    assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+}
+
+/// The answer about its new session is late.
+#[test]
+fn a_message_for_a_phone_shows_that_an_smf_lost_all_sessions() {
+    let (mut network, _) = with_two_smfs();
+    let log = transfer_in(&mut network, 5, RESTARTED);
+    let releases = [5, 6].map(|number| own_release(&network, number));
+    assert_eq!(log.n2, releases);
+    let error = namf::Error::ContextNotFound;
+    let expected = [
+        Event::PeerRestarted(SMF),
+        released(5),
+        released(6),
+        Event::TransferRefused(error),
+    ];
+    assert_eq!(log.reported, expected);
+    assert_eq!(known(&network), [session(7)]);
 }

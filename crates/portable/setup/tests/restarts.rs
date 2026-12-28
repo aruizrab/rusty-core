@@ -373,3 +373,35 @@ fn late_messages_to_the_upf_bring_no_session_back() {
         stays_consistent(seed, "", &faults);
     }
 }
+
+/// What a former SMF had for a phone comes when the phone has a new session with the same number.
+#[test]
+fn late_messages_for_a_phone_do_not_touch_its_new_session() {
+    let slow = |at, rest| {
+        let who = "{interface: sbi, from: smf, to: amf}";
+        format!("  slow: {{at: {at}ms, for: 200ms, who: {who}, do: delay, by: 4s{rest}}}\n")
+    };
+    let again = |after: u32| {
+        let actions = ["register", "open_session", "ping"];
+        let (at, last) = ([after + 1000, after + 2000, after + 2500], (10_000, "ping"));
+        at.into_iter().zip(actions).chain([last])
+    };
+    // A release, and the setup of the session. The answer that creates it is in time.
+    for (faults, crash, closes) in [
+        (slow(2900, ""), 4000, Some((3000, "network_close_session"))),
+        (slow(1900, ", skip: 1, count: 1"), 3000, None),
+    ] {
+        let first = [(1000, "register"), (2000, "open_session")];
+        let actions: Vec<_> = first
+            .into_iter()
+            .chain(closes)
+            .chain(again(crash))
+            .collect();
+        let timeline = in_order(steps("phone", &actions));
+        let faults = format!("{faults}  crash: {{at: {crash}ms, who: smf, do: restart}}\n");
+        let mut run = Run::new(&["phone"], &timeline, &faults, 30);
+        run.until(30_000);
+        assert_eq!(run.pings()["phone"], 2, "{faults}");
+        assert_eq!(run.all_agree(&faults), [run.supi("phone")]);
+    }
+}

@@ -143,7 +143,12 @@ impl HideKeys for Message {
             })
             | Self::DeregisterAmf(Request {
                 id: _,
-                operation: DeregisterAmf { supi: _, guami: _ },
+                operation:
+                    DeregisterAmf {
+                        supi: _,
+                        guami: _,
+                        recovery_time: _,
+                    },
             })
             | Self::DeregisterAmfResponse(Response {
                 id: _,
@@ -171,6 +176,7 @@ impl HideKeys for Message {
                     DeregisterSmf {
                         supi: _,
                         session: _,
+                        recovery_time: _,
                     },
             })
             | Self::DeregisterSmfResponse(Response {
@@ -331,6 +337,8 @@ pub struct DeregisterAmf {
     pub supi: Supi,
     /// The identity of the AMF.
     pub guami: Guami,
+    /// When the AMF started. The specification has it in the header `3gpp-Sbi-Binding`.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for DeregisterAmf {
@@ -376,6 +384,8 @@ pub struct DeregisterSmf {
     pub supi: Supi,
     /// The session.
     pub session: PduSessionId,
+    /// When the SMF started. The specification has it in the header `3gpp-Sbi-Binding`.
+    pub recovery_time: RecoveryTime,
 }
 
 impl Operation for DeregisterSmf {

@@ -171,6 +171,7 @@ pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGn
         gnb: Some(gnb),
         skip_if_idle: false,
         notify: None,
+        recovery_time: RecoveryTime::ZERO,
     };
     let id = RequestId(7);
     let message = namf::Message::N1N2MessageTransfer(Request { id, operation });

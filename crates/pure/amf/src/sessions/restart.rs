@@ -1,5 +1,5 @@
 //! What happens to data sessions when their SMF restarts and has none of them any more (TS 23.527
-//! §6.3.2). The AMF learns it from the next answer of that SMF.
+//! §6.3.2). The AMF learns it from the next answer or request of that SMF.
 
 use rusty_core_codec::{
     ngap::AmfUeNgapId,
@@ -26,7 +26,7 @@ impl Amf {
         | Err(CreateError { recovery_time, .. })) = response.result;
         match self.smfs.heard(smf, recovery_time) {
             Life::Current => {}
-            Life::New => self.smf_restarted(smf, (response.id, recovery_time), ctx),
+            Life::New => self.smf_restarted(smf, (Some(response.id), recovery_time), ctx),
             // It does not have this one any more either.
             Life::Former => {
                 if response.result.is_ok() {
@@ -50,8 +50,22 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if self.smfs.heard(smf, recovery_time) == Life::New {
-            self.smf_restarted(smf, (answered, recovery_time), ctx);
+            self.smf_restarted(smf, (Some(answered), recovery_time), ctx);
         }
+    }
+
+    /// The same for what an SMF asks by itself. Returns whether that is from a former life of it.
+    pub(super) fn is_from_former_life(
+        &mut self,
+        smf: NodeId,
+        recovery_time: RecoveryTime,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        let life = self.smfs.heard(smf, recovery_time);
+        if life == Life::New {
+            self.smf_restarted(smf, (None, recovery_time), ctx);
+        }
+        life == Life::Former
     }
 
     /// Ends the sessions that an SMF had before it restarted. Then it goes on where the AMF waited
@@ -60,7 +74,7 @@ impl Amf {
     fn smf_restarted(
         &mut self,
         smf: NodeId,
-        (answered, recovery_time): (RequestId, RecoveryTime),
+        (answered, recovery_time): (Option<RequestId>, RecoveryTime),
         ctx: &mut Ctx<'_, Self>,
     ) {
         ctx.emit(|| Event::PeerRestarted(smf));
@@ -69,7 +83,7 @@ impl Amf {
             self.session_lost(supi, session, ctx);
         }
         for id in self.sessions.open_updates(smf) {
-            if id != answered {
+            if Some(id) != answered {
                 let result = Err(UpdateError {
                     error: nsmf::Error::ContextNotFound,
                     nas: None,

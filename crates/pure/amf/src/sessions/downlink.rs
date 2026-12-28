@@ -45,10 +45,14 @@ impl Amf {
             gnb,
             skip_if_idle,
             notify,
+            recovery_time,
         } = request.operation;
+        let is_former = self.is_from_former_life(smf, recovery_time, ctx);
         // This is checked now and not when the message is sent, because the SMF may give
         // the session up while the message waits, such as one that refuses the session.
         let owner = match self.phones.reach(supi) {
+            // It means a session that is gone, and not the one that now has its number.
+            _ if is_former => Err(namf::Error::ContextNotFound),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle | Reach::ChangingKeys(_) | Reach::HandingOver(_) | Reach::Registered(_) => {

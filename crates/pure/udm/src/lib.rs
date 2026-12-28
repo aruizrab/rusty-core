@@ -6,7 +6,7 @@
 //! remembers which AMF serves it, and which SMF each of its data sessions (§5.3).
 //! It tells an SMF which data sessions a phone may have (§5.2).
 //!
-//! An AMF or an SMF that registers for a phone says when it started. If that is later than before, it
+//! An AMF or an SMF that registers for a phone, or ends that, says when it started. If that is later than before, it
 //! restarted, and the UDM forgets everything that it served in its former life (TS 23.527 §6.4.2).
 //! After a restart of its own, the UDM does not learn again who serves a phone until somebody
 //! registers for it (issue #686).
@@ -281,12 +281,23 @@ impl Udm {
     /// does not count there (§6.2.6.2.7).
     fn deregister_amf(
         &mut self,
+        amf: NodeId,
         request: &DeregisterAmf,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
-        let DeregisterAmf { supi, guami } = *request;
+        let DeregisterAmf {
+            supi,
+            guami,
+            recovery_time,
+        } = *request;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
+        }
+        match self.peers.heard(amf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_amf(amf, guami, ctx),
+            // The one that serves the phone now may be the same AMF, after its restart.
+            Life::Former => return Err(Error::ContextNotFound),
         }
         let known = self.serving_amfs.get(&supi).ok_or(Error::ContextNotFound)?;
         let set = |guami: Guami| (guami.plmn, guami.amf.region(), guami.amf.set());
@@ -342,9 +353,18 @@ impl Udm {
         request: &DeregisterSmf,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
-        let DeregisterSmf { supi, session } = *request;
+        let DeregisterSmf {
+            supi,
+            session,
+            recovery_time,
+        } = *request;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
+        }
+        match self.peers.heard(smf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_smf(smf, ctx),
+            Life::Former => return Err(Error::ContextNotFound),
         }
         let of_phone = (self.serving_smfs.get_mut(&supi)).ok_or(Error::ContextNotFound)?;
         if of_phone.get(&session).is_none_or(|known| known.smf != smf) {
@@ -407,7 +427,7 @@ impl Node for Udm {
                 result.err()
             }
             Message::DeregisterAmf(request) => {
-                let result = self.deregister_amf(&request.operation, ctx);
+                let result = self.deregister_amf(from, &request.operation, ctx);
                 let response = request.respond(result);
                 ctx.send(from, Message::DeregisterAmfResponse(response));
                 result.err()

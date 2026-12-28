@@ -621,7 +621,9 @@ fn assert_ended(sent: &[Message], context: SmContextRef, was_registered: bool) {
         let Message::Nudm(nudm::Message::DeregisterSmf(request)) = message else {
             panic!("{message:?}");
         };
-        let nudm::DeregisterSmf { supi: of, session } = request.operation;
+        let nudm::DeregisterSmf {
+            supi: of, session, ..
+        } = request.operation;
         assert_eq!((of, session), (supi(1), number()));
     }
     let message = sent.next().unwrap();

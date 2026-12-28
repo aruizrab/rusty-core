@@ -322,6 +322,7 @@ impl Smf {
             gnb: None,
             skip_if_idle: true,
             notify: None,
+            recovery_time: self.recovery_time,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.tell(session.amf, request, ctx);
@@ -369,6 +370,7 @@ impl Smf {
             gnb: session.for_gnb.clone().map(nsmf::ToGnb::SetUp),
             skip_if_idle: false,
             notify: None,
+            recovery_time: self.recovery_time,
         };
         offer.tries += 1;
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);

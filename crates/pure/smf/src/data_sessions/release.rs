@@ -224,6 +224,7 @@ impl Smf {
             gnb,
             skip_if_idle: true,
             notify: None,
+            recovery_time: self.recovery_time,
         };
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);

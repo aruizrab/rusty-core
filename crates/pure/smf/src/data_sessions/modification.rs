@@ -320,6 +320,7 @@ impl Smf {
             // It gets the change when it comes back.
             skip_if_idle: true,
             notify: None,
+            recovery_time: self.recovery_time,
         };
         let amf = session.amf;
         // If the AMF cannot pass it on, the timer has the SMF try again, or the AMF says that the
