@@ -8,6 +8,8 @@ import { Client, type Transport } from "./client.ts";
 /** How many new events to get at least, and which part of all that there are, so that reading them again and again stays cheap. */
 const FEWEST = 500;
 const SHARE = 0.25;
+/** The core keeps only so many octets of events, so it waits when this many of them were not read yet. */
+const UNREAD = 50_000;
 /** The first step into the run in nanoseconds of virtual time. Later ones follow from how much happens. */
 const FIRST = 1e9;
 /** How often to ask whether the core is there, in milliseconds. */
@@ -101,13 +103,14 @@ export class Live {
     this.#client.close();
   }
 
-  /** Plays to a virtual time, or less far if that is far more than what is wanted. */
+  /** Plays to a virtual time, or less far if that is far more than what is wanted or can be read in time. */
   async #to(until: number, wanted: number): Promise<void> {
     const { run } = this.#run;
     this.#run = await this.#client.call(method.play, { run, untilNs: BigInt(Math.round(until)) });
     while (this.#run.state === RunState.PLAYING) {
       await new Promise((resolve) => setTimeout(resolve, ASK));
-      const isEnough = Number(this.#run.events) > wanted * 2;
+      const events = Number(this.#run.events);
+      const isEnough = events > wanted * 2 || events - this.#got > UNREAD;
       this.#run = await (isEnough
         ? this.#client.call(method.pause, { run })
         : this.#client.call(method.getRun, { run }));

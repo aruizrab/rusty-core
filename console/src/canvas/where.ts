@@ -12,7 +12,7 @@ const WIDE = 700;
 const HIGH = 460;
 /** A map shows at least 100 m, in centimeters. */
 const SMALLEST = 10_000;
-/** How much of the length of a row of gNBs there is at least on each side of it. */
+/** How much of the length of a row of gNBs there is at least on each side of it, and at its ends. */
 const BESIDE = 0.2;
 
 /** How places in the run become places on the canvas. North is up. */
@@ -45,11 +45,10 @@ export function plotOf(run: Run): Plot | undefined {
     north = Math.max(north, y);
   };
   for (const { x, y } of radio.sites) reach(x, y);
-  // gNBs along a street have phones on both sides of it. With room for them, a map that grows with its run rarely changes.
-  const [length, height] = [east - west, north - south];
-  const [middleX, middleY] = [(west + east) / 2, (south + north) / 2];
-  reach(middleX - height * BESIDE, middleY - length * BESIDE);
-  reach(middleX + height * BESIDE, middleY + length * BESIDE);
+  // gNBs along a street have phones all around them. With room for them, a map that grows with its run rarely changes.
+  const beside = Math.max(east - west, north - south) * BESIDE;
+  reach(west - beside, south - beside);
+  reach(east + beside, north + beside);
   const { x, y } = radio.measured;
   for (let at = 0; at < x.length; at++) reach(x[at] as number, y[at] as number);
   const scale = Math.min(WIDE / Math.max(east - west, SMALLEST), HIGH / Math.max(north - south, SMALLEST));

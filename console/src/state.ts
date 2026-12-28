@@ -113,6 +113,8 @@ export function close(): void {
   isGoingOn.value = false;
   problem.value = undefined;
   screen.value = { is: "start" };
+  // It can name the scenario that was open.
+  globalThis.history?.replaceState(null, "", location.pathname);
 }
 
 function fail(error: unknown): void {

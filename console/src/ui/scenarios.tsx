@@ -22,7 +22,10 @@ async function textOf(name: string): Promise<string> {
 /** Starts one of them, because a button or an address says so. */
 async function runReady(name: string): Promise<void> {
   try {
-    await runScenario(name, await textOf(name));
+    const running = runScenario(name, await textOf(name));
+    // As long as it is open, so that it can be reloaded and shared.
+    history.replaceState(null, "", `?run=${name}`);
+    await running;
   } catch {
     problem.value = "The scenario could not be loaded.";
   }
@@ -32,8 +35,6 @@ async function runReady(name: string): Promise<void> {
 export function runFromAddress(): void {
   const name = new URLSearchParams(location.search).get("run");
   if (name === null) return;
-  // Otherwise it would start again with each reload, also after another run was opened.
-  history.replaceState(null, "", location.pathname);
   if (isReady(name)) void runReady(name);
   else problem.value = "The address names a scenario that does not come with this page.";
 }
@@ -85,6 +86,8 @@ export function Scenarios() {
             <textarea
               rows={16}
               spellcheck={false}
+              autocapitalize="off"
+              autocorrect="off"
               value={own.value.text}
               onInput={({ currentTarget }) => {
                 own.value = { name: "Your scenario", text: currentTarget.value };
@@ -115,8 +118,8 @@ export function Scenarios() {
           </button>
           <input
             ref={input}
+            // Without `accept`, because phones know no type for these files and would not let anybody choose one.
             type="file"
-            accept=".yaml,.yml"
             hidden
             onChange={async ({ currentTarget }) => {
               const [file] = currentTarget.files ?? [];

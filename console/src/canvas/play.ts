@@ -63,10 +63,10 @@ export class Play {
     return last;
   });
 
-  /** For what `runUntil` found nothing, as long as that is still true: from there on, and with these steps. */
+  /** For what `runUntil` found nothing, as long as the playback stays there and has the same steps. */
   readonly missing = computed(() => {
     const none = this.#none.value;
-    return none && none.steps === this.steps.value && this.#place() >= none.from ? none.until : undefined;
+    return none && none.steps === this.steps.value && this.#place() === none.from ? none.until : undefined;
   });
   readonly #none = signal<{ until: Until; from: number; steps: Int32Array } | undefined>(undefined);
 

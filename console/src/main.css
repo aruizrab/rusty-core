@@ -815,7 +815,14 @@ dialog::backdrop {
   }
 
   .bar h1 {
+    display: -webkit-box;
     flex: 1;
+    font-size: 15px;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
 
   .bar .layout {

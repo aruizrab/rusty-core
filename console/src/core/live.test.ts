@@ -146,6 +146,41 @@ describe("a live run", () => {
     assert.ok(source.events > 0, "what happened until then is still there");
   });
 
+  test("holds a core that is faster than the reader, before it forgets events", async () => {
+    // This core does 20,000 events between two questions, and 1,000 of them are read in the same time.
+    const { method } = ControlService;
+    const run = create(RunSchema, { run: "1", state: RunState.PAUSED, endNs: 1_000_000_000_000n });
+    let [read, most] = [0, 0];
+    const core: Transport = {
+      async call(name, request) {
+        if (name === "Hello") return toBinary(method.hello.output, create(method.hello.output, { version: "1" }));
+        if (name === "Play") {
+          run.state = RunState.PLAYING;
+          run.timeNs = fromBinary(method.play.input, request).untilNs as bigint;
+        } else if (name === "Pause") run.state = RunState.PAUSED;
+        if (run.state === RunState.PLAYING) {
+          run.events += 20_000n;
+          if (run.events >= 1_000_000n) run.state = RunState.ENDED;
+        }
+        most = Math.max(most, Number(run.events) - read);
+        return toBinary(RunSchema, run);
+      },
+      async *stream(_, __, { signal }) {
+        while (!signal.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          read = Math.min(read + 1_000, Number(run.events));
+          yield new Uint8Array();
+        }
+      },
+      close() {},
+    };
+    const live = await Live.start(core, "", async () => ({ cursor: read, dropped: 0 }));
+    while (!live.isOver) await live.goOn();
+    assert.equal(read, 1_000_000, "all of them were read");
+    assert.ok(most <= 100_000, `${most} events waited`);
+    live.close();
+  });
+
   test("says what ran", async () => {
     const live = await Live.start(new Example(), "", async () => ({ cursor: 0, dropped: 0 }));
     assert.deepEqual([live.manifest.version, live.manifest.commit, live.manifest.seed], ["0.2.0+abc", "abc", "7"]);
