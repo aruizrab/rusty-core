@@ -29,7 +29,7 @@ case $command in
 install)
   as=(sudo env DEBIAN_FRONTEND=noninteractive)
   fetch apt-get update
-  # What a machine has already is new enough. Updating the compiler alone took 100 MB.
+  # Without an update of the packages named here, if the machine has them. A new package can still need others.
   options=(install --yes --no-install-recommends --no-upgrade)
   fetch apt-get "${options[@]}" --download-only "$@"
   "${as[@]}" apt-get "${options[@]}" "$@" # Without a limit, because stopping it here would leave half a package.
