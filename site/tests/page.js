@@ -304,8 +304,10 @@ await Promise.all(["/later/", "/late-core/"].map((address) => {
     check(isRecording(find), `${address} says after the recording started: ${find("origin").textContent}`);
   }, async (find) => {
     await until(`${address} did not offer its recording`, () => !find("give-up").hidden);
+    find("console").focus();
     press(find, "give-up");
     await play(find);
+    check(find("try").ownerDocument.activeElement === find("try"), `${address} loses the keyboard focus with the button to the console`);
     check(isRecording(find), `${address} says: ${find("origin").textContent}`);
     await release();
   });
@@ -396,11 +398,19 @@ await open("/held-worker/", 800, async (find) => {
   check(find("dataset").querySelector("a"), "the dataset goes away after some seconds");
 });
 
-// On a phone on its side, the first screen shows all of its text.
+// A phone on its side shows all of the first text. Lower windows, as with strong zoom, can scroll to all of it.
 await open("/site/", 568, async (find, page) => {
   await until("the core did not start", () => find("position").max > 0);
-  const { top } = page.querySelector(".hook .line").getBoundingClientRect();
-  check(top >= 0, `the first line is cut off by ${-top} px`);
+  const frame = page.defaultView.frameElement;
+  for (const [width, height] of [[568, 320], [568, 230], [320, 256]]) {
+    [frame.width, frame.height] = [width, height];
+    await pause(300);
+    page.defaultView.scrollTo(0, 0);
+    const { top } = page.querySelector(".hook .line").getBoundingClientRect();
+    const { bottom } = page.querySelector(".hook .actions").getBoundingClientRect();
+    check(top >= 0, `at ${width}x${height} the first line is ${-top} px above the page`);
+    check(height < 320 || bottom <= height, `at ${width}x${height} the buttons end at ${bottom} px`);
+  }
 }, undefined, 320);
 
 // Whoever reads stays there, also if only the height of the window changes.

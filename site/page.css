@@ -28,10 +28,11 @@ button:disabled, button[aria-disabled="true"] { color: var(--ink-soft); border-c
 #scene { position: fixed; inset: 0; width: 100%; height: 100vh; height: 100lvh; }
 
 /* The first screen: the name is in the scene, and the text stands below or next to it. */
-header { position: relative; height: 165vh; height: 165svh; touch-action: pan-y; }
+/* It grows with its text, so that all of it can be reached in low windows and with large letters. */
+header { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 165vh; min-height: 165svh; padding-bottom: 65vh; padding-bottom: 65svh; touch-action: pan-y; }
 h1 { position: absolute; top: 12vh; left: var(--side); width: min-content; font-size: clamp(6rem, 30vw, 15rem); line-height: 0.8; color: #c9662c; transition: opacity 0.5s; }
 .drawn h1 { opacity: 0; }
-.hook { position: absolute; left: 0; right: 0; bottom: 65vh; bottom: 65svh; padding: 90px var(--side) max(26px, 4vh); background: linear-gradient(transparent, #0d0c0ce0 42%); }
+.hook { position: relative; padding: 90px var(--side) max(26px, 4vh); background: linear-gradient(transparent, #0d0c0ce0 42%); }
 .hook .line { max-width: 21ch; font-size: clamp(1.6rem, 1.1rem + 2vw, 2.7rem); font-weight: 700; line-height: 1.12; text-wrap: balance; }
 /* The dark ground of the text ends softly, because it scrolls over the scene. */
 .hook::after { content: ""; position: absolute; inset: 100% 0 auto; height: 140px; background: linear-gradient(#0d0c0ce0, transparent); pointer-events: none; }
@@ -160,15 +161,14 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 :is(.flat, .lost) #labels { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 var(--side) 16px; opacity: 1; visibility: visible; }
 :is(.flat, .lost) .label { position: static; transform: none !important; }
 :is(.flat, .lost) .label.plain { display: none; }
-.flat header { height: 100vh; height: 100svh; background: url("style/head-narrow.webp") top center / 100% auto no-repeat; }
-.flat .hook { bottom: 0; }
+.flat header { min-height: 100vh; min-height: 100svh; padding-bottom: 0; background: url("style/head-narrow.webp") top center / 100% auto no-repeat; }
 .flat h1 { opacity: 0; }
 .flat .window { height: 40px; }
 .flat #live { position: relative; height: auto; min-height: 0; padding-bottom: 40px; }
 .flat .stage h2 { padding-bottom: 20px; }
 
 @media (min-aspect-ratio: 5/4) {
-  .hook { right: 54%; padding-right: 0; padding-bottom: 9vh; background: none; }
+  .hook { margin-right: 54%; padding-right: 0; padding-bottom: 9vh; background: none; }
   .hook::after { display: none; }
   .hook .line, #proof { text-shadow: 0 1px 12px #000, 0 0 40px #000; }
 }
@@ -201,10 +201,11 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 /* A phone on its side has no room for a third button, and scrolling leads to the same place. */
 @media (max-height: 480px) {
   #try:not(.main) { display: none; }
-  .hook { padding-bottom: 12px; }
+  .hook { padding-top: 16px; padding-bottom: 12px; background: linear-gradient(90deg, #0d0c0ce0 60%, transparent); }
   .hook .line { font-size: 1.3rem; }
   #proof { min-height: 0; margin: 6px 0 12px; font-size: 15px; line-height: 1.4; }
 }
+@media (max-height: 480px) and (max-width: 480px) { .hook { margin-right: 0; padding-right: var(--side); background: #0d0c0cc0; } }
 /* Too low to stay on the screen as a whole. */
 @media (max-height: 639px) { #live { position: relative; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; } }

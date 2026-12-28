@@ -153,8 +153,9 @@ async function startCore() {
     isWanted = false;
     live?.close();
     // The console needs the core too, so the button for the recording takes its place.
-    get("console").hidden = true;
     get("try").classList.add("main");
+    if (document.activeElement === get("console")) get("try").focus();
+    get("console").hidden = true;
     run = await loadRecording().catch(() => undefined);
     get("proof").textContent = run ? "The core did not start here, so this page plays a recording of it." : "It did not start. Please reload the page.";
     tellOrigin(run
