@@ -217,8 +217,8 @@ Elsewhere, whatever a range describes decides who shares its value.
   - the `Undone` row of any step that is a fault. So the label is also on what follows when a gNB starts again after a
     `fail` with `for`
 
-  [Limits](0022-limits-and-congestion.md#labels) have the one exception: what is lost there while a step that is a fault
-  holds gets the label of its `step` row directly.
+  [Limits](0022-limits-and-congestion.md#labels) have the one exception: while a step that is a fault holds for a
+  limit, most rows of this limit get the label of its `step` row directly.
 - **With `fault: false`, no row of kind `fault` is written.** What the step does to a message or node, such as
   `Restarted`, is then a row of kind `step`, with the same `name`, `data` and `cause`. It starts no label, but passes
   on the one that its cause has.

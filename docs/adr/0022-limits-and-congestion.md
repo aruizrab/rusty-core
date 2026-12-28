@@ -19,13 +19,16 @@ builds on its form. A run of 100,000 phones also has [little time and memory lef
 - **Refusing happens in the nodes**, because 3GPP says how to refuse, and a refusal is a message.
 - **There are three kinds of limits**: of a cell, a link and a core function. A message can meet several, one after
   the other: that of the cell or link that carries it, and then that of the function that it reaches.
+- **What a message waits is how much later it goes on than if it had the limit for itself.** So a smaller share of a
+  cell is waiting too, and so is the time until it is sent again. What it takes alone is not: the `delay` of a link,
+  being sent at full speed, also with a weak signal, and being handled by a function.
 - **Without a limit in the file, nothing of this exists.** The bytes stay the same, and it costs [next to
   nothing](#what-it-costs).
 
 | What happens | Where |
 |---|---|
-| It **waits** until it is its turn | Everywhere |
-| It gets a **smaller share**, so it takes longer | Cells |
+| It **waits** for others | Everywhere |
+| It gets a **smaller share**, so it waits while it is sent | Cells |
 | It is **dropped**, because the queue is full | Everywhere but for signaling in cells. On N2 and Xn, signaling is sent again |
 | It is **refused**, with a time to wait | Phones in a cell with too many, handovers, and requests to a function that defends itself |
 
@@ -106,12 +109,14 @@ A cell is a gNB, and its two directions do not disturb each other.
 - **Within a step of this list, all who wait get the same time on air, all at once.** So a phone with a weak signal
   gets less data, and does not slow down the others more than anyone else does. This is an ideal, as a real scheduler
   hands out slots. Without slots, it costs one step for each message, whatever its size.
-- **What still waits when a phone leaves goes back to the one who sent it.** The gNB forwards it to the new gNB as it
-  does with late packets today, and the phone sends it there. Without a new gNB, it is lost. So nothing is sent in a
-  cell that the phone has left.
-- **A phone with something waiting is not quiet.** When its `inactivity_timer` expires, the gNB asks the runtime
-  whether something for or from the phone waits in the cell, or when the last of it left. If something waits, the
-  timer starts again. If not, it counts from when the last left. So nobody is let go with something waiting, and it
+- **What is not sent yet when a phone leaves goes back to the one who sent it.** The gNB forwards it to the new gNB as
+  it does with late packets today, and the phone sends it there. Without a new gNB, it is lost. NAS messages of the
+  AMF can't go through the tunnel to the new gNB. The old one reports each to the AMF with a NAS Non Delivery
+  Indication (TS 38.413 §8.6.4), and [#727](https://github.com/aruizrab/rusty-core/issues/727) builds this and what
+  the AMF does then. So nothing is sent in a cell that the phone has left.
+- **A phone with something in the cell is not quiet.** When its `inactivity_timer` expires, the gNB asks the runtime
+  whether something for or from the phone is not sent yet, or when the last of it left. If there is something, the
+  timer starts again. If not, it counts from when the last left. So nobody is let go before everything is sent, and it
   costs nothing for each message. The answer is not recorded. Without limits, the gNB does not ask.
 - **`phones` is the most that can be connected.** The gNB refuses others with a time to wait, random between 1 and 16
   s, which is the range of TS 38.331 §6.3.2. A handover to it is refused because there are no radio resources (TS
@@ -134,6 +139,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   - SCTP gives up after 10 attempts in a row (§8.1 and §16), and the association is lost. Here it tries for as long as
     the queue is full. A `fail` in the timeline can end N2.
 - **Nothing overtakes on a link**, also when its delay becomes shorter. Only a fault can change the order, as today.
+  On Xn, this holds among signaling and among packets, each for itself, because packets do not wait for signaling that
+  is sent again.
 - **`validate` refuses a queue that is too short for the longest packet**, on links and in cells.
 
 ## Core functions
@@ -175,16 +182,18 @@ packets.
 |---|---|---|
 | `Dropped` | A message, or a part of it, found no room. `data` has the packets and octets | What happened to the message before: its `sent` row, a `fault`, or a row of this kind |
 | `SentAgain` | It found no room on N2 or Xn. `data` says when it is tried again | The same |
-| `Returned` | It waited for a phone that left the cell, or for the gNB that it left | The same |
+| `Returned` | It was not sent yet when the phone left the cell | The same |
 | `Full`, `Free` | The limit became full, or that is over | None |
 
 - **Each row names its limit** in `data`: what it is, and the steps that hold for it at this moment, if there are any.
   `node` is the gNB, the sender on a link, or the function. `peer` is the other end.
 - **A message that waited says so where it arrives.** Its `received` row has in `data` how long it waited for which
   limit. Its cause is the last row that is about this message, as with faults.
-- **A limit is full** from when it drops something, or lets something wait for longer than `full_after`, until nothing
-  waits there. For `phones`, it is from the first refusal until there is room. `full_after` is a key of the section,
-  100 ms if absent, which is our choice. There is no row for each short wait.
+- **A limit is full** from when it drops something, or something has waited there for longer than `full_after`, until
+  nothing there has to [wait](#decision) for anything else: a cell has no more than one message, a link the same and
+  none to send again, and a function no more than it handles at the same time. For `phones`, it is from the first
+  refusal until there is room. `full_after` is a key of the section, 100 ms if absent, which is our choice. There is
+  no row for each short wait.
 - **Refusals are reported by the node that refuses**, with the limit that made it do so.
 - **`when` and `expect` can also name rows of the kind `limit`**, next to the kinds of [ADR
   20](0020-one-timeline.md#when). So a step can begin when a cell is full.
@@ -241,8 +250,8 @@ three programs ran side by side:
 
 - **Switched off, it costs 1% more instructions**, and the recorded files of 500 phones are the same, except for the
   version in the manifest.
-- **Switched on, a run takes about a fifth longer**, and with traffic of 20,000 smartphones, not recorded, a fourth to
-  a third longer.
+- **Switched on, a run takes about a fifth longer**, a seventh with everything recorded, and with traffic of 20,000
+  smartphones, not recorded, a fourth to a third longer.
 - **The target of 60 s has no room for limits in a recorded run.** It is meant for the default settings, which have no
   limits, so it still holds. But a recorded run in which every message meets limits is right at 60 s here, and will
   need more, because the prototype wrote no rows of the kind `limit` and no waits. Runs side by side share the disk
@@ -279,8 +288,9 @@ December 2026.
 ## Consequences
 
 - [ADR 10](0010-node-interface.md) says that a node learns nothing about the result of a send. Limits change that in
-  three places: a function is told that it is full, a gNB can ask whether something waits for a phone, and what waited
-  for a phone that left comes back to its sender. In real life, all three happen inside one device, not between two.
+  three places: a function is told that it is full, a gNB can ask whether something for a phone is not sent yet, and
+  what was not sent when a phone left comes back to its sender. In real life, all three happen inside one device, not
+  between two.
 
 - Messages can now overtake each other between a phone and its gNB: signaling goes before data. Nodes must not rely on
   the order there.
