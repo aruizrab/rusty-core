@@ -530,6 +530,23 @@ fn slices_and_policies_change_live_too() {
     }
 }
 
+/// It has to know what it sent before, although nobody said then that it would misbehave.
+#[test]
+fn new_phones_can_replay_what_they_sent() {
+    let mut playback = start(EMPTY);
+    let mut lines = Lines::new(&playback);
+    change(&mut playback, PHONE, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let replay = "timeline: {odd: {at: 0s, who: late, do: replay}}";
+    let event = change(&mut playback, replay, &mut lines);
+    play_to(&mut playback, 950, &mut lines);
+    let followed = lines.follow(event);
+    assert!(
+        followed.iter().any(|(node, _)| node == "amf"),
+        "{followed:?}"
+    );
+}
+
 /// The phone is new, so a UDM that restarts from its state at the start would not know it.
 #[test]
 fn a_function_that_restarts_later_knows_the_new_phones() {
