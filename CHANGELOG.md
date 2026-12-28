@@ -20,13 +20,6 @@ says how a new section is made.
   undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
-- Phones, groups and steps, such as faults, can be [added to a run](docs/control-api.md) of `serve` while it plays,
-  also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
-  run repeats it.
-- A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
-- The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
-  one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
-- Speeds of `play` go from 0.001 to 1000 now, as in the control API. Before, any speed above zero worked.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
@@ -35,6 +28,13 @@ says how a new section is made.
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
   another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
   the radio is new. A gNB reports `ArrivalRefused` for a phone without the key.
+- Phones, groups and steps, such as faults, can be [added to a run](docs/control-api.md) of `serve` while it plays,
+  also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
+  run repeats it.
+- A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
+  one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
+- Speeds of `play` go from 0.001 to 1000 now, as in the control API. Before, any speed above zero worked.
 - The PCF can also limit how much all data sessions of a phone may use together, with
   [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
   `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
