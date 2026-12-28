@@ -375,6 +375,7 @@ pub(crate) fn gnb_node(id: GnbId) -> NodeId {
 fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
     let public_key = key.private_key.public_key(key.profile);
     let public_key = public_key.expect("the key was made for its profile");
+    let public_key = public_key.prepared();
     ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
 }
 

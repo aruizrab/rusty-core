@@ -2056,6 +2056,7 @@ dependencies = [
  "aes",
  "cmac",
  "ctr",
+ "curve25519-dalek",
  "hex-literal",
  "hmac",
  "p256",
