@@ -27,6 +27,7 @@ service ControlService {
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse) {
     option (google.api.http) = {get: "/v1alpha1/runs"};
   }
+  // One run: where it is, and how many phones and gNBs it has.
   rpc GetRun(GetRunRequest) returns (Run) {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}"};
   }
@@ -243,11 +244,13 @@ message StepRequest {
   oneof to {
     // After this many steps.
     uint64 steps = 2;
-    // After the next message that arrives. What the timeline tells nodes to do counts too.
+    // After the next message that arrives, the same as with 1 for `messages`.
     bool next_message = 3;
     // After the step in which the event with this number happens, or the next one if there is no
     // such event. It is the `id` of an event, not a cursor.
     uint64 event = 4;
+    // After this many messages that arrive. What the timeline tells nodes to do counts too.
+    uint64 messages = 5;
   }
 }
 

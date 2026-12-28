@@ -850,6 +850,11 @@ impl Phones {
         phone.is_some_and(|phone| !core::mem::replace(&mut phone.has_context, true))
     }
 
+    /// The first number for a question to another function.
+    pub(crate) const fn count_questions_from(&mut self, first: u64) {
+        self.next_question = first;
+    }
+
     /// A number for a question to another function, which nothing else has.
     pub(crate) const fn new_question(&mut self) -> RequestId {
         let question = RequestId(self.next_question);

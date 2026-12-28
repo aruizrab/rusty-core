@@ -13,7 +13,7 @@ use http::request::Parts;
 use http::{HeaderValue, Method, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt as _, LengthLimitError, Limited, StreamBody};
-use percent_encoding::percent_decode_str;
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use prost_reflect::prost::Message as _;
 use prost_reflect::{
     DescriptorPool, DeserializeOptions, DynamicMessage, Kind, MessageDescriptor, MethodDescriptor,
@@ -38,6 +38,8 @@ const LINES: HeaderValue = HeaderValue::from_static("application/x-ndjson");
 /// Longer messages are translated on threads of their own, because that takes some milliseconds
 /// for each 100 kB, in which a thread of the network could answer others.
 const LONG: usize = 16 << 10;
+
+const TWICE: &str = "is there twice";
 
 /// All calls, and how they look in REST.
 pub(crate) struct Routes {
@@ -76,14 +78,14 @@ impl Translators {
     }
 }
 
-struct Route {
-    verb: Method,
+pub(crate) struct Route {
+    pub(crate) verb: Method,
     path: Vec<Segment>,
     /// What follows the path after a colon.
     action: Option<String>,
     /// Whether the fields are in the body, and not in the query.
-    has_body: bool,
-    method: MethodDescriptor,
+    pub(crate) has_body: bool,
+    pub(crate) method: MethodDescriptor,
 }
 
 enum Segment {
@@ -91,42 +93,49 @@ enum Segment {
     Field(String),
 }
 
+/// Reads all calls from the definition, which is a part of this program.
+///
+/// # Panics
+///
+/// If the definition has something that is not supported here. A test looks at all of it.
+pub(crate) fn definition() -> (ServiceDescriptor, Vec<Route>) {
+    let pool = DescriptorPool::decode(DEFINITION).expect("the definition is complete");
+    let service = pool.get_service_by_name(SERVICE);
+    let service = service.expect("the definition has the service");
+    let option = pool.get_extension_by_name("google.api.http");
+    let option = option.expect("the definition imports the option");
+    let routes = service.methods().map(|method| {
+        let options = method.options();
+        let rule = options.get_extension(&option);
+        let rule = rule.as_message().expect("the option is a message");
+        let text = |field| match rule.get_field_by_name(field).as_deref() {
+            Some(prost_reflect::Value::String(text)) if !text.is_empty() => Some(text.clone()),
+            _ => None,
+        };
+        let verbs = [
+            ("get", Method::GET),
+            ("post", Method::POST),
+            ("delete", Method::DELETE),
+        ];
+        let mut verbs = verbs.into_iter();
+        let found = verbs.find_map(|(field, verb)| Some((verb, text(field)?)));
+        let (verb, template) = found.expect("each call has a path");
+        let body = text("body");
+        assert!(body.is_none() || body.as_deref() == Some("*"));
+        Route::new(verb, &template, body.is_some(), method)
+    });
+    let routes = routes.collect();
+    (service, routes)
+}
+
 impl Routes {
-    /// Reads the definition, which is a part of this program. These are the numbers of long
-    /// messages of calls and of streams that are translated at the same time.
-    ///
-    /// # Panics
-    ///
-    /// If the definition has something that is not supported here. A test looks at all of it.
+    /// These are the numbers of long messages of calls and of streams that are translated at the
+    /// same time.
     pub(crate) fn new(calls: usize, streams: usize) -> Self {
-        let pool = DescriptorPool::decode(DEFINITION).expect("the definition is complete");
-        let service = pool.get_service_by_name(SERVICE);
-        let service = service.expect("the definition has the service");
-        let option = pool.get_extension_by_name("google.api.http");
-        let option = option.expect("the definition imports the option");
-        let routes = service.methods().map(|method| {
-            let options = method.options();
-            let rule = options.get_extension(&option);
-            let rule = rule.as_message().expect("the option is a message");
-            let text = |field| match rule.get_field_by_name(field).as_deref() {
-                Some(prost_reflect::Value::String(text)) if !text.is_empty() => Some(text.clone()),
-                _ => None,
-            };
-            let verbs = [
-                ("get", Method::GET),
-                ("post", Method::POST),
-                ("delete", Method::DELETE),
-            ];
-            let mut verbs = verbs.into_iter();
-            let found = verbs.find_map(|(field, verb)| Some((verb, text(field)?)));
-            let (verb, template) = found.expect("each call has a path");
-            let body = text("body");
-            assert!(body.is_none() || body.as_deref() == Some("*"));
-            Route::new(verb, &template, body.is_some(), method)
-        });
+        let (service, all) = definition();
         Self {
-            all: routes.collect(),
             service,
+            all,
             calls: Translators::new(calls),
             streams: Translators::new(streams),
         }
@@ -177,6 +186,35 @@ impl Route {
             has_body,
             method,
         }
+    }
+
+    /// The path with these fields in it, which are taken out of the message. Fails with the name of
+    /// a field that is missing.
+    pub(crate) fn path(&self, message: &mut Map<String, Value>) -> Result<String, &str> {
+        let mut path = String::new();
+        for segment in &self.path {
+            path.push('/');
+            match segment {
+                Segment::Word(word) => path.push_str(word),
+                Segment::Field(field) => {
+                    let value = message.remove(field);
+                    let value = value.as_ref().and_then(Value::as_str);
+                    let value = value.filter(|value| !value.is_empty()).ok_or(&**field)?;
+                    path.extend(utf8_percent_encode(value, NON_ALPHANUMERIC));
+                }
+            }
+        }
+        if let Some(action) = &self.action {
+            path.push(':');
+            path.push_str(action);
+        }
+        Ok(path)
+    }
+
+    /// Whether a field is in the path.
+    pub(crate) fn needs(&self, field: &str) -> bool {
+        let mut path = self.path.iter();
+        path.any(|segment| matches!(segment, Segment::Field(name) if name == field))
     }
 
     /// The fields in a path, or nothing if it is not for this call.
@@ -346,7 +384,9 @@ fn to_message(
         return Err(Status::invalid_argument(reason));
     }
     for (name, value) in form_urlencoded::parse(query.as_bytes()) {
-        add(&mut message, &input, &name, value)?;
+        add(&mut message, &input, &name, value).map_err(|problem| {
+            Status::invalid_argument(format!("{name:?} in the query {problem}"))
+        })?;
     }
     for (field, value) in fields {
         let both = message.insert(field.clone(), value.clone());
@@ -393,35 +433,31 @@ async fn read(request: &Parts, body: Counted) -> Result<Bytes, Status> {
     Ok(body)
 }
 
-/// Adds a field from the query, such as `filter.kinds=sent`.
-fn add(
+/// Adds a field that is given as text, such as `filter.kinds=sent`, or says what is wrong with it.
+pub(crate) fn add(
     message: &mut Map<String, Value>,
     descriptor: &MessageDescriptor,
     name: &str,
     value: Cow<'_, str>,
-) -> Result<(), Status> {
-    let wrong = |problem| Status::invalid_argument(format!("{name:?} in the query {problem}"));
+) -> Result<(), &'static str> {
+    const UNKNOWN: &str = "is not a field of this call";
     let (first, rest) = match name.split_once('.') {
         Some((first, rest)) => (first, Some(rest)),
         None => (name, None),
     };
-    let field = descriptor
-        .get_field_by_name(first)
-        .ok_or_else(|| wrong("is not a field of this call"))?;
+    let field = descriptor.get_field_by_name(first).ok_or(UNKNOWN)?;
     let kind = field.kind();
     if let (Some(rest), Kind::Message(inner), false) = (rest, &kind, field.is_list()) {
         let entry = message.entry(first).or_insert_with(|| json!({}));
-        let entry = entry.as_object_mut();
-        let entry = entry.ok_or_else(|| wrong("is there twice"))?;
-        return add(entry, inner, rest, value);
+        return add(entry.as_object_mut().ok_or(TWICE)?, inner, rest, value);
     }
     let value = match kind {
-        Kind::Message(_) => return Err(wrong("needs the name of a field in it, after a dot")),
-        _ if rest.is_some() => return Err(wrong("is not a field of this call")),
+        Kind::Message(_) => return Err("needs the name of a field in it, after a dot"),
+        _ if rest.is_some() => return Err(UNKNOWN),
         Kind::Bool => match &*value {
             "true" => Value::Bool(true),
             "false" => Value::Bool(false),
-            _ => return Err(wrong("has to be true or false")),
+            _ => return Err("has to be true or false"),
         },
         // JSON of protobuf also takes numbers as text.
         _ => Value::String(value.into_owned()),
@@ -432,7 +468,7 @@ fn add(
             list.push(value);
         }
     } else if message.insert(first.to_owned(), value).is_some() {
-        return Err(wrong("is there twice"));
+        return Err(TWICE);
     }
     Ok(())
 }
@@ -568,7 +604,7 @@ mod tests {
             assert_eq!(message, expected);
         }
         let refused = add("filter", "x").unwrap_err();
-        assert!(refused.message().contains("after a dot"), "{refused}");
+        assert!(refused.contains("after a dot"), "{refused}");
     }
 
     #[test]

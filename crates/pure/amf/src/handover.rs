@@ -672,6 +672,7 @@ impl Amf {
     pub(crate) fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
+        self.release_lost_sessions(id, ctx);
         self.update_slices(id, ctx);
         self.update_limit(id, ctx);
         self.renew_keys_if_needed(id, ctx);
@@ -684,6 +685,7 @@ impl Amf {
             self.stop_handover(id, NOT_NOW, ctx);
             let held = self.phones.take_held(id);
             self.deliver_now(id, held, ctx);
+            self.release_lost_sessions(id, ctx);
         }
     }
 }
