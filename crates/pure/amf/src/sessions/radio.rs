@@ -140,6 +140,12 @@ impl RadioSessions {
         self.0.remove(&session);
     }
 
+    /// The sessions that the gNB has, or will have.
+    pub(crate) fn set_up(&self) -> Vec<PduSessionId> {
+        let there = self.0.iter().filter(|(_, radio)| radio.is_set_up());
+        there.map(|(session, _)| *session).collect()
+    }
+
     pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {
         self.0.get(&session).is_some_and(RadioSession::is_set_up)
     }

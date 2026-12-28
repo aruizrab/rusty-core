@@ -675,6 +675,7 @@ impl Sent {
                     ..Content::default()
                 },
                 downlink @ (Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived

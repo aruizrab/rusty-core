@@ -312,7 +312,8 @@ impl Measurements {
                 if let Message::Nsmf(nsmf::Message::CreateSmContextResponse(answer)) =
                     message.without_keys()
                 {
-                    let result = answer.result.map_err(|refusal| refusal.error);
+                    let created = answer.result.map(|created| created.context);
+                    let result = created.map_err(|refusal| refusal.error);
                     self.smf.answered(answer.id, result, now);
                 }
             }

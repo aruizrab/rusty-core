@@ -33,6 +33,9 @@ says how a new section is made.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
+  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
+  `Unreadable`.
 - `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
@@ -49,9 +52,11 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
-- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
-  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
-  `Unreadable`.
+- When the SMF or the AMF restarts, the other functions notice it at the next contact and drop the sessions and
+  phones that it lost. Before, they kept them, a phone could go on sending into a session that nobody served, and
+  two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
+  `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
+  the field `recovery_time` in messages between the core functions are new.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.

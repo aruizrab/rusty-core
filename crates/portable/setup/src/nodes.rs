@@ -701,6 +701,7 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
             packet,
         },
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
+        Downlink::SessionReleased { session } => ue::Downlink::SessionReleased { session },
         Downlink::HandOver {
             to,
             command,
@@ -732,6 +733,7 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
             packet,
         },
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
+        ue::Downlink::SessionReleased { session } => Downlink::SessionReleased { session },
         ue::Downlink::HandOver {
             to,
             command,

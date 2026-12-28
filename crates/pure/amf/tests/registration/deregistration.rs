@@ -12,7 +12,7 @@ use rusty_core_codec::{
     },
     ngap::{self, Cause, CauseNas, CauseRadioNetwork, NasPdu, UeContextReleaseRequest},
     sbi::{
-        Response, nausf,
+        RecoveryTime, Response, nausf,
         nudm::{self, DeregisterAmf},
     },
 };
@@ -69,7 +69,14 @@ fn assert_udm_knows(log: &Log) {
     };
     let supi = supi();
     let guami = "999-70-010041".parse().unwrap();
-    assert_eq!(request.operation, DeregisterAmf { supi, guami });
+    assert_eq!(
+        request.operation,
+        DeregisterAmf {
+            supi,
+            guami,
+            recovery_time: RecoveryTime::ZERO
+        }
+    );
 }
 
 fn answers(log: &Log, phone: &mut SecurityContext) -> Vec<nas::Message> {

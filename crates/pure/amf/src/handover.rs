@@ -675,6 +675,7 @@ impl Amf {
         self.repeat_not_delivered(id, ctx);
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
+        self.release_lost_sessions(id, ctx);
         self.update_slices(id, ctx);
         self.update_limit(id, ctx);
         self.renew_keys_if_needed(id, ctx);
@@ -746,6 +747,7 @@ impl Amf {
             self.repeat_not_delivered(id, ctx);
             let held = self.phones.take_held(id);
             self.deliver_now(id, held, ctx);
+            self.release_lost_sessions(id, ctx);
         }
     }
 }

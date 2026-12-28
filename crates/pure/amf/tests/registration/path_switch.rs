@@ -15,7 +15,7 @@ use rusty_core_codec::{
         UeSecurityCapabilities, UplinkNasTransport,
     },
     sbi::{
-        Request,
+        RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
             Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
@@ -90,6 +90,7 @@ const fn failed(gnb: Option<ToGnb>) -> Result<Updated, UpdateError> {
         error: Error::SystemFailure,
         nas: None,
         gnb,
+        recovery_time: RecoveryTime::ZERO,
     })
 }
 
