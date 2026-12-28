@@ -68,8 +68,8 @@ rm "$goals" "$calls"
 # scripts/prepare-release.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
 version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)
-expect "the pages that say how to get a release name the same one" "docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
-  "$(named docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
+expect "the pages that say how to get a release name the same one" "docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
+  "$(named docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
 
 guide=$(mktemp)

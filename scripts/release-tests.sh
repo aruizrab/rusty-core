@@ -47,6 +47,7 @@ printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: ht
 mkdir -p docs site
 printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
   '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
+echo 'https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/README.md' >docs/README.md
 echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
 echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
 echo '<a href="https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md">' >site/index.html
@@ -106,10 +107,11 @@ expect "it sets the version of our crates only" "0.2.0 0.2.0-dev 0.2.0 0.0.0" \
 expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one.
 [a](https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md)
 [b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)
+https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/README.md
 tag=v0.2.0
 Pull ghcr.io/aruizrab/rusty-core:v0.2.0, or latest.
 <a href="https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md">' \
-  "$(for file in README.md docs/quick-start.md docs/container.md site/index.html; do git show "$release:$file"; done)"
+  "$(for file in README.md docs/README.md docs/quick-start.md docs/container.md site/index.html; do git show "$release:$file"; done)"
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
 expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"

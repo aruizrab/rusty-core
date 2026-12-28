@@ -59,4 +59,5 @@ sed -i -E "/^name = \"rusty-core(-.*)?\"$/ { /-fuzz\"$/! { n; s/^version = \".*\
 old='v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'
 sed -i -E "s,^tag=$old,tag=v$version,
   s,(ghcr\.io/aruizrab/rusty-core:)$old,\1v$version,g
-  s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" README.md docs/quick-start.md docs/container.md site/index.html
+  s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" \
+  README.md docs/README.md docs/quick-start.md docs/container.md site/index.html

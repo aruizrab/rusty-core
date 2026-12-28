@@ -1,5 +1,8 @@
 # Documentation
 
+If you installed a release, read [its own documentation](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/README.md).
+On the branch `main`, these pages describe what comes next, and that can differ. Scenario files are one example.
+
 ## Use it
 
 - [Installing](install.md): the install script, what it changes and checks, and other systems.
