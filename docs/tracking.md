@@ -20,6 +20,19 @@ existing one first. An issue has:
 Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
 
+## Priority
+
+A priority says how soon an issue should be done, whether or not it has a milestone.
+
+| Priority | Means |
+|---|---|
+| `critical` | Drop other work |
+| `high` | It hurts users or blocks other work. Done soon, also without a goal |
+| `medium` | Worth doing when there is room |
+| `low` | Can wait, such as a small bug, a chore or a rare 3GPP feature |
+
+At the same priority, bugs come before missing features, and missing features before chores.
+
 ## Goals
 
 [goals.md](goals.md) holds what the maintainer wants. A goal that we can reach is a
