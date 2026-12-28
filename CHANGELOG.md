@@ -20,6 +20,9 @@ says how a new section is made.
   undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
+- One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
+  the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
+  [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
