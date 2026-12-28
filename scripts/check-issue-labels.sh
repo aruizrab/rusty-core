@@ -33,8 +33,10 @@ own_comments() {
     --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id"
 }
 remove() {
+  local error
+  error=$(gh api --silent -X DELETE "repos/$GH_REPO/issues/comments/$1" 2>&1) && return
   # Another run may have removed it a moment ago.
-  gh api --silent -X DELETE "repos/$GH_REPO/issues/comments/$1" || echo "comment $1 is already gone" >&2
+  [[ $error == *'HTTP 404'* ]] || { echo "$error" >&2; return 1; }
 }
 ids=$(own_comments)
 

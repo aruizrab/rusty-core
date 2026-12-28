@@ -73,7 +73,10 @@ labelled() { # state, labels, comments as author:id:body: what the check writes
       method=${call#*-X } path=${method#* }
       method=${method%% *} path=${path%% *}
       echo "$method ${path#repos/a/b/issues/}" >&3
-      [[ $method == DELETE ]] && return
+      if [[ $method == DELETE ]]; then
+        [[ -z ${refused:-} ]] || { echo "gh: refused (HTTP $refused)" >&2; return 1; }
+        return 0
+      fi
       [[ ${*: -1} == 'body=<!-- issue-labels -->'* ]] || echo "no marker" >&3
       grep '^- ' <<<"${*: -1}" | tr -d '`' | cut -d' ' -f2- >&3
     elif [[ $2 == --paginate ]]; then
@@ -86,7 +89,7 @@ labelled() { # state, labels, comments as author:id:body: what the check writes
   }
   export -f gh
   local -x state=$1 labels=$2 comments=${3:-}
-  GH_REPO=a/b bash -c 'scripts/check-issue-labels.sh 1' 3>&1 | paste -sd ';'
+  { GH_REPO=a/b bash -c 'scripts/check-issue-labels.sh 1' || echo failed >&3; } 3>&1 2>/dev/null | paste -sd ';'
   unset -f gh
 }
 ours='github-actions[bot]:7:<!-- issue-labels -->'
@@ -109,25 +112,32 @@ expect "only the own comments go when nothing is missing" "DELETE comments/7;DEL
   "$(labelled open "$complete" "$others;$ours;github-actions[bot]:6:<!-- issue-labels -->")"
 expect "a second comment of another run goes" "PATCH comments/7;exactly one priority: label;DELETE comments/6" \
   "$(labelled open 'status:ready type:bug area:amf' "$ours;github-actions[bot]:6:<!-- issue-labels -->")"
+expect "a comment that another run removed is no failure" "DELETE comments/7" \
+  "$(refused=404 labelled open "$complete" "$ours")"
+expect "but any other refusal is" "DELETE comments/7;failed" "$(refused=403 labelled open "$complete" "$ours")"
 expect "an issue without a status is left alone" "" "$(labelled open type:bug)"
 expect "a closed issue is left alone" "" "$(labelled closed status:ready)"
 expect "so is a pull request" "" "$(pr=true labelled open status:ready)"
 
-tracked() { # action, label: whether tracking has the labels checked
+tracked() { # action, label: what tracking writes and checks, in this order
   # shellcheck disable=SC2317,SC2329 # The scripts under test call it.
   gh() {
-    if [[ $2 == repos/a/b/issues/1 ]]; then
+    if [[ $* == *'-X '* ]]; then
+      echo wrote >&3
+    elif [[ $2 == repos/a/b/issues/1 ]]; then
       echo checked >&3
+      [[ -z ${broken:-} ]] || return 1
       echo '{"state": "closed", "labels": []}'
     fi
   }
   export -f gh
-  GH_REPO=a/b scripts/track-issue.sh "$1" 1 "$2" 3>&1 >/dev/null
+  { GH_REPO=a/b scripts/track-issue.sh "$1" 1 "$2" >/dev/null 2>&1 || echo failed >&3; } 3>&1 | paste -sd ';'
   unset -f gh
 }
 expect "tracking has a new status checked" checked "$(tracked normalize status:ready)"
-expect "and one that it sets itself" checked "$(tracked set status:in-review)"
+expect "and one that it sets, once it is set" "wrote;checked" "$(tracked set status:in-review)"
 expect "but not a closed issue" "" "$(tracked clear "")"
+expect "a check that fails does not fail tracking" "wrote;checked" "$(broken=1 tracked set status:in-review)"
 
 # scripts/prepare-release.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }

@@ -8,7 +8,7 @@ on:
 permissions: {}
 
 # Only the latest run matters, because each one reads the issue as it is then.
-# Tracking has a group of its own, where no run may replace another.
+# The group is apart from Tracking's, whose runs this one must not replace.
 concurrency:
   group: issue-labels-${{ github.event.issue.number }}
   cancel-in-progress: false
