@@ -200,9 +200,8 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
             (10_000, "register"),
             // After a restart of the AMF, the phone waits for ten seconds before it tries again.
             (25_000, "open_session"),
-            (26_000, "ping"),
-            // The SMF may refuse the first session after a restart of the UPF (issue #685).
-            (40_000, "open_session"),
+            // The SMF needs five seconds after a restart of the UPF.
+            (35_000, "ping"),
             (41_000, "ping"),
         ],
     ));
@@ -224,9 +223,7 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
             let mut run = Run::new(&phones, &timeline, &fault, 220);
             run.until(220_000);
             let pings = run.pings();
-            let is_served_at_once = pings["during"] == 2;
-            assert!(is_served_at_once || function == "upf", "{context}");
-            assert!(pings["during"] >= 1, "{context}");
+            assert_eq!(pings["during"], 2, "{context}");
             assert_eq!(pings["late"], 1, "{context}");
             assert!(pings["old"] >= 2, "{context}: {pings:?}");
             let left = run.all_agree(&context);

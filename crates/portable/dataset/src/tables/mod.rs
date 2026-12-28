@@ -7,7 +7,7 @@ mod labels;
 pub(crate) mod parquet;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -115,8 +115,9 @@ pub struct Rows {
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
     /// How long messages waited at limits, in nanoseconds, and which part of a burst it was, by the event
-    /// that causes their arrival. The parts of each limit are in the order in which they arrive.
-    limited: BTreeMap<EventId, Vec<Turn>>,
+    /// that causes their arrival. In the order of these events, and the parts of each limit in the order in which they
+    /// arrive.
+    limited: VecDeque<(EventId, Turn)>,
 }
 
 /// Where something waited and for how long, in nanoseconds, and what it is if it is a part.
@@ -141,7 +142,7 @@ impl Rows {
             antennas,
             labels: Labels::default(),
             under_way: BTreeMap::new(),
-            limited: BTreeMap::new(),
+            limited: VecDeque::new(),
         };
         rows.add_steps(steps);
         rows
@@ -180,8 +181,10 @@ impl Rows {
         })) = event.kind
             && let Some(cause) = event.cause
         {
-            let turns = self.limited.entry(cause).or_default();
-            turns.push((*limit, *nanos, *part));
+            let end = self.limited.partition_point(|(other, _)| *other <= cause);
+            self.limited.insert(end, (cause, (*limit, *nanos, *part)));
+            // They count the parts that are under way.
+            self.labels.next(event, &self.steps);
             return Ok(None);
         }
         let known = self.called(event);
@@ -217,9 +220,8 @@ impl Rows {
             } => {
                 // What still waited at a limit has no such entry, but parts before it can have some.
                 let part = stands_for(message.with_keys());
-                let turns = self.limited.get(request)?;
-                let mut next = (0..turns.len()).filter(|&at| is_next(turns, at));
-                if next.all(|at| turns[at].2.is_none_or(|next| Some(next) == part)) {
+                let mut next = self.next_turns(*request).into_iter();
+                if next.all(|at| self.limited[at].1.2.is_none_or(|next| Some(next) == part)) {
                     self.limited_by(*request);
                 }
                 None
@@ -230,22 +232,33 @@ impl Rows {
 
     /// Takes what limits did to the next message with this cause.
     fn limited_by(&mut self, cause: EventId) -> Option<Limited> {
-        let mut turns = self.limited.remove(&cause)?;
+        let next = self.next_turns(cause);
+        if next.is_empty() {
+            return None;
+        }
         let mut limited = Limited::default();
-        for at in (0..turns.len()).rev() {
-            if is_next(&turns, at) {
-                let (limit, nanos, part) = turns.remove(at);
-                limited.part = limited.part.or(part);
-                // The first part of a burst does not wait.
-                if nanos > 0 {
-                    limited.waited.insert(format!("{limit:?}"), nanos.into());
-                }
+        for at in next.into_iter().rev() {
+            let (_, (limit, nanos, part)) = self.limited.remove(at)?;
+            limited.part = limited.part.or(part);
+            // The first part of a burst does not wait.
+            if nanos > 0 {
+                limited.waited.insert(format!("{limit:?}"), nanos.into());
             }
         }
-        if !turns.is_empty() {
-            self.limited.insert(cause, turns);
-        }
         Some(limited)
+    }
+
+    /// Where the first turn at each limit is that a message with this cause had.
+    fn next_turns(&self, cause: EventId) -> Vec<usize> {
+        let first = self.limited.partition_point(|(other, _)| *other < cause);
+        let turns = self.limited.range(first..).zip(first..);
+        let mut next = Vec::<usize>::new();
+        for ((_, turn), at) in turns.take_while(|((other, _), _)| *other == cause) {
+            if next.iter().all(|&other| self.limited[other].1.0 != turn.0) {
+                next.push(at);
+            }
+        }
+        next
     }
 
     /// What the message is called that ends its way with this event.
@@ -273,11 +286,6 @@ impl Rows {
         };
         self.under_way.remove(&sent)
     }
-}
-
-/// Whether nothing waited at the same limit before.
-fn is_next(turns: &[Turn], at: usize) -> bool {
-    turns[..at].iter().all(|turn| turn.0 != turns[at].0)
 }
 
 /// Knows which messages a [`Recorder`](crate::Recorder) reads, for somebody who copies events to give
@@ -902,11 +910,12 @@ fn tagged(value: &impl Serialize) -> io::Result<Content> {
 #[cfg(test)]
 mod tests {
     use rusty_core_codec::{pfcp::Dscp, traffic::Amount};
-    use rusty_core_node::Time;
+    use rusty_core_node::{Observer as _, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_types::{PduSessionId, Qfi};
 
     use super::*;
+    use crate::{Missing, Recorder};
 
     const NODE: NodeId = NodeId::new(0, 0);
     const PEER: NodeId = NodeId::new(1, 0);
@@ -1149,5 +1158,34 @@ mod tests {
             assert_eq!(row.get("octets"), None);
             assert_eq!(row.get("data"), None);
         }
+    }
+
+    /// Otherwise a recording with many gaps would need more and more memory.
+    #[test]
+    fn messages_under_way_are_forgotten_in_a_gap() {
+        let yaml = include_str!("../../../../../scenarios/one-gnb.yaml");
+        let scenario = Scenario::parse(yaml).unwrap();
+        let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
+        let create = |_: &str| Ok(Vec::new());
+        let mut recorder = Recorder::new(&scenario, yaml, names, BTreeMap::new(), create).unwrap();
+        let message = Message::Uplink(Uplink::Release);
+        let event = RunEvent {
+            id: EventId::default(),
+            cause: None,
+            time: Time::ZERO,
+            node: NODE,
+            kind: EventKind::Sent {
+                to: PEER,
+                message: Observed::new(&message),
+            },
+        };
+        recorder.event(&event);
+        let under_way = |recorder: &Recorder<_, _>| {
+            let tables = recorder.tables.as_ref().unwrap();
+            tables.rows.under_way.len()
+        };
+        assert_eq!(under_way(&recorder), 1);
+        recorder.missed(Missing::new(&event));
+        assert_eq!(under_way(&recorder), 0);
     }
 }

@@ -98,7 +98,7 @@ impl Amf {
         let Some(slices) = self.new_slices(id) else {
             return;
         };
-        self.send(id, slices.command(), ctx);
+        self.send_with_slices(id, slices.command(), &slices.allowed, ctx);
         // Without a count for that, the connection ends.
         if self.phones.is_released(id) {
             return;
@@ -170,7 +170,7 @@ impl Amf {
         change.expiries += 1;
         if change.expiries >= LAST_EXPIRY {
             // What the phone has now is not certain. It is told again after the next change, or once
-            // it comes back.
+            // the AMF hears from it.
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
@@ -178,11 +178,30 @@ impl Amf {
             return self.take_lost_slices(id, &change.slices.allowed, ctx);
         }
         change.timer = start_timer(id, ctx);
-        let command = change.slices.command();
+        let (command, allowed) = (change.slices.command(), change.slices.allowed.clone());
         *slot = Some(change);
         if can_be_told {
-            self.send(id, command, ctx);
+            self.send_with_slices(id, command, &allowed, ctx);
         }
+    }
+
+    /// A phone sent something. If it did not confirm its slices before, it may be able to do so now.
+    pub(crate) fn remind_of_slices(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let entitlement = self.phones.entitlement(id);
+        if entitlement.is_some_and(|entitlement| entitlement.is_in_doubt) {
+            self.update_slices(id, ctx);
+        }
+    }
+
+    /// The slices of a phone for the gNB that it moves to. If it was told of others and has not
+    /// confirmed them yet, it can do that there, and nothing would tell the new gNB of them.
+    pub(crate) fn slices_for_next_gnb(&mut self, id: AmfUeNgapId) -> Vec<Snssai> {
+        let change = self.phones.slice_change(id).and_then(|it| it.as_ref());
+        let new = change.map(|change| change.slices.allowed.clone());
+        new.filter(|slices| !slices.is_empty()).unwrap_or_else(|| {
+            let registration = self.phones.registration_at(id);
+            registration.map_or_default(|it| it.allowed_slices.clone())
+        })
     }
 
     /// The phone has another number since a handover. What it was told still counts, and it gets

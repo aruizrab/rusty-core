@@ -240,6 +240,7 @@ impl Amf {
             ..
         } = switch;
         let profile = self.phones.profile(id);
+        let allowed_slices = self.slices_for_next_gnb(id);
         if let (false, Some(profile), Some((security_context, has_new_key))) = (
             switched.is_empty(),
             profile,
@@ -254,7 +255,7 @@ impl Amf {
                 has_new_key,
                 switched: Some(switched),
                 released: (!released.is_empty()).then_some(released),
-                allowed_slices: profile.registration.allowed_slices,
+                allowed_slices,
                 diagnostics: ignored,
             };
             send_ngap(gnb, &answer.into(), ctx);

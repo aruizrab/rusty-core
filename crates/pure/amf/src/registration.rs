@@ -322,19 +322,26 @@ impl Amf {
             Some(Step::SecurityMode { request, new, eap }) if uses_new_keys(octets) => {
                 self.receive_security_mode(id, octets, request, new, eap, ctx);
             }
-            Some(step) => match self.read(id, octets, ctx) {
-                Some((nas::Message::RegistrationRequest(request), was_protected)) => {
-                    self.begin_again(id, octets, step, &request, was_protected, ctx);
+            Some(step) => {
+                let received = self.read(id, octets, ctx);
+                let is_heard = received.is_some();
+                match received {
+                    Some((nas::Message::RegistrationRequest(request), was_protected)) => {
+                        self.begin_again(id, octets, step, &request, was_protected, ctx);
+                    }
+                    Some((nas::Message::DeregistrationRequest(request), _)) => {
+                        self.receive_deregistration(id, step, &request, ctx);
+                    }
+                    Some((nas::Message::ServiceRequest(request), _)) => {
+                        self.serve_again(id, step, &request, ctx);
+                    }
+                    Some((message, _)) => self.receive_expected(id, step, message, ctx),
+                    None => self.phones.set_step(id, step),
                 }
-                Some((nas::Message::DeregistrationRequest(request), _)) => {
-                    self.receive_deregistration(id, step, &request, ctx);
+                if is_heard {
+                    self.remind_of_slices(id, ctx);
                 }
-                Some((nas::Message::ServiceRequest(request), _)) => {
-                    self.serve_again(id, step, &request, ctx);
-                }
-                Some((message, _)) => self.receive_expected(id, step, message, ctx),
-                None => self.phones.set_step(id, step),
-            },
+            }
         }
         self.renew_keys_if_needed(id, ctx);
     }
@@ -786,7 +793,8 @@ impl Amf {
         self.phones.use_key(id, k_gnb.clone());
     }
 
-    /// Sends a Registration Accept to a phone that the gNB can already serve.
+    /// Sends a Registration Accept to a phone that the gNB can already serve (TS 23.502
+    /// §4.2.2.2.2, step 21).
     pub(crate) fn send_accept(
         &mut self,
         id: AmfUeNgapId,
@@ -795,7 +803,7 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         if let Some(accept) = self.accept_message(id, request, registration) {
-            self.send(id, accept, ctx);
+            self.send_with_slices(id, accept, &registration.allowed_slices, ctx);
         }
     }
 
