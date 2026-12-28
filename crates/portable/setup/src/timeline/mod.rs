@@ -348,7 +348,10 @@ impl Timeline {
                 | Happens::NextStage(_, step, _) => (*step, vec![(place.at, None)]),
                 Happens::Next(line) => match self.lines.get(line) {
                     Some(line) if !line.undoes => {
+                        // The end of the run may cut short a round of a step that repeats.
+                        let repeats = self.step(line.step).is_some_and(|it| it.repeat.is_some());
                         let left = line.left.iter().rev();
+                        let left = left.filter(|(at, _)| !(repeats && *at > self.stop));
                         (
                             line.step,
                             left.map(|&(at, node)| (at, Some(node))).collect(),

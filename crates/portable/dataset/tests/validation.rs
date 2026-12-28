@@ -369,3 +369,16 @@ fn the_outage_of_another_slice_excuses_nothing() {
         json!(["phone-1 could not send a ping at 10.000000000 s"])
     );
 }
+
+#[test]
+fn the_end_of_the_run_may_cut_a_round_short() {
+    // The second round begins at 4.9 s, and the turn of the second phone would be at 5.2 s.
+    let yaml = crowd("  again: {at: 4500ms, who: m, do: ping, gap: 300ms, every: 400ms}")
+        .replace("  at: 30s\n", "  at: 5s\n");
+
+    let (_, report) = record(&yaml, None);
+
+    // The phones have no data session, which is another problem.
+    let problems = report["checks"]["steps"]["problems"].to_string();
+    assert!(!problems.contains("never ran"), "{report}");
+}
