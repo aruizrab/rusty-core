@@ -70,6 +70,9 @@ export function endsOfMessage(run: Run, row: number): [from: number, to: number]
   return run.kinds[run.kind[row] as number] === "sent" ? [node, peer] : [peer, node];
 }
 
+/** Wireshark refuses a file with a longer packet. It says itself that the rest of this one is missing. */
+const LONGEST_PACKET = 262_144;
+
 /** So many messages are read at once, so that the memory never holds all of them twice. */
 const AT_ONCE = 20_000;
 
@@ -187,15 +190,16 @@ function wrapped(protocol: string, [from, to]: readonly [number, number], octets
 }
 
 function packet(time: number, id: number, octets: number[]): Uint8Array<ArrayBuffer> {
+  const kept = octets.slice(0, LONGEST_PACKET);
   const [high, low] = halves(time);
   const [highId, lowId] = halves(id);
   return new Bytes()
     .number(0, 4)
     .number(high, 4)
     .number(low, 4)
+    .number(kept.length, 4)
     .number(octets.length, 4)
-    .number(octets.length, 4)
-    .add(octets)
+    .add(kept)
     .pad()
     .entry(5, new Uint8Array(new Uint32Array([lowId, highId]).buffer))
     .entry(0, [])

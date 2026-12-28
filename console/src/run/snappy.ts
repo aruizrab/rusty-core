@@ -2,13 +2,16 @@
 // https://github.com/google/snappy/blob/main/format_description.txt. Hyparquet has its own, which
 // never ends on some damaged files, because it takes a large length for a negative one.
 
+/** What is wrong with a damaged file, in words for people. */
+export class Damage extends Error {}
+
 /** Three octets become 64 at the most, so whoever promises more than this only wants the memory. */
 const MOST_FROM_ONE = 22;
 
 /** The octets that `input` stands for, which have to be `length`. */
 export function decompress(input: Uint8Array, length: number): Uint8Array {
   if (length < 0 || length > input.length * MOST_FROM_ONE) {
-    throw new Error(`a page of it cannot have ${length} octets`);
+    throw new Damage(`a page of it cannot have ${length} octets`);
   }
   const output = new Uint8Array(length);
   let from = 0;
@@ -47,6 +50,6 @@ export function decompress(input: Uint8Array, length: number): Uint8Array {
   return output;
 }
 
-function damaged(): Error {
-  return new Error("a page of it cannot be decompressed");
+function damaged(): Damage {
+  return new Damage("a page of it cannot be decompressed");
 }

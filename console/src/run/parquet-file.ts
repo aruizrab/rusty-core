@@ -11,6 +11,8 @@ export interface Column {
   page?: { encoding: "PLAIN" | "RLE_DICTIONARY"; octets: number[] };
   /** The octets of the page after Snappy, which would come out with this length. */
   snappy?: { octets: number[]; length: number };
+  /** The number of another compression that it says it has. */
+  codec?: number;
 }
 
 type Field = [number: number, type: number, octets: number[]];
@@ -48,7 +50,7 @@ export function parquetFile(columns: Column[], rows = columns[0]?.values.length 
       [1, I32, zigzag(isText ? 6 : 2)],
       [2, LIST, list(I32, [zigzag(encoding)])],
       [3, LIST, list(BINARY, [binary(column.name)])],
-      [4, I32, zigzag(column.snappy ? 1 : 0)],
+      [4, I32, zigzag(column.codec ?? (column.snappy ? 1 : 0))],
       [5, I64, zigzag(count)],
       [6, I64, size],
       [7, I64, size],

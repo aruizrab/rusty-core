@@ -215,7 +215,7 @@ function Causes({ run, row }: { run: Run; row: number }) {
           </li>
         )}
       </ol>
-      {!isComplete && <p class="soft">What came before is outside of the part that is open.</p>}
+      {!isComplete && <p class="soft">What came before is not among the open events.</p>}
     </section>
   );
 }

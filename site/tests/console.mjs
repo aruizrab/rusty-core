@@ -155,6 +155,26 @@ async function visit() {
       failures.push("text of a run became a part of the page");
     }
     if (window.isHarmed) failures.push("text of a run ran as a script");
+    // The worker that reads a run has the policy of the page. One from a file would have none.
+    const { Blob, URL, Worker } = frame.contentWindow;
+    const workers = [];
+    frame.contentWindow.Worker = class extends Worker {
+      constructor(address, options) {
+        super(address, options);
+        workers.push(String(address));
+      }
+    };
+    await choose("events.jsonl", `${JSON.stringify(events[0])}\n`);
+    await until("the run did not open", () => page.querySelectorAll(".messages .line").length === 1);
+    if (workers.length === 0 || !workers.every((one) => one.startsWith("blob:"))) failures.push(`the policy does not cover ${workers}`);
+    // Whatever runs in such a worker cannot get out. The second address is the same server, but another origin.
+    const tries = `const tried = async (what) => { try { await what(); return "worked"; } catch { return "blocked"; } };
+      postMessage([await tried(() => fetch("${location.origin}/console/example/manifest.json")),
+        await tried(() => fetch("http://localhost:${location.port}/", { mode: "no-cors" })), await tried(() => eval("1"))]);`;
+    const worker = new Worker(URL.createObjectURL(new Blob([tries], { type: "text/javascript" })), { type: "module" });
+    const found = await new Promise((resolve) => (worker.onmessage = ({ data }) => resolve(String(data))));
+    if (found !== "worked,blocked,blocked") failures.push(`in a worker of the page, own files, other origins and eval: ${found}`);
+    frame.contentWindow.Worker = Worker;
     // What cannot be shown ends in a sentence and with a page that still works.
     const refuses = (why) => until(`it does not say ${why}`, () => why.test(page.querySelector(".problem")?.innerText));
     await choose("events.jsonl", `${JSON.stringify({ ...events[0], name: "A".repeat(3_000_000) })}\n`);

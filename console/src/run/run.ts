@@ -11,6 +11,8 @@ export const SEARCHED = 16_000_000;
 const LONGEST_NAME = 1000;
 /** All different names of a run together, which are in the memory of the page. A million phones need 14 million. */
 const MOST_NAMES = 100_000_000;
+/** The page looks at each of them more than once. The largest runs have 500,000 phones. */
+const MOST_NODES = 1_000_000;
 /** So many times can the number of an event be put before that of another one. */
 const MOST_MOVES = 1_000_000_000;
 
@@ -186,6 +188,11 @@ export class TableBuilder {
     this.#place[at] = row.place;
     if (this.#kinds.list.length > 1000 || this.#interfaces.list.length > 1000) {
       throw new Error("The table has more than 1,000 kinds of events or interfaces, so it is not from Rusty Core.");
+    }
+    if (this.#nodes.list.length > MOST_NODES) {
+      throw new Error(
+        `The table has more than ${MOST_NODES.toLocaleString("en")} nodes, which is too much for the page.`,
+      );
     }
     this.#remember(row.id, at);
     this.count += 1;

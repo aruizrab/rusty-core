@@ -1,22 +1,28 @@
 import { type FileMetaData, parquetMetadataAsync, parquetRead } from "hyparquet";
 import { LIMIT } from "./run.ts";
-import { decompress } from "./snappy.ts";
+import { Damage, decompress } from "./snappy.ts";
 import type { Content, Source } from "./source.ts";
 
 const COLUMNS = ["id", "cause", "label", "time_ns", "node", "peer", "kind", "interface", "name"];
+/** How the pages of a file can be compressed for this. Rusty Core writes the second. */
+const CODECS = new Set<string | undefined>(["UNCOMPRESSED", "SNAPPY"]);
 /** The columns that say what a node is. */
 const EARLIER = ["node", "peer", "kind", "interface", "name"];
 
 // Without these, hyparquet takes octets for text and rounds the numbers in `data`.
 const AS_WRITTEN = { utf8: false, parsers: { jsonFromBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes) } };
 
-/** Reads something of the file. What Hyparquet says about a damaged one helps nobody alone. */
+/** A file that is not damaged, but that this cannot read. */
+class Foreign extends Error {}
+
+/** Reads something of the file. What Hyparquet or the browser say about a damaged one helps nobody. */
 async function reading<T>(file: File, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    throw new Error(`${file.name} is damaged or was cut short (${why}).`);
+    if (error instanceof Foreign) throw error;
+    const why = error instanceof Damage ? ` (${error.message})` : "";
+    throw new Error(`${file.name} is damaged or was cut short${why}.`, { cause: error });
   }
 }
 
@@ -32,12 +38,15 @@ async function open(file: File): Promise<Source> {
   const metadata = await parquetMetadataAsync(buffer);
   const events = Number(metadata.num_rows);
   let inGroups = 0;
-  for (const { num_rows: some } of metadata.row_groups) {
+  for (const { num_rows: some, columns } of metadata.row_groups) {
+    if (typeof some !== "bigint") throw new Damage("a part of it does not say how many rows it has");
     // One group is in memory at a time, and a number costs nothing to write.
-    if (some < 0 || some > LIMIT) throw new Error(`a part of it has ${some} rows`);
+    if (some < 0 || some > LIMIT) throw new Damage(`a part of it has ${some} rows`);
     inGroups += Number(some);
+    const codec = columns.find(({ meta_data }) => !CODECS.has(meta_data?.codec))?.meta_data?.codec;
+    if (codec) throw new Foreign(`${file.name} is compressed with ${codec}, and the console only reads Snappy.`);
   }
-  if (events !== inGroups) throw new Error(`it says that it has ${events} rows, and its parts have ${inGroups}`);
+  if (events !== inGroups) throw new Damage(`it says that it has ${events} rows, and its parts have ${inGroups}`);
   const rowsOf = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
     let found: unknown[][] = [];
     await parquetRead({
@@ -53,7 +62,7 @@ async function open(file: File): Promise<Source> {
       },
     });
     // A column with fewer values than rows leaves the last ones open.
-    if (found.length !== rowEnd - rowStart || found.at(-1)?.includes(undefined)) throw new Error("rows are missing");
+    if (found.length !== rowEnd - rowStart || found.at(-1)?.includes(undefined)) throw new Damage("rows are missing");
     return found;
   };
   const rows = (...what: Parameters<typeof rowsOf>) => reading(file, () => rowsOf(...what));

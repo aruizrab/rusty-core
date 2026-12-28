@@ -15,9 +15,18 @@ interface Waiting {
 /** A damaged file can keep the worker busy for hours. The largest runs need a few seconds for a step. */
 const PATIENCE = 60;
 
+/**
+ * A worker from a file has only the policy that its server sends, and a static page has none to send. One from a blob
+ * takes over that of the page (https://www.w3.org/TR/CSP3/#security-inherit-csp), so whatever a file could make it
+ * do, it reaches no other server and runs no text. The page has to allow `blob:` for workers.
+ */
+const START = URL.createObjectURL(
+  new Blob([`import ${JSON.stringify(new URL("worker.js", import.meta.url).href)};`], { type: "text/javascript" }),
+);
+
 /** The dataset or the live run that is open, in a worker of its own. */
 export class Reader {
-  readonly #worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
+  readonly #worker = new Worker(START, { type: "module" });
   readonly #waiting = new Map<number, Waiting>();
   #next = 0;
   /** Why the worker cannot answer any more. */
