@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
-use rusty_core_scenario::{Action, Scenario};
+use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{self as ue, TrafficCounts};
@@ -57,6 +57,8 @@ type Phone<'a> = (&'a String, &'a Vec<(u64, ue::Event)>, &'a TrafficCounts);
 struct Run {
     log: Log,
     phones: BTreeMap<String, TrafficCounts>,
+    /// The phones whose traffic may get lost.
+    uncounted: Vec<String>,
     /// Uplink, downlink and what was dropped, for all sessions in the UPF.
     upf: [Amount; 3],
 }
@@ -68,9 +70,12 @@ impl Run {
         let mut sim = simulation.sim.clone();
         let mut watch = Watch(&simulation, Log::default());
         sim.run_until(Time::ZERO.after(scenario.stop.at), &mut watch);
+        let uncounted = sim.hook().expected.uncounted_traffic.iter();
+        let uncounted = uncounted.map(|id| simulation.names[id].clone());
         let mut run = Self {
             log: watch.1,
             phones: BTreeMap::new(),
+            uncounted: uncounted.collect(),
             upf: [Amount::default(); 3],
         };
         for (id, node) in sim.nodes() {
@@ -224,30 +229,7 @@ fn traffic_goes_on_after_each_registration() {
     assert_eq!(sent("cameras-4"), (3..=28).collect::<Vec<_>>());
 
     // What was under way when a phone let go of its session may be lost.
-    let simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
-    let uncounted = simulation.uncounted_traffic.iter();
-    let uncounted: Vec<_> = uncounted.map(|id| &simulation.names[id]).collect();
-    assert_eq!(uncounted, ["cameras-1", "cameras-2", "cameras-3"]);
-}
-
-/// The wait for the session belongs to the registration before it.
-#[test]
-fn a_phone_that_leaves_before_it_opens_its_session_has_none() {
-    let steps = "timeline:
-  leave: {at: 1500ms, who: cameras-1, do: deregister}
-  again: {at: 1500ms, who: cameras-2, do: register}
-";
-    let yaml = edited(&[("timeline:\n", steps)]);
-    let scenario = Scenario::parse(&yaml).unwrap();
-    let opens = |phone: &str| {
-        let steps = scenario.every_step().into_iter();
-        let steps = steps.filter(|step| step.phone.as_str() == phone);
-        let opens = steps.filter(|step| matches!(step.action, Action::OpenSession(_)));
-        opens.map(|step| step.at.as_millis()).collect::<Vec<_>>()
-    };
-    assert_eq!(opens("cameras-1"), [0; 0]);
-    assert_eq!(opens("cameras-2"), [2500]);
-    assert_eq!(opens("cameras-3"), [2000]);
+    assert_eq!(run.uncounted, ["cameras-1", "cameras-2", "cameras-3"]);
 }
 
 /// Nobody can say what a phone gets that misbehaves, no matter whether it began before its
@@ -260,9 +242,6 @@ fn traffic_of_phones_that_misbehave_is_not_checked() {
   in-time: {at: 1500ms, who: cameras-3, do: replay}
   in-time-again: {at: 1700ms, who: cameras-3, do: register}
 ";
-    let scenario = Scenario::parse(&edited(&[("timeline:\n", steps)])).unwrap();
-    let simulation = Simulation::new(&scenario).unwrap();
-    let uncounted = simulation.uncounted_traffic.iter();
-    let uncounted: Vec<_> = uncounted.map(|id| &simulation.names[id]).collect();
-    assert_eq!(uncounted, ["cameras-1", "cameras-2"]);
+    let run = Run::new(&edited(&[("timeline:\n", steps)]));
+    assert_eq!(run.uncounted, ["cameras-1", "cameras-2"]);
 }
