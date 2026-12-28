@@ -933,10 +933,13 @@ fn hash_changes_with_the_meaning() {
 fn a_phone_can_ping_with_and_without_a_data_session() {
     let yaml = timeline(&["ping", "register", "open_session", "ping, session: 15"]);
     let scenario = Scenario::parse(&yaml).unwrap();
-    let ping = |number| Action::Ping(PduSessionId::new(number).unwrap());
     let steps = scenario.every_step();
-    assert_eq!(steps[0].action, ping(1));
-    assert_eq!(steps[3].action, ping(15));
+    let session = |step: usize| match &steps[step].action {
+        Action::Ping(ping) => (ping.session.get(), ping.server.is_none()),
+        action => panic!("{action:?}"),
+    };
+    assert_eq!(session(0), (1, true));
+    assert_eq!(session(3), (15, true));
 }
 
 #[test]

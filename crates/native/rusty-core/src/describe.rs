@@ -346,34 +346,9 @@ fn list(things: impl IntoIterator<Item = impl fmt::Display>) -> String {
     things.join(", ")
 }
 
-const fn nausf_name(message: &nausf::Message) -> &'static str {
-    match message {
-        nausf::Message::Authenticate(_) => "authentication request",
-        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-            "authentication challenge"
-        }
-        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-            "authentication error"
-        }
-        nausf::Message::Confirm(_) => "authentication confirmation request",
-        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
-        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-            "authentication confirmation error"
-        }
-        nausf::Message::ContinueEap(_) => "EAP response",
-        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-            Ok(nausf::EapStep::Request(_)) => "EAP request",
-            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                "authentication result"
-            }
-            Err(_) => "authentication error",
-        },
-    }
-}
-
 fn change_name(change: &Change) -> String {
     let named = |what: &str, names: &[String]| {
-        (!names.is_empty()).then(|| format!("{what} {}", names.join(", ")))
+        (!names.is_empty()).then(|| format!("{what} {}", list(names)))
     };
     let parts = [
         named("phones", &change.phones),
@@ -847,6 +822,21 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
+        smf::Event::NotAssociated { upf, reason } => {
+            format!("cannot use {}: {reason:?}", name(names, *upf))
+        }
+        smf::Event::AssociationLost { upf, reason } => {
+            let reason = match reason {
+                smf::Loss::Restarted => "it restarted".to_owned(),
+                smf::Loss::Forgotten => "it does not know the SMF any more".to_owned(),
+                smf::Loss::Failed(failure) => format!("{failure:?}"),
+            };
+            let upf = name(names, *upf);
+            format!("lost {upf} and all sessions there: {reason}")
+        }
+        smf::Event::AssociationReleased(upf) => {
+            format!("does not use {} any more", name(names, *upf))
+        }
         smf::Event::SessionEstablished { session, .. } => {
             format!("has the tunnels of session {:#x} in the UPF", session.0)
         }
@@ -1456,6 +1446,44 @@ timeline:
             ),
         ] {
             assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
+        }
+    }
+
+    /// A network can have several.
+    #[test]
+    fn names_the_upf_that_cannot_be_used() {
+        use rusty_core_codec::pfcp::delivery::Failure;
+
+        let upf = NodeId::new(5, 1);
+        let names = BTreeMap::from([(upf, "edge".to_owned())]);
+        let lost = |reason| smf::Event::AssociationLost { upf, reason };
+        for (event, text) in [
+            (smf::Event::Associated(upf), "can use edge"),
+            (
+                smf::Event::NotAssociated {
+                    upf,
+                    reason: Failure::Silence,
+                },
+                "cannot use edge: Silence",
+            ),
+            (
+                lost(smf::Loss::Restarted),
+                "lost edge and all sessions there: it restarted",
+            ),
+            (
+                lost(smf::Loss::Forgotten),
+                "lost edge and all sessions there: it does not know the SMF any more",
+            ),
+            (
+                lost(smf::Loss::Failed(Failure::Silence)),
+                "lost edge and all sessions there: Silence",
+            ),
+            (
+                smf::Event::AssociationReleased(upf),
+                "does not use edge any more",
+            ),
+        ] {
+            assert_eq!(smf_event(&event, &names), text);
         }
     }
 

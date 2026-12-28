@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use rusty_core_scenario::{Action, Growth, OpenScenario, Scenario, What};
-use rusty_core_types::PduSessionId;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const NOW: Duration = Duration::from_secs(2);
@@ -66,6 +65,11 @@ timeline:
     let steps: Vec<_> = steps
         .map(|step| (step.at, step.step, step.phone.as_str(), step.action.clone()))
         .collect();
+    let Some((ping, steps)) = steps.split_last() else {
+        panic!("there are steps");
+    };
+    assert_eq!((ping.0, ping.1, ping.2), (after(7), 9, "crowd-2"));
+    assert!(matches!(&ping.3, Action::Ping(ping) if ping.session.get() == 1));
     // The example has the first four.
     assert_eq!(
         steps,
@@ -74,12 +78,6 @@ timeline:
             (after(5), 6, "crowd-1", Action::Register),
             (after(6), 6, "crowd-2", Action::Register),
             (after(7), 7, "sensors-3", Action::Deregister),
-            (
-                after(7),
-                9,
-                "crowd-2",
-                Action::Ping(PduSessionId::new(1).unwrap())
-            ),
         ]
     );
     assert_eq!(new.timeline["again"].at, after(2));
@@ -259,6 +257,27 @@ fn lines_are_those_of_the_piece() {
             .add(&group("late", "imsi-999700000000400"), NOW)
             .is_ok()
     );
+}
+
+#[test]
+fn names_of_upfs_and_servers_are_taken_too() {
+    let user_plane = "network:\n  upfs: {edge: {}, far-2: {}}\n  servers: {cache: {}, web-1: {}}\n";
+    let yaml = EXAMPLE.replacen("network:\n", user_plane, 1);
+    assert_ne!(yaml, EXAMPLE);
+    let open = OpenScenario::parse(&yaml).unwrap();
+    for name in ["edge", "cache", "upf"] {
+        let piece = format!("phones:\n\n  {name}: {{supi: imsi-999700000000201, gnb: gnb-1}}");
+        let expected = format!("3 the run already has something named {name}");
+        assert_eq!(problems(&open, &piece), [expected]);
+    }
+    for (group, taken) in [("far", "far-2"), ("web", "web-1")] {
+        let piece = format!(
+            "groups:\n  {group}: {{count: 2, first_supi: imsi-999700000000201, gnbs: [gnb-1]}}"
+        );
+        let expected =
+            format!("2 the run already has {taken}, and a phone of this group is called so too");
+        assert_eq!(problems(&open, &piece), [expected]);
+    }
 }
 
 /// A fault that names a node is not wrong because somebody wants to call a phone like it.

@@ -55,13 +55,13 @@ pub enum FaultInterface {
     Radio,
     /// Between a gNB and the AMF.
     N2,
-    /// Between a gNB and the UPF.
+    /// Between a gNB and a UPF.
     N3,
     /// Between two gNBs.
     Xn,
-    /// Between the SMF and the UPF.
+    /// Between the SMF and a UPF.
     N4,
-    /// Between the UPF and the data network.
+    /// Between a UPF and a server in the data network.
     N6,
     /// Between the AMF, AUSF, UDM, SMF, NSSF and PCF.
     Sbi,
@@ -71,6 +71,9 @@ pub enum FaultInterface {
 pub(crate) const NSSF: &str = "nssf";
 /// The name of the PCF, which is only there if the network has one.
 pub(crate) const PCF: &str = "pcf";
-/// The names of the nodes that every run has, besides those in the file.
-pub(crate) const FUNCTIONS: [&str; 5] = ["amf", "ausf", "udm", "smf", "upf"];
+/// The names of the functions that every run has once.
+pub(crate) const FUNCTIONS: [&str; 4] = ["amf", "ausf", "udm", "smf"];
+/// The name of the UPF if the file lists none.
+pub(crate) const UPF: &str = "upf";
+/// The server that every run has, in the center of the data network.
 pub(crate) const DATA_NETWORK: &str = "internet";

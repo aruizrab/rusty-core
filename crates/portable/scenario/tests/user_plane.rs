@@ -1,0 +1,539 @@
+//! Tests of networks with several UPFs and servers.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use rusty_core_scenario::{Action, Scenario};
+
+/// Two gNBs with a phone each, a group on both, and a moving one.
+const NETWORK: &str = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+gnbs:
+  west: {id: "000001/24", tracking_area: "000001"}
+  east: {id: "000002/24", tracking_area: "000001"}
+phones:
+  ann: {supi: imsi-999700000000001, gnb: west}
+  bob: {supi: imsi-999700000000002, gnb: east}
+groups:
+  many: {count: 4, first_supi: imsi-999700000000011, gnbs: [west, east]}
+timeline:
+  start: {at: 1s, who: ann, do: register}
+capture: {interfaces: []}
+stop: {at: 60s}
+"#;
+
+/// The network with these lines in the section `network`, and these steps.
+fn network(lines: &str, steps: &[&str]) -> String {
+    let lines = lines.lines().map(|line| format!("  {line}\n"));
+    let steps = steps.iter().map(|step| format!("  {step}\n"));
+    let steps = format!("\ntimeline:\n{}", steps.collect::<String>());
+    NETWORK
+        .replacen("gnbs:\n", &(lines.collect::<String>() + "gnbs:\n"), 1)
+        .replacen("\ntimeline:\n", &steps, 1)
+}
+
+/// Two UPFs: one in the center, and one near a gNB and a server.
+const TWO: &str = "upfs:
+  central: {servers: [internet]}
+  edge: {gnbs: [west], upfs: [central]}
+servers:
+  cache: {}";
+
+fn parse(yaml: &str) -> Scenario {
+    Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?} in {yaml}"))
+}
+
+/// The problems, each with the text from its place to the end of the line.
+fn problems(yaml: &str) -> Vec<(String, String)> {
+    let found = Scenario::parse(yaml).expect_err(yaml).into_iter();
+    let found = found.map(|problem| {
+        let line = usize::try_from(problem.line).unwrap() - 1;
+        let column = usize::try_from(problem.column).unwrap() - 1;
+        let at = yaml.lines().nth(line).unwrap().get(column..).unwrap();
+        (at.to_owned(), problem.message)
+    });
+    found.collect()
+}
+
+#[track_caller]
+fn rejects(yaml: &str, expected: &[(&str, &str)]) {
+    let found = problems(yaml);
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for ((at, message), (expected_at, expected_message)) in found.iter().zip(expected) {
+        assert!(at.starts_with(expected_at), "{message} points at {at:?}");
+        assert_eq!(message, expected_message);
+    }
+}
+
+fn json(scenario: &Scenario) -> serde_json::Value {
+    serde_json::to_value(scenario).unwrap()
+}
+
+#[test]
+fn upfs_say_what_they_reach() {
+    let scenario = parse(&network(TWO, &[]));
+    let network = &json(&scenario)["network"];
+    let expected = serde_json::json!({
+        "central": {"gnbs": ["east", "west"], "servers": ["internet"], "upfs": ["edge"]},
+        "edge": {"gnbs": ["west"], "servers": ["cache", "internet"], "upfs": ["central"]},
+    });
+    assert_eq!(network["upfs"], expected);
+    assert_eq!(network["servers"], serde_json::json!(["cache"]));
+}
+
+/// Datasets of files without UPFs stay the same, so nothing about them may be in what is hashed.
+#[test]
+fn a_network_without_upfs_says_nothing_about_them() {
+    let steps = ["p: {at: 2s, who: ann, do: ping}"];
+    let scenario = parse(&network("", &steps));
+    let json = json(&scenario);
+    assert!(json["network"].get("upfs").is_none());
+    assert!(json["network"].get("servers").is_none());
+    assert!(!json.to_string().contains("server"), "{json}");
+}
+
+#[test]
+fn spelling_out_a_default_changes_nothing() {
+    let hash = |lines: &str, steps: &[&str]| parse(&network(lines, steps)).hash();
+    let usual = hash("", &["p: {at: 2s, who: ann, do: ping}"]);
+    for (upfs, step) in [
+        ("upfs: {upf: {}}", "do: ping"),
+        ("upfs: {upf: {gnbs: [east, west]}}", "do: ping"),
+        ("upfs: {upf: {servers: [internet], upfs: []}}", "do: ping"),
+        ("", "do: ping, server: internet"),
+        ("servers: {}", "do: ping"),
+    ] {
+        let step = format!("p: {{at: 2s, who: ann, {step}}}");
+        assert_eq!(hash(upfs, &[&step]), usual, "{upfs} {step}");
+    }
+    let one_side = hash("upfs: {a: {upfs: [b]}, b: {}}", &[]);
+    assert_eq!(hash("upfs: {a: {}, b: {upfs: [a]}}", &[]), one_side);
+    assert_eq!(
+        hash("upfs: {a: {upfs: [b]}, b: {upfs: [a]}}", &[]),
+        one_side
+    );
+}
+
+#[test]
+fn every_difference_changes_the_hash() {
+    let step = "p: {at: 2s, who: ann, do: ping}";
+    let near = "p: {at: 2s, who: ann, do: ping, server: cache}";
+    let all = [
+        ("", step),
+        ("servers: {cache: {}}", step),
+        ("servers: {cache: {}}", near),
+        ("upfs: {other: {}}", step),
+        ("upfs: {upf: {}, other: {}}", step),
+        ("upfs: {upf: {}, other: {gnbs: [west]}}", step),
+        ("upfs: {upf: {}, other: {upfs: [upf]}}", step),
+        ("upfs: {upf: {}, other: {servers: [], upfs: [upf]}}", step),
+        (TWO, step),
+    ];
+    let hashes = all.map(|(lines, step)| parse(&network(lines, &[step])).hash());
+    let different: std::collections::BTreeSet<_> = hashes.iter().collect();
+    assert_eq!(different.len(), all.len());
+}
+
+#[test]
+fn refuses_what_is_not_there() {
+    let lines = "upfs:
+  a: {gnbs: [west, north, west], servers: [internet, shop], upfs: [a, c, b, b]}
+  b: {}";
+    rejects(
+        &network(lines, &[]),
+        &[
+            ("north", "there is no gNB named north"),
+            ("west]", "west is already on line 8"),
+            ("shop", "there is no server named shop"),
+            ("a, c", "a UPF has no connection to itself"),
+            ("c, b", "there is no UPF named c"),
+            ("b]", "b is already on line 8"),
+        ],
+    );
+}
+
+#[test]
+fn a_network_needs_a_upf() {
+    let message = "a network needs a UPF, so leave out the key `upfs` for the usual one";
+    rejects(&network("upfs: {}", &[]), &[("{}", message)]);
+}
+
+#[test]
+fn every_gnb_needs_a_upf_and_every_upf_a_way_out() {
+    let message = "no UPF reaches east, so add it to `gnbs` of one";
+    rejects(
+        &network("upfs: {a: {gnbs: [west]}, b: {gnbs: []}}", &[]),
+        &[("\"000002/24\"", message)],
+    );
+    rejects(
+        &network("upfs: {a: {}, b: {servers: []}}", &[]),
+        &[("{servers", "no packet gets from b to a server")],
+    );
+    // Over two others, whoever names the connection.
+    let chain = "upfs: {a: {}, b: {servers: [], upfs: [a, c]}, c: {servers: []}}";
+    parse(&network(chain, &[]));
+    // Two that only reach each other.
+    let island = "upfs:
+  a: {}
+  b: {servers: [], upfs: [c]}
+  c: {servers: []}";
+    rejects(
+        &network(island, &[]),
+        &[
+            ("{servers", "no packet gets from b to a server"),
+            ("{servers", "no packet gets from c to a server"),
+        ],
+    );
+    // The gNB is not to blame.
+    rejects(
+        &network(
+            "upfs: {a: {gnbs: [west]}, b: {gnbs: [east], servers: []}}",
+            &[],
+        ),
+        &[("{gnbs: [east]", "no packet gets from b to a server")],
+    );
+}
+
+#[test]
+fn refuses_a_gnb_that_needs_a_chain_of_upfs() {
+    let lines = "upfs: {edge: {gnbs: [west], servers: [], upfs: [far]}, far: {gnbs: [east]}}";
+    let message = "west gets to a server only through a second UPF, and the core cannot send \
+                   packets from one UPF to another yet";
+    rejects(&network(lines, &[]), &[("\"000001/24\"", message)]);
+}
+
+#[test]
+fn every_server_needs_a_upf() {
+    let lines = "upfs: {upf: {servers: [internet]}}\nservers: {cache: {}}";
+    let message = "no UPF reaches cache, so add it to `servers` of one";
+    rejects(&network(lines, &[]), &[("{}", message)]);
+}
+
+#[test]
+fn names_are_unique() {
+    let part = |name, kind| {
+        format!("`{name}` is the name of a part of every run, so give this {kind} another one")
+    };
+    let both = |kind, name| format!("this {kind} and something else are both called {name}");
+    for (lines, message) in [
+        ("upfs: {smf: {}}", part("smf", "UPF")),
+        ("upfs: {internet: {}}", part("internet", "UPF")),
+        ("upfs: {west: {}}", both("UPF", "west")),
+        ("upfs: {ann: {}}", both("UPF", "ann")),
+        ("upfs: {many: {}}", both("UPF", "many")),
+        (
+            "upfs: {many-3: {}}",
+            "this UPF is called many-3, like a phone in the group many".to_owned(),
+        ),
+        ("servers: {internet: {}}", part("internet", "server")),
+        ("servers: {upf: {}}", part("upf", "server")),
+        ("servers: {east: {}}", both("server", "east")),
+        ("servers: {a: {}}\nupfs: {a: {}}", both("server", "a")),
+    ] {
+        let found = problems(&network(lines, &[]));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].1, message, "{lines}");
+        assert_eq!(&found[0].0[..2], "{}", "{lines}");
+    }
+    let gnb = network("upfs: {a: {}}", &[]).replace("east", "upf");
+    assert_eq!(problems(&gnb)[0].1, part("upf", "gNB"));
+}
+
+#[test]
+fn there_are_limits() {
+    let upfs = |count| {
+        let upfs: Vec<_> = (0..count)
+            .map(|number| format!("u{number}: {{}}"))
+            .collect();
+        format!("upfs: {{{}}}", upfs.join(", "))
+    };
+    parse(&network(&upfs(256), &[]));
+    let found = problems(&network(&upfs(257), &[]));
+    assert_eq!(found[0].1, "a network has at most 256 UPFs");
+    // This one is the last by name and the only one that reaches west, but only the number is reported.
+    let last = upfs(257).replace("{}", "{gnbs: [east]}");
+    let last = last.replace("u99: {gnbs: [east]}", "u99: {}");
+    let found = problems(&network(&last, &["p: {at: 2s, who: ann, do: ping}"]));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let servers = |count| upfs(count).replace("upfs", "servers");
+    parse(&network(&servers(253), &[]));
+    let found = problems(&network(&servers(254), &[]));
+    assert_eq!(found[0].1, "a network has at most 253 servers");
+}
+
+/// `serve` answers nobody meanwhile. This test takes minutes if the time grows with the steps times
+/// what all UPFs list, or times the number of the phone.
+#[test]
+fn a_file_with_many_steps_and_long_lists_is_checked_soon() {
+    const GNBS: usize = 2000;
+    const STEPS: usize = 8000;
+    let gnbs = (3..GNBS)
+        .map(|gnb| format!("  g{gnb}: {{id: \"{gnb:06x}/24\", tracking_area: \"000001\"}}\n"));
+    let names = (3..GNBS).map(|gnb| format!("g{gnb}"));
+    let names = names.collect::<Vec<_>>().join(", ");
+    // Only the last UPFs reach `internet` and `far`, and that one from another gNB.
+    let upfs = (0..60)
+        .map(|upf| format!("  u{upf:02}: {{gnbs: [west, east, {names}], servers: [cache]}}\n"));
+    let lines = format!(
+        "upfs:\n{}  u98: {{gnbs: [west], servers: [far]}}\n  \
+         u99: {{gnbs: [{names}], servers: [internet]}}\n\
+         servers:\n  cache: {{}}\n  far: {{}}",
+        upfs.collect::<String>()
+    );
+    let file = |step: &dyn Fn(usize) -> String, more: &str| {
+        let steps = (0..STEPS).map(|number| format!("s{number}: {{at: 2s, {}}}", step(number)));
+        let steps = steps.collect::<Vec<_>>();
+        let steps: Vec<_> = steps.iter().map(String::as_str).collect();
+        let group = format!(
+            "  big: {{count: 499000, first_supi: imsi-999700000100000, gnbs: [{names}]{more}}}\n"
+        );
+        network(&lines, &steps)
+            .replace("\ntimeline:\n", &format!("\n{group}timeline:\n"))
+            .replace(
+                "phones:\n",
+                &(gnbs.clone().collect::<String>() + "phones:\n"),
+            )
+    };
+    parse(&file(&|_| "who: big, do: ping".to_owned(), ""));
+    let member = |number| format!("who: big-{}, do: ping", 490_000 + number);
+    parse(&file(&member, ""));
+    let lost = "for: 1ms, do: drop, who: {interface: n3, from: g1999, to: u59}";
+    parse(&file(&|_| lost.to_owned(), ""));
+
+    let far = |number| format!("who: big-{}, do: ping, server: far", number + 1);
+    let found = problems(&file(&far, ", mobility: {model: still}"));
+    let message = "no UPF reaches both far and a gNB of these phones";
+    let found = found.iter().filter(|problem| problem.1 == message);
+    assert_eq!(found.count(), STEPS);
+}
+
+/// A long file is refused before it is checked, also if its lists are not written out.
+#[test]
+fn the_size_counts_what_the_upfs_reach() {
+    let listed = |lines| Scenario::size(&network(lines, &[])).unwrap().listed_gnbs;
+    let without = listed("");
+    assert_eq!(listed("upfs: {a: {}}"), without + 3);
+    assert_eq!(
+        listed("upfs: {a: {}, b: {gnbs: [], upfs: [a]}}"),
+        without + 5
+    );
+    assert_eq!(listed("upfs: {a: {}}\nservers: {cache: {}}"), without + 4);
+}
+
+/// It is called like the usual UPF, but does not reach everything as that one does.
+#[test]
+fn a_upf_keeps_its_servers_if_it_is_called_like_the_usual_one() {
+    let servers = "servers: {cache: {}}";
+    let found = |upf: &str| parse(&network(&format!("upfs: {{{upf}}}\n{servers}"), &[]));
+    let upfs = found("upf: {servers: [cache]}").network.upfs;
+    let upf = upfs.values().next().unwrap();
+    assert_eq!(upf.servers.len(), 1, "{upfs:?}");
+    for everything in ["upf: {}", "upf: {servers: [internet, cache]}"] {
+        assert_eq!(found(everything).network.upfs.len(), 0, "{everything}");
+    }
+}
+
+#[test]
+fn a_ping_can_be_for_a_server() {
+    let steps = [
+        "a: {at: 2s, who: ann, do: ping, server: cache, session: 2}",
+        "b: {at: 3s, who: many-3, do: ping, server: cache}",
+    ];
+    let scenario = parse(&network(TWO, &steps));
+    let steps = scenario.every_step();
+    let Action::Ping(ping) = &steps[1].action else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(ping.session.get(), 2);
+    assert_eq!(ping.server.as_ref().unwrap().as_str(), "cache");
+}
+
+#[test]
+fn refuses_a_ping_to_a_server_without_a_way() {
+    for (step, at, message) in [
+        (
+            "who: ann, do: ping, server: shop",
+            "shop",
+            "there is no server named shop",
+        ),
+        (
+            "who: bob, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both east and cache",
+        ),
+        (
+            "who: many, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both east and cache",
+        ),
+        (
+            "who: many-2, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both east and cache",
+        ),
+        (
+            "who: many-4, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both east and cache",
+        ),
+        (
+            "who: ann, do: register, server: cache",
+            "cache",
+            "`server` only belongs to `ping`, and to groups",
+        ),
+    ] {
+        let step = format!("p: {{at: 2s, {step}}}");
+        rejects(&network(TWO, &[&step]), &[(at, message)]);
+    }
+    let lines = "upfs: {a: {gnbs: [east]}, b: {servers: [cache]}}\nservers: {cache: {}}";
+    parse(&network(lines, &["p: {at: 2s, who: bob, do: ping}"]));
+    rejects(
+        &network(lines, &["p: {at: 2s, who: ann, do: ping}"]),
+        &[("ping", "no UPF reaches both west and internet")],
+    );
+}
+
+/// The network with more in the group.
+fn with_group(lines: &str, group: &str) -> String {
+    network(lines, &[]).replace(
+        "gnbs: [west, east]}",
+        &format!("gnbs: [west, east], {group}}}"),
+    )
+}
+
+#[test]
+fn groups_send_to_a_server() {
+    let everywhere = "servers: {cache: {}}";
+    for sends in [
+        "device: sensor",
+        "traffic: {every: 1s, uplink: {packets: 1, octets: 100}}",
+    ] {
+        let group = format!("open_session_after: 1s, {sends}, server: cache");
+        let scenario = parse(&with_group(everywhere, &group));
+        let group = scenario.groups.values().next().unwrap();
+        let server = group.traffic.as_ref().unwrap().server.as_ref();
+        assert_eq!(server.unwrap().as_str(), "cache");
+        let yaml = with_group(
+            TWO,
+            &format!("open_session_after: 1s, {sends}, server: cache"),
+        );
+        rejects(&yaml, &[("cache", "no UPF reaches both east and cache")]);
+    }
+    rejects(
+        &with_group(everywhere, "open_session_after: 1s, server: cache"),
+        &[("cache", "`server` needs the key `device` or `traffic`")],
+    );
+    let hash = |group| parse(&with_group(everywhere, group)).hash();
+    assert_eq!(
+        hash("open_session_after: 1s, device: sensor, server: internet"),
+        hash("open_session_after: 1s, device: sensor"),
+    );
+}
+
+/// The network with a group that moves and exchanges traffic with the server `cache`.
+fn moving(lines: &str) -> String {
+    with_group(
+            lines,
+            "open_session_after: 1s, device: sensor, server: cache, mobility: {model: path, points: [{x: 0, y: 0}, {x: 500, y: 0}], speed: 5km/h}",
+        )
+        .replace(
+            "gnbs:\n  west",
+            "radio: {environment: urban_macro}\ngnbs:\n  west",
+        )
+        .replace(
+            "\"000001\"}\n  east",
+            "\"000001\", position: {x: 0, y: 0}}\n  east",
+        )
+        .replace(
+            "\"000001\"}\nphones",
+            "\"000001\", position: {x: 500, y: 0}}\nphones",
+        )
+}
+
+/// They can reach it somewhere, at least.
+#[test]
+fn moving_phones_need_a_way_from_one_gnb() {
+    parse(&moving(TWO));
+    let nowhere = "upfs:
+  a: {}
+  b: {gnbs: [], servers: [cache]}
+servers: {cache: {}}";
+    let nowhere = nowhere.replace("a: {}", "a: {servers: [internet]}");
+    let message = "no UPF reaches both cache and a gNB of these phones";
+    rejects(&moving(&nowhere), &[("cache", message)]);
+}
+
+/// A missing gNB is one mistake, not also one of the server.
+#[test]
+fn a_mistake_with_gnbs_is_reported_once() {
+    let step = "p: {at: 2s, who: ann, do: ping, server: cache}";
+    let unknown = network(TWO, &[step]).replace("gnb: west", "gnb: north");
+    assert_eq!(problems(&unknown).len(), 1, "{:?}", problems(&unknown));
+    let none = moving(TWO).replace("gnbs: [west, east]", "gnbs: []");
+    assert_eq!(problems(&none).len(), 1, "{:?}", problems(&none));
+}
+
+#[test]
+fn steps_name_upfs_and_servers() {
+    let link = |link: &str| format!("l: {{at: 1s, do: drop, who: {{{link}}}}}");
+    for step in [
+        "r: {at: 1s, who: edge, do: restart}".to_owned(),
+        link("interface: n3, from: west, to: edge"),
+        link("interface: n3, from: central, to: east"),
+        link("interface: n4, from: edge, to: smf"),
+        link("interface: n6, from: cache, to: edge"),
+        link("interface: n6, from: internet"),
+    ] {
+        parse(&network(TWO, &[&step]));
+    }
+    for (step, at, message) in [
+        (
+            "r: {at: 1s, who: cache, do: restart}".to_owned(),
+            "cache",
+            "cache is no gNB or core function, so it cannot restart",
+        ),
+        (
+            "r: {at: 1s, who: upf, do: restart}".to_owned(),
+            "upf",
+            "upf is no gNB or core function, so it cannot restart",
+        ),
+        (
+            link("interface: n3, from: east, to: edge"),
+            "edge",
+            "edge does not reach east",
+        ),
+        (
+            link("interface: n6, from: cache, to: central"),
+            "central",
+            "central does not reach cache",
+        ),
+        (
+            link("interface: n4, to: upf"),
+            "upf",
+            "there is no node named upf",
+        ),
+        (
+            link("interface: n3, from: central, to: edge"),
+            "edge",
+            "no message goes from such a node to another one here",
+        ),
+        (
+            link("interface: n6, to: west"),
+            "west",
+            "west is not on this interface",
+        ),
+        (
+            link("interface: n6, from: cache, to: internet"),
+            "internet",
+            "no message goes from such a node to another one here",
+        ),
+    ] {
+        rejects(&network(TWO, &[&step]), &[(at, message)]);
+    }
+}

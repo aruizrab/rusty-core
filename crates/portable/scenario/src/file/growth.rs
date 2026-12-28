@@ -41,7 +41,8 @@ impl Growth {
         };
         let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
         all.size.gnbs = file.gnbs.len();
-        all.size.listed_gnbs = xn.map(|others| others.value.len()).sum();
+        let in_gnbs: usize = xn.map(|others| others.value.len()).sum();
+        all.size.listed_gnbs = in_gnbs.saturating_add(file.listed_by_upfs());
         all.add_phones(file.phones.len(), &file.groups);
         all.add_steps(file.timeline.values());
         Ok(all)

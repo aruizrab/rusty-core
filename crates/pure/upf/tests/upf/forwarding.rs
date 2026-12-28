@@ -20,7 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::{Input, NodeId};
 use rusty_core_types::{Qfi, Teid};
-use rusty_core_upf::{DropReason, Event, Gnbs, Message, Timer, Traffic};
+use rusty_core_upf::{DataNetwork, DropReason, Event, Gnbs, Message, Timer, Traffic};
 
 use crate::bench::*;
 
@@ -574,7 +574,8 @@ fn rules_choose_the_data_network() {
     let name = |name: &[u8]| NetworkInstance(name.to_vec());
     let two_networks = || {
         let mut bench = Bench::with(|config| {
-            config.data_networks.insert(company, name(b"company"));
+            let whole = DataNetwork::whole(name(b"company"));
+            config.data_networks.insert(company, whole);
         });
         bench.associate(SMF, "smf.example");
         bench
@@ -599,6 +600,49 @@ fn rules_choose_the_data_network() {
     upf.drops_uplink(&from_phone(), DropReason::NoRoute);
     let mut upf = Running::on(two_networks(), session(PHONE));
     upf.drops_uplink(&from_phone(), DropReason::NoRoute);
+}
+
+/// Two servers of a data network are near the UPF. It may reach the rest or not.
+#[test]
+fn packets_go_to_the_part_of_the_network_where_the_receiver_is() {
+    let near = |number| NodeId::new(4, number);
+    let addresses = [1, 2].map(|number| Ipv4Addr::new(198, 51, 100, number));
+    let to = |server| udp((PHONE, 40_000), (server, HTTPS));
+    for reaches_the_rest in [true, false] {
+        let mut bench = Bench::with(|config| {
+            if !reaches_the_rest {
+                config.data_networks.clear();
+            }
+            for (address, number) in addresses.into_iter().zip(1..) {
+                let part = DataNetwork {
+                    name: NetworkInstance(b"internet".into()),
+                    hosts: Some([address].into()),
+                };
+                config.data_networks.insert(near(number), part);
+            }
+        });
+        bench.associate(SMF, "smf.example");
+        let mut upf = Running::on(bench, session(PHONE));
+        for (address, number) in addresses.into_iter().zip(1..) {
+            assert_eq!(
+                upf.uplink(&to(address)),
+                [on_n6(near(number), &to(address))]
+            );
+        }
+        if reaches_the_rest {
+            upf.forwards_uplink(&to(SERVER));
+        } else {
+            upf.drops_uplink(&to(SERVER), DropReason::NoRoute);
+        }
+        // What comes from there is for the same phone.
+        let from = near(2);
+        let packet = IpPacket {
+            octets: to_phone(),
+            stands_for: None,
+        };
+        let message = Message::N6(packet);
+        assert_eq!(upf.bench.input(Input::Message { from, message }).len(), 1);
+    }
 }
 
 #[test]

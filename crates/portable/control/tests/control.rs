@@ -481,7 +481,7 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         ),
         (
             moving(3, &path(4), "").replace("{x: 3, y: 0}", "{x: 3, y: 0}, xn: [g0, g1, g0]"),
-            "6 gNBs in lists, and the limit is 5",
+            "6 entries in the lists of gNBs, groups and UPFs, and the limit is 5",
         ),
         // It turns every few milliseconds.
         (
@@ -1520,7 +1520,7 @@ fn changes_have_limits_too() {
         &mut control,
         &group(1).replace("[gnb-1]", "[gnb-1, gnb-2]"),
         too_much,
-        "would have 2 gNBs in lists",
+        "would have 2 entries in the lists of gNBs, groups and UPFs",
     );
     // The run is short, so even this phone does not turn often enough in it.
     refused(
@@ -1660,7 +1660,7 @@ fn copies_have_the_same_limits() {
                 listed_gnbs: 1,
                 ..limits
             },
-            "would have 2 gNBs in lists",
+            "would have 2 entries in the lists of gNBs, groups and UPFs",
         ),
     ] {
         let mut control = Control::new(strict);
