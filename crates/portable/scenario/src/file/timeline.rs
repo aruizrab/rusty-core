@@ -1,5 +1,6 @@
 //! The section `timeline` as written.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
@@ -17,7 +18,7 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PolicyChange, Repeat, SessionType, Step, What, Withdrawal,
+    OpenSession, PolicyChange, SessionType, Step, What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
@@ -534,6 +535,7 @@ impl StepFile {
 
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
+        let first_registrations = self.first_registrations();
         for (name, step) in &self.timeline {
             if step.at.value.0 >= self.stop.at.0 {
                 problems.add(
@@ -549,29 +551,56 @@ impl File {
             }
             self.check_areas(step, problems);
             self.check_spread(step, problems);
-            self.check_waits(step, problems);
+            self.check_waits(step, &first_registrations, problems);
         }
         self.check_slices_taken_twice(problems);
         order::check(self, problems);
     }
 
-    /// Reports phones that would open their data session or send traffic too late.
-    fn check_waits(&self, step: &StepFile, problems: &mut Problems) {
+    /// When each phone or group is told to register for the first time. A step that may leave out
+    /// some of them does not count.
+    fn first_registrations(&self) -> BTreeMap<&Name, Duration> {
+        let mut first = BTreeMap::new();
+        for step in self.timeline.values() {
+            if step.word() != ActionWord::Register {
+                continue;
+            }
+            let members = self.members(step);
+            if !members.is_sure || !step.reaches_all(self.total(&members.of)) {
+                continue;
+            }
+            for who in members.of {
+                let at = first.entry(who).or_insert(step.at.value.0);
+                *at = step.at.value.0.min(*at);
+            }
+        }
+        first
+    }
+
+    /// Reports phones that would open their data session or send traffic too late. Whoever
+    /// registers again may do so shortly before the end, for example to see whether that works.
+    fn check_waits(
+        &self,
+        step: &StepFile,
+        first_registrations: &BTreeMap<&Name, Duration>,
+        problems: &mut Problems,
+    ) {
         if step.word() != ActionWord::Register {
             return;
         }
-        let last_round = match step.repeat() {
-            Some(Repeat { times: None, .. }) | None => 0,
-            Some(Repeat { times, .. }) => times.unwrap_or(1).saturating_sub(1),
-        };
         let length = step.length(self.most(step)).unwrap_or_default();
-        let last = step.round(last_round).saturating_add(length);
+        let last = step.at.value.0.saturating_add(length);
         if last >= self.stop.at.0 {
             // This has been reported already.
             return;
         }
         for who in self.members(step).of {
             let group = self.group_of(who);
+            let first = [Some(who), group.as_ref()].into_iter().flatten();
+            let mut first = first.filter_map(|name| first_registrations.get(name));
+            if first.any(|first| *first < step.at.value.0) {
+                continue;
+            }
             let group = self.groups.get(group.as_ref().unwrap_or(who));
             let wait = group.and_then(|group| Some((group, group.open_session_after.as_ref()?)));
             let Some((group, wait)) = wait else { continue };

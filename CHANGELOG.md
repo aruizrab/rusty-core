@@ -8,6 +8,15 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
+  [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
+  an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
+  So `arrival` of groups and `faults` are gone, and phones of a group can do what single phones can. The
+  configuration of `run` and `serve` stays in format 1.
+- **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
+  undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
+  the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
+  do a step in one run. The same scenario gives other bytes than before.
 - **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of
@@ -29,8 +38,9 @@ says how a new section is made.
   stopped. `fork` does so as a new run, whose dataset names its parent. See
   [Playing](docs/playing.md).
 - The new command `serve` offers runs to other programs over gRPC and REST: they start a scenario,
-  play and pause it, and read its state and events while it runs. It listens on this machine only,
-  unless it has a TLS certificate, and every call needs a token. See
+  play, pause and step through it, save, restore and fork it, and read its state and events while
+  it runs. It listens on this machine only, unless it has a TLS certificate, and every call needs
+  a token. See
   [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
@@ -87,6 +97,17 @@ says how a new section is made.
   If the UPF is too slow for that, `NotForwarded` of the SMF says so.
 - If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
   instead of sending into nothing. The events name such sessions with `without`.
+- A phone without a connection tells the core every hour that it is still there, and the core gives up one that is
+  silent for longer. The new key [`periodic_update`](docs/scenarios.md#quiet-phones) of `network` sets another
+  time, also for `run`. New in the events of a run is the `departure` `Silent` of `Deregistered`.
+- A phone that comes to another tracking area updates its registration there, and then asks again for slices that were
+  refused only in the old area. Before, the core could not reach it there while it slept.
+- A moving phone that is rejected in one tracking area tries again in the next, and then keeps away from the first for
+  12 hours. Before, it stayed silent for good.
+- The last line of `sim` no longer counts phones as registered that the core has given up.
+- Runs with many moving phones are about four times faster.
+- `NotForwarded` of the SMF has the new reason `Unusable`: the new gNB or the UPF gave an address for forwarding that
+  nobody can use.
 - A phone that missed that its gNB let it go no longer sends into nothing. The gNB tells it with the first packet.
 - Messages of a handover that name radio bearers are understood. Recordings of them keep everything but the keys, instead
   of only zeros.
@@ -112,17 +133,17 @@ says how a new section is made.
 - Phones can ask for slices, with the new key [`requested_slices`](docs/scenarios.md#format) in the scenario. The
   core tells each phone which of them it may not use and why. In the events of a run, `SlicesRefused` is new.
 - A network slice selection function (NSSF) can choose the slices of phones. With the new key
-  [`nssf`](docs/scenarios.md#slices-that-go-away) in the scenario, slices go away and come back during a run. In the
+  [`nssf`](docs/scenarios.md#slices-that-go-away) in the scenario, steps can take slices away during a run. In the
   events of a run, the interface `nnssf`, the node `nssf` and the events `SlicesAvailable` and `BetterServedBy` of the
   AMF are new.
 - When a slice goes away or comes back, the core tells the registered phones, and their data sessions in a slice that
   went away end. In the events of a run, `SlicesChanged` of a phone, and `SlicesChanged` and `SlicesNotConfirmed` of
   the AMF are new.
 - A policy control function (PCF) can decide how much data sessions may send and receive, and how they are treated.
-  With the new key [`pcf`](docs/scenarios.md#policies-that-change) in the scenario, that changes during a run, also
+  With the new key [`pcf`](docs/scenarios.md#policies-that-change) in the scenario, steps can change that during a run, also
   for open data sessions. In the events of a run, the interface `npcf`, the node `pcf`, `SessionChanged` of a phone,
   and `DataSessionChanged` and `DataSessionNotChanged` of the SMF are new.
-- gNBs whose phones can move between them connect to each other over Xn. `capture` and `faults` in a
+- gNBs whose phones can move between them connect to each other over Xn. `capture` and faults in a
   scenario know the new interface `xn`, and the key [`xn`](docs/scenarios.md#movement) of a gNB says to
   which others it connects. New in the events of a gNB are `XnSetUp`, `XnRefused`, `XnNotSetUp`,
   `XnNotAnswered`, `XnUndecodable` and `ReportedByGnb`.

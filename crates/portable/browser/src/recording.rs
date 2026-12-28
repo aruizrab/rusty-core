@@ -6,7 +6,7 @@ use js_sys::{Function, Uint8Array};
 use rusty_core_control::Code;
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
-use rusty_core_playback::{Playback, Restored, Restoring, Snapshot, Until};
+use rusty_core_playback::{Playback, Restoring, Snapshot, Until};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -49,18 +49,17 @@ pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
 /// A [`Failure`] if the snapshot is wrong. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordSnapshot)]
 pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
-    let restoring = Snapshot::from_json(json.as_bytes()).and_then(|saved| Restoring::new(&saved));
-    let restoring = restoring.map_err(wrong)?;
-    record(&restoring.playback().clone(), take, |recorder, files| {
-        let mut restoring = restoring;
-        loop {
-            let restored = restoring.advance(SLICE, recorder).map_err(wrong)?;
+    let started = Snapshot::from_json(json.as_bytes()).and_then(Restoring::start);
+    let (mut playback, restoring) = started.map_err(wrong)?;
+    record(&playback.clone(), take, |recorder, files| {
+        while !restoring
+            .advance(&mut playback, SLICE, recorder)
+            .map_err(wrong)?
+        {
             files.hand_over(PART)?;
-            match restored {
-                Restored::Done(playback) => return Ok(playback),
-                Restored::Unfinished(unfinished) => restoring = unfinished,
-            }
         }
+        files.hand_over(PART)?;
+        Ok(playback)
     })
 }
 

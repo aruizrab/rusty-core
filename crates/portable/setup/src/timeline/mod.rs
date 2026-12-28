@@ -612,7 +612,7 @@ impl Timeline {
     /// A phone opens its data session by itself, and sends what it always sends.
     fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
         let habit = self.habits.get(phone);
-        let orders = habit.map(|habit| habit.orders(self.seed, phone));
+        let orders = habit.map(|habit| habit.orders(self.seed, phone, self.now));
         let orders: Vec<_> = orders.into_iter().flatten().collect();
         for order in orders {
             self.tell(phone, &order, cause, expected);

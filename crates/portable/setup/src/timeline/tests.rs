@@ -144,6 +144,7 @@ impl Run {
                 Message::Command(Command::Deregister) => "deregister",
                 Message::Command(Command::SwitchOff) => "switch_off",
                 Message::Command(Command::OpenSession { .. }) => "open_session",
+                Message::Command(Command::StartTraffic { .. }) => "start_traffic",
                 Message::Command(Command::Misbehave { .. }) => "misbehave",
                 Message::AmfCommand(_) => "network_deregister",
                 _ => "other",
@@ -246,6 +247,28 @@ fn a_phone_opens_its_session_after_it_registers() {
     let without = Run::new(&without);
     assert_eq!(without.arrivals("sensors").len(), 30);
     assert_eq!(without.of_group("sensors").len(), 30);
+}
+
+/// Phones that come back shortly before the end do what there is still time for.
+#[test]
+fn a_late_registration_leads_to_less() {
+    let again = |at: &str| {
+        let steps = format!(
+            "timeline:\n  zz-leave: {{at: 20s, who: cameras, do: deregister}}\n  \
+             zz-return: {{at: {at}, who: cameras, do: register}}\n"
+        );
+        let told = Run::new(&edited(TRAFFIC, "timeline:\n", &steps)).of("cameras-1");
+        let late = told.into_iter().filter(|(at, _)| *at > 20_000);
+        late.map(|(_, word)| word).collect::<Vec<_>>()
+    };
+    // They open their sessions after one second.
+    assert_eq!(
+        again("27999ms"),
+        ["register", "open_session", "start_traffic"]
+    );
+    assert_eq!(again("28s"), ["register", "open_session"]);
+    assert_eq!(again("28999ms"), ["register", "open_session"]);
+    assert_eq!(again("29s"), ["register"]);
 }
 
 #[test]
