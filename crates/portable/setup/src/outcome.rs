@@ -23,17 +23,8 @@ impl Simulation {
 }
 
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
-    let Simulation {
-        sim,
-        names,
-        registered_at_end,
-        sessions_at_end,
-        answered_pings: expected_answers,
-        unpredictable,
-        uncounted_pings,
-        uncounted_traffic,
-        ..
-    } = simulation;
+    let Simulation { sim, names, .. } = simulation;
+    let expected = simulation.expected();
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -75,8 +66,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let is_registered =
                     phone.is_registered() && amf.is_some_and(|amf| amf.is_registered(phone.supi()));
                 totals.registered += u32::from(is_registered);
-                let is_predictable = !unpredictable.contains(&id);
-                match (is_registered, registered_at_end.contains(&id)) {
+                let is_predictable = !expected.unpredictable.contains(&id);
+                match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
                         failed.push(format!("the core has given up {}", name()));
@@ -94,18 +85,19 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;
-                let expected = expected_answers.get(&id).copied().unwrap_or(0);
-                if answers != expected && !uncounted_pings.contains(&id) {
+                let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+                if answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
-                        "{name} has {answers} of {expected} answers to its pings"
+                        "{name} has {answers} of {wanted} answers to its pings"
                     ));
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
                 let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all && !uncounted_traffic.contains(&id) {
+                if got != all && got.plus(lost) != all && !expected.uncounted_traffic.contains(&id)
+                {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -123,7 +115,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
+    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
     (totals, failed)
 }
 

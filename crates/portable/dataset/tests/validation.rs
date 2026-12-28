@@ -165,3 +165,31 @@ fn a_step_that_is_no_fault_has_to_strike_something_too() {
 
     assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
 }
+
+#[test]
+fn a_step_that_nobody_was_there_to_do_makes_a_run_invalid() {
+    // No phone is registered yet at the gNB.
+    let yaml = with_steps("  early: {at: 500ms, who: {at_gnb: gnb-1}, do: ping}");
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["steps: the step `early` had nobody to do it"]
+    );
+}
+
+#[test]
+fn a_run_that_was_stopped_names_the_rounds_that_never_ran() {
+    let yaml = with_steps("  again: {at: 3500ms, who: phone-1, do: ping, every: 400ms}");
+
+    let (_, report) = record(&yaml, Some(Duration::from_millis(4100)));
+
+    let steps = report["checks"]["steps"]["problems"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|step| step == "the step `again` at 4.300000000 s never ran"),
+        "{report}"
+    );
+}

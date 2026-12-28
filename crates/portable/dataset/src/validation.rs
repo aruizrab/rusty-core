@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, Timer};
+use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
 use rusty_core_ue as ue;
 use serde::Serialize;
 
@@ -76,6 +76,8 @@ impl Undone {
 pub(crate) struct Seen {
     /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
+    /// The names of the steps that began, and had nobody to do them.
+    nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
     associated: BTreeSet<NodeId>,
     /// What phones could not do: when first, and how often.
@@ -98,6 +100,19 @@ impl Seen {
                     self.struck.insert(*fault);
                 }
             }
+            EventKind::Reported(Event::Step(said)) => match said {
+                StepEvent::Began {
+                    step,
+                    members: Some(0),
+                } => {
+                    self.nobody.insert(step.step.clone());
+                }
+                // A later part of the step has somebody after all.
+                StepEvent::NextStage { step, members, .. } if *members > 0 => {
+                    self.nobody.remove(&step.step);
+                }
+                _ => {}
+            },
             EventKind::Reported(Event::Phone(report)) => {
                 if let Some(undone) = Undone::of(report) {
                     let entry = self.undone.entry((event.node, undone));
@@ -189,14 +204,7 @@ impl Seen {
         let names = &end.names;
         let mut problems = Found::default();
         let mut notes = Found::default();
-        // A step that never began is named once, not once more for each phone.
-        let mut not_begun = BTreeSet::new();
         for (at, number, node) in end.steps_to_come() {
-            if node.is_none() {
-                not_begun.insert(number);
-            } else if not_begun.contains(&number) {
-                continue;
-            }
             problems.add(|| {
                 let step = usize::try_from(number)
                     .ok()
@@ -208,16 +216,27 @@ impl Seen {
                 format!("the step `{step}`{whom} at {at} s never ran")
             });
         }
+        for name in &self.nobody {
+            // What strikes is named by the check of faults.
+            let strikes = end
+                .steps
+                .iter()
+                .any(|step| step.interferes && step.name == *name);
+            if !strikes {
+                problems.add(|| format!("the step `{name}` had nobody to do it"));
+            }
+        }
         let interfered = is_interfered(end);
+        let expected = end.expected();
         for (&(node, undone), &(first, times)) in &self.undone {
             // The core is not to serve these, so they cannot do most of what they are told.
-            if end.refused.contains(&node) {
+            if expected.is_refused(node) {
                 continue;
             }
             // Nobody can say what a phone can do once it has misbehaved. That it has nothing to
             // replay is about the step itself.
             let is_open =
-                interfered || (end.unpredictable.contains(&node) && undone != Undone::Replay);
+                interfered || (expected.unpredictable.contains(&node) && undone != Undone::Replay);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());

@@ -129,7 +129,7 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
 mod tests {
     use std::time::Duration;
 
-    use rusty_core_setup::Between;
+    use rusty_core_setup::{Between, Expected};
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -169,6 +169,7 @@ mod tests {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
             }
         }
+        *without_amf.hook_mut() = simulation.sim.hook().clone();
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
@@ -185,12 +186,18 @@ mod tests {
         assert!(text.ends_with(end), "{text}");
     }
 
-    /// No scenario leads to this either, so the test changes what should happen.
+    /// No scenario leads to this, so the test changes what should happen. A first run says when
+    /// everything is known.
+    fn end_differently(yaml: &str, end: Time, change: impl FnOnce(&mut Expected)) -> Vec<String> {
+        let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+        simulation.sim.run_until(end, &mut ());
+        change(&mut simulation.sim.hook_mut().expected);
+        simulation.outcome().1
+    }
+
     #[test]
     fn names_a_phone_that_should_not_be_registered() {
-        let mut simulation = example();
-        simulation.registered_at_end.clear();
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| expected.registered.clear());
         assert_eq!(failed, ["phone-1 is registered"]);
     }
 
@@ -236,17 +243,15 @@ mod tests {
 
     #[test]
     fn names_a_phone_with_too_few_or_too_many_answers() {
-        let mut simulation = example();
-        let phone = *simulation.registered_at_end.first().unwrap();
-        simulation.answered_pings.insert(phone, 2);
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| {
+            let phone = *expected.registered.first().unwrap();
+            expected.answered_pings.insert(phone, 2);
+        });
         assert_eq!(failed, ["phone-1 has 0 of 2 answers to its pings"]);
 
         let ping = include_str!("../../../../scenarios/one-ping.yaml");
-        let mut simulation = Simulation::new(&Scenario::parse(ping).unwrap()).unwrap();
-        simulation.answered_pings.clear();
         let end = Time::from_nanos(5_000_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = end_differently(ping, end, |expected| expected.answered_pings.clear());
         assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
     }
 
