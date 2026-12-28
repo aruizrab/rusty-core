@@ -1,6 +1,8 @@
 // What phones and gNBs are doing at any place of a run, and which faults struck until then.
+import type { Handover } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import { linkKey, type Mark, type Network } from "./network.ts";
+import type { Where } from "./where.ts";
 
 /** What a node says about itself. The table says nothing before the first report. */
 export const STATES = [
@@ -67,6 +69,14 @@ export function changesOf(run: Run): Changes {
   const ofPhone = names.map((text) => (Object.hasOwn(OF_PHONE, text) ? OF_PHONE[text] : undefined));
   const ofGnb = names.map((text) => (Object.hasOwn(OF_GNB, text) ? OF_GNB[text] : undefined));
   const cell = changes.first.slice();
+  const goTo = (row: number, own: number, to: number) => {
+    if (to < 0 || cell[own] === to) return;
+    if (cell[own] === NONE) changes.first[own] = to;
+    else add(row, own, CELL, to);
+    cell[own] = to;
+  };
+  const measured = run.radio?.measured;
+  let next = 0;
   const onAir = interfaces.map((on) => on === "n1" || on === "radio");
   const command = interfaces.indexOf("command");
   const register = names.indexOf("Register");
@@ -81,6 +91,9 @@ export function changesOf(run: Run): Changes {
     }
     if (roles[own] !== "phone") continue;
     if (kind[row] === kinds.reported) {
+      // A phone without a connection chooses another gNB and only says so here.
+      while ((measured?.row[next] ?? count) < row) next += 1;
+      if (measured?.row[next] === row) goTo(row, own, measured.gnb[next] as number);
       const change = ofPhone[called];
       if (change) add(row, own, ...change);
     } else if (kind[row] === kinds.received && command !== NONE && run.interface[row] === command) {
@@ -90,11 +103,7 @@ export function changesOf(run: Run): Changes {
       const isNew = !changes.startsLate || hasSaid[own] === 1;
       if (called === request && request !== NONE && isNew) add(row, own, STATE, code.registering);
       // A phone that is handed over sends its first message to the new gNB.
-      const to = peer[row] as number;
-      if (to < 0 || cell[own] === to) continue;
-      if (cell[own] === NONE) changes.first[own] = to;
-      else add(row, own, CELL, to);
-      cell[own] = to;
+      goTo(row, own, peer[row] as number);
     }
   }
   return changes;
@@ -120,6 +129,10 @@ export class Past {
   sessions: Uint8Array;
   /** The gNB of each phone. */
   cell: Int32Array;
+  /** The last row that has happened. */
+  get row(): number {
+    return this.#row;
+  }
   /** By the key of a line, or the number of a mark. */
   strikes = new Map<string, Strike>();
 
@@ -165,6 +178,20 @@ export class Past {
     }
   }
 
+  /** The handover of a phone that goes on now. */
+  handoverOf(node: number): Handover | undefined {
+    const last = this.#network.where.handover(node, this.#row);
+    return last?.is === "going on" && this.cell[node] !== last.handover.to ? last.handover : undefined;
+  }
+
+  get where(): Where {
+    return this.#network.where;
+  }
+
+  nameOf(node: number): string {
+    return this.#run.nodes[node] as string;
+  }
+
   #strike(row: number): void {
     const { phone, message, node, peer } = this.#run;
     if (this.#phone !== undefined && phone[row] !== this.#phone && phone[row] !== NONE) return;
@@ -176,15 +203,19 @@ export class Past {
 
 /** The key of the line or the number of the mark where a fault struck. */
 export function placeOfFault(
-  { markOf }: Network,
+  { marks, markOf, plot }: Network,
   { message, node, peer }: Pick<Run, "message" | "node" | "peer">,
   row: number,
 ): string | undefined {
   const sent = message[row] as number;
   const at = markOf[node[row] as number] as number;
+  // On a map, there is no line to the mark of a group whose phones are elsewhere.
+  const isSpread = (mark: number) => plot !== undefined && marks[mark]?.isGroup && marks[mark]?.role === "phone";
   if (sent >= 0 && peer[sent] !== NONE) {
     const from = markOf[node[sent] as number] as number;
     const to = markOf[peer[sent] as number] as number;
+    if (from !== NONE && isSpread(from)) return String(from);
+    if (to !== NONE && isSpread(to)) return String(to);
     if (from !== NONE && to !== NONE && from !== to) return linkKey(from, to);
   }
   return at === NONE ? undefined : String(at);
@@ -192,6 +223,11 @@ export function placeOfFault(
 
 export function stateOf(past: Past, node: number): State {
   return STATES[past.state[node] as number] as State;
+}
+
+/** Who arranges a handover: the gNBs between them, or the core. */
+export function byWay({ path }: Handover): string {
+  return path === "Xn" ? "over Xn" : "through the AMF";
 }
 
 /** What a mark says below its name. */
@@ -227,6 +263,8 @@ export function statusOf(past: Past, mark: Mark): Status {
 }
 
 export function statusOfNode(past: Past, node: number, role: Mark["role"]): Status {
+  const moves = role === "phone" ? past.handoverOf(node) : undefined;
+  if (moves) return { is: "busy", words: `… goes to ${past.nameOf(moves.to)} ${byWay(moves)}` };
   const state = stateOf(past, node);
   switch (state) {
     case "unknown":

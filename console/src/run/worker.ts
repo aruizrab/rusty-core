@@ -26,7 +26,9 @@ addEventListener("message", async ({ data: request }: MessageEvent<Request>) => 
       throw new Error("No run is open.");
     } else if (request.do === "load") {
       const result = await load(source, request.part, (progress) => answer({ number, progress }));
-      const columns = Object.values(result.run).filter((column) => ArrayBuffer.isView(column));
+      const columns = [...Object.values(result.run), ...Object.values(result.run.radio?.measured ?? {})].filter(
+        (column) => ArrayBuffer.isView(column),
+      );
       answer(
         { number, result },
         columns.map((column) => column.buffer as ArrayBuffer),

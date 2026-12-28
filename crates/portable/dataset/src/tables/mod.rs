@@ -21,7 +21,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_setup::{Event, Measured, Message, Part, Timer};
+use rusty_core_setup::{Antenna, Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -105,6 +105,8 @@ type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 pub struct Rows {
     /// The names of the faults of the scenario. Events have the place in this list.
     faults: Vec<String>,
+    /// Those of the gNBs, if the scenario says where they are.
+    antennas: BTreeMap<NodeId, Antenna>,
     labels: Labels,
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
@@ -112,11 +114,13 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// `faults` has the names of the faults, each at the place of its number.
+    /// `faults` has the names of the faults, each at the place of its number, and `antennas` those of
+    /// the gNBs that have a place.
     #[must_use]
-    pub const fn new(faults: Vec<String>) -> Self {
+    pub const fn new(faults: Vec<String>, antennas: BTreeMap<NodeId, Antenna>) -> Self {
         Self {
             faults,
+            antennas,
             labels: Labels::new(),
             under_way: BTreeMap::new(),
         }
@@ -144,7 +148,7 @@ impl Rows {
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<Row<'a>> {
         let known = self.called(event);
-        let mut row = Row::new(event, sent, known, names, &self.faults)?;
+        let mut row = Row::new(event, sent, known, names, self)?;
         row.label = self.labels.next(event);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
@@ -187,14 +191,10 @@ pub(crate) struct Tables<W: Write + Send> {
 }
 
 impl<W: Write + Send> Tables<W> {
-    pub(crate) fn new(
-        faults: Vec<String>,
-        jsonl: Option<W>,
-        parquet: Option<W>,
-    ) -> io::Result<Self> {
+    pub(crate) fn new(rows: Rows, jsonl: Option<W>, parquet: Option<W>) -> io::Result<Self> {
         let parquet = parquet.map(ParquetTable::new).transpose()?;
         Ok(Self {
-            rows: Rows::new(faults),
+            rows,
             jsonl: jsonl.map(Lines::new),
             parquet,
         })
@@ -241,7 +241,7 @@ impl<'a> Row<'a> {
         sent: Option<Sent>,
         known: Option<Called>,
         names: &'a BTreeMap<NodeId, String>,
-        faults: &[String],
+        run: &Rows,
     ) -> io::Result<Self> {
         let cause = event.cause.map(EventId::as_u64);
         let mut row = Self {
@@ -266,8 +266,10 @@ impl<'a> Row<'a> {
                 row.input(input, known, names)?;
                 if matches!(input, Input::Start) {
                     // `data` in other rows has numbers of nodes. This says whose they are.
-                    row.content.data =
-                        Some(serde_json::to_string(&json!({ "number": event.node }))?);
+                    row.content.data = present([
+                        ("number", json!(event.node)),
+                        ("antenna", json!(run.antennas.get(&event.node))),
+                    ])?;
                 }
             }
             EventKind::Lost(input) => {
@@ -300,7 +302,7 @@ impl<'a> Row<'a> {
             EventKind::Fault { fault, effect } => {
                 row.kind = "fault";
                 let number = usize::try_from(*fault).ok();
-                let fault = number.and_then(|number| faults.get(number));
+                let fault = number.and_then(|number| run.faults.get(number));
                 row.fault(json!(fault), effect, names)?;
             }
         }
@@ -695,7 +697,8 @@ mod tests {
             kind,
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
-        let row = Row::new(&event, None, None, &names, &["cut".to_owned()]).unwrap();
+        let run = Rows::new(vec!["cut".to_owned()], BTreeMap::new());
+        let row = Row::new(&event, None, None, &names, &run).unwrap();
         assert!(KINDS.contains(&row.kind), "{} is not in KINDS", row.kind);
         if let Some(interface) = row.content.interface {
             assert!(
