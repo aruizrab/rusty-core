@@ -297,10 +297,11 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   reaches the fewest gNBs.
   Equally near ones share the data sessions by `weight`: the next one goes where, counted with it, there are the fewest open
   ones of the slice for the weight, and to the first name if that is equal. So with the same weights, they take turns.
-- **If that UPF has just lost its state, or does not answer, the core chooses again** for 15 seconds, which is a little less
-  than the phone waits. If the only ones left have lost their state, the data session waits until one works again, which
-  the SMF reports as `DataSessionWaits`. Until the core has noticed after 12.5 seconds that a UPF does not answer, other data
-  sessions can still go there ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
+- **If that UPF has just lost its state, or does not answer, the core chooses again**, but not later than 15 seconds after
+  the first time. The phone asks anew after 16 seconds, which replaces what the core is still trying. If the only ones
+  left have lost their state, the data session waits until one works again, which the SMF reports as `DataSessionWaits`.
+  Until the core has noticed after 12.5 seconds that a UPF does not answer, other data sessions can still go there
+  ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.
 - **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
@@ -499,7 +500,7 @@ What `do` can say depends on `who`:
 | `at` | At this time since the start of the run, or at a random one in a range, such as `{from: 10s, to: 20s}` |
 | `after` | When another step is over: the last phone of a group had its turn, all rounds of `every` are done, and `for` has passed. Without `for`, the step is over at once, and what it did stays |
 | `with` | Together with another step |
-| `each_after` | For each phone on its own, when its part of another step is over. Not for the steps of `nssf` and `pcf`, where `after` says the same |
+| `each_after` | For each phone on its own, when its part of another step is over. Not for slices that go away and policies that change, where `after` says the same |
 | `when` | When something [happens](#waiting-for-something-to-happen) |
 | `wait` | This much later than the keys above say, or a random time in a range later. Not with `at` alone |
 | `within` | Only if `when` happens before this much has passed |
@@ -1134,12 +1135,12 @@ A few things to know:
     seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
   - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
     that it registers at the UDM or the PCF. The phones have to register again.
-  - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
-    ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
-    at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
-    UPF takes 5 seconds longer, because the SMF waits before it sets up a new association. If another UPF reaches the
-    gNB, that one takes the session at once. A `close_session` during these 5 seconds does nothing, because the phone
-    does not have the session yet.
+  - After a restart of the UPF, it is the next packet of a phone in an old session, the next session that the
+    SMF asks it for or changes, or the next time they ask each other whether they still work, which they do every
+    60 seconds. A restarted SMF contacts the UPF at once. The phones are told that their sessions ended. The
+    first session that a phone opens after a restart of the UPF takes 5 seconds longer, because the SMF waits
+    before it sets up a new association. If another UPF reaches the gNB, that one takes the session at once. A
+    `close_session` during these 5 seconds does nothing, because the phone does not have the session yet.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So

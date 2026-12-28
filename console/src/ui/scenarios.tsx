@@ -2,6 +2,9 @@ import { useSignal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { problem, runScenario, screen } from "../state.ts";
 
+/** More would only stop the page that shows it. The largest of the repository has a few thousand octets. */
+const LARGEST = 1 << 20;
+
 /** Those of the repository that come with the page, by the names of their files. */
 const READY: [name: string, words: string][] = [
   ["moving-phones", "Phones on the move: they walk and drive between three gNBs"],
@@ -122,7 +125,11 @@ export function Scenarios() {
             onChange={async ({ currentTarget }) => {
               const [file] = currentTarget.files ?? [];
               currentTarget.value = "";
-              if (file) own.value = { name: file.name, text: await file.text() };
+              problem.value = undefined;
+              if (!file) return;
+              if (file.size > LARGEST) {
+                problem.value = `${file.name} is too large for a scenario. If it is a recorded run, open it further below.`;
+              } else own.value = { name: file.name, text: await file.text() };
             }}
           />
         </div>

@@ -714,6 +714,17 @@ fn session_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
+        (ue_ids(), of(session_items()), of(location())).prop_map(
+            |((amf_ue_id, ran_ue_id), released, location)| {
+                ngap::PduSessionResourceNotify {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released,
+                    location,
+                }
+                .into()
+            }
+        ),
     ]
 }
 

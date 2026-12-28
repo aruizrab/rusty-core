@@ -109,7 +109,8 @@ many there are.
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 A step that [waited for something](scenarios.md#waiting-for-something-to-happen) also has to do all its `times`, as in the
-run itself. With `optional: true`, a step that never ran or was cut short is fine.
+run itself. With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
+that wait for it.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
 

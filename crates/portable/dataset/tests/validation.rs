@@ -523,3 +523,43 @@ fn a_run_that_was_stopped_names_the_steps_that_still_waited() {
         json!(["the step `behind` never ran", "the step `late` never ran"])
     );
 }
+
+/// Each turn that is left is named once, also those that would come after the end of the scenario.
+#[test]
+fn a_run_that_was_stopped_names_what_its_end_would_cut_short() {
+    let step = |spread: &str| {
+        let who =
+            "when: {kind: reported, node: m-1, name: Registered, nth: 2}, who: m, do: register";
+        let yaml = crowd(&format!(
+            "  later: {{at: 20s, who: m-1, do: register}}\n  again: {{{who}, {spread}}}"
+        ));
+        record(&yaml, Some(Duration::from_millis(29_500))).1["checks"]["steps"].take()
+    };
+    let cut = |left| {
+        let text = "step again was cut short by the end of the run, with";
+        json!([format!("{text} {left} left to do it")])
+    };
+
+    assert_eq!(step("every: 4s, times: 5")["problems"], cut("4 times"));
+    let stages = "stages: [{count: 1}, {count: 2, wait: 15s}]";
+    assert_eq!(step(stages)["problems"], cut("1 time"));
+    assert_eq!(step("gap: 15s")["problems"], cut("1 time"));
+}
+
+#[test]
+fn an_optional_step_may_have_nobody_to_do_it() {
+    let steps = |optional| {
+        let late = format!("  late: {{{NEVER}, who: phone-1, do: ping, optional: true}}");
+        with_steps(&format!(
+            "{late}\n  those: {{at: 4500ms, who: {{step: late}}, do: ping{optional}}}"
+        ))
+    };
+
+    let (dataset, _) = record(&steps(""), None);
+    assert_eq!(
+        dataset.problems,
+        ["steps: the step `those` had nobody to do it"]
+    );
+    let (dataset, _) = record(&steps(", optional: true"), None);
+    assert_eq!(dataset.problems, Vec::<String>::new());
+}

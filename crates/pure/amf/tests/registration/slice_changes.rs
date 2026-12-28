@@ -17,10 +17,10 @@ use rusty_core_codec::{
 use crate::{
     data_sessions::{
         self, FIRST, SECOND, answer_creation, assert_sent_back, creation, given_up, gnb_set_up,
-        offer, releases, say, wish,
+        items, offer, releases, say, wish,
     },
     deregistration,
-    handover::{answer_all, arrived, commanded, prepare, updates},
+    handover::{answer_all, arrived, commanded, let_go, prepare, updates},
     network::*,
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
@@ -739,24 +739,31 @@ fn a_phone_that_moved_hears_of_the_slices_of_its_new_area() {
 
 #[test]
 fn a_change_waits_for_the_end_of_a_handover() {
-    let (mut network, mut phone) = movable();
-    commanded(&mut network);
-    only(&mut network, &["1"]).assert_silent();
-    let cancel = ngap::HandoverCancel {
-        amf_ue_id: network.id,
-        ran_ue_id: network.ran_id(),
-        cause: Some(Cause::Nas(CauseNas::Unspecified)),
-    };
-    let log = network.n2(cancel);
-    let told = log.n2.iter().find_map(|message| match message {
-        ngap::Message::DownlinkNasTransport(transport) => Some(&transport.nas.0),
-        _ => None,
-    });
-    let told = phone.open(told.unwrap());
-    assert!(matches!(
-        told,
-        Ok(nas::Message::ConfigurationUpdateCommand(_))
-    ));
+    for lets_go in [false, true] {
+        let (mut network, mut phone) = movable();
+        commanded(&mut network);
+        only(&mut network, &["1"]).assert_silent();
+        let ends = if lets_go {
+            let_go(&network, items(&[5]))
+        } else {
+            let cancel = ngap::HandoverCancel {
+                amf_ue_id: network.id,
+                ran_ue_id: network.ran_id(),
+                cause: Some(Cause::Nas(CauseNas::Unspecified)),
+            };
+            cancel.into()
+        };
+        let log = network.n2(ends);
+        let told = log.n2.iter().find_map(|message| match message {
+            ngap::Message::DownlinkNasTransport(transport) => Some(&transport.nas.0),
+            _ => None,
+        });
+        let told = phone.open(told.unwrap());
+        assert!(matches!(
+            told,
+            Ok(nas::Message::ConfigurationUpdateCommand(_))
+        ));
+    }
 }
 
 /// It is the same if the gNBs arranged the move between them.

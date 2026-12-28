@@ -328,6 +328,20 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The gNB let sessions go by itself (TS 38.413 §9.2.1.7). The list of flows that it cannot
+    /// serve as promised is left out, because nobody asks a gNB to watch that.
+    PduSessionResourceNotify = 30 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The sessions, 1 to 256, each with a
+        /// [`ReleaseCommandTransfer`](super::ReleaseCommandTransfer).
+        67 Ignore Optional released: Vec<SessionItem>,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
+    }
+
     /// One side lost what it knew about some or all phones, and the other has to forget
     /// their connections too (TS 38.413 §9.2.6.11).
     NgReset = 20 Initiating Reject {
@@ -624,6 +638,7 @@ impl Message {
             | Self::PduSessionResourceModifyResponse(_)
             | Self::PduSessionResourceReleaseCommand(_)
             | Self::PduSessionResourceReleaseResponse(_)
+            | Self::PduSessionResourceNotify(_)
             | Self::HandoverRequired(_)
             | Self::HandoverCommand(_)
             | Self::HandoverPreparationFailure(_)

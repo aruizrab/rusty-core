@@ -1,6 +1,6 @@
 // What follows from the table without being in it: which node is a phone, which phone an event of
 // the core is about, which procedure it belongs to, and what became of each message.
-import { kindNumber as kinds, NONE, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
+import { kindNumber as kinds, NONE, NodeNames, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
 import type { Glimpse } from "./source.ts";
 
 /** What messages are for. The console works this out from names and causes. The dataset does not say it. */
@@ -66,6 +66,10 @@ export function derive(table: Table, earlier = new Glimpses(), goesOn = false): 
     idle: idleOf(table, message),
     procedure: proceduresOf(table, roles, phone),
     phones: listPhones(table, roles, phone),
+    gnbs: byName(
+      table,
+      roles.flatMap((role, node) => (role === "gnb" ? [node] : [])),
+    ),
     goesOn,
   };
 }
@@ -109,9 +113,14 @@ export class Glimpses {
   readonly marks = new Map<string, number>();
   /** Where the start of each node is in the file. */
   readonly starts = new Map<string, number>();
+  /** Whatever comes before the open part stays in memory too, so its names have the same limits. */
+  readonly #names = new NodeNames();
 
   see({ node, peer, kind, interface: on, name, place }: Glimpse): void {
-    if (kind === "started" && !this.starts.has(node)) this.starts.set(node, place);
+    if (kind === "started" && !this.starts.has(node)) {
+      this.#names.number(node);
+      this.starts.set(node, place);
+    }
     if (kind !== "sent" || typeof on !== "string") return;
     const [own, other] = marksOf(on);
     this.#mark(node, name === "NgSetupRequest" ? own | IS_GNB : own);
@@ -120,7 +129,9 @@ export class Glimpses {
 
   #mark(node: string, mark: number): void {
     const known = this.marks.get(node) ?? 0;
-    if ((known | mark) !== known) this.marks.set(node, known | mark);
+    if ((known | mark) === known) return;
+    this.#names.number(node);
+    this.marks.set(node, known | mark);
   }
 }
 
@@ -214,19 +225,20 @@ function phonesOf({ count, kind, node, peer, cause, name, names }: Table, roles:
 function proceduresOf(table: Table, roles: Role[], phone: Int32Array): Int8Array {
   const { count, kind, name, node, cause, interfaces, names } = table;
   const width = names.length + 1;
-  const begins = new Int8Array(interfaces.length * width).fill(NONE);
+  // Few pairs of an interface and a name begin something, and a table can have very many.
+  const begins = new Map<number, number>();
   for (const [message, procedure] of Object.entries(BEGINS)) {
     const [on, called] = message.split(" ") as [string, string];
     const place = interfaces.indexOf(on) * width + names.indexOf(called);
-    if (interfaces.includes(on) && names.includes(called)) begins[place] = PROCEDURES.indexOf(procedure);
+    if (interfaces.includes(on) && names.includes(called)) begins.set(place, PROCEDURES.indexOf(procedure));
   }
   const n1 = interfaces.indexOf("n1");
   const carriers = [names.indexOf("UplinkNasTransport"), names.indexOf("InitialUeMessage")];
   const found = new Int8Array(count).fill(NONE);
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.sent || table.interface[row] === NONE || name[row] === NONE) continue;
-    const procedure = begins[(table.interface[row] as number) * width + (name[row] as number)] as number;
-    if (procedure === NONE) continue;
+    const procedure = begins.get((table.interface[row] as number) * width + (name[row] as number));
+    if (procedure === undefined) continue;
     found[row] = procedure;
     // A message that cannot be read has no name, and a timer does not say what for. What they lead to does.
     for (let from = cause[row] as number; from >= 0; from = cause[from] as number) {
@@ -307,10 +319,14 @@ export function listPhones(
     if (kind[row] === kinds.sent) messages[phone] = (messages[phone] as number) + 1;
     if (kind[row] === kinds.fault) faults[phone] = (faults[phone] as number) + 1;
   }
+  return byName(
+    { nodes },
+    roles.flatMap((role, node) => (role === "phone" ? [node] : [])),
+  ).map((node) => ({ node, messages: messages[node] as number, faults: faults[node] as number }));
+}
+
+/** Sorts nodes as people count: `gnb-2` comes before `gnb-10`. */
+function byName({ nodes }: Pick<Table, "nodes">, some: number[]): number[] {
   const { compare } = new Intl.Collator("en", { numeric: true });
-  return roles
-    .flatMap((role, node) =>
-      role === "phone" ? [{ node, messages: messages[node] as number, faults: faults[node] as number }] : [],
-    )
-    .sort((a, b) => compare(nodes[a.node] as string, nodes[b.node] as string));
+  return some.sort((a, b) => compare(nodes[a] as string, nodes[b] as string));
 }

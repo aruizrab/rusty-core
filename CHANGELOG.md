@@ -17,6 +17,7 @@ says how a new section is made.
 - `batch` has the new option [`--then`](docs/scenarios.md#a-program-of-your-own), which gives each recording to a program of
   yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
+- The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -74,6 +75,8 @@ says how a new section is made.
 - The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
   UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
   `DataSessionWaits` of the SMF is new.
+- When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
+  the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
