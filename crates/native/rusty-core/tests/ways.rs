@@ -123,6 +123,10 @@ const OTHERS: &[(&str, &str)] = &[(
     "it only prints events",
 )];
 
+fn is_rust(file: &str) -> bool {
+    Path::new(file).extension().is_some_and(|it| it == "rs")
+}
+
 fn read(file: &str) -> String {
     fs::read_to_string(Path::new(ROOT).join(file)).unwrap()
 }
@@ -193,7 +197,7 @@ fn whoever_reaches_a_core_is_in_the_list() {
             .iter()
             .any(|name| file.starts_with(&format!("crates/portable/{name}/")));
         // The pages also make calls without the definition.
-        let is_page = !file.ends_with(".rs");
+        let is_page = !is_rust(file);
         let calls = is_page && !named(&text, &[".call(", ".stream("]).is_empty();
         if !is_core && (calls || signs.iter().any(|sign| text.contains(sign))) {
             found.insert(file.to_owned());
@@ -297,7 +301,7 @@ fn no_way_lacks_a_call_or_has_its_own() {
         let mut made = BTreeSet::new();
         for file in way.files {
             let text = without_comments(&read(file));
-            if !file.ends_with(".rs") {
+            if !is_rust(file) {
                 check_names_are_there(file, &text);
             }
             made.extend(made_by(&text));
