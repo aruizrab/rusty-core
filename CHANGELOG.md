@@ -17,8 +17,9 @@ version. Scripts that read recordings may need changes:
 - There is no `events.jsonl` unless you ask for it. The next list begins with how.
 - What belongs to the challenge of 5G-AKA has moved: in `GenerateAuthDataResponse` from `result.Ok.vector` to
   `result.Ok.vector.FiveGAka`, and in `AuthenticateResponse` from `result.Ok` to `result.Ok.method.FiveGAka`.
-- The reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone. It is now `NotRegistered`, or `NoUserPlane` if
-  the data session has no user plane at that time.
+- The reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone, because a phone without a connection now asks for
+  one. If it still cannot send, the reason says what else is missing: mostly `NotRegistered`, `NotOpen` for a data
+  session that is not open, or the new `NoUserPlane` for one without a user plane at that time.
 - The AMF numbers its phones from 1 and not from 0.
 - A gNB answers a phone without a connection with `NoConnection` on the radio, and no longer with `Release`.
 
@@ -65,8 +66,8 @@ Everything that is new or different:
 - The core can be built for a browser, where it runs in a Web Worker, answers the control API and
   records datasets. See [Browser](docs/browser.md).
 - Phones that lost their connection ask the network for it when they have something to send. In the
-  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is now
-  `NotRegistered`, or `NoUserPlane` if the data session has no user plane at that time.
+  events of a run, the reason `NotConnected` of `PingNotSent` and `BurstNotSent` is gone, and
+  `NoUserPlane` is new. If a phone cannot send, the reason is now mostly `NotRegistered`, `NotOpen` or `NoUserPlane`.
 - Phones with traffic therefore notice that the AMF restarted, and register again. A scenario with
   lost connections or restarts gives another run than with version 0.2.0.
 - A phone that drops a data session because nobody answers its request to close it tells the AMF
