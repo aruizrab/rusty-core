@@ -74,11 +74,11 @@ impl Network {
             )
             .unwrap();
         }
-        for (at, action) in steps {
+        for (number, (at, action)) in (100..).zip(steps) {
             for phone in 0..GNBS * PHONES_PER_GNB {
                 writeln!(
                     timeline,
-                    "  - {{at: {at}ms, phone: phone-{phone}, do: {action}}}"
+                    "  s{number}-{phone}: {{at: {at}ms, who: phone-{phone}, do: {action}}}"
                 )
                 .unwrap();
             }

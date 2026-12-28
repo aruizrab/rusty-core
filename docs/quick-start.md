@@ -157,15 +157,13 @@ at the end of a second still belongs to it.
 
 ## 5. Make something go wrong
 
-A scenario can have faults. Copy the file, and add one that delays the first packet from the gNB
-to the UPF by 20 milliseconds:
+A step of the timeline can also break something. Copy the file, and add a step to its end that delays the
+first packet from the gNB to the UPF by 20 milliseconds:
 
 ```sh
 cp scenarios/one-ping.yaml runs/late.yaml
 cat >>runs/late.yaml <<'END'
-
-faults:
-  slow-tunnel: {at: 3s, do: delay, by: 20ms, interface: n3, to: upf, count: 1}
+  slow-tunnel: {at: 3s, who: {interface: n3, to: upf}, do: delay, by: 20ms, count: 1}
 END
 ./rusty-core sim runs/late.yaml runs/late
 ```

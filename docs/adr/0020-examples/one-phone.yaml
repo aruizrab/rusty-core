@@ -31,13 +31,13 @@ phones:
 
 timeline:
   join:   {at: 1s, who: anna, do: register}
-  stream: {after: join, wait: 1m, who: anna, do: change_traffic, traffic: {video: {every: 1s, uplink: {packets: 5, octets: 60}, downlink: {packets: 200, octets: 1358}}}}
+  stream: {after: join, wait: 1min, who: anna, do: change_traffic, traffic: {video: {every: 1s, uplink: {packets: 5, octets: 60}, downlink: {packets: 200, octets: 1358}}}}
   walk:   {after: stream, wait: 10s, who: anna, do: move, to: {x: 450, y: 30}, speed: 5km/h} # 400 m, almost 5 minutes.
-  browse: {after: walk, wait: 6m, who: anna, do: change_traffic, traffic: {pages: {every: {each_time: {average: 20s}}, uplink: {size: 2kB}, downlink: {size: 135kB}}}}
-  leave:  {after: browse, wait: 2m, who: anna, do: switch_off}
+  browse: {after: walk, wait: 6min, who: anna, do: change_traffic, traffic: {pages: {every: {each_time: {average: 20s}}, uplink: {size: 2kB}, downlink: {size: 135kB}}}}
+  leave:  {after: browse, wait: 2min, who: anna, do: switch_off}
 
 expect:
-  moves: {after: walk, within: 6m, event: {kind: reported, node: anna, name: HandedOver}}
+  moves: {after: walk, within: 6min, event: {kind: reported, node: anna, name: HandedOver}}
   leaves: {who: anna, is: away}
 
 capture:
@@ -45,4 +45,4 @@ capture:
   export_keys: true
 
 stop:
-  at: 10m
+  at: 10min

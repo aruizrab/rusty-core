@@ -1,6 +1,6 @@
 # What the attacker of attack.rs interferes with: phones that register, open data sessions, lose
 # their connection, come back, move to another gNB and leave.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -33,7 +33,6 @@ groups:
     count: 1
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 1s
     mobility:
       model: path
@@ -41,22 +40,23 @@ groups:
       speed: 50km/h
 
 timeline:
-  - {at: 1s, phone: phone-1, do: register}
-  - {at: 1s, phone: phone-2, do: register}
-  - {at: 2s, phone: phone-1, do: open_session}
-  - {at: 2s, phone: phone-2, do: open_session}
-  - {at: 3s, phone: phone-1, do: ping}
-  - {at: 3s, phone: phone-2, do: ping}
-  - {at: 3500ms, phone: phone-1, do: ping}
-  - {at: 4s, phone: phone-2, do: close_session}
-  - {at: 5s, phone: phone-2, do: deregister}
-  - {at: 6s, phone: phone-2, do: register}
-  - {at: 7s, phone: phone-2, do: open_session}
-  - {at: 8s, phone: phone-2, do: ping}
-  - {at: 9s, phone: phone-1, do: ping}
-  - {at: 30s, phone: phone-1, do: ping}
-  - {at: 40s, phone: phone-1, do: network_close_session}
-  - {at: 41s, phone: phone-1, do: deregister}
+  bus-starts: {at: 1s, who: bus, do: register}
+  join-1: {at: 1s, who: phone-1, do: register}
+  join-2: {at: 1s, who: phone-2, do: register}
+  connect-1: {at: 2s, who: phone-1, do: open_session}
+  connect-2: {at: 2s, who: phone-2, do: open_session}
+  ping-1a: {at: 3s, who: phone-1, do: ping}
+  ping-2a: {at: 3s, who: phone-2, do: ping}
+  ping-1b: {at: 3500ms, who: phone-1, do: ping}
+  disconnect-2: {at: 4s, who: phone-2, do: close_session}
+  leave-2: {at: 5s, who: phone-2, do: deregister}
+  join-again-2: {at: 6s, who: phone-2, do: register}
+  connect-again-2: {at: 7s, who: phone-2, do: open_session}
+  ping-2b: {at: 8s, who: phone-2, do: ping}
+  ping-1c: {at: 9s, who: phone-1, do: ping}
+  ping-1d: {at: 30s, who: phone-1, do: ping}
+  disconnect-1: {at: 40s, who: phone-1, do: network_close_session}
+  leave-1: {at: 41s, who: phone-1, do: deregister}
 
 capture:
   interfaces: []

@@ -23,7 +23,7 @@ profiles:
     open_session_after: 1s
     behaviors:
       film:   {lasts: 1h, traffic: {video: {every: 1s, uplink: {rate: 3Mbps}}}}
-      attack: {lasts: 2m, misbehave: {do: flood, every: 100ms}}
+      attack: {lasts: 2min, misbehave: {do: flood, every: 100ms}}
     habits:
       always: {spend: {film: "95%", attack: "5%"}}
 
@@ -54,8 +54,8 @@ groups:
 
 timeline:
   install: {at: 1s, who: [cameras, infected-cameras], do: register, over: 10s}
-  fly:     {at: 1m, who: drone, do: register}
-  land:    {after: fly, wait: 20m, who: drone, do: switch_off}
+  fly:     {at: 1min, who: drone, do: register}
+  land:    {after: fly, wait: 20min, who: drone, do: switch_off}
 
 capture:
   interfaces: [n1, n2, n3]

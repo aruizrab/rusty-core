@@ -23,7 +23,7 @@ profiles:
   resident:
     open_session_after: 1s
     traffic:
-      pages: {every: {each_time: {average: 1m}}, uplink: {size: 2kB}, downlink: {size: 2MB}}
+      pages: {every: {each_time: {average: 1min}}, uplink: {size: 2kB}, downlink: {size: 2MB}}
       video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: 1Mbps}}
 
 contracts:
@@ -55,9 +55,9 @@ groups:
     contract: {small: "70%", large: "30%"}
 
 timeline:
-  start:   {at: 1s, who: people, do: register, over: 1m}
-  buys:    {at: 30m, who: {of: people, contract: small, share: "10%"}, do: add_data, amount: 1GB, over: 10m}
-  upgrade: {at: 40m, who: {of: people, contract: small, share: "5%"}, do: change_contract, contract: large, over: 10m}
+  start:   {at: 1s, who: people, do: register, over: 1min}
+  buys:    {at: 30min, who: {of: people, contract: small, share: "10%"}, do: add_data, amount: 1GB, over: 10min}
+  upgrade: {at: 40min, who: {of: people, contract: small, share: "5%"}, do: change_contract, contract: large, over: 10min}
 
 expect:
   all-there: {who: people, is: in_session}
@@ -66,4 +66,4 @@ capture:
   interfaces: [n2, n4]
 
 stop:
-  at: 80m
+  at: 80min
