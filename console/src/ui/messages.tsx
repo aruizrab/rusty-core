@@ -1,6 +1,7 @@
 import { useSignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { lineHeight } from "../canvas/touch.ts";
+import { type Part, partOf } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { endOfLost, groupOf, lineOf, neverArrived } from "../run/view.ts";
 import { choose, current, phone, play, shown } from "../state.ts";
@@ -16,6 +17,7 @@ const TALLEST = 8_000_000;
 interface Lane {
   name: string;
   role: Role | undefined;
+  part: Part | undefined;
 }
 
 /** From the radio to the data network, as a message travels. */
@@ -40,10 +42,11 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
       if (members.length > most) laneOf.set(node, lanes.length);
       else {
         laneOf.set(node, lanes.length);
-        lanes.push({ name: run.nodes[node] as string, role: run.roles[node] });
+        lanes.push({ name: run.nodes[node] as string, role: run.roles[node], part: partOf(run, node) });
       }
     }
-    if (members.length > most) lanes.push({ name: together, role: run.roles[members[0] as number] });
+    if (members.length > most)
+      lanes.push({ name: together, role: run.roles[members[0] as number], part: partOf(run, members[0] as number) });
   };
   add(of("timeline"), 1, "timeline");
   add(of("phone"), 3, "phones");
@@ -165,10 +168,10 @@ export function Messages({ run }: { run: Run }) {
           <span class="time">Seconds</span>
           <span class="on">On</span>
           <span class="name">What</span>
-          <svg class="lanes" width="100%" height="44">
-            <title>Nodes</title>
-            {lanes.map(({ name, role }, lane) => (
+          <svg class="lanes" width="100%" height="44" aria-hidden="true">
+            {lanes.map(({ name, role, part }, lane) => (
               <svg key={name} x={`${x(lane)}%`} overflow="visible" aria-hidden="true">
+                <title>{part ? `${name}\n${part.name}. ${part.does}` : name}</title>
                 {/* Names of neighbors are at different heights, because they are wider than a lane. */}
                 <text y={lane % 2 === 0 ? 11 : 25} text-anchor="middle">
                   {name.length > 12 ? `${name.slice(0, 11)}…` : name}

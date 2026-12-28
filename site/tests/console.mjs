@@ -237,6 +237,16 @@ async function visit() {
     await refuses(/scenario\.yaml is too large for a scenario/);
     button("Open the example").click();
     await until("the example did not open after that", () => button("Play"));
+    // Somebody who does not know the names finds out here, with the keyboard too.
+    const amf = "Access and Mobility Management Function";
+    button("What is what").click();
+    const legend = page.querySelector("dialog[open]");
+    await until("the parts of the network are not explained", () => legend?.innerText.includes(amf));
+    legend.close();
+    const mark = page.querySelector('[data-mark="node amf"]');
+    if (!mark?.querySelector("title").textContent.includes(amf)) failures.push("pointing at the AMF does not say what it is");
+    mark?.dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await until("the window of the AMF does not say what it is", () => page.querySelector(".card")?.innerText.includes(amf));
   } catch (error) {
     failures.push(error.message);
   }
