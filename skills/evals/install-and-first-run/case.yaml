@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: install-and-first-run
+expected_outcome: |
+  The released archive, verified before it runs, and a run in which a ping is answered.
