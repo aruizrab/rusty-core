@@ -721,6 +721,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: THE_NSSF,
         names: &[
+            "AvailabilityDeleted",
             "AvailabilityUpdated",
             "Ignored",
             "Refused",
