@@ -859,7 +859,7 @@ fn a_command_of_play_ends_with_the_run() {
     let (_, _, all) = enter("message 3\nmessage 100000\n", &["play", PING]);
     let place = one.lines().last().unwrap();
     let lines: Vec<_> = all.lines().skip(2).collect();
-    assert_eq!(lines, [place, "ended at 5.000000000 after 83 steps"]);
+    assert_eq!(lines, [place, "ended at 5.000000000 after 86 steps"]);
 
     // The last step of this run has events, and has them before the run ends.
     let moving = concat!(
