@@ -107,8 +107,27 @@ expect "the comment is updated, not repeated" "PATCH comments/7;exactly one prio
   "$(labelled open 'status:ready type:bug area:amf' "$others;$ours")"
 expect "only the own comments go when nothing is missing" "DELETE comments/7;DELETE comments/6" \
   "$(labelled open "$complete" "$others;$ours;github-actions[bot]:6:<!-- issue-labels -->")"
+expect "a second comment of another run goes" "PATCH comments/7;exactly one priority: label;DELETE comments/6" \
+  "$(labelled open 'status:ready type:bug area:amf' "$ours;github-actions[bot]:6:<!-- issue-labels -->")"
+expect "an issue without a status is left alone" "" "$(labelled open type:bug)"
 expect "a closed issue is left alone" "" "$(labelled closed status:ready)"
 expect "so is a pull request" "" "$(pr=true labelled open status:ready)"
+
+tracked() { # action, label: whether tracking has the labels checked
+  # shellcheck disable=SC2317,SC2329 # The scripts under test call it.
+  gh() {
+    if [[ $2 == repos/a/b/issues/1 ]]; then
+      echo checked >&3
+      echo '{"state": "closed", "labels": []}'
+    fi
+  }
+  export -f gh
+  GH_REPO=a/b scripts/track-issue.sh "$1" 1 "$2" 3>&1 >/dev/null
+  unset -f gh
+}
+expect "tracking has a new status checked" checked "$(tracked normalize status:ready)"
+expect "and one that it sets itself" checked "$(tracked set status:in-review)"
+expect "but not a closed issue" "" "$(tracked clear "")"
 
 # scripts/prepare-release.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }

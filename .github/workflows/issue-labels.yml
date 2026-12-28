@@ -2,7 +2,8 @@ name: Issue labels
 
 on:
   issues:
-    types: [opened, reopened, labeled, unlabeled, closed]
+    # Tracking checks an issue that is opened, reopened or labeled.
+    types: [unlabeled, closed]
 
 permissions: {}
 

@@ -46,4 +46,6 @@ case $action in
   *) echo "unknown action: $action" >&2; exit 2 ;;
 esac
 
-[[ $action == clear ]] || "$here/check-issue-labels.sh" "$issue"
+# A failed check must not keep the other issues of a pull request from moving.
+[[ $action == clear ]] || "$here/check-issue-labels.sh" "$issue" ||
+  echo "::warning::could not check the labels of issue $issue"
