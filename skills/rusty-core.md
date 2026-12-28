@@ -129,7 +129,7 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 ## 4. Answer questions about a run
 
 Everything that happened is in `events.parquet`, one row for each event. Query it, and do not guess from the scenario: it says
-what was asked for, not what happened. With `duckdb`, its command line client or its Python package:
+what was asked for, not what happened. With `duckdb`, its command line client (`duckdb -c "SELECT …"`) or its Python package:
 
 ```sql
 -- What the nodes reported. Good for a first look: which reports there are, and how often.

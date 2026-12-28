@@ -60,13 +60,14 @@ for those who work on Rusty Core. This downloads and runs a program that is not 
 | | Agent finds the skill | Agent works with it |
 |---|---|---|
 | Claude Code 2.1.358 | Tried | Tried with Claude models, as [below](#does-it-help) |
-| Codex 0.180.0 | Tried | Not tried |
+| Codex 0.180.0 | Tried | Tried once with gpt-oss 20B, a free model on the same computer |
 | Gemini CLI 0.74.1 | Tried | Not tried |
 | Kiro | Only read in its documentation | Not tried |
 | `skills` 1.12.2 | Tried from a local folder, for all four. Not with a download from GitHub | |
 
-This was on 28 December 2026. That an agent in a second program does a whole task with it is still open in
-[#797](https://github.com/aruizrab/rusty-core/issues/797).
+This was on 28 December 2026. Codex had no network and was told to use the skill, and where the clone is. It built Rusty Core, wrote a
+scenario for 50 phones, ran it, and answered from the recording how many registered and when the last one did. Both answers were
+right. It needed several attempts for the scenario and the query, and half an hour, most of it because the model ran without a graphics card.
 
 ## Versions
 
