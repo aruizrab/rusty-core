@@ -31,7 +31,7 @@ profiles:
   machine: # A fixed schedule. It needs no `lasts`.
     open_session_after: 1s
     behaviors:
-      work: {traffic: {state: {every: 1s, first: {from: 0s, to: 1s}, uplink: {packets: 1, octets: 60}, downlink: {packets: 1, octets: 60}}}}
+      work: {traffic: {state: {every: 1s, first: random, uplink: {packets: 1, octets: 60}, downlink: {packets: 1, octets: 60}}}}
       stop: {traffic: {alive: {every: 5m, uplink: {packets: 1, octets: 60}}}}
     habits:
       shifts: {from: "06:00", spend: {work: "100%"}}

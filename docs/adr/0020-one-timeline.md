@@ -121,9 +121,9 @@ three.
   not begun that step yet does not do it any more, and it does not repeat again. What `for` can't undo, such as a
   `register`, stays.
 - **`fault` says whether the step is a fault**, `true` or `false`. If absent, the word decides: `fail`, `restart`,
-  `disconnect`, `weaken`, the four words for links and the misbehavior of phones are faults, and others are not. So a
-  planned restart need not count as one, and a wrong setting can. [Below](#what-the-recording-says) is what that
-  changes in the recording.
+  `answer_late`, `disconnect`, `weaken`, the four words for links and the misbehavior of phones are faults, and others
+  are not. So a planned restart need not count as one, and a wrong setting can. [Below](#what-the-recording-says) is
+  what that changes in the recording.
 - **`groups` say what phones are, and the timeline what happens to them.** So `arrival` goes away.
   `open_session_after`, `traffic` and `mobility` stay, because they are what a phone does by itself, now each time that
   it registers. Listed phones can have them too, and `gnbs` instead of `gnb`. [ADR 21](0021-phone-profiles.md) puts

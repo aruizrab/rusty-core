@@ -86,7 +86,7 @@ form, in a profile and in a step. The name of a stream is in the dataset.
 | Key of a stream | Says | If absent |
 |---|---|---|
 | `every` | Time from one burst to the next | Required |
-| `first` | Time from the start of the stream to its first burst | One `every` |
+| `first` | Time from the start of the stream to its first burst. `random` is a time within one `every`, drawn once by each phone | One `every` |
 | `uplink` | What the phone sends in a burst | The host begins by itself ([#416](https://github.com/aruizrab/rusty-core/issues/416)) |
 | `downlink` | What the host sends: an answer to `uplink`, or by itself without it | Nothing. One of the two is required |
 | `session` | Number of the data session that it uses | 1 |
@@ -96,24 +96,27 @@ A burst is `{packets: 2, octets: 200}` as today, `{size: 500kB}`, which fills as
 4Mbps}`, which is what this rate gives until the next burst. All of them count IP packets with their headers, as the
 UPF does.
 
-`every: 5s` is exactly 5 seconds, as in a step. `timing` goes away, because the next section covers it, and so does the
-key `push` that [#416](https://github.com/aruizrab/rusty-core/issues/416) may bring first, because a stream without `uplink` says the same.
+`every: 5s` is exactly 5 seconds, as in a step. `timing` goes away, because the next section covers it, and so does
+the key `push` that [#416](https://github.com/aruizrab/rusty-core/issues/416) may bring first, because a stream
+without `uplink` says the same.
 
 ### Who draws a value
 
 | Written | Drawn |
 |---|---|
 | `{from: 2Mbps, to: 4Mbps}` in a profile, or in `traffic` anywhere | once by each phone, which then keeps it |
+| `{one_of: {24h: "40%", 2h: "60%"}}` in the same places | once by each phone, with these chances, which add up to 100% |
 | `{each_time: {from: 20, to: 200}}` | anew for each burst |
 | `{from: 1m, to: 5m}` as `at`, `wait`, `for`, `average` or `by` of a step | once for the step, or for its round ([ADR 20](0020-one-timeline.md#random-values)) |
 | What varies between runs | once for each run, in a form of its own ([#698](https://github.com/aruizrab/rusty-core/issues/698)) |
 
-- **Any time, size, rate, speed or number in a profile can be a range**, but not shares and times of day.
+- **Any time, size, rate, speed or number in a profile can be a range or `one_of`**, but not shares and times of day.
 - **`each_time` is for `every` and the numbers of a burst.** It holds a range, where each value has the same chance,
   or `{average: 5s}` for an exponential distribution, or `{median: 50kB, average: 500kB}` for a log-normal one: mostly
   small, with a few very large. `at_most` can cut the last two, which lowers the average a little.
 - **`average` outside `each_time` is refused**, because it would look like a random time and be a fixed one.
-- **A range and `each_time` are not nested** in each other, and `average` has to be above `median`.
+- **These forms are not nested** in each other, apart from the range in `each_time`, and `average` has to be above
+  `median`.
 - **What can't be is refused, or cut if chance decides.** A burst has at most 10,000 packets, as today. A plain value
   or range beyond that is an error, and a draw of the last two forms is cut.
 
@@ -152,8 +155,8 @@ the time since the start of the run. No step, fault or other phone changes it. T
 
 **A stream runs while its turn lasts and the phone has the data session that the stream uses.** When that becomes true
 again, it starts over with `first`. A step does not change it, because it only hides the turn. So phones that come one
-by one also send one by one, and a meter with `every: 24h` needs `first: {from: 0s, to: 24h}` if not all shall report
-at the same time after a common start.
+by one also send one by one, and a meter with `every: 24h` needs `first: random` if not all shall report at the same
+time after a common start.
 
 ### When a step begins and ends
 
@@ -169,7 +172,8 @@ From strongest to weakest:
 - **After `for` or `undo`, a phone does what it would do at that moment without the step**: an earlier step that still
   holds, or else its habits. It is in the turn where it would be, and in the middle of its streams. So a step of a
   minute does not delay a daily report by a day.
-- **Without `for`, a step stays**, also when the phone leaves and comes back, until another `change_traffic` or `resume_habits`.
+- **Without `for`, a step stays**, also when the phone leaves and comes back, until another `change_traffic` or
+  `resume_habits`.
 - **`resume_habits` is a new word for phones** that ends every `change_traffic` before it. Unlike `undo`, it has a
   `who` and can spread: `calm: {after: show, wait: 5m, who: {step: show}, do: resume_habits, over: 5m}`.
 - **A phone that left does nothing.** One that comes back does what a step that still holds says, or else its habits.

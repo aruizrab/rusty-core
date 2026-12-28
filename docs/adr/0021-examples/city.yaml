@@ -44,7 +44,7 @@ profiles:
       always: {spend: {rest: "70%", browse: "20%", stream: "10%"}}
   gadget: # Restarts its modem every minute while its server does not answer.
     open_session_after: 1s
-    traffic: {status: {every: 1m, first: {from: 0s, to: 1m}, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}}
+    traffic: {status: {every: 1m, first: random, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}}
     on_failure: broken
 
 phones: {}
