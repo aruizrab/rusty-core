@@ -1,8 +1,8 @@
 use alloc::collections::BTreeMap;
 
-use rusty_core_codec::sbi::nausf::AuthCtxId;
+use rusty_core_codec::sbi::{RequestId, nausf::AuthCtxId};
 use rusty_core_crypto::key::{KSeaf, ResStar, exposed};
-use rusty_core_node::TimerId;
+use rusty_core_node::{NodeId, TimerId};
 use rusty_core_types::{ServingNetworkName, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,8 @@ use crate::eap::Conversation;
 /// An authentication that waits for the answer of the phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Context {
+    /// Who asked for it, and with which request.
+    pub asked_by: (NodeId, RequestId),
     pub supi: Supi,
     pub serving_network: ServingNetworkName,
     /// Whether the AMF knows only the SUCI, so that it must learn the SUPI.
@@ -75,6 +77,19 @@ impl Contexts {
         let old = of_phone.insert(context.serving_network, id);
         self.by_id.insert(id, context);
         old.and_then(|id| Some((id, self.by_id.remove(&id)?)))
+    }
+
+    /// Whether an AMF asked for the authentication of this phone with a later request than this one.
+    /// The numbers of different AMFs say nothing about their order.
+    pub(crate) fn has_newer(
+        &self,
+        supi: Supi,
+        network: ServingNetworkName,
+        (amf, request): (NodeId, RequestId),
+    ) -> bool {
+        let id = (self.by_phone.get(&supi)).and_then(|of_phone| of_phone.get(&network));
+        let context = id.and_then(|id| self.by_id.get(id));
+        context.is_some_and(|it| it.asked_by.0 == amf && it.asked_by.1 > request)
     }
 
     pub(crate) fn get_mut(&mut self, id: AuthCtxId) -> Option<&mut Context> {
