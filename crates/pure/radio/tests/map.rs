@@ -70,6 +70,23 @@ fn the_spread_of_levels_is_that_of_the_model() {
     assert!((found - deviation).abs() < 0.2, "{found}, not {deviation}");
 }
 
+/// The same average as in the test above, at 300 m.
+#[test]
+fn a_level_reaches_as_far_as_its_average() {
+    // 0.068 * (21.13 - 93.38) + 0.932 * (21.13 - 121.26) = -98.23
+    let map = map(1, &[CELL]);
+    let reach = |hundredths| map.reach(0, level(hundredths));
+    let found = reach(-9823).unwrap();
+    assert!((29_800..=30_200).contains(&found), "{found}");
+
+    let distances: Vec<_> = (-120..=-70).filter_map(|dbm| reach(dbm * 100)).collect();
+    assert_eq!(distances.len(), 51);
+    assert!(distances.is_sorted_by(|a, b| a > b), "{distances:?}");
+    assert_eq!(reach(0), None, "it is weaker everywhere");
+    assert_eq!(reach(-100_000), Some(10_000_000), "it ends somewhere");
+    assert_eq!(map.reach(1, level(-9000)), None, "there is no such cell");
+}
+
 #[test]
 fn a_place_stays_as_it_is() {
     let one = map(1, &[CELL]);

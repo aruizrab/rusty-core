@@ -24,12 +24,17 @@ says how a new section is made.
   in it writes a snapshot. `restore` goes on from one and gives the same dataset as a run that never
   stopped. `fork` does so as a new run, whose dataset names its parent. See
   [Playing](docs/playing.md).
+- The new command `serve` offers runs to other programs over gRPC and REST: they start a scenario,
+  play and pause it, and read its state and events while it runs. It listens on this machine only,
+  unless it has a TLS certificate, and every call needs a token. See
+  [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge in
   `GenerateAuthDataResponse` and `AuthenticateResponse` is now inside of `method`, also with 5G-AKA.
   `EapChallengeRefused` of a phone and the messages `ContinueEap` and `ContinueEapResponse` are new.
 - A web console plays a recorded run on a drawing of its network, message by message, and shows what happened to each
-  phone and why, in the browser and without a server.
+  phone and why, in the browser and without a server. gNBs with a position and moving phones are on a map, with the average signal
+  around each gNB and the handovers of the phone that is followed. For that, the `started` row of such a gNB now has [its `antenna`](docs/datasets.md#where-phones-are).
   It has to be built first. See [Web console](docs/console.md).
 - A landing page presents the project and runs a small network in the browser, in which visitors can lose
   messages and restart functions. See [Landing page](docs/landing-page.md).

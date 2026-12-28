@@ -2,7 +2,8 @@
 //!
 //! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
 //! reference is known to resolve. `docs/scenarios.md` describes the format.
-//! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to.
+//! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to, and
+//! [`ServerConfiguration`] is for the server of the control API.
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +22,7 @@ mod file;
 mod groups;
 mod live;
 mod radio;
+mod server;
 mod traffic;
 
 pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
@@ -30,6 +32,7 @@ pub use live::{
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
 pub use radio::{Movement, Radio, Site};
+pub use server::{ServerConfiguration, TlsFiles};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it

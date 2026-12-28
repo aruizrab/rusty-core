@@ -213,10 +213,13 @@ describe("what nodes are doing", () => {
     past.seek(NONE);
     assert.equal(stateOf(past, part.nodes.indexOf("bus-1")), "unknown");
     const group = { key: "", role: "phone", name: "all", nodes: run.phones.map(({ node: at }) => at), isGroup: true };
-    assert.equal(statusOf(past, { ...group, role: "phone", x: 0, y: 0 }).words, "0 or more registered");
+    assert.equal(
+      statusOf(past, { ...group, role: "phone", isPlaced: false, x: 0, y: 0 }).words,
+      "0 or more registered",
+    );
     const whole = new Past(run, changes, net, undefined);
     whole.seek(rowAt(30));
-    assert.equal(statusOf(whole, { ...group, role: "phone", x: 0, y: 0 }).words, "3 registered");
+    assert.equal(statusOf(whole, { ...group, role: "phone", isPlaced: false, x: 0, y: 0 }).words, "3 registered");
   });
 
   describe("in a run made for it", () => {
@@ -276,7 +279,16 @@ describe("what nodes are doing", () => {
         ["phone-1", "Registered"],
         ["phone-2", "RegistrationFailed"],
       ]);
-      const group = { key: "", role: "phone", name: "phone", nodes, isGroup: true, x: 0, y: 0 } as const;
+      const group = {
+        key: "",
+        role: "phone",
+        name: "phone",
+        nodes,
+        isGroup: true,
+        isPlaced: false,
+        x: 0,
+        y: 0,
+      } as const;
       assert.deepEqual(statusOf(past, group), { is: "bad", words: "✕ 1 refused" });
     });
   });

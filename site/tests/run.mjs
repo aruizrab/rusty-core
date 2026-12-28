@@ -43,7 +43,8 @@ const { error, failures = [] } = await openPage({
   file: async (path) => {
     if (path === "/") return `<!doctype html><title>Test</title><script type="module" src="/page.js"></script>`;
     if (path === "/page.js") return readFile(join(here, "page.js"));
-    // Below /without/ is the same page, but without a file of the core, or in a browser without `Promise.withResolvers`.
+    // Below /without/ is the same page, but without a file of the core, or in a browser without
+    // `Promise.withResolvers` or WebGL, or in one that asks to save data.
     const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|without\/([^/]+))\/(.*)$/) ?? [];
     const start = path.slice(0, path.indexOf("/", 1) + 1);
     if (path === start + LATE[start]) await late.get(start);
@@ -52,6 +53,14 @@ const { error, failures = [] } = await openPage({
     if (path === "/refused/network.yaml" && refusals++ === 0) throw new Error("not the first time");
     if (missing === "resolvers" && name === "main.js") {
       return `delete Promise.withResolvers;\n${await readFile(join(site, name), "utf8")}`;
+    }
+    if (missing === "data" && name === "main.js") {
+      return `Object.defineProperty(navigator, "connection", { value: { saveData: true } });\n${await readFile(join(site, name), "utf8")}`;
+    }
+    if (missing === "webgl" && name === "main.js") {
+      return `HTMLCanvasElement.prototype.getContext = ((get) => function (kind) {
+        return kind === "webgl2" ? null : get.call(this, kind);
+      })(HTMLCanvasElement.prototype.getContext);\n${await readFile(join(site, name), "utf8")}`;
     }
     if (missing && name.endsWith({ wasm: ".wasm", script: "core/core.js" }[missing])) throw new Error("left out");
     try {
@@ -63,6 +72,8 @@ const { error, failures = [] } = await openPage({
   },
   keep: (path, content) => (releases.has(path) ? releases.get(path)() : writeFile(join(work, path), content)),
   profile: join(work, "profile"),
+  // Machines for tests have no graphics card, so the processor draws.
+  flags: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
 if (error) problems.push(error);
 if (requests !== 1) problems.push(`the page asked ${requests} times for a scenario that came late`);

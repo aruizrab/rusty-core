@@ -67,6 +67,7 @@ measurements.download_octets = download;
 const { longest, start, task } = measurements.freeze;
 const meanwhile = late.filter((pause) => pause.start < start + longest && pause.end > start);
 const lateness = Math.max(0, ...meanwhile.map((pause) => pause.end - pause.start));
-console.log(`during the longest freeze, this process stood still for ${lateness} ms. The longest task of the page took ${Math.round(task)} ms, or less than 50 if 0`);
+// A long task alone is no proof against our code, because a busy machine makes tasks longer too.
+console.log(`during the longest freeze, this process stood still for ${lateness} ms, and a task of the page took ${Math.round(task)} ms, or less than 50 if 0`);
 for (const name of Object.keys(limits)) measured(name, measurements[name]);
 process.exit(failed ? 1 : 0);

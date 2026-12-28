@@ -14,6 +14,8 @@ use crate::{
 const NOISE: f64 = -174.0;
 /// Noise that the receiver of a phone adds in dB, TR 38.901 Table 7.8-1.
 const NOISE_FIGURE: f64 = 9.0;
+/// The largest distance in meters that [`RadioMap::reach`] returns.
+const FARTHEST: i32 = 100_000;
 
 /// A place on the ground, in centimeters east and north of an origin that the scenario chooses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -305,6 +307,39 @@ impl RadioMap {
         let index = index.and_then(|index| usize::try_from(index).ok());
         let known = index.and_then(|index| self.milliwatts.get(index));
         known.copied().unwrap_or_else(|| level.milliwatts())
+    }
+
+    /// How far from the cell with this number its level has fallen to this one, on average, in centimeters
+    /// on the ground. It is nothing if there is no such cell, or if it is weaker everywhere.
+    ///
+    /// The average is over all obstacles that there could be: those of this map can make the cell
+    /// stronger or weaker in any direction.
+    #[must_use]
+    pub fn reach(&self, number: usize, level: Level) -> Option<i32> {
+        let cell = self.transmitters.get(number)?;
+        let is_reached = |meters: i32| self.average(cell, f64::from(meters)) >= level.decibels();
+        // The average only falls with the distance, so this halves what is left each time.
+        let (mut reached, mut beyond) = (0, FARTHEST + 1);
+        if !is_reached(reached) {
+            return None;
+        }
+        while beyond - reached > 1 {
+            let middle = i32::midpoint(reached, beyond);
+            if is_reached(middle) {
+                reached = middle;
+            } else {
+                beyond = middle;
+            }
+        }
+        Some(reached * 100)
+    }
+
+    /// The level of a cell at this distance in meters on the ground, in dBm, averaged over all obstacles.
+    /// The average of a shadow is zero, TR 38.901 §7.4.4.
+    fn average(&self, cell: &Transmitter, ground: f64) -> f64 {
+        let loss = |clear| cell.loss.at(ground, clear).path_loss;
+        let sight = self.environment.chance_of_sight(ground);
+        cell.power - sight * loss(true) - (1.0 - sight) * loss(false)
     }
 
     /// How much stronger the serving cell is than the noise and all other cells of its channel,

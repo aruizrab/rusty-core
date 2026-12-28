@@ -21,7 +21,7 @@ npm run build     # Write the page to dist/.
   draws it. The files are read in a worker, which hands the columns over to the page.
 - `src/canvas` is the network with its playback. It takes only a run, so another page can show it alone: `showNetwork` in
   `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md). It takes the element,
-  the files as `{ name, parquet }` or `{ name, jsonl }`, and the name of the phone to follow first.
+  the files as `{ name, parquet }` or `{ name, jsonl }` with a `File` each, and the name of the phone to follow first.
 - `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
   `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.
 - `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by
