@@ -17,7 +17,7 @@ use rusty_core_codec::{
         SetupRequestTransfer, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities, VisitedCell,
     },
     rrc,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType},
     traffic::TunnelDatagram,
     xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
@@ -85,7 +85,9 @@ impl Observer<Gnb> for Recorder {
                     Did::ToGnb(to, received.message)
                 }
                 Message::XnU(datagram) => Did::Forwarded(to, datagram.clone()),
-                Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
+                Message::Command(_) | Message::N2Lost | Message::Uplink(_) => {
+                    panic!("a gNB sent {message:?}")
+                }
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
             _ => return,
@@ -229,11 +231,26 @@ pub(crate) fn flow(id: u8, five_qi: u8) -> QosFlow {
     QosFlow {
         id: Qfi::new(id).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
         arp: Arp {
             priority: ArpPriority::new(8).unwrap(),
             may_preempt: false,
             preemptable: true,
         },
+    }
+}
+
+/// A flow that says how much it needs.
+pub(crate) fn guaranteed(id: u8, five_qi: u8) -> QosFlow {
+    let rate = |rate| BitRate::new(rate).unwrap();
+    QosFlow {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate(1),
+            guaranteed_uplink: rate(2),
+            maximum_downlink: rate(3),
+            maximum_uplink: rate(4),
+        }),
+        ..flow(id, five_qi)
     }
 }
 

@@ -347,7 +347,8 @@ const fn kind(message: &Message) -> Option<&'static str> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => {
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => {
             return None;
         }
     })

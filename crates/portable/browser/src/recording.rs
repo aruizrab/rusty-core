@@ -46,10 +46,17 @@ pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
 ///
 /// # Errors
 ///
-/// A [`Failure`] if the snapshot is wrong. Otherwise what `take` throws.
+/// A [`Failure`] if the snapshot is wrong, or has changes. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordSnapshot)]
 pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
-    let started = Snapshot::from_json(json.as_bytes()).and_then(Restoring::start);
+    let snapshot = Snapshot::from_json(json.as_bytes()).map_err(wrong)?;
+    // A recorder learns at the start which nodes there are, and a dataset has one scenario.
+    if !snapshot.actions().is_empty() {
+        let problem =
+            "something was added to this run while it was running, so it cannot be recorded";
+        return Err(wrong(problem));
+    }
+    let started = Restoring::start(snapshot);
     let (mut playback, restoring) = started.map_err(wrong)?;
     record(&playback.clone(), take, |recorder, files| {
         while !restoring

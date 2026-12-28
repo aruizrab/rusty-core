@@ -43,9 +43,16 @@ printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
 { package rusty-core 0.2.0-dev; package rusty 0.2.0-dev; } >Cargo.lock
 { package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
 printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
+# Pages that say how to get the newest release, and one link to another version that stays.
+mkdir -p docs site
+printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
+  '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
+echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
+echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
+echo '<a href="https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md">' >site/index.html
 # What the skill for AI agents is made of.
 mkdir -p docs skills scenarios crates/portable/control/proto/rusty_core/control/v1alpha1
-touch LICENSE README.md scenarios/a.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto
+touch LICENSE scenarios/a.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto
 printf '%s\n' '## Use it' '- [A](a.md)' '## Follow and change it' '- [B](b.md)' >docs/README.md
 echo 'See [b](b.md#c), [this](README.md) and [that](https://example.org/b.md).' >docs/a.md
 echo B >docs/b.md
@@ -103,6 +110,13 @@ expect "it has the text and the commits in the changelog" "Text.
 - mend b ([#2](https://github.com/aruizrab/rusty-core/pull/2))" "$(scripts/release-notes.sh 0.2.0 "$work/changelog")"
 expect "it sets the version of our crates only" "0.2.0 0.2.0-dev 0.2.0 0.0.0" \
   "$({ git show "$release:Cargo.lock"; git show "$release:fuzz/Cargo.lock"; } | versions)"
+expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one.
+[a](https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md)
+[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)
+tag=v0.2.0
+Pull ghcr.io/aruizrab/rusty-core:v0.2.0, or latest.
+<a href="https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md">' \
+  "$(for file in README.md docs/quick-start.md docs/container.md site/index.html; do git show "$release:$file"; done)"
 expect "it has the skill for its version" "For 0.2.0." "$(git show "$release:skills/rusty-core/SKILL.md")"
 expect "with the pages for users only" "docs/README.md docs/a.md" \
   "$(git ls-tree -r --name-only "$release:skills/rusty-core/references" docs/ | paste -sd ' ')"

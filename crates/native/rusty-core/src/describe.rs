@@ -28,7 +28,7 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
+use rusty_core_setup::{Change, Event, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -71,6 +71,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
             format!("step {step} is undone")
         }
+        EventKind::Reported(Event::Changed(change)) => change_name(change),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
@@ -210,6 +211,9 @@ fn message_name(message: &Message) -> String {
                 places(areas.as_ref())
             )
         }
+        Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
+            format!("command to let phones go to gNB {} too", neighbor.id)
+        }
     }
 }
 
@@ -340,6 +344,19 @@ fn places(areas: Option<&BTreeSet<Tac>>) -> String {
 fn list(things: impl IntoIterator<Item = impl fmt::Display>) -> String {
     let things: Vec<_> = things.into_iter().map(|it| it.to_string()).collect();
     things.join(", ")
+}
+
+fn change_name(change: &Change) -> String {
+    let named = |what: &str, names: &[String]| {
+        (!names.is_empty()).then(|| format!("{what} {}", list(names)))
+    };
+    let parts = [
+        named("phones", &change.phones),
+        named("groups", &change.groups),
+        named("steps", &change.steps),
+    ];
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    format!("somebody adds {}", parts.join("; "))
 }
 
 fn uplink_name(uplink: &gnb::Uplink) -> String {
@@ -904,8 +921,19 @@ fn opened_session(
 }
 
 fn changed_session(session: PduSessionId, ambr: Ambr, flows: &[FlowDescription]) -> String {
-    let flows =
-        (flows.iter()).map(|flow| format!(", flow {} with 5QI {}", flow.flow, flow.five_qi.get()));
+    let flows = flows.iter().map(|flow| {
+        let guaranteed = flow.rates.map(|rates| {
+            let (down, up) = (rates.guaranteed_downlink, rates.guaranteed_uplink);
+            format!(
+                " and at least {} to it and {} from it",
+                rate(down),
+                rate(up)
+            )
+        });
+        let guaranteed = guaranteed.unwrap_or_default();
+        let number = flow.five_qi.get();
+        format!(", flow {} with 5QI {number}{guaranteed}", flow.flow)
+    });
     let flows: Vec<_> = flows.collect();
     format!(
         "has a changed data session {session}: up to {} to the phone and {} from it{}",
@@ -1288,7 +1316,10 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_codec::{
+        nas::sm::SmCause,
+        session::{FiveQi, FlowRates},
+    };
     use rusty_core_node::{Observer, RunEvent, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{AnyNode, Simulation};
@@ -1296,6 +1327,17 @@ mod tests {
     use rusty_core_ue::{Event, SessionEnd, SessionFailure};
 
     use super::*;
+
+    /// What was added.
+    struct Said(Vec<String>);
+
+    impl Observer<AnyNode> for Said {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, rusty_core_setup::Event>) {
+            if let EventKind::Reported(rusty_core_setup::Event::Changed(change)) = &event.kind {
+                self.0.push(change_name(change));
+            }
+        }
+    }
 
     /// How many events have a description, and how many do not.
     #[derive(Default)]
@@ -1311,6 +1353,24 @@ mod tests {
     }
 
     #[test]
+    fn tells_what_somebody_adds_to_a_run() {
+        let yaml = include_str!("../../../../scenarios/one-ping.yaml");
+        let mut playback = rusty_core_playback::Playback::new(yaml).unwrap();
+        let added = "
+phones:
+  late: {supi: imsi-999700000000901, gnb: gnb-1}
+  later: {supi: imsi-999700000000902, gnb: gnb-1}
+timeline:
+  begin: {at: 0s, who: late, do: register}
+  cut: {at: 1s, who: gnb-1, do: disconnect}
+";
+        let mut said = Said(Vec::new());
+        playback.change(added, &mut said).unwrap();
+        let text = "somebody adds phones late, later; steps begin, cut";
+        assert_eq!(said.0, [text]);
+    }
+
+    #[test]
     fn it_is_known_without_a_description_whether_there_is_one() {
         let mut described = Described::default();
         let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scenarios");
@@ -1322,6 +1382,30 @@ mod tests {
             simulation.sim.run_until(end, &mut described);
         }
         assert!(described.0.iter().all(|&count| count > 100));
+    }
+
+    #[test]
+    fn tells_the_guaranteed_rate_of_a_flow() {
+        let rate = |kbps: u64| BitRate::new(kbps * 1000).unwrap();
+        let ambr = Ambr {
+            downlink: rate(2000),
+            uplink: rate(1000),
+        };
+        let flow = FlowDescription {
+            flow: Qfi::new(2).unwrap(),
+            five_qi: FiveQi::new(1).unwrap(),
+            rates: Some(FlowRates {
+                guaranteed_downlink: rate(64),
+                guaranteed_uplink: rate(32),
+                maximum_downlink: rate(128),
+                maximum_uplink: rate(96),
+            }),
+        };
+        assert_eq!(
+            changed_session(PduSessionId::new(1).unwrap(), ambr, &[flow]),
+            "has a changed data session 1: up to 2 Mbit/s to the phone and 1 Mbit/s from it, \
+             flow 2 with 5QI 1 and at least 64 kbit/s to it and 32 kbit/s from it"
+        );
     }
 
     /// No scenario leads to some of these.
@@ -1375,6 +1459,7 @@ mod tests {
                     flows: vec![FlowDescription {
                         flow: Qfi::new(1).unwrap(),
                         five_qi: FiveQi::new(8).unwrap(),
+                        rates: None,
                     }],
                 },
                 "has a changed data session 1: up to 20 Mbit/s to the phone and 1500 kbit/s from \

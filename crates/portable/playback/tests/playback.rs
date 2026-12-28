@@ -395,11 +395,11 @@ fn refuses_files_that_are_not_a_snapshot() {
 #[test]
 fn refuses_another_format_or_version() {
     let mut other = file();
-    other["format"] = 2.into();
+    other["format"] = 1.into();
     // Its content can be anything.
     other["place"] = "elsewhere".into();
     let refused = error(other.to_string().as_bytes());
-    assert!(matches!(refused, RestoreError::Format(2)), "{refused}");
+    assert!(matches!(refused, RestoreError::Format(1)), "{refused}");
 
     let mut other = file();
     other["version"] = "0.0.1".into();

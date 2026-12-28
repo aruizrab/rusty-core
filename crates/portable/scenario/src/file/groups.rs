@@ -1,12 +1,13 @@
 //! The section `groups` as written.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::load::{Burst, InvalidBurst};
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
 use super::radio::MobilityFile;
@@ -25,7 +26,7 @@ const MAX_PHONES: u32 = 500_000;
 
 /// Phones that have the same configuration. They are called like the group, followed by a
 /// hyphen and their number from 1.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GroupFile {
     /// How many phones the group has. All groups together have at most 500000.
@@ -89,14 +90,23 @@ pub(super) struct GroupFile {
     server: Option<Spanned<Name>>,
     /// How the phones move, from when they first register on. If absent, they are nowhere, and always
     /// hear their gNB.
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "shared")]
     #[schemars(with = "MobilityFile", transform = without_default)]
-    pub(super) mobility: Option<Spanned<MobilityFile>>,
+    pub(super) mobility: Option<Arc<Spanned<MobilityFile>>>,
+}
+
+/// A long path is there only once, however often the group is copied.
+fn shared<'de, T, D>(deserializer: D) -> Result<Option<Arc<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(|value| Some(Arc::new(value)))
 }
 
 /// Bursts of packets that a phone sends to a host in the data network, and what it gets
 /// back.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TrafficFile {
     /// Time from one burst of a phone to its next, and before its first. An average if
@@ -116,7 +126,7 @@ struct TrafficFile {
 }
 
 /// Packets that are sent at once.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BurstFile {
     /// How many packets.
@@ -139,7 +149,15 @@ impl GroupFile {
         self.device.is_some() || self.traffic.is_some()
     }
 
-    fn last_supi(&self) -> Option<Supi> {
+    /// Other phones like these.
+    pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
+        let mut copy = self.clone();
+        copy.count = count;
+        copy.first_supi = first_supi;
+        copy
+    }
+
+    pub(super) fn last_supi(&self) -> Option<Supi> {
         let last = self.count.value.checked_sub(1)?;
         self.first_supi.value.plus(last)
     }
@@ -342,10 +360,9 @@ impl File {
 
         let plmn = self.network.plmn;
         let supi = &group.first_supi;
-        let belongs = |supi| matches!(supi, Supi::Imsi(imsi) if imsi.msin(plmn).is_some());
-        if !belongs(supi.value) {
+        if !self.has_supi(supi.value) {
             problems.add(supi.referenced, super::foreign_supi(plmn));
-        } else if count.value > 0 && !group.last_supi().is_some_and(belongs) {
+        } else if count.value > 0 && !group.last_supi().is_some_and(|last| self.has_supi(last)) {
             problems.add(
                 supi.referenced,
                 format!("network {plmn} has too few identities after this one for all phones"),
@@ -364,7 +381,7 @@ impl File {
         let gnbs = group.gnbs.value.iter();
         problems.repeats(
             gnbs.map(|gnb| (gnb.referenced, &gnb.value)).collect(),
-            |gnb, line| format!("{gnb} is already on line {line}"),
+            |gnb, place| format!("{gnb} is already {place}"),
         );
 
         if let Some(slice) = &group.slice {
@@ -393,6 +410,11 @@ impl File {
                 problems.add(at, message);
             }
         }
+    }
+
+    /// Whether this is an identity of the network.
+    pub(super) fn has_supi(&self, supi: Supi) -> bool {
+        matches!(supi, Supi::Imsi(imsi) if imsi.msin(self.network.plmn).is_some())
     }
 
     /// Reports each group that has an identity of another one or of a listed phone.
@@ -436,9 +458,7 @@ impl File {
                     } else {
                         (before, &range)
                     };
-                found
-                    .entry(place(group))
-                    .or_insert((group.at, other.at.line()));
+                found.entry(place(group)).or_insert((group.at, other.at));
             }
             if furthest
                 .as_ref()
@@ -447,9 +467,18 @@ impl File {
                 furthest = Some(range);
             }
         }
-        for (at, line) in found.into_values() {
-            let message = format!("this group and line {line} would share a SUPI");
-            problems.add(at, message);
+        for (at, other) in found.into_values() {
+            if problems.is_known(at) {
+                let message = "a group of the run has this SUPI already".to_owned();
+                problems.add(other, message);
+            } else if problems.is_known(other) {
+                let message = "the run already has a phone with a SUPI of this group".to_owned();
+                problems.add(at, message);
+            } else {
+                let line = problems.line(other);
+                let message = format!("this group and line {line} would share a SUPI");
+                problems.add(at, message);
+            }
         }
     }
 }
