@@ -3,14 +3,20 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
 
-use rusty_core_codec::nas::{ConfigurationUpdateCommand, GmmCause, RegistrationAccept};
+use rusty_core_codec::{
+    nas::{ConfigurationUpdateCommand, GmmCause, RegistrationAccept, SecurityContext},
+    ngap::ChainingCount,
+    rrc::{HandoverCommand, arrival_code},
+};
+use rusty_core_crypto::{TargetCell, key::KAmf};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
 use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, refusals::forbids_area,
+    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, radio_keys::RadioKeys,
+    refusals::forbids_area,
 };
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
@@ -26,6 +32,8 @@ pub struct Cells {
     pub gnbs: Vec<Option<NodeId>>,
     /// The tracking area that each cell broadcasts, in the same order.
     pub areas: Vec<Tai>,
+    /// The physical cell identity of each, at most 1007 (TS 38.331 §6.3.2), in the same order.
+    pub identities: Vec<u16>,
 }
 
 impl Cells {
@@ -41,6 +49,13 @@ impl Cells {
     fn area(&self, gnb: NodeId) -> Option<Tai> {
         let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
         self.areas.get(number).copied()
+    }
+
+    /// What the key for a gNB depends on.
+    fn target(&self, gnb: NodeId) -> Option<TargetCell> {
+        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
+        let cell = self.map.cells().get(number)?;
+        TargetCell::new(*self.identities.get(number)?, cell.arfcn).ok()
     }
 
     /// The strongest gNB that the phone may use, the first of them if there are several. `refused`
@@ -100,6 +115,8 @@ pub(crate) struct Moving {
     refused_until: Time,
     /// Where the phone last tried to connect or to update its registration.
     tried_in: Option<Tai>,
+    /// What the keys for its gNBs come from, once it has keys for the core.
+    keys: Option<RadioKeys>,
 }
 
 impl Moving {
@@ -113,6 +130,7 @@ impl Moving {
             refused_in: Vec::new(),
             refused_until: Time::ZERO,
             tried_in: None,
+            keys: None,
         }
     }
 
@@ -370,13 +388,20 @@ impl Phone {
     pub(crate) fn hand_over(
         &mut self,
         to: NodeId,
-        identity: u16,
+        command: HandoverCommand,
         without: &[PduSessionId],
         ctx: &mut Ctx<'_>,
     ) {
         let has_radio = self.has_radio();
         // One that does not move never asked for it.
-        let Some(moving) = self.moving.as_mut().filter(|_| has_radio) else {
+        let moving = self.moving.as_mut().filter(|_| has_radio);
+        let moving = moving.and_then(|moving| {
+            let cell = moving.movement.cells.target(to)?;
+            let keys = moving.keys.as_mut()?;
+            let key = keys.move_to(cell, command.chaining_count, command.has_new_key);
+            Some((*arrival_code(key).as_bytes(), moving))
+        });
+        let Some((code, moving)) = moving else {
             let from = self.gnb;
             ctx.emit(|| Event::Unexpected { from });
             return;
@@ -387,8 +412,50 @@ impl Phone {
         if let State::Registered(registered) = &mut self.state {
             registered.sessions.deactivate(without);
         }
-        ctx.send(to, Message::Uplink(Uplink::Arrive(identity)));
+        let arrive = Uplink::Arrive {
+            identity: command.identity,
+            code,
+        };
+        ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });
+    }
+
+    /// The gNB of the phone uses a key from its latest one for the core from now on.
+    pub(crate) fn take_new_key(&mut self, count: ChainingCount, ctx: &mut Ctx<'_>) {
+        let from = self.gnb;
+        let has_radio = self.has_radio();
+        let moving = self.moving.as_mut().filter(|_| has_radio);
+        let taken = moving.and_then(|moving| {
+            let cell = moving.movement.cells.target(from)?;
+            Some(moving.keys.as_mut()?.move_to(cell, count, true))
+        });
+        if taken.is_none() {
+            ctx.emit(|| Event::Unexpected { from });
+        }
+    }
+
+    /// The phone connects with a message that these keys protect.
+    pub(crate) fn connects_with(&mut self, keys: &SecurityContext) {
+        let known = self.moving.as_mut().and_then(|moving| moving.keys.as_mut());
+        if let (Some(known), Some(count)) = (known, keys.last_sent()) {
+            known.connect(count);
+        }
+    }
+
+    /// The phone answered a Security Mode Command, after which these keys protect what it says. If
+    /// they are new, they come from `k_amf`.
+    ///
+    /// If that answer got lost, the network has the count of the next one. If only the network
+    /// thinks so, a handover fails, and the phone connects again.
+    pub(crate) fn secured_with(
+        &mut self,
+        k_amf: Option<KAmf>,
+        keys: &SecurityContext,
+        is_served: bool,
+    ) {
+        if let (Some(moving), Some(count)) = (&mut self.moving, keys.last_sent()) {
+            RadioKeys::change(&mut moving.keys, k_amf, count, is_served);
+        }
     }
 
     /// Measures all cells. A phone that is free takes the one that it hears best. One in service

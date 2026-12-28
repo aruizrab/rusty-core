@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=../docs/scenario.schema.json
 #
-# Four phones misbehave among honest ones: one replays its own messages, one floods the core
-# with registrations, one sends malformed messages, and one uses wrong keys. The run fails if
-# an honest phone does not get what it asks for.
+# Five phones misbehave among honest ones: one replays its own messages, one floods the core
+# with registrations, one sends malformed messages, one uses wrong keys, and one claims to come
+# from another gNB. The run fails if an honest phone does not get what it asks for.
 # The format is described in docs/scenarios.md.
 format: 2
 seed: 1
@@ -35,6 +35,9 @@ phones:
   impostor:
     supi: imsi-999700000000005
     gnb: gnb-2
+  thief:
+    supi: imsi-999700000000006
+    gnb: gnb-1
 
 groups:
   meters:
@@ -62,6 +65,7 @@ timeline:
   breaks: {at: 5s, who: broken, do: malformed, every: 20ms, times: 500}
   impostor-joins: {at: 1s, who: impostor, do: register}
   pretends: {at: 5s, who: impostor, do: wrong_keys, every: 100ms, times: 100}
+  steals: {at: 5s, who: thief, do: take_over, every: 100ms, times: 100}
 
   # Whoever stops misbehaving is served like anyone else.
   flooder-joins: {at: 40s, who: flooder, do: register}

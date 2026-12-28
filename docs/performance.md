@@ -95,8 +95,9 @@ without `mobility`, this took:
 | Nothing recorded | 121 to 127 s | 1.2 to 1.3 ms | 1.03 GiB |
 | Everything recorded | 170 s | 1.7 ms | 1.07 GiB, and 13 GB of files |
 
-**Phones that move miss the targets of time and memory**, which are about phones that register and open a data
-session. [#409](https://github.com/aruizrab/rusty-core/issues/409) has the rest of the work. A longer
+**The targets of time and memory do not have to hold for phones that move.** They are about phones that register and
+open a data session. The maintainer accepted about 2 minutes for 100,000 moving phones on 28 December 2026
+([#409](https://github.com/aruizrab/rusty-core/issues/409)), until large runs of this kind matter more. A longer
 `measure_every` makes a run faster nearly in proportion.
 
 About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
