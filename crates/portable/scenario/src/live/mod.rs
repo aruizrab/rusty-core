@@ -265,7 +265,7 @@ impl Configuration {
             problems.repeats(
                 each.map(|address| (address.referenced, address.value.to_canonical()))
                     .collect(),
-                |address, line| format!("the address {address} is already on line {line}"),
+                |address, place| format!("the address {address} is already {place}"),
             );
         }
         if let Some(address) = &file.n3.address {
@@ -285,7 +285,7 @@ impl Configuration {
                 .clone()
                 .map(|interface| (interface.referenced, interface.value.0))
                 .collect(),
-            |_, line| format!("this interface is already on line {line}"),
+            |_, place| format!("this interface is already {place}"),
         );
         for interface in interfaces {
             if interface.value.0 == Interface::N1 {
@@ -351,7 +351,7 @@ fn check_gnbs(gnbs: &Spanned<Vec<GnbFile>>, core: Ipv4Addr, problems: &mut Probl
     let ids = gnbs.value.iter();
     problems.repeats(
         ids.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
-        |id, line| format!("gNB {id} is already on line {line}"),
+        |id, place| format!("gNB {id} is already {place}"),
     );
     for gnb in &gnbs.value {
         for address in &gnb.addresses.value {

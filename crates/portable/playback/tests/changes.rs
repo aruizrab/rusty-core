@@ -1,0 +1,1024 @@
+//! What somebody adds to a run while it goes on happens, has the addition as its cause, and
+//! happens again in the same way when the run is restored.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use rusty_core_dataset::Rows;
+use rusty_core_node::{EventId, NodeId, Observer, RunEvent, Time};
+use rusty_core_playback::{
+    ChangeError, Playback, Progress, RestoreError, Restoring, Snapshot, Until,
+};
+use rusty_core_setup::{AnyNode, Event, Message, TIMELINE, TIMELINE_NAME, Timer, antennas};
+use serde_json::{Value, json};
+
+const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const SLICES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
+const POLICIES: &str = include_str!("../../../../scenarios/policy-changes.yaml");
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+/// Nothing happens in it by itself.
+const EMPTY: &str = "
+format: 2
+seed: 3
+network: {plmn: 999-70, slices: ['1'], security: {concealment: profile_a}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: '000001'}
+  gnb-2: {id: 000002/24, tracking_area: '000001'}
+phones: {}
+timeline: {}
+capture: {interfaces: []}
+stop: {at: 20s}
+";
+
+/// Every event of a run as a line of the event table.
+#[derive(Clone)]
+struct Lines {
+    rows: Rows,
+    names: BTreeMap<NodeId, String>,
+    steps: usize,
+    text: Vec<String>,
+}
+
+impl Lines {
+    fn new(playback: &Playback) -> Self {
+        let simulation = playback.simulation();
+        let mut names = simulation.names.clone();
+        names.insert(TIMELINE, TIMELINE_NAME.to_owned());
+        Self {
+            rows: Rows::new(simulation.steps.clone(), antennas(playback.scenario())),
+            names,
+            steps: simulation.steps.len(),
+            text: Vec::new(),
+        }
+    }
+
+    /// Has to be called after each change.
+    fn learn(&mut self, playback: &Playback) {
+        let simulation = playback.simulation();
+        self.names.extend(simulation.names.clone());
+        let new = simulation.steps.iter().skip(self.steps).cloned();
+        self.rows.add_steps(new.collect());
+        self.steps = simulation.steps.len();
+    }
+
+    fn json(&self) -> impl Iterator<Item = Value> {
+        (self.text.iter()).map(|line| serde_json::from_str(line).unwrap())
+    }
+
+    /// The name of the message or fault, and the node, of all events that go back to this one.
+    fn follow(&self, cause: EventId) -> Vec<(String, String)> {
+        let mut known = vec![cause.as_u64()];
+        let mut found = Vec::new();
+        for row in self.json() {
+            if row["cause"]
+                .as_u64()
+                .is_some_and(|cause| known.contains(&cause))
+            {
+                known.push(row["id"].as_u64().unwrap());
+                let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+                found.push((text("node"), text("name")));
+            }
+        }
+        found
+    }
+
+    fn has(&self, node: &str, name: &str) -> bool {
+        self.json()
+            .any(|row| row["node"] == node && row["name"] == name)
+    }
+}
+
+impl Observer<AnyNode> for Lines {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let row = self.rows.next(event, &self.names).unwrap();
+        let content = row.content;
+        let data = content
+            .data
+            .map(|data| serde_json::from_str(&data).unwrap());
+        let line = json!({
+            "id": row.id,
+            "cause": row.cause,
+            "label": row.label,
+            "time_ns": row.time_ns,
+            "node": row.node,
+            "kind": row.kind,
+            "peer": row.peer,
+            "timer": row.timer,
+            "expires_ns": row.expires_ns,
+            "interface": content.interface,
+            "name": content.name,
+            "octets": content.octets,
+            "data": data.unwrap_or(Value::Null),
+        });
+        self.text.push(line.to_string());
+    }
+}
+
+fn start(yaml: &str) -> Playback {
+    Playback::new(yaml).expect("a scenario that can run")
+}
+
+fn play_to(playback: &mut Playback, millis: u64, lines: &mut Lines) {
+    let time = Time::ZERO.after(Duration::from_millis(millis));
+    playback.advance(Until::Time(time), u64::MAX, lines);
+}
+
+fn to_the_end(playback: &mut Playback, lines: &mut Lines) {
+    let end = playback.advance(Until::Time(Time::MAX), u64::MAX, lines);
+    assert_eq!(end, Progress::Ended);
+}
+
+fn change(playback: &mut Playback, yaml: &str, lines: &mut Lines) -> EventId {
+    let event = playback.change(yaml, lines).unwrap_or_else(|error| {
+        panic!("{error}\n{yaml}");
+    });
+    lines.learn(playback);
+    event
+}
+
+/// Restores a snapshot from its file.
+fn restore(snapshot: &Snapshot) -> (Playback, Lines) {
+    let snapshot = Snapshot::from_json(snapshot.to_json().as_bytes()).unwrap();
+    let (mut playback, restoring) = Restoring::start(snapshot).unwrap();
+    let mut lines = Lines::new(&playback);
+    while !restoring.advance(&mut playback, 1000, &mut lines).unwrap() {
+        lines.learn(&playback);
+    }
+    (playback, lines)
+}
+
+fn is_registered(playback: &Playback, name: &str) -> bool {
+    let simulation = playback.simulation();
+    let mut names = simulation.names.iter();
+    let (id, _) = names.find(|(_, other)| *other == name).unwrap();
+    let Some(AnyNode::Phone(phone)) = simulation.sim.node(*id) else {
+        panic!("{name} is no phone");
+    };
+    phone.is_registered()
+}
+
+const PHONE: &str = "
+phones:
+  late: {supi: imsi-999700000000901, gnb: gnb-1}
+timeline:
+  late-registers: {at: 0s, who: late, do: register}
+  late-connects: {at: 200ms, who: late, do: open_session}
+  late-pings: {at: 400ms, who: late, do: ping}
+";
+
+const GROUP: &str = "
+groups:
+  crowd:
+    count: 5
+    first_supi: imsi-999700000000910
+    gnbs: [gnb-1]
+    open_session_after: 100ms
+    traffic: {every: 200ms, uplink: {packets: 2, octets: 100}}
+timeline:
+  crowd-arrives: {at: 10ms, who: crowd, do: register, over: 100ms}
+";
+
+const TROUBLE: &str = "
+timeline:
+  b-restart: {at: 50ms, do: restart, who: udm}
+  a-lossy: {at: 1ms, do: drop, who: {interface: sbi}, chance: 20%, for: 100ms}
+  c-cut: {at: 60ms, do: disconnect, who: gnb-1}
+";
+
+fn check_repeats(yaml: &str, pieces: [&str; 4]) {
+    let mut whole = start(yaml);
+    let mut lines = Lines::new(&whole);
+    let mut saved = vec![whole.snapshot().unwrap()];
+    let mut at = 0;
+    // Also twice at the same place, at places between two steps, and at time zero.
+    for piece in pieces {
+        change(&mut whole, piece, &mut lines);
+        saved.push(whole.snapshot().unwrap());
+        whole.advance(Until::Steps(3), u64::MAX, &mut lines);
+        saved.push(whole.snapshot().unwrap());
+        at += 250;
+        play_to(&mut whole, at, &mut lines);
+        saved.push(whole.snapshot().unwrap());
+    }
+    play_to(&mut whole, 3000, &mut lines);
+    let end = whole.snapshot().unwrap();
+    assert_eq!(end.actions().len(), 4);
+    saved.push(end.clone());
+
+    for snapshot in saved {
+        let (mut restored, mut again) = restore(&snapshot);
+        assert_eq!(restored.snapshot().unwrap(), snapshot);
+        assert!(lines.text.starts_with(&again.text));
+        // What was still to come is added at the same places.
+        for action in &end.actions()[snapshot.actions().len()..] {
+            let steps = action.place.steps - restored.place().steps;
+            restored.advance(Until::Steps(steps), u64::MAX, &mut again);
+            if action.place.settled {
+                restored.advance(Until::Time(action.place.time), u64::MAX, &mut again);
+            }
+            assert_eq!(restored.place(), action.place);
+            change(&mut restored, &action.added, &mut again);
+        }
+        play_to(&mut restored, 3000, &mut again);
+        assert!(again.text == lines.text, "saved at {:?}", snapshot.place());
+        assert_eq!(restored.snapshot().unwrap(), end);
+    }
+}
+
+const MOBILITY: &str = "
+    mobility:
+      model: path
+      points: [{x: 0, y: 30}, {x: 1000, y: 30}]
+      speed: 500km/h
+";
+
+/// A group that goes from one gNB to another.
+fn moving(group: &str) -> String {
+    let group = group.replace("gnb-1", "west, east");
+    group.replace("\ntimeline:", &format!("{MOBILITY}timeline:"))
+}
+
+const LEAVE: &str = "timeline: {go: {at: 0s, who: crowd-2, do: deregister}}";
+
+#[test]
+fn a_restored_run_repeats_everything_that_was_added() {
+    check_repeats(EMPTY, [GROUP, PHONE, TROUBLE, LEAVE]);
+}
+
+#[test]
+fn it_does_so_with_copies_of_groups() {
+    let copy = "copies: {more: {of: crowd, count: 3}}";
+    let again = "copies: {most: {of: more, count: 2}}
+timeline: {go: {at: 0s, who: more-3, do: deregister}}";
+    check_repeats(EMPTY, [GROUP, copy, again, TROUBLE]);
+}
+
+#[test]
+fn it_does_so_with_faults_that_were_there_before() {
+    let flood = "timeline: {go: {at: 0s, who: phone-1, do: flood, every: 1ms, times: 5}}";
+    check_repeats(FAULTS, [flood, TROUBLE, PHONE, GROUP]);
+}
+
+#[test]
+fn it_does_so_with_phones_that_move() {
+    let group = moving(GROUP);
+    let phone = PHONE.replace("gnb-1", "middle");
+    let trouble = TROUBLE.replace("gnb-1", "middle");
+    check_repeats(MOVING, [&group, &trouble, &phone, LEAVE]);
+}
+
+/// Nobody moves in this one, so its gNBs do not know each other at first.
+#[test]
+fn new_phones_can_go_from_one_gnb_to_another() {
+    let (start_of_file, _) = MOVING.split_once("groups:").unwrap();
+    let yaml =
+        format!("{start_of_file}timeline: {{}}\ncapture: {{interfaces: []}}\nstop: {{at: 20s}}\n");
+    let group = moving(GROUP);
+    let restart = "timeline: {again: {at: 3s, do: restart, who: east}}";
+    for (first, second) in [(&*group, restart), (restart, &*group)] {
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 1000, &mut lines);
+        assert!(!lines.has("west", "XnSetUp"));
+        change(&mut playback, first, &mut lines);
+        play_to(&mut playback, 1001, &mut lines);
+        let event = change(&mut playback, second, &mut lines);
+        play_to(&mut playback, 3000, &mut lines);
+        assert!(lines.has("west", "XnSetUp"), "{:#?}", lines.follow(event));
+        assert!(!lines.has("middle", "XnSetUp"));
+        to_the_end(&mut playback, &mut lines);
+        for phone in ["crowd-1", "crowd-5"] {
+            assert!(lines.has(phone, "Arrive"), "{phone} stayed");
+        }
+        let set_up = lines.json().filter(|row| row["name"] == "XnSetUp");
+        // At first and after the restart, once on each side.
+        assert_eq!(set_up.count(), 4);
+        let added = lines
+            .json()
+            .filter(|row| row["kind"] == "sent" && row["name"] == "AddNeighbor");
+        assert_eq!(added.count(), 2);
+    }
+    let more = group.replace("crowd", "more").replace("910", "920");
+    let more = more.replace("east", "middle, east");
+    check_repeats(&yaml, [&group, restart, LEAVE, &more]);
+}
+
+/// Somebody can add it between two messages of the same moment.
+#[test]
+fn a_fault_begins_before_it_strikes() {
+    let yaml = PING.replace("at: 1s", "at: 0s");
+    let mut has_struck = false;
+    for steps in 0..60 {
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        playback.advance(Until::Steps(steps), u64::MAX, &mut lines);
+        let piece = "timeline: {odd: {at: 0s, for: 1ns, who: {interface: n2}, do: drop}}";
+        change(&mut playback, piece, &mut lines);
+        let soon = playback.place().time.after(Duration::from_millis(10));
+        playback.advance(Until::Time(soon), u64::MAX, &mut lines);
+        let place = |name: &str| lines.json().position(|row| row["name"] == name);
+        let began = lines
+            .json()
+            .position(|row| row["name"] == "Began" && row["data"]["step"] == "odd");
+        let struck = place("Dropped");
+        assert!(began.is_some());
+        assert!(struck.is_none_or(|struck| Some(struck) > began), "{steps}");
+        has_struck |= struck.is_some();
+    }
+    assert!(has_struck);
+}
+
+/// Its phones wait at the beginning of their way until somebody tells them to register.
+#[test]
+fn a_phone_leaves_when_it_registers() {
+    let (group, _) = GROUP.split_once("timeline:").unwrap();
+    let group = group.replace("gnb-1", "west, east") + MOBILITY;
+    let places = |planned: &str| {
+        let mut playback = start(MOVING);
+        let mut lines = Lines::new(&playback);
+        let piece = format!("{group}timeline: {{{planned}}}");
+        change(&mut playback, &piece, &mut lines);
+        play_to(&mut playback, 4000, &mut lines);
+        assert!(!is_registered(&playback, "crowd-1"));
+        let step = "timeline: {go: {at: 0s, who: crowd-1, do: register}}";
+        change(&mut playback, step, &mut lines);
+        play_to(&mut playback, 8000, &mut lines);
+        let places = lines
+            .json()
+            .filter(|row| row["node"] == "crowd-1" && row["name"] == "Measured");
+        places
+            .map(|row| row["data"]["position"].clone())
+            .collect::<Vec<_>>()
+    };
+    let unplanned = places("");
+    assert_eq!(unplanned[0], json!({ "x": 0, "y": 3000 }));
+    assert_ne!(unplanned.last(), unplanned.first());
+    // Also if it would have done so later.
+    let early = places("later: {at: 15s, who: crowd, do: register}");
+    assert_eq!(early, unplanned);
+}
+
+#[test]
+fn new_phones_register_and_reach_the_data_network() {
+    for (yaml, first) in [(EMPTY, 0), (EMPTY, 700), (PING, 2500)] {
+        let mut playback = start(yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, first, &mut lines);
+        let phone = change(&mut playback, PHONE, &mut lines);
+        play_to(&mut playback, first + 900, &mut lines);
+        change(&mut playback, GROUP, &mut lines);
+        play_to(&mut playback, first + 1500, &mut lines);
+        for name in ["late", "crowd-1", "crowd-5"] {
+            assert!(is_registered(&playback, name), "{name}");
+        }
+        assert!(
+            lines.has("late", "PingAnswered"),
+            "{:#?}",
+            lines.follow(phone)
+        );
+
+        // What happened goes back to who wanted it.
+        let followed = lines.follow(phone);
+        let seen = |node: &str, name: &str| followed.contains(&(node.to_owned(), name.to_owned()));
+        for (node, name) in [
+            ("timeline", "Register"),
+            ("late", "RegistrationRequest"),
+            ("amf", "InitialUeMessage"),
+            ("udm", "GenerateAuthData"),
+            ("late", "PingAnswered"),
+        ] {
+            assert!(seen(node, name), "{name} of {node} in {followed:?}");
+        }
+        let row = lines
+            .json()
+            .find(|row| row["id"] == phone.as_u64())
+            .unwrap();
+        assert_eq!(row["time_ns"], first * 1_000_000);
+        assert_eq!(row["kind"], "reported");
+        assert_eq!(row["name"], "Changed");
+        assert_eq!(row["data"]["phones"], json!(["late"]));
+        let steps = json!(["late-connects", "late-pings", "late-registers"]);
+        assert_eq!(row["data"]["steps"], steps);
+    }
+}
+
+/// Each kind of fault and misbehavior, with something that shows that it happened.
+#[test]
+fn everything_that_a_timeline_can_do_can_be_done_live() {
+    for (piece, node, name) in [
+        (
+            "timeline: {odd: {at: 0s, do: restart, who: udm}}",
+            "udm",
+            "Restarted",
+        ),
+        (
+            "timeline: {odd: {at: 0s, do: restart, who: amf}}",
+            "gnb-1",
+            "Disconnected",
+        ),
+        (
+            "timeline: {odd: {at: 5ms, do: disconnect, who: gnb-1}}",
+            "gnb-1",
+            "Disconnected",
+        ),
+        (
+            "timeline: {odd: {at: 0s, do: drop, who: {interface: n2}}}",
+            "gnb-1",
+            "Dropped",
+        ),
+        (
+            "timeline: {odd: {at: 0s, do: delay, by: 3ms, who: {interface: n2}}}",
+            "gnb-1",
+            "Delayed",
+        ),
+        (
+            "timeline: {odd: {at: 0s, do: change, who: {interface: n2}}}",
+            "gnb-1",
+            "Changed",
+        ),
+        (
+            "timeline: {odd: {at: 0s, do: duplicate, who: {interface: n2}}}",
+            "gnb-1",
+            "Duplicated",
+        ),
+    ] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2500, &mut lines);
+        let event = change(&mut playback, piece, &mut lines).as_u64();
+        let step = "timeline: {go: {at: 10ms, who: phone-1, do: deregister}}";
+        change(&mut playback, step, &mut lines);
+        play_to(&mut playback, 2600, &mut lines);
+        let mut rows = lines.json().filter(|row| row["kind"] == "fault");
+        let row = rows.find(|row| row["node"] == node).unwrap();
+        let text = row.to_string();
+        assert!(
+            text.contains(name) && text.contains("odd"),
+            "{piece}: {text}"
+        );
+        if text.contains("Restarted") || text.contains("Disconnected") {
+            // It is the cause of the step, which is the cause of the fault.
+            let began = lines.json().find(|other| other["id"] == row["cause"]);
+            assert_eq!(began.unwrap()["cause"], event, "{piece}");
+        }
+    }
+    for (how, name, reaches) in [
+        ("replay", "NothingToReplay", "amf"),
+        ("flood", "", "amf"),
+        ("malformed", "", "amf"),
+        ("wrong_keys", "", "amf"),
+        ("take_over", "", "gnb-1"),
+    ] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2500, &mut lines);
+        let piece =
+            format!("timeline: {{go: {{at: 0s, who: phone-1, do: {how}, every: 1ms, times: 3}}}}");
+        let event = change(&mut playback, &piece, &mut lines);
+        play_to(&mut playback, 2900, &mut lines);
+        let followed = lines.follow(event);
+        assert!(
+            !followed
+                .iter()
+                .any(|(_, found)| found == name && !name.is_empty()),
+            "{how}"
+        );
+        let reached = followed.iter().filter(|(node, _)| node == reaches).count();
+        assert!(reached >= 3, "{how}: {followed:?}");
+    }
+}
+
+/// Steps that change the network, and are undone.
+#[test]
+fn slices_and_policies_change_live_too() {
+    for (yaml, piece, node, name) in [
+        (
+            SLICES,
+            "timeline: {odd: {at: 1ms, for: 200ms, who: nssf, do: withdraw_slice, slice: \"1\"}}",
+            "amf",
+            "SlicesChanged",
+        ),
+        (
+            POLICIES,
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, slice: \"2\", uplink: 3Mbps}}",
+            "pcf",
+            "PolicyChanged",
+        ),
+        (
+            POLICIES,
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, phone_rate: {uplink: 3Mbps, downlink: 3Mbps}}}",
+            "pcf",
+            "PhonesLimited",
+        ),
+    ] {
+        let mut playback = start(yaml);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 2500, &mut lines);
+        let event = change(&mut playback, piece, &mut lines);
+        play_to(&mut playback, 2990, &mut lines);
+        let followed = lines.follow(event);
+        let seen = |node: &str, name: &str| followed.contains(&(node.to_owned(), name.to_owned()));
+        assert!(seen(node, name), "{name} of {node} in {followed:?}");
+        let undone = lines.json().find(|row| row["name"] == "Undone").unwrap();
+        assert_eq!(undone["cause"], event.as_u64());
+        assert_eq!(undone["time_ns"], 2_701_000_000_u64);
+        // It would overlap with the first one.
+        let again = piece.replace("odd", "again").replace("1ms", "0s");
+        change(&mut playback, &again, &mut lines);
+        let error = playback.change(&piece.replace("odd", "third"), &mut lines);
+        assert!(matches!(error, Err(ChangeError::Scenario(_))), "{piece}");
+    }
+}
+
+/// New phones use the UPFs and servers of the run, and a step can name them.
+#[test]
+fn new_phones_reach_the_servers_of_the_run() {
+    let user_plane = "servers: {cache: {}}, upfs: {center: {servers: [internet]}, \
+                      edge: {gnbs: [gnb-2], servers: [cache], upfs: []}}, security:";
+    let yaml = EMPTY.replace("security:", user_plane);
+    let mut playback = start(&yaml);
+    let mut lines = Lines::new(&playback);
+    let phone = |gnb: &str| {
+        format!(
+            "phones: {{late: {{supi: imsi-999700000000901, gnb: {gnb}}}}}\ntimeline:\n  \
+             in: {{at: 0s, who: late, do: register}}\n  \
+             open: {{at: 1s, who: late, do: open_session}}\n  \
+             ask: {{at: 2s, who: late, do: ping, server: cache}}"
+        )
+    };
+    let Err(ChangeError::Scenario(problems)) = playback.change(&phone("gnb-1"), &mut lines) else {
+        panic!("no UPF connects gnb-1 with this server");
+    };
+    assert_eq!(problems.iter().map(|it| it.line).collect::<Vec<_>>(), [5]);
+    change(&mut playback, &phone("gnb-2"), &mut lines);
+    play_to(&mut playback, 2500, &mut lines);
+    assert!(lines.has("late", "PingAnswered"));
+    let restart = "timeline: {odd: {at: 0s, do: restart, who: edge}}";
+    let event = change(&mut playback, restart, &mut lines);
+    play_to(&mut playback, 2600, &mut lines);
+    let followed = lines.follow(event);
+    assert!(
+        followed.iter().any(|(node, _)| node == "edge"),
+        "{followed:?}"
+    );
+}
+
+/// It has to know what it sent before, although nobody said then that it would misbehave.
+#[test]
+fn new_phones_can_replay_what_they_sent() {
+    let mut playback = start(EMPTY);
+    let mut lines = Lines::new(&playback);
+    change(&mut playback, PHONE, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let replay = "timeline: {odd: {at: 0s, who: late, do: replay}}";
+    let event = change(&mut playback, replay, &mut lines);
+    play_to(&mut playback, 950, &mut lines);
+    let followed = lines.follow(event);
+    assert!(
+        followed.iter().any(|(node, _)| node == "amf"),
+        "{followed:?}"
+    );
+}
+
+/// The phone is new, so a UDM that restarts from its state at the start would not know it.
+#[test]
+fn a_function_that_restarts_later_knows_the_new_phones() {
+    let mut playback = start(EMPTY);
+    let mut lines = Lines::new(&playback);
+    let restart = "timeline: {odd: {at: 300ms, do: restart, who: udm}}";
+    change(&mut playback, restart, &mut lines);
+    let late = "phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}";
+    change(&mut playback, late, &mut lines);
+    let another = "timeline: {again: {at: 400ms, do: restart, who: udm}}";
+    change(&mut playback, another, &mut lines);
+    for millis in [350, 450] {
+        play_to(&mut playback, millis, &mut lines);
+        assert!(!is_registered(&playback, "late"));
+        let mut copy = playback.clone();
+        let step = "timeline: {go: {at: 0s, who: late, do: register}}";
+        change(&mut copy, step, &mut lines.clone());
+        copy.advance(
+            Until::Time(copy.place().time.after(Duration::from_millis(40))),
+            u64::MAX,
+            &mut (),
+        );
+        assert!(is_registered(&copy, "late"), "{millis}");
+    }
+}
+
+/// Its phones open a session by themselves one second after they register, and send every 100 ms.
+fn talkative(steps: &str) -> String {
+    let group = GROUP.split_once("timeline:").unwrap().0;
+    let group = group.replace("count: 5", "count: 2").replace("100ms", "1s");
+    EMPTY.replace(
+        "timeline: {}",
+        &format!("{}timeline: {{{steps}}}", &group[1..]),
+    )
+}
+
+/// What the phones say, and what they are told, with the time of each.
+fn told(lines: &Lines) -> Vec<String> {
+    let rows = lines.json().filter(|row| {
+        let is_told = row["interface"] == "command";
+        let is_said = row["kind"] == "reported" && row["name"] != "Changed";
+        is_told || is_said
+    });
+    let rows = rows.map(|row| {
+        let part = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        format!(
+            "{} {} {} {} {}",
+            row["time_ns"],
+            part("node"),
+            part("peer"),
+            part("name"),
+            row["data"]
+        )
+    });
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort();
+    rows
+}
+
+/// Everything that happened, in no order for what happens at the same time, and without the
+/// numbers of events and the change itself.
+fn contents(lines: &Lines) -> Vec<String> {
+    let rows = lines.json().filter(|row| row["name"] != "Changed");
+    let contents = rows.map(|mut row| {
+        let time = row["time_ns"].as_u64().unwrap();
+        row["id"].take();
+        row["cause"].take();
+        row["timer"].take();
+        row["label"] = (!row["label"].is_null()).into();
+        format!("{time:020} {row}")
+    });
+    let mut contents: Vec<_> = contents.collect();
+    contents.sort();
+    contents
+}
+
+/// Whatever the program works out from several steps, it has to work out again for new ones.
+#[test]
+fn each_fault_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(FAULTS), 11);
+}
+
+#[test]
+fn each_step_of_a_thief_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/stolen-handover.yaml");
+    assert_eq!(each_step_later(yaml), 4);
+}
+
+#[test]
+fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/several-upfs.yaml");
+    assert_eq!(each_step_later(yaml), 6);
+}
+
+#[test]
+fn each_outage_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(SLICES), 3);
+}
+
+#[test]
+fn each_group_that_moves_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(MOVING), 3);
+}
+
+/// Some follow one another directly.
+#[test]
+fn each_change_of_policy_does_the_same_when_it_is_added_later() {
+    let changes = "timeline:
+  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}
+  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps}
+  d-first: {at: 5s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 1Mbps}}
+  e-next: {at: 6s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 2Mbps}}
+  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", uplink: 9Mbps}
+  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 8Mbps}
+";
+    assert_eq!(
+        each_step_later(&POLICIES.replacen("timeline:\n", changes, 1)),
+        9
+    );
+}
+
+/// Plays a scenario once for each step, which is only added a moment before it begins. Returns how
+/// many there were.
+fn each_step_later(yaml: &str) -> usize {
+    let mut steps = 0;
+    for line in yaml.lines() {
+        let Some((name, step)) = line.trim().split_once(": {at: ") else {
+            continue;
+        };
+        let (at, rest) = step.split_once(", ").unwrap();
+        let millis: u64 = match at.strip_suffix("ms") {
+            Some(millis) => millis.parse().unwrap(),
+            None => at.strip_suffix('s').unwrap().parse::<u64>().unwrap() * 1000,
+        };
+        if line.trim().starts_with('#') || millis == 0 {
+            continue;
+        }
+        steps += 1;
+        // Steps at the same time go in the order of their names, and new ones come last.
+        let whole = yaml.replacen(line, &format!("  zz-{name}: {{at: {at}, {rest}"), 1);
+        let mut whole = start(&whole);
+        let mut expected = Lines::new(&whole);
+        to_the_end(&mut whole, &mut expected);
+        let mut playback = start(&yaml.replacen(line, "", 1));
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, millis - 1, &mut lines);
+        let piece = format!("timeline:\n  zz-{name}: {{at: 1ms, {rest}");
+        change(&mut playback, &piece, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        let (found, expected) = (contents(&lines), contents(&expected));
+        for (found, expected) in found.iter().zip(&expected) {
+            assert_eq!(found, expected, "{line}");
+        }
+        assert_eq!(found.len(), expected.len(), "{line}");
+    }
+    steps
+}
+
+/// What a phone does by itself after it registers depends on all steps, whoever wrote them when.
+#[test]
+fn steps_that_are_added_count_as_if_they_were_there_before() {
+    let join = "a-join: {at: 1s, who: crowd, do: register}";
+    let again = "b-again: {at: 1500ms, who: crowd-1, do: register}";
+    let step = |what: &str, at: &str| format!("c-new: {{at: {at}, who: crowd-1, do: {what}}}");
+    for (planned, what, now, at) in [
+        // The new step ends a registration of the run, at once or later.
+        (join, "switch_off", 1500, 0),
+        (join, "deregister", 1500, 0),
+        (join, "network_deregister", 1500, 0),
+        (join, "switch_off", 500, 900),
+        (join, "register", 1500, 0),
+        // It comes too late to do so.
+        (join, "switch_off", 1500, 600),
+        // A step of the run ends the new registration.
+        (again, "register", 700, 0),
+        (again, "register", 1200, 0),
+        (again, "register", 1200, 400),
+        // It ends nothing.
+        (join, "ping", 1500, 0),
+    ] {
+        let mut whole = start(&talkative(&format!(
+            "{planned}, {}",
+            step(what, &format!("{}ms", now + at))
+        )));
+        let mut expected = Lines::new(&whole);
+        play_to(&mut whole, 5000, &mut expected);
+        let mut playback = start(&talkative(planned));
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, now, &mut lines);
+        let piece = format!("timeline: {{{}}}", step(what, &format!("{at}ms")));
+        change(&mut playback, &piece, &mut lines);
+        play_to(&mut playback, 5000, &mut lines);
+        assert_eq!(
+            told(&lines),
+            told(&expected),
+            "{planned}: {what} at {now} + {at}"
+        );
+        assert!(told(&lines).len() > 3);
+    }
+}
+
+/// The same for two changes after each other, one of them for the whole group.
+#[test]
+fn a_change_ends_what_an_earlier_one_began() {
+    let mut playback = start(&talkative(""));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 500, &mut lines);
+    let join = "timeline: {z-join: {at: 0s, who: crowd, do: register}}";
+    change(&mut playback, join, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let leave = "timeline: {a-leave: {at: 0s, who: crowd-2, do: deregister}}";
+    change(&mut playback, leave, &mut lines);
+    play_to(&mut playback, 3000, &mut lines);
+    let opens = |phone: &str| {
+        let rows = lines.json();
+        let is_told = |row: &Value| row["interface"] == "command" && row["peer"] == phone;
+        let rows = rows.filter(|row| is_told(row) && row["name"] == "OpenSession");
+        rows.count()
+    };
+    assert_eq!([opens("crowd-1"), opens("crowd-2")], [1, 0]);
+}
+
+/// Nobody follows in which state a phone is that was told something new.
+#[test]
+fn only_phones_that_get_new_steps_may_end_in_any_state() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    let expected = |playback: &Playback| {
+        let simulation = playback.simulation();
+        let names = |ids: &BTreeSet<NodeId>| {
+            let names = ids.iter().map(|id| simulation.names[id].clone());
+            names.collect::<Vec<_>>()
+        };
+        [
+            names(&simulation.registered_at_end),
+            names(&simulation.uncounted_pings),
+            names(&simulation.uncounted_traffic),
+        ]
+    };
+    let at_first = expected(&playback);
+    let phone = "phone-1";
+    assert_eq!(at_first[0], [phone]);
+    change(&mut playback, PHONE, &mut lines);
+    let [registered, pings, traffic] = expected(&playback);
+    assert_eq!(registered, [phone, "late"]);
+    assert_eq!([&pings, &traffic], [&at_first[1], &at_first[2]]);
+    let again = format!("timeline: {{go: {{at: 0s, who: {phone}, do: register}}}}");
+    change(&mut playback, &again, &mut lines);
+    let [registered, pings, traffic] = expected(&playback);
+    assert_eq!(registered, ["late"]);
+    assert_eq!([pings, traffic], [[phone], [phone]]);
+}
+
+/// All phones use the slice, new ones too, and nobody knows when they lose it.
+#[test]
+fn no_phone_has_to_be_there_after_its_slice_went_away() {
+    let mut playback = start(&PING.replace("network:", "network:\n  nssf: {}"));
+    let mut lines = Lines::new(&playback);
+    assert_eq!(playback.simulation().registered_at_end.len(), 1);
+    let outage = "timeline: {away: {at: 4500ms, who: nssf, do: withdraw_slice, slice: \"1\"}}";
+    change(&mut playback, outage, &mut lines);
+    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+    change(&mut playback, PHONE, &mut lines);
+    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+}
+
+/// Only what happens at once has to wait for new phones.
+#[test]
+fn later_steps_begin_before_all_else_of_their_moment() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1500, &mut lines);
+    // The first message of the ping arrives at the moment at which the second step begins.
+    let slow = "timeline: {slow: {at: 0s, who: {interface: n3}, do: delay, by: 5ms}}";
+    change(&mut playback, slow, &mut lines);
+    let step = "timeline: {odd: {at: 1505ms, who: udm, do: restart}}";
+    change(&mut playback, step, &mut lines);
+    play_to(&mut playback, 3100, &mut lines);
+    let moment: Vec<_> = lines
+        .json()
+        .filter(|row| row["time_ns"] == 3_005_000_000_u64)
+        .collect();
+    assert!(moment.len() > 3, "{moment:?}");
+    assert_eq!(moment[0]["data"]["step"], "odd");
+}
+
+#[test]
+fn what_is_added_can_happen_at_once() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1500, &mut lines);
+    assert!(playback.place().settled);
+    let step = "timeline: {go: {at: 0s, who: phone-1, do: ping}}";
+    let added = change(&mut playback, step, &mut lines);
+    play_to(&mut playback, 1500, &mut lines);
+    assert_ne!(lines.follow(added).len(), 0);
+}
+
+/// The gNB hears of it, but the AMF restarts at the same time and never had the association.
+#[test]
+fn faults_that_are_added_apart_know_of_each_other() {
+    for order in [[0, 1], [1, 0]] {
+        let mut playback = start(REGISTRATION);
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, 500, &mut lines);
+        for piece in order {
+            let piece = [
+                "timeline: {cut: {at: 1ms, do: disconnect, who: gnb-1}}",
+                "timeline: {again: {at: 1ms, do: restart, who: amf}}",
+            ][piece];
+            change(&mut playback, piece, &mut lines);
+        }
+        play_to(&mut playback, 502, &mut lines);
+        let told = lines
+            .json()
+            .filter(|row| row["kind"] == "sent" && row["name"] == "N2Lost" && row["peer"] == "amf");
+        assert_eq!(told.count(), 0);
+    }
+}
+
+/// Also if the AMF has restarted already, but its moment is not over.
+#[test]
+fn a_new_amf_never_hears_of_associations_of_the_old_one() {
+    let both = "timeline:\n  zz-a: {at: 1500ms, do: restart, who: amf}\n  \
+                zz-b: {at: 1500ms, do: disconnect, who: gnb-1}\n";
+    let one = both.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
+    let later = "timeline: {other: {at: 100ms, do: disconnect, who: gnb-1}}";
+    let now = "timeline: {other: {at: 0s, do: disconnect, who: gnb-1}}";
+    for (planned, piece) in [(both, later), (&one, now)] {
+        for steps in 0..10 {
+            let mut playback = start(&REGISTRATION.replacen("timeline:\n", planned, 1));
+            let mut lines = Lines::new(&playback);
+            play_to(&mut playback, 1499, &mut lines);
+            playback.advance(Until::Steps(steps), u64::MAX, &mut lines);
+            if playback.has_ended() {
+                break;
+            }
+            change(&mut playback, piece, &mut lines);
+            play_to(&mut playback, 1550, &mut lines);
+            let hears = |row: &Value| {
+                row["kind"] == "received" && row["name"] == "N2Lost" && row["node"] == "amf"
+            };
+            let is_then = |row: &Value| row["time_ns"].as_u64() == Some(1_500_000_000);
+            let told = lines.json().find(|row| hears(row) && is_then(row));
+            assert_eq!(told, None, "{piece} after {steps} steps");
+        }
+    }
+}
+
+#[test]
+fn what_does_not_fit_changes_nothing() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1500, &mut lines);
+    let before = (playback.snapshot().unwrap(), lines.text.len());
+    for (piece, message) in [
+        ("", "1:1: there is nothing in this, so nothing would happen"),
+        (
+            "phones: {amf: {supi: imsi-999700000000901, gnb: gnb-1}}",
+            "1:10: the run already has something named amf",
+        ),
+        (
+            "phones: {gnb-1: {supi: imsi-999700000000901, gnb: gnb-1}}",
+            "1:10: the run already has something named gnb-1",
+        ),
+    ] {
+        let error = playback.change(piece, &mut lines).unwrap_err();
+        assert_eq!(error.to_string(), message);
+        assert_eq!((playback.snapshot().unwrap(), lines.text.len()), before);
+    }
+    to_the_end(&mut playback, &mut lines);
+    let error = playback.change(PHONE, &mut lines).unwrap_err();
+    assert_eq!(error, ChangeError::Ended);
+}
+
+#[test]
+fn refuses_a_snapshot_whose_actions_were_changed() {
+    let mut playback = start(EMPTY);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 100, &mut lines);
+    change(&mut playback, PHONE, &mut lines);
+    play_to(&mut playback, 800, &mut lines);
+    change(&mut playback, GROUP, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let file: Value = serde_json::from_str(&playback.snapshot().unwrap().to_json()).unwrap();
+    let restored = |file: &Value| {
+        let snapshot = Snapshot::from_json(file.to_string().as_bytes()).unwrap();
+        let (mut playback, restoring) = Restoring::start(snapshot).unwrap();
+        while !restoring.advance(&mut playback, u64::MAX, &mut ())? {}
+        Ok::<_, RestoreError>(())
+    };
+    assert!(restored(&file).is_ok());
+
+    let changed = |change: fn(&mut Value)| {
+        let mut file = file.clone();
+        change(&mut file["actions"]);
+        restored(&file).expect_err("somebody changed it")
+    };
+    for change in [
+        |actions: &mut Value| actions.as_array_mut().unwrap().reverse(),
+        |actions: &mut Value| actions.as_array_mut().unwrap().truncate(1),
+        |actions: &mut Value| actions[0]["place"]["steps"] = 1_000_000.into(),
+        |actions: &mut Value| actions[0]["place"]["settled"] = false.into(),
+        |actions: &mut Value| actions[1]["place"]["time"] = 1.into(),
+        |actions: &mut Value| {
+            let added = PHONE.replace("200ms", "201ms");
+            actions[0]["added"] = added.into();
+        },
+    ] {
+        assert!(matches!(changed(change), RestoreError::Changed));
+    }
+    let error = changed(|actions| actions[1]["added"] = "phones: 3".into());
+    assert!(matches!(
+        error,
+        RestoreError::Action {
+            number: 2,
+            error: ChangeError::Scenario(_)
+        }
+    ));
+}
+
+#[test]
+fn a_fork_keeps_what_was_added() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1500, &mut lines);
+    change(&mut playback, GROUP, &mut lines);
+    let fork = playback.fork().unwrap();
+    assert_eq!(fork.actions(), playback.actions());
+    let saved = fork.snapshot().unwrap();
+    assert_eq!(saved.actions().len(), 1);
+    let (restored, _) = restore(&saved);
+    assert_eq!(restored.parent(), fork.parent());
+    assert_eq!(restored.snapshot().unwrap(), saved);
+}

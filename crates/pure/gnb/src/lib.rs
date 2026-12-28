@@ -74,7 +74,8 @@ mod xn;
 mod xn_handover;
 
 pub use message::{
-    Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Timer, Uplink,
+    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason,
+    Timer, Uplink,
 };
 pub use sessions::DataSession;
 
@@ -423,9 +424,13 @@ impl Node for Gnb {
     type Event = Event;
 
     /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
-    /// cell it does not have to know them.
+    /// cell it does not have to know them. Neighbors that an operator added belong to its
+    /// configuration.
     fn restart_after(&mut self, before: &Self) {
         self.listeners.clone_from(&before.listeners);
+        for (gnb, neighbor) in &before.config.neighbors {
+            self.config.neighbors.entry(*gnb).or_insert(*neighbor);
+        }
     }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
@@ -445,6 +450,9 @@ impl Node for Gnb {
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
+                Message::Command(Command::AddNeighbor { gnb, neighbor }) => {
+                    self.add_neighbor(gnb, neighbor, ctx);
+                }
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
                 Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {

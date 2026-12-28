@@ -108,8 +108,8 @@ type Queue<N> = BTreeMap<(Time, EventId), Pending<<N as Node>::Message, <N as No
 struct Slot<N: Node, R: Randomness> {
     node: N,
     random: R::Stream,
-    /// Whether a fault restarted it, which then is the cause of its start.
-    restarted: bool,
+    /// The event that led to its start, if there is one.
+    start_cause: Option<EventId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -223,6 +223,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.nodes.get(&id).map(|slot| &slot.node)
     }
 
+    /// The state of a node, to change what somebody configured in it. What a node does by itself
+    /// needs an input.
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut N> {
+        self.nodes.get_mut(&id).map(|slot| &mut slot.node)
+    }
+
     /// All nodes, ordered by identifier.
     pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &N)> {
         self.nodes.iter().map(|(&id, slot)| (id, &slot.node))
@@ -235,6 +241,25 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     ///
     /// Fails if the identifier is taken, and changes nothing.
     pub fn insert(&mut self, id: NodeId, node: N, start: Time) -> Result<(), DuplicateNode> {
+        self.insert_because(id, node, start, None)
+    }
+
+    /// Adds a node that receives [`Input::Start`] now, because of an event.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the identifier is taken, and changes nothing.
+    pub fn join(&mut self, id: NodeId, node: N, cause: EventId) -> Result<(), DuplicateNode> {
+        self.insert_because(id, node, self.now, Some(cause))
+    }
+
+    fn insert_because(
+        &mut self,
+        id: NodeId,
+        node: N,
+        start: Time,
+        start_cause: Option<EventId>,
+    ) -> Result<(), DuplicateNode> {
         if self.nodes.contains_key(&id) {
             return Err(DuplicateNode(id));
         }
@@ -243,7 +268,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             Slot {
                 node,
                 random: self.randomness.stream(id),
-                restarted: false,
+                start_cause,
             },
         );
         let key = (start.max(self.now), self.next_id.take_next());
@@ -280,8 +305,30 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         message: N::Message,
         observer: &mut (impl Observer<N> + ?Sized),
     ) -> EventId {
+        self.send_because(None, [from, to], message, observer)
+    }
+
+    /// The same, because of an event if there is one.
+    pub fn send_because(
+        &mut self,
+        cause: Option<EventId>,
+        [from, to]: [NodeId; 2],
+        message: N::Message,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) -> EventId {
         let id = self.next_id.take_next();
-        self.apply(from, None, Effect::Send { id, to, message }, observer);
+        self.apply(from, cause, Effect::Send { id, to, message }, observer);
+        id
+    }
+
+    /// Says something about a node from outside the simulation. The node need not exist.
+    pub fn announce(
+        &mut self,
+        Report { node, cause, event }: Report<N::Event>,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) -> EventId {
+        let id = self.next_id.take_next();
+        self.apply(node, cause, Effect::Emit { id, event }, observer);
         id
     }
 
@@ -310,10 +357,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.now = time;
         let id = self.next_id.take_next();
         let cause = match input {
-            Input::Start => {
-                let restarted = self.nodes.get(&to).is_some_and(|slot| slot.restarted);
-                restarted.then_some(request)
-            }
+            Input::Start => self.nodes.get(&to).and_then(|slot| slot.start_cause),
             Input::Message { .. } | Input::Timer(_) => Some(request),
         };
         let event = |kind| RunEvent {
@@ -531,9 +575,8 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 node,
                 event,
             } => self.strike((fault, cause), node, event, observer),
-            Action::Report(Report { node, cause, event }) => {
-                let id = self.next_id.take_next();
-                self.apply(node, cause, Effect::Emit { id, event }, observer);
+            Action::Report(report) => {
+                self.announce(report, observer);
             }
             Action::Send {
                 cause,
@@ -541,8 +584,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 to,
                 message,
             } => {
-                let id = self.next_id.take_next();
-                self.apply(from, cause, Effect::Send { id, to, message }, observer);
+                self.send_because(cause, [from, to], message, observer);
             }
         }
     }
@@ -574,7 +616,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 happened(FaultEffect::Restarted);
                 state.restart_after(&slot.node);
                 slot.node = state;
-                slot.restarted = true;
+                slot.start_cause = Some(fault_id);
                 self.queue.retain(|_, pending| {
                     pending.to != node || matches!(pending.input, Input::Message { .. })
                 });

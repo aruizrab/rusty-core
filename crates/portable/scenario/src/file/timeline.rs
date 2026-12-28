@@ -15,20 +15,20 @@ use super::order::{self, Planned};
 use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, TacText};
 use super::{
-    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, no_gnb, present,
-    without_default,
+    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, TIMELINE, Time, Word, no_gnb,
+    present, without_default,
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
     OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
-    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
+    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
 };
 
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
 /// Something that happens.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StepFile {
     /// Virtual time since the start of the run, such as "250ms".
@@ -139,7 +139,7 @@ pub(super) struct StepFile {
 }
 
 /// What a phone may use in both directions. At least one of them.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "PhoneRate")]
 struct PhoneRateFile {
@@ -154,7 +154,7 @@ struct PhoneRateFile {
 }
 
 /// Who does a step.
-#[derive(JsonSchema)]
+#[derive(Clone, JsonSchema)]
 #[schemars(untagged)]
 enum Who {
     /// A name.
@@ -164,7 +164,7 @@ enum Who {
 }
 
 /// Messages on one interface.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Link {
     /// The interface that they are on.
@@ -748,7 +748,6 @@ impl File {
         }
         self.check_slices_taken_twice(problems);
         self.check_phone_rates(problems);
-        self.check_order(problems);
     }
 
     /// Reports a ping to a server to which there is no way.
@@ -871,6 +870,9 @@ impl File {
                     (For::Function(function), _) if function != name.as_str() => {
                         format!("only `{function}` can do this")
                     }
+                    (For::Function(_) | For::Links, _) if problems.has_known() => {
+                        format!("the network of the run has no {name}, and that cannot change")
+                    }
                     (For::Function(_) | For::Links, _) => {
                         format!("the network has no {name}, so add `{name}: {{}}` to `network`")
                     }
@@ -941,6 +943,15 @@ impl File {
         FUNCTIONS.into_iter().chain(nssf).chain(pcf)
     }
 
+    /// Whether a gNB, function or anything else that is no phone has this name.
+    pub(super) fn has_node(&self, name: &Name) -> bool {
+        let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
+        self.gnbs.contains_key(name)
+            || self.is_upf(name.as_str())
+            || self.network.servers.contains_key(name)
+            || parts.any(|part| part == name.as_str())
+    }
+
     fn kind_of(&self, name: &Name) -> Option<Kind> {
         if self.gnbs.contains_key(name) {
             return Some(Kind::Gnb);
@@ -986,7 +997,7 @@ impl File {
         let each = areas.value.iter();
         problems.repeats(
             each.map(|area| (area.referenced, area.value)).collect(),
-            |area, line| format!("tracking area {area} is already on line {line}"),
+            |area, place| format!("tracking area {area} is already {place}"),
         );
     }
 
@@ -1008,15 +1019,17 @@ impl File {
                     && other.overlaps(step)
             });
             if let Some((_, other)) = other {
-                let (slice_id, line) = (slice.value, other.referenced.line());
+                let slice_id = slice.value;
                 let message = if word == ActionWord::WithdrawSlice {
-                    format!(
-                        "slice {slice_id} is already away then, because of the step on line {line}"
-                    )
+                    let step = if problems.is_known(other.referenced) {
+                        "a step of the run".to_owned()
+                    } else {
+                        format!("the step on line {}", problems.line(other.referenced))
+                    };
+                    format!("slice {slice_id} is already away then, because of {step}")
                 } else {
-                    format!(
-                        "slice {slice_id} has another change at that time already, on line {line}"
-                    )
+                    let place = problems.place(other.referenced);
+                    format!("slice {slice_id} has another change at that time already, {place}")
                 };
                 problems.add(slice.referenced, message);
             }
@@ -1034,10 +1047,9 @@ impl File {
         for (number, (step, at)) in rates.iter().enumerate() {
             let mut earlier = rates.iter().take(number);
             if let Some((_, other)) = earlier.find(|(other, _)| other.overlaps(step)) {
-                let line = other.line();
-                let message = format!(
-                    "phones have another `phone_rate` at that time already, on line {line}"
-                );
+                let place = problems.place(*other);
+                let message =
+                    format!("phones have another `phone_rate` at that time already, {place}");
                 problems.add(*at, message);
             }
         }
@@ -1045,7 +1057,7 @@ impl File {
 
     /// Reports what a phone cannot do because of its steps before that, such as to leave a
     /// network in which it is not.
-    fn check_order(&self, problems: &mut Problems) {
+    pub(super) fn check_order(&self, problems: &mut Problems) {
         let mut by_who = BTreeMap::<&Name, Vec<(usize, &StepFile)>>::new();
         for (number, step) in self.timeline.values().enumerate() {
             if let Some(who) = step.phones() {

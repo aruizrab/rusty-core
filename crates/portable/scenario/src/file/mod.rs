@@ -16,13 +16,15 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, UpfChoice,
+    Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
     faults::{DATA_NETWORK, UPF},
     groups::LAST_ANSWERS,
 };
 
 mod groups;
+mod growth;
 mod old;
+mod open;
 mod order;
 mod radio;
 mod timeline;
@@ -30,8 +32,10 @@ mod user_plane;
 mod values;
 
 use groups::GroupFile;
+pub use growth::Growth;
+pub use open::{Added, OpenScenario};
 use radio::{PositionFile, RadioFile};
-use timeline::{ActionWord, StepFile};
+use timeline::StepFile;
 use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
 pub(crate) const FORMAT: u32 = 2;
@@ -57,7 +61,7 @@ const MIN_INACTIVITY: Duration = Duration::from_secs(1);
 const DEFAULT_PERIODIC_UPDATE: Duration = Duration::from_hours(1);
 
 /// A Rusty Core scenario: one complete experiment.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Rusty Core scenario")]
 pub(crate) struct File {
@@ -93,7 +97,7 @@ pub(crate) struct File {
     reach: OnceCell<Reach>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NetworkFile {
     /// Mobile country code and network code, such as "999-70".
@@ -142,18 +146,18 @@ struct NetworkFile {
 }
 
 /// The function that tells the core which slices a phone gets.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Nssf")]
 struct NssfFile {}
 
 /// The function that tells the core what data sessions may do.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Pcf")]
 struct PcfFile {}
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GnbFile {
     /// gNB ID, unique in the network: hexadecimal digits, a slash and its size
@@ -189,7 +193,7 @@ struct GnbFile {
     height: Option<Spanned<u8>>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PhoneFile {
     /// Permanent identity: "imsi-" and up to 15 digits that start with the
@@ -222,7 +226,7 @@ fn without_default(schema: &mut schemars::Schema) {
     schema.remove("default");
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureFile {
     /// Interfaces to capture. `n2` has the messages of `n1` inside.
@@ -255,7 +259,7 @@ struct CaptureFile {
 /// The formats of the event table, as a file lists them.
 pub(crate) type TablesFile = Spanned<Vec<Spanned<Word<TableFormat>>>>;
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct StopFile {
     /// Virtual time at which the run ends. Every step happens before it.
@@ -348,6 +352,7 @@ impl TryFrom<String> for Percent {
 
 /// One of a fixed set of words. The YAML library would also read an enum from a
 /// map with one key, such as `{register: }`, which the schema does not allow.
+#[derive(Clone)]
 pub(crate) struct Word<T>(pub(crate) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Word<T> {
@@ -390,7 +395,7 @@ pub(crate) fn check_tables(tables: Option<&TablesFile>, problems: &mut Problems)
         formats
             .map(|format| (format.referenced, format.value.0))
             .collect(),
-        |_, line| format!("this format is already on line {line}"),
+        |_, place| format!("this format is already {place}"),
     );
 }
 
@@ -416,40 +421,22 @@ fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
 }
 
 pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
-    read_scenario(yaml)?.check()
+    checked(read_scenario(yaml)?)
 }
 
-pub(crate) fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
-    let file = read_scenario(yaml)?;
-    let in_groups = file
-        .groups
-        .values()
-        .map(|group| u64::from(group.count.value));
-    let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
-    let in_gnbs = xn.map(|others| others.value.len());
-    let of_groups = file.groups.values().map(groups::GroupFile::listed_gnbs);
-    let points = file.groups.values().map(groups::GroupFile::points);
-    let turns = file
-        .groups
-        .values()
-        .map(|group| group.turns(file.stop.at.0));
-    let steps = file.timeline.values();
-    Ok(Size {
-        phones: file.phones.len() as u64 + in_groups.sum::<u64>(),
-        gnbs: file.gnbs.len(),
-        faults: steps.clone().filter(|step| step.interferes()).count(),
-        phone_steps: steps.map(|step| file.phone_steps(step)).sum(),
-        listed_gnbs: in_gnbs.chain(of_groups).sum::<usize>() + file.listed_by_upfs(),
-        points: points.max().unwrap_or(0),
-        turns: turns.max().unwrap_or(0),
-    })
+fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
+    let mut problems = Problems::default();
+    file.check(&mut problems);
+    file.check_order(&mut problems);
+    problems.into_result()?;
+    Ok(file.into_scenario())
 }
 
 /// Reads a scenario with another seed. The text is the same file with this seed in it.
 pub(crate) fn parse_with_seed(yaml: &str, seed: u64) -> Result<(String, Scenario), Vec<Problem>> {
     let file = read_scenario(yaml)?;
     let at = file.seed.referenced;
-    let mut scenario = file.check()?;
+    let mut scenario = checked(file)?;
     scenario.seed = seed;
     let changed = replace(yaml, at, &seed.to_string());
     // With an alias or an anchor, there would be more to change than this number.
@@ -507,41 +494,72 @@ pub(crate) fn read<T: DeserializeOwned>(yaml: &str) -> Result<T, Problem> {
 
 /// Contradictions found so far.
 #[derive(Default)]
-pub(crate) struct Problems(Vec<Problem>);
+pub(crate) struct Problems {
+    found: Vec<Problem>,
+    /// Lines up to this one are not in the text that somebody waits for an answer about, but in
+    /// what the run has already.
+    known_lines: u64,
+}
 
 impl Problems {
     /// Returns them in the order of the file, if there are any.
     pub(crate) fn into_result(mut self) -> Result<(), Vec<Problem>> {
-        self.0.sort_by_key(|problem| (problem.line, problem.column));
-        if self.0.is_empty() {
+        (self.found).sort_by_key(|problem| (problem.line, problem.column));
+        if self.found.is_empty() {
             Ok(())
         } else {
-            Err(self.0)
+            Err(self.found)
         }
     }
 
     pub(crate) fn add(&mut self, at: Location, message: String) {
         let (line, column) = (at.line(), at.column());
-        self.0.push(Problem {
+        self.found.push(Problem {
             line,
             column,
             message,
         });
     }
 
-    /// Reports each value that repeats an earlier one in the file.
+    /// Whether this is about something that is added to a run.
+    const fn has_known(&self) -> bool {
+        self.known_lines > 0
+    }
+
+    /// Whether this is in what the run has already.
+    fn is_known(&self, at: Location) -> bool {
+        at.line() <= self.known_lines
+    }
+
+    /// The line in its own text, if it is not known.
+    fn line(&self, at: Location) -> u64 {
+        at.line().saturating_sub(self.known_lines)
+    }
+
+    /// Where this is, such as "on line 7".
+    fn place(&self, at: Location) -> String {
+        if self.is_known(at) {
+            "in the run".to_owned()
+        } else {
+            format!("on line {}", self.line(at))
+        }
+    }
+
+    /// Reports each value that repeats an earlier one in the file. `message` gets the value and
+    /// where the earlier one is, such as "on line 7".
     pub(crate) fn repeats<T: Ord>(
         &mut self,
         mut values: Vec<(Location, T)>,
-        message: impl Fn(&T, u64) -> String,
+        message: impl Fn(&T, &str) -> String,
     ) {
         values.sort_by_key(|(at, _)| (at.line(), at.column()));
         let mut seen = BTreeMap::new();
         for (at, value) in values {
-            if let Some(first) = seen.get(&value) {
-                self.add(at, message(&value, *first));
+            if let Some(&first) = seen.get(&value) {
+                let place = self.place(first);
+                self.add(at, message(&value, &place));
             } else {
-                seen.insert(value, at.line());
+                seen.insert(value, at);
             }
         }
     }
@@ -620,7 +638,7 @@ fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut 
     let each = slices.value.iter();
     problems.repeats(
         each.map(|slice| (slice.referenced, &slice.value)).collect(),
-        |slice, line| format!("slice {slice} is already on line {line}"),
+        |slice, place| format!("slice {slice} is already {place}"),
     );
 }
 
@@ -653,7 +671,7 @@ impl File {
                     .clone()
                     .map(|other| (other.referenced, &other.value))
                     .collect(),
-                |other, line| format!("{other} is already on line {line}"),
+                |other, place| format!("{other} is already {place}"),
             );
             for other in others {
                 let message = if other.value == *name {
@@ -681,15 +699,14 @@ impl File {
         }
     }
 
-    fn check(self) -> Result<Scenario, Vec<Problem>> {
-        let mut problems = Problems::default();
-
-        check_slices(&self.network.slices, &mut problems);
-        check_periodic_update(self.network.periodic_update.as_ref(), &mut problems);
+    /// Reports everything that is wrong, except for the order of what each phone does.
+    fn check(&self, problems: &mut Problems) {
+        check_slices(&self.network.slices, problems);
+        check_periodic_update(self.network.periodic_update.as_ref(), problems);
         let gnbs = self.gnbs.values();
         problems.repeats(
             gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
-            |id, line| format!("gNB ID {id} is already used on line {line}"),
+            |id, place| format!("gNB ID {id} is already used {place}"),
         );
         for gnb in self.gnbs.values() {
             let area = gnb.tracking_area.value;
@@ -706,63 +723,47 @@ impl File {
                 problems.add(timer.referenced, message);
             }
         }
-        self.check_xn(&mut problems);
-        self.check_user_plane(&mut problems);
+        self.check_xn(problems);
+        self.check_user_plane(problems);
         let phones = self.phones.values();
         problems.repeats(
             phones
                 .map(|phone| (phone.supi.referenced, &phone.supi.value))
                 .collect(),
-            |_, line| format!("this SUPI is already used on line {line}"),
+            |_, place| format!("this SUPI is already used {place}"),
         );
         let interfaces = self.capture.interfaces.iter();
         problems.repeats(
             interfaces
                 .map(|interface| (interface.referenced, interface.value.0))
                 .collect(),
-            |_, line| format!("this interface is already on line {line}"),
+            |_, place| format!("this interface is already {place}"),
         );
-        check_tables(self.capture.tables.as_ref(), &mut problems);
+        check_tables(self.capture.tables.as_ref(), problems);
 
         let plmn = self.network.plmn;
         for phone in self.phones.values() {
             let supi = phone.supi.value;
-            if !matches!(supi, Supi::Imsi(imsi) if imsi.msin(plmn).is_some()) {
+            if !self.has_supi(supi) {
                 problems.add(phone.supi.referenced, foreign_supi(plmn));
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {
                 problems.add(phone.gnb.referenced, no_gnb(&phone.gnb.value));
             }
             if let Some(requested) = &phone.requested_slices {
-                check_requested_slices(requested, &mut problems);
+                check_requested_slices(requested, problems);
             }
         }
-        self.check_groups(&mut problems);
-        self.check_radio(&mut problems);
+        self.check_groups(problems);
+        self.check_radio(problems);
         if let Some(every) = &self.capture.measure_every
             && every.value.0 < MIN_MEASURE_EVERY
         {
             let message = "`measure_every` has to be at least `1ms`".to_owned();
             problems.add(every.referenced, message);
         }
-        self.check_names(&mut problems);
-        self.check_steps(&mut problems);
-
-        problems.into_result()?;
-        Ok(self.into_scenario())
-    }
-
-    /// How many things this step tells phones, with what they do by themselves after that.
-    fn phone_steps(&self, step: &StepFile) -> u64 {
-        let Some(who) = step.phones() else { return 0 };
-        let count = self.groups.get(who).map_or(1, |group| group.count.value);
-        let group = self.group_of(who);
-        let group = self.groups.get(group.as_ref().unwrap_or(who));
-        let opens = group.is_some_and(|group| {
-            step.word() == ActionWord::Register && group.open_session_after.is_some()
-        });
-        let sends = opens && group.is_some_and(GroupFile::sends);
-        u64::from(count) * (1 + u64::from(opens) + u64::from(sends))
+        self.check_names(problems);
+        self.check_steps(problems);
     }
 
     /// Reports things that have the same name, because a step names only one of them.

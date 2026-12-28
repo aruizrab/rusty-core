@@ -23,11 +23,25 @@ trap finish EXIT
 mkdir "$work/reader"
 cd "$work/reader"
 
-# The guide clones main and builds there, but the code to check is the one next to this script.
+# The guide downloads a release and unpacks it, but the program to check is the one next to this script.
+curl() { :; }
+tar() {
+  # shellcheck disable=SC2154 # The guide sets it.
+  mkdir "$name"
+  if [[ -n $program ]]; then
+    ln -s "$program/rusty-core" "$program/scenarios" "$name/"
+    return
+  fi
+  # Without the toolchain file, rustup would take the default toolchain.
+  ln -s "$root/scenarios" "$root/rust-toolchain.toml" "$name/"
+  printf '#!/bin/sh\nexec cargo run --quiet --locked --manifest-path "%s/Cargo.toml" -- "$@"\n' "$root" >"$name/rusty-core"
+  chmod +x "$name/rusty-core"
+}
+
+# The guides up to v0.3.0 clone and build instead.
 git() {
   mkdir rusty-core
   [[ -z $program ]] || { ln -s "$program/scenarios" rusty-core/; return; }
-  # Without the toolchain file, rustup would take the default toolchain.
   ln -s "$root/scenarios" "$root/rust-toolchain.toml" rusty-core/
 }
 cargo() { # run, --, argument...
