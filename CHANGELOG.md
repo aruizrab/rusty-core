@@ -72,10 +72,16 @@ says how a new section is made.
 - The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
   UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
   `DataSessionWaits` of the SMF is new.
+- When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
+  the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
+- A phone that updates its registration or registers again while a slice is away gets the slice when it is back, or in an
+  area that has it.
+- A data session in a slice that a phone lost ends at once, also if the phone updates its registration twice in a row.
+  Before, the phone could keep it for 16 seconds, and got no answer in it.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
