@@ -202,7 +202,8 @@ pub struct Smf {
     amfs: Peers,
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
-    /// The UPFs that restarted and work again, but have no association yet. Sessions wait for it.
+    /// The UPFs that restarted and work again, but have no association yet. Sessions wait for it, so
+    /// whatever ends the tries to set it up must call `upf_stays_away`.
     returning: BTreeSet<NodeId>,
     /// By the identifier that the SMF chose.
     sessions: BTreeMap<Seid, Session>,

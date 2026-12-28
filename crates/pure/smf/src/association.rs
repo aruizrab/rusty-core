@@ -119,6 +119,7 @@ impl Smf {
                 ctx.cancel_timer(*timer);
                 self.associations.remove(&upf);
                 ctx.emit(|| Event::AssociationReleased(upf));
+                self.upf_stays_away(upf, ctx);
                 return;
             }
             // The UPF may have accepted a request that is under way.
@@ -167,14 +168,10 @@ impl Smf {
         ctx.emit(|| Event::AssociationLost { upf, reason });
         self.wait(upf, ctx);
         // If it answered, it works again.
-        let is_returning = matches!(reason, Loss::Restarted | Loss::Forgotten);
-        if is_returning {
+        if let Loss::Restarted | Loss::Forgotten = reason {
             self.returning.insert(upf);
         }
         self.lose_sessions(upf, ctx);
-        if !is_returning {
-            self.upf_stays_away(upf, ctx);
-        }
     }
 
     fn lose_sessions(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {

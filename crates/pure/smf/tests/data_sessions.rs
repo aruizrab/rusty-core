@@ -3981,15 +3981,49 @@ fn a_session_does_not_wait_for_a_upf_that_stays_away() {
     core.network.run(SECONDS * 30);
     assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
 
-    // The operator ends the association.
+    // It wants no association with this SMF any more.
     let mut core = Core::new();
     let context = core.waits_for_upf();
-    core.network.run(SECONDS * 4);
-    core.network.fate = Box::new(|_, _| vec![]);
-    core.network.run(SECONDS * 2);
-    core.network.smf_does(|smf, ctx| smf.release(UPF, ctx));
-    core.network.run(SECONDS * 30);
+    let mut stranger = common::upf_config();
+    stranger.smfs.clear();
+    core.network.restart_upf_with(stranger, SECONDS);
+    core.network.run(SECONDS * 5);
     assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
+
+    // The operator ends the association, before the SMF asks the UPF again and after it.
+    for after in [1, 6] {
+        let mut core = Core::new();
+        let context = core.waits_for_upf();
+        core.network.fate = Box::new(|_, _| vec![]);
+        core.network.run(SECONDS * after);
+        core.network.smf_does(|smf, ctx| smf.release(UPF, ctx));
+        core.network.run(SECONDS * 30);
+        assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
+        // Nobody waits for it any more.
+        core.create(1);
+        core.answer_question(Ok(subscription()));
+        let refusal = core.created().unwrap_err();
+        assert_eq!(refusal.error, nsmf::Error::PeerNotResponding, "{after}");
+    }
+}
+
+/// The SMF learns of the restart from a heartbeat, just before a phone asks.
+#[test]
+fn a_session_waits_for_a_upf_whose_restart_is_known() {
+    let mut core = Core::new();
+    core.network.restart_upf(SECONDS);
+    let (events, _) = core.network.after(SECONDS * 60);
+    let lost = Event::AssociationLost {
+        upf: UPF,
+        reason: rusty_core_smf::Loss::Restarted,
+    };
+    assert!(events.contains(&lost), "{events:?}");
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.created().unwrap();
+    assert_eq!(core.reported(), [waits()]);
+    core.network.run(SECONDS * 5);
+    assert_eq!(core.transfer().operation.supi, supi(1));
 }
 
 #[test]
