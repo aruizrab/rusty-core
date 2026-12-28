@@ -6,7 +6,7 @@ import type { Dataset } from "./files.ts";
 import { openJsonl } from "./jsonl.ts";
 import { load, open, type Part } from "./load.ts";
 import type { Run } from "./run.ts";
-import { effectsOf, lostBefore, neverArrived, show } from "./view.ts";
+import { answersLostBefore, effectsOf, lostBefore, neverArrived, show } from "./view.ts";
 
 const file = async (name: string) =>
   new File([await readFile(new URL(`../../example/${name}`, import.meta.url))], name);
@@ -187,7 +187,7 @@ describe("a part of a run", () => {
             ...[from.id[row], id(from.cause[row] as number), id(from.label[row] as number)],
             ...[id(from.message[row] as number), from.procedure[row], from.idle[row], from.place[row]],
             ...effectsOf(from, row, 1000).rows.map(id),
-            ...lostBefore(from, row).map(id),
+            ...[...lostBefore(from, row), ...answersLostBefore(from, row)].map(id),
             effectsOf(from, row, 0).isComplete,
           ]);
         };
