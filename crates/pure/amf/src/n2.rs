@@ -4,9 +4,9 @@ use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
-    UeNgapIds, UplinkNasTransport,
+    PathSwitchRequest, PduSessionResourceModifyIndication, PduSessionResourceModifyRequest,
+    PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
+    TriggeringMessage, UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -93,6 +93,11 @@ impl Amf {
                 let id = response.amf_ue_id;
                 if self.identify(from, id, response.ran_ue_id, ctx) {
                     self.sessions_released(id, response, ctx);
+                }
+            }
+            ngap::Message::PduSessionResourceModifyIndication(request) => {
+                if self.identify(from, request.amf_ue_id, request.ran_ue_id, ctx) {
+                    self.tunnels_to_move(request, in_answer(ignored), ctx);
                 }
             }
             ngap::Message::HandoverRequired(request) => {
@@ -421,6 +426,11 @@ fn refuse(gnb: NodeId, message: &ngap::Message, ctx: &mut Ctx<'_, Amf>) {
         ),
         ngap::Message::PathSwitchRequest(request) => (
             PathSwitchRequest::PROCEDURE_CODE,
+            Some(request.amf_ue_id),
+            Some(request.ran_ue_id),
+        ),
+        ngap::Message::PduSessionResourceModifyIndication(request) => (
+            PduSessionResourceModifyIndication::PROCEDURE_CODE,
             Some(request.amf_ue_id),
             Some(request.ran_ue_id),
         ),

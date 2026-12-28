@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusty_core_codec::gtpu::{self, Packet};
 use rusty_core_gnb::{self as gnb, Command, Gnb};
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_sim::RandomStream;
@@ -117,11 +117,13 @@ fn act(simulation: &mut Simulation, random: &mut RandomStream, found: &mut Seen)
         .send(at, at, gnb::Message::Command(command).into(), found);
 }
 
-/// The phones whose pings were answered, and the gNBs from which the UPF got packets.
+/// The phones whose pings were answered, and the gNBs from which the UPF got pings and to which it
+/// sent the answers.
 #[derive(Default)]
 struct Pings {
     answered: BTreeSet<NodeId>,
     came_from: BTreeSet<NodeId>,
+    went_to: BTreeSet<NodeId>,
 }
 
 impl Observer<AnyNode> for Pings {
@@ -130,13 +132,17 @@ impl Observer<AnyNode> for Pings {
             EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => {
                 self.answered.insert(event.node);
             }
-            EventKind::Sent { to: UPF, message } => {
+            EventKind::Sent { to, message } => {
                 if let Message::N3(datagram) = message.without_keys()
                     && let Ok(packet) = Packet::decode(&datagram.octets)
                     && let gtpu::Message::Data(packet) = packet.message
                     && packet.get(9) == Some(&ICMP)
                 {
-                    self.came_from.insert(event.node);
+                    if to == UPF {
+                        self.came_from.insert(event.node);
+                    } else {
+                        self.went_to.insert(to);
+                    }
                 }
             }
             _ => {}
@@ -144,8 +150,9 @@ impl Observer<AnyNode> for Pings {
     }
 }
 
-/// These phones ping a host, and all get an answer. Returns the gNBs that carried the pings.
-fn ping(simulation: &mut Simulation, phones: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+/// These phones ping a host, and all get an answer. Returns the gNBs that carried the pings and the
+/// answers.
+fn ping(simulation: &mut Simulation, phones: &BTreeSet<NodeId>, patience: u64) -> BTreeSet<NodeId> {
     let mut pings = Pings::default();
     for phone in phones {
         let ping = ue::Command::Ping {
@@ -154,9 +161,10 @@ fn ping(simulation: &mut Simulation, phones: &BTreeSet<NodeId>) -> BTreeSet<Node
         };
         simulation.sim.send(*phone, *phone, ping.into(), &mut pings);
     }
-    let end = simulation.sim.now().after(Duration::from_millis(100));
+    let end = simulation.sim.now().after(Duration::from_millis(patience));
     simulation.sim.run_until(end, &mut pings);
     assert_eq!(&pings.answered, phones);
+    assert_eq!(pings.came_from, pings.went_to);
     pings.came_from
 }
 
@@ -165,10 +173,10 @@ fn wait(simulation: &mut Simulation, millis: u64, found: &mut Seen) {
     simulation.sim.run_until(end, found);
 }
 
-/// What it sends goes through the second gNB, and the answer comes over the first. Once
-/// it is quiet at both, it can go.
+/// What it sends goes through the second gNB, and so does the answer. Once it is quiet at both, it
+/// can go.
 #[test]
-fn a_phone_sends_packets_over_its_second_gnb() {
+fn a_phone_uses_its_second_gnb() {
     let yaml = EXAMPLE.replace("  middle:\n", "  middle:\n    inactivity_timer: 3s\n");
     let yaml = yaml.replace("  west:\n", "  west:\n    inactivity_timer: 3s\n");
     let mut simulation = simulation(&yaml);
@@ -180,7 +188,7 @@ fn a_phone_sends_packets_over_its_second_gnb() {
     let [bus, west, middle] = ["bus-1", "west", "middle"].map(node);
     let phone = BTreeSet::from([bus]);
     wait(&mut simulation, 4000, &mut Seen::default());
-    assert_eq!(ping(&mut simulation, &phone), BTreeSet::from([west]));
+    assert_eq!(ping(&mut simulation, &phone, 100), BTreeSet::from([west]));
     let command = Command::AddSecond {
         phone: bus,
         gnb: middle,
@@ -189,7 +197,7 @@ fn a_phone_sends_packets_over_its_second_gnb() {
     let message = gnb::Message::Command(command).into();
     simulation.sim.send(west, west, message, &mut ());
     wait(&mut simulation, 100, &mut Seen::default());
-    assert_eq!(ping(&mut simulation, &phone), BTreeSet::from([middle]));
+    assert_eq!(ping(&mut simulation, &phone, 100), BTreeSet::from([middle]));
     let guests = |simulation: &Simulation| {
         let mut gnbs = gnbs(simulation).into_iter();
         let (_, gnb) = gnbs.find(|(id, _)| *id == middle).expect("a gNB");
@@ -229,7 +237,8 @@ fn run(yaml: &str, seed: u64, found: &mut Seen) -> usize {
         if is_settled && phones == firsts && firsts == seconds {
             let with_two = phones.iter().map(|(phone, ..)| *phone).collect();
             let seconds: BTreeSet<_> = phones.iter().map(|(_, _, second, _)| *second).collect();
-            assert_eq!(ping(&mut simulation, &with_two), seconds);
+            // The first packet after a lost end marker takes a second.
+            assert_eq!(ping(&mut simulation, &with_two, 1100), seconds);
             return phones.len();
         }
         wait(&mut simulation, 70, found);
@@ -261,4 +270,79 @@ fn all_agree_after_faults() {
     let mut found = Seen::default();
     let pairs: usize = (0..6).map(|seed| run(&yaml, seed, &mut found)).sum();
     assert!(pairs > 10, "{pairs}");
+}
+
+/// When the pings were sent that were answered, in the order of the answers.
+#[derive(Default)]
+struct Answers(Vec<Time>);
+
+impl Observer<AnyNode> for Answers {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Phone(ue::Event::PingAnswered { after, .. })) = event.kind
+        {
+            let sent = event.time.since(Time::ZERO).saturating_sub(*after);
+            self.0.push(Time::ZERO.after(sent));
+        }
+    }
+}
+
+/// The phone goes on sending and getting packets while everything takes time and its second gNB comes,
+/// changes and goes. It misses none, and the answers come in the right order.
+#[test]
+fn nothing_gets_lost_while_a_phone_changes_its_second_gnb() {
+    let delays = "timeline:
+  far: {at: 0s, for: 1min, who: {interface: n3}, do: delay, by: 7ms}
+  slow: {at: 0s, for: 1min, who: {interface: n2}, do: delay, by: 3ms}
+  between: {at: 0s, for: 1min, who: {interface: xn}, do: delay, by: 12ms}
+  behind: {at: 0s, for: 1min, who: {interface: n4}, do: delay, by: 5ms}
+";
+    // It stays near the gNB in the west.
+    let yaml = EXAMPLE.replace("50km/h", "1km/h");
+    let yaml = yaml.replace("timeline:\n", delays);
+    let yaml = yaml.replace("at: 30s", "at: 2min");
+    let mut simulation = simulation(&yaml);
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [bus, west, middle, east] = ["bus-1", "west", "middle", "east"].map(node);
+    let mut found = Seen::default();
+    wait(&mut simulation, 5000, &mut found);
+    let mut answers = Answers::default();
+    let mut random = RandomStream::new(1, bus);
+    let (mut count, mut changes) = (0, BTreeSet::new());
+    for step in 0..15_000 {
+        if step % 50 == 0 {
+            let second = [middle, east][usize::from(random.below(2) == 0)];
+            let (phone, sessions) = (bus, vec![]);
+            let command = match random.below(4) {
+                0 => Command::ReleaseSecond { phone },
+                _ => Command::AddSecond {
+                    phone,
+                    gnb: second,
+                    sessions,
+                },
+            };
+            let message = gnb::Message::Command(command).into();
+            simulation.sim.send(west, west, message, &mut answers);
+        }
+        let ping = ue::Command::Ping {
+            session: PduSessionId::new(1).expect("a valid number"),
+            to: Ipv4Addr::new(198, 51, 100, 1),
+        };
+        simulation.sim.send(bus, bus, ping.into(), &mut answers);
+        count += 1;
+        let end = simulation.sim.now().after(Duration::from_millis(2));
+        simulation.sim.run_until(end, &mut answers);
+        let own = phones(&simulation).into_iter().find(|(id, _)| *id == bus);
+        let (_, own) = own.expect("the phone");
+        assert_eq!(own.gnb(), west);
+        changes.insert(own.second_gnb().map(|(gnb, _)| gnb));
+    }
+    let end = simulation.sim.now().after(Duration::from_secs(2));
+    simulation.sim.run_until(end, &mut answers);
+    assert_eq!(changes, [None, Some(middle), Some(east)].into());
+    assert_eq!(answers.0.len(), count);
+    let late = answers.0.windows(2).filter(|pair| pair[0] > pair[1]);
+    assert_eq!(late.count(), 0);
 }

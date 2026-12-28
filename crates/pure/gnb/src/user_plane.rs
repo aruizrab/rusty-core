@@ -109,12 +109,13 @@ impl Gnb {
                     self.refuse_packet((link, from), &packet, ctx);
                     return;
                 };
-                if sender == Sender::OldGnb {
-                    self.note_forwarded(downlink, ctx);
+                match sender {
+                    Sender::OldGnb => self.note_forwarded(downlink, ctx),
+                    Sender::Upf => self.forwards.note_end(downlink, false),
                 }
                 let is_early = match sender {
                     Sender::Upf => self.forwards.has_to_wait(downlink),
-                    Sender::OldGnb => self.is_coming(downlink),
+                    Sender::OldGnb => !self.forwards.is_away(downlink) && self.is_coming(downlink),
                 };
                 if is_early {
                     self.keep((sender, downlink), (link, from, datagram), ctx);
@@ -173,9 +174,12 @@ impl Gnb {
         match sender {
             Sender::Upf => {
                 self.forward(downlink, packet, datagram, ctx);
+                if !self.forwards.is_away(downlink) {
+                    self.forwards.note_end(downlink, true);
+                }
                 self.stop_forwarding(downlink, ctx);
             }
-            Sender::OldGnb => self.let_through(downlink, ctx),
+            Sender::OldGnb => self.old_gnb_ends(downlink, packet, datagram, ctx),
         }
     }
 
@@ -218,8 +222,9 @@ impl Gnb {
             stands_for: datagram.stands_for,
         };
         if self.forwards.is_away(downlink) {
-            if let Some(phone) = self.forward(downlink, packet, datagram, ctx) {
-                self.lose_between_gnbs(Some(phone), inner.amount(), ctx);
+            if !self.forward(downlink, packet, datagram, ctx) {
+                let phone = self.sent_away(downlink);
+                self.lose_between_gnbs(phone, inner.amount(), ctx);
             }
             return;
         }
@@ -256,7 +261,7 @@ impl Gnb {
 pub(crate) enum Sender {
     /// The UPF, from a data network.
     Upf,
-    /// The gNB that the phone left.
+    /// The gNB that the phone left, or that had the session before.
     OldGnb,
 }
 

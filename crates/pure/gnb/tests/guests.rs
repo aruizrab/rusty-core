@@ -48,7 +48,7 @@ const HERE: UeXnapId = UeXnapId(1);
 const NEXT_KEY: [u8; 32] = [0x22; 32];
 const WRONG_STATE: Cause = Cause::Protocol(CauseProtocol::MessageNotCompatibleWithReceiverState);
 const UNKNOWN: Cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownPduSessionId);
-const REPEATED: Cause = Cause::RadioNetwork(CauseRadioNetwork::MultiplePduSessionIdInstances);
+const NO_SLICE: Cause = Cause::RadioNetwork(CauseRadioNetwork::SliceNotSupportedByNgRan);
 
 fn some(sessions: &[u8]) -> Vec<PduSessionId> {
     sessions.iter().map(|number| session(*number)).collect()
@@ -189,6 +189,7 @@ const fn stops(cause: CauseRadioNetwork) -> SNodeReleaseRequired {
 }
 
 const MAY_STOP: SNodeReleaseConfirm = SNodeReleaseConfirm {
+    released: None,
     first_id: FIRST,
     second_id: HERE,
     diagnostics: None,
@@ -521,9 +522,9 @@ fn the_first_gnb_changes_the_sessions() {
     });
     let done = xn(&mut bench, OTHER_GNB, request);
     let answer = SNodeModificationRequestAcknowledge {
-        not_changed: Some(NotChanged(some(&[8, 5]))),
+        not_changed: Some(NotChanged(some(&[8]))),
         ..is_changed(Changed {
-            added: vec![added(7, 3)],
+            added: vec![added(7, 3), added(5, 1)],
             changed: some(&[5]),
             released: some(&[6, 9]),
         })
@@ -548,10 +549,10 @@ fn a_change_that_does_not_work_at_all_is_refused() {
         ),
         (
             new(PhoneChange {
-                to_add: vec![to_add(5)],
+                to_add: vec![impossible(7)],
                 ..PhoneChange::default()
             }),
-            REPEATED,
+            NO_SLICE,
         ),
     ];
     for (request, cause) in changes {
@@ -641,6 +642,7 @@ fn takes_back(sessions: &[u8]) -> Did {
 }
 
 const TAKEN_BACK: SNodeModificationConfirm = SNodeModificationConfirm {
+    released: None,
     first_id: FIRST,
     second_id: HERE,
     diagnostics: None,
@@ -723,6 +725,7 @@ fn a_change_by_the_first_gnb_does_not_stop_a_replacement() {
 }
 
 const REPLACED: SNodeChangeConfirm = SNodeChangeConfirm {
+    moved: None,
     first_id: FIRST,
     second_id: HERE,
     diagnostics: None,
@@ -897,9 +900,13 @@ fn only_a_guest_that_is_here_sends_and_gets_packets() {
     let between = [dropped(DropReason::BetweenGnbs)];
     assert_eq!(bench.send(UPF, from_upf(1)), between);
 
-    // The first gNB ends it, and the phone does not know that yet.
+    // The first gNB ends it, but the phone and the core do not know that yet.
     let mut bench = serving();
     xn(&mut bench, OTHER_GNB, stop(Some(HERE)));
+    let done = bench.phone(PHONE, from_phone(5));
+    assert!(matches!(done[..], [Did::ToUpf(_)]), "{done:?}");
+    assert_eq!(bench.send(UPF, from_upf(1)), [for_the_phone(5)]);
+    xn(&mut bench, OTHER_GNB, MAY_FORGET);
     assert_eq!(bench.phone(PHONE, from_phone(5)), unknown);
     let done = bench.send(UPF, from_upf(1));
     assert!(!done.contains(&for_the_phone(5)), "{done:?}");

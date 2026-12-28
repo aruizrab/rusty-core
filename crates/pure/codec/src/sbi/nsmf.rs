@@ -307,6 +307,8 @@ pub enum FromGnb {
     /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer) of the new gNB. It
     /// implies `failedToBeSwitched`.
     NoPathSwitch(Transfer),
+    /// `PDU_RES_MOD_IND`, a [`ModifyIndicationTransfer`](crate::ngap::ModifyIndicationTransfer).
+    MoveTunnel(Transfer),
 }
 
 /// What a gNB has to do for a session, after `N2SmInfoType`
@@ -334,6 +336,11 @@ pub enum ToGnb {
     /// `PATH_SWITCH_REQ_FAIL`, a
     /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer) for the new gNB.
     PathNotSwitched(Transfer),
+    /// `PDU_RES_MOD_CFM`, a [`ModifyConfirmTransfer`](crate::ngap::ModifyConfirmTransfer).
+    TunnelMoved(Transfer),
+    /// `PDU_RES_MOD_IND_FAIL`, a
+    /// [`PathNotSwitchedTransfer`](crate::ngap::PathNotSwitchedTransfer).
+    TunnelNotMoved(Transfer),
 }
 
 /// Why the SMF or, for [`NotifySmContextStatus`], the AMF refuses, from TS 29.502

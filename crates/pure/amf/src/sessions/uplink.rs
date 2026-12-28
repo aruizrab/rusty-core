@@ -189,7 +189,8 @@ impl Amf {
             | FromGnb::HandoverAccepted(_)
             | FromGnb::HandoverRefused(_)
             | FromGnb::PathSwitch(_)
-            | FromGnb::NoPathSwitch(_) => return,
+            | FromGnb::NoPathSwitch(_)
+            | FromGnb::MoveTunnel(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
@@ -234,7 +235,8 @@ impl Amf {
         self.send_update(owner.smf, supi, session, operation, ctx)
     }
 
-    /// Tells the SMF of a session whether the new gNB of the phone has it. Returns the number of
+    /// Tells the SMF of a session whether the new gNB of the phone has it, or which tunnel its gNB
+    /// wants. Returns the number of
     /// the question, if there is such a session.
     pub(crate) fn report_switch(
         &mut self,

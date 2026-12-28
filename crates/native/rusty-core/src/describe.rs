@@ -992,6 +992,8 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         | gnb::Event::SecondGnbNotChanged { .. }
         | gnb::Event::SecondGnbReleased { .. }
         | gnb::Event::SecondGnbNotAnswered { .. }
+        | gnb::Event::PathMoved { .. }
+        | gnb::Event::PathNotMoved { .. }
         | gnb::Event::CommandIgnored { .. }
         | gnb::Event::GuestExpected { .. }
         | gnb::Event::GuestNotTaken { .. }
@@ -1097,6 +1099,21 @@ fn two_gnbs_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> Strin
         gnb::Event::SecondGnbReleased { phone, gnb } => {
             format!("no longer shares {} with {}", name(phone), name(gnb))
         }
+        gnb::Event::PathMoved {
+            phone,
+            session,
+            gnb,
+        } => format!(
+            "had the packets of data session {} of {} sent straight to {}",
+            session.get(),
+            name(phone),
+            name(gnb)
+        ),
+        gnb::Event::PathNotMoved { phone, session } => format!(
+            "could not move the packets of data session {} of {}, because the core refused",
+            session.get(),
+            name(phone)
+        ),
         gnb::Event::SecondGnbNotAnswered { gnb } => {
             format!(
                 "waited in vain for {} to end a second connection",

@@ -450,10 +450,10 @@ impl Gnb {
             return;
         };
         let moving = command.moving.as_deref().unwrap_or_default();
+        self.leave_second_behind(ran_ue_id, SecondCause::MnMobility, ctx);
         self.forward_through_upf(phone, ran_ue_id, moving);
         self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
-        self.end_second(ran_ue_id, SecondCause::MnMobility, ctx);
         let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to,

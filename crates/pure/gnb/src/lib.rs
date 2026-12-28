@@ -81,6 +81,7 @@ mod message;
 mod modification;
 mod n2;
 mod paging;
+mod paths;
 mod release;
 mod reset;
 mod second;
@@ -476,6 +477,8 @@ impl Node for Gnb {
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::SecondGnb(number)) => self.second_expired(number, ctx),
             Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
+            Input::Timer(Timer::GuestSessions(id)) => self.guest_sessions_expired(id, ctx),
+            Input::Timer(Timer::Paths(id)) => self.core_expired(id, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),

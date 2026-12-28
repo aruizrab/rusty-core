@@ -582,6 +582,7 @@ impl Amf {
     ) {
         self.stop_slice_change(id, ctx);
         self.end_switch(id, ctx);
+        self.end_tunnel_move(id, ctx);
         if let Some(old) = self.phones.moves_to(id) {
             self.phones.forget_target(id);
             self.cancel_handover(old, cause, ctx);

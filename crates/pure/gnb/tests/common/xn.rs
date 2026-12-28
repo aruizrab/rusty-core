@@ -434,3 +434,21 @@ pub(crate) fn for_the_phone(number: u8) -> Did {
     };
     Did::ToPhone(PHONE, downlink)
 }
+
+/// The core sends the packets where the gNB wants them.
+pub(crate) fn confirm_all(
+    request: &ngap::PduSessionResourceModifyIndication,
+) -> ngap::PduSessionResourceModifyConfirm {
+    let modified = request.sessions.iter().map(|item| ngap::SessionItem {
+        session: item.session,
+        transfer: Transfer(vec![0]),
+    });
+    let modified: Vec<_> = modified.collect();
+    ngap::PduSessionResourceModifyConfirm {
+        amf_ue_id: request.amf_ue_id,
+        ran_ue_id: request.ran_ue_id,
+        modified: (!modified.is_empty()).then_some(modified),
+        failed: None,
+        diagnostics: None,
+    }
+}

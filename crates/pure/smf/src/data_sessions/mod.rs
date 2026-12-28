@@ -132,16 +132,15 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
-        /// Whether that is because the phone moved there without the AMF, so that the gNB wants to
-        /// know the outcome.
-        is_switch: bool,
+        /// Why, which decides what the gNB wants to know.
+        way: Way,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
         then_activate: Option<Asker>,
-        /// The phone has moved on, so that packets have to go through this tunnel after that. Then
-        /// nothing else waits.
-        then_switch: Option<Box<(Asker, Tunnel)>>,
+        /// The phone has moved on or its gNB wants yet another tunnel, so that packets have to go
+        /// through this one after that. Then nothing else waits.
+        then_switch: Option<Box<Switch>>,
     },
     /// Packets can go both ways.
     Active,
@@ -163,7 +162,7 @@ enum Stage {
 }
 
 /// Why packets for a phone go to a gNB from now on.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Way {
     /// It has set the session up, for the first time or again. They went nowhere before.
     SetUp,
@@ -171,6 +170,25 @@ enum Way {
     HandedOver,
     /// The phone moved there without the AMF.
     Switched,
+    /// The gNB of the phone wants that. It can be the tunnel of another gNB that serves the phone too.
+    Moved,
+}
+
+/// Another tunnel for a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Switch {
+    /// The request of the AMF, which waits for an answer.
+    update: Asker,
+    tunnel: Tunnel,
+    way: Way,
+}
+
+impl Switch {
+    /// It does not happen, and the gNB is told so.
+    fn refuse(self, error: nsmf::Error, ctx: &mut Ctx<'_, Smf>) {
+        let error = handover::not_switched(self.way, error);
+        answer_update(self.update, Err(error), ctx);
+    }
 }
 
 impl Stage {
@@ -179,12 +197,12 @@ impl Stage {
         let updates = match *self {
             Self::Connecting {
                 update,
-                is_switch: _,
+                way: _,
                 then_suspend,
                 then_activate,
                 ref then_switch,
             } => {
-                let then_switch = then_switch.as_ref().map(|switch| switch.0);
+                let then_switch = then_switch.as_ref().map(|switch| switch.update);
                 [Some(update), then_suspend, then_activate, then_switch]
             }
             Self::Suspending {

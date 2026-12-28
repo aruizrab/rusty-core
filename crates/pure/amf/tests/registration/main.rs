@@ -24,6 +24,7 @@ mod service;
 mod sessions;
 mod slice_changes;
 mod slice_selection;
+mod tunnel_move;
 mod update;
 
 use rusty_core_amf::{Amf, Event, Failure, Message as Sent, Registration};

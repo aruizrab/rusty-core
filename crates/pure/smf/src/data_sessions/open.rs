@@ -9,7 +9,7 @@ use rusty_core_codec::{
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
     ngap::SetupResponseTransfer,
-    pfcp::{CreatedPdr, Seid, Tunnel},
+    pfcp::{CreatedPdr, Seid},
     sbi::{
         Request,
         namf::{self, N1N2MessageTransfer, Transferred},
@@ -21,7 +21,7 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, Chain, DataSession, End, Offer, Stage, UserPlane, Way, answer_creation,
+    Asker, Chain, DataSession, End, Offer, Stage, Switch, UserPlane, Way, answer_creation,
     answer_other_session, answer_unreadable, answer_update, encode, update_error,
 };
 use crate::{
@@ -458,7 +458,13 @@ impl Smf {
                     answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
-                self.connect(id, seid, tunnel, (update, Way::SetUp), ctx);
+                let way = Way::SetUp;
+                let switch = Switch {
+                    update,
+                    tunnel,
+                    way,
+                };
+                self.connect(id, seid, switch, ctx);
             }
             // It crossed a release, which the gNB answers too.
             Some((Stage::Releasing(_), _)) => answer_update(update, Ok(Updated::default()), ctx),
@@ -471,13 +477,16 @@ impl Smf {
         &mut self,
         id: SmContextRef,
         seid: Seid,
-        tunnel: Tunnel,
-        (update, way): (Asker, Way),
+        Switch {
+            update,
+            tunnel,
+            way,
+        }: Switch,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let stage = Stage::Connecting {
             update,
-            is_switch: way == Way::Switched,
+            way,
             then_suspend: None,
             then_activate: None,
             then_switch: None,
@@ -527,18 +536,18 @@ impl Smf {
         self.take_down(id, (update, None), PlaneChange::GiveUpWaiting, ctx);
     }
 
-    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
-    /// without the AMF (`is_switch`), its new gNB learns that.
+    /// Steps 16b to 17: packets can go both ways, for the first time or again. If the gNB
+    /// asked for that itself, it learns so.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
-        (update, is_switch): (Asker, bool),
+        (update, way): (Asker, Way),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let gnb = session.path_switched().filter(|_| is_switch);
+        let gnb = session.for_asking_gnb(way);
         if session.is_registered {
             self.enter(id, Stage::Active, None, ctx);
             return answer_update(update, Ok(Updated { nas: None, gnb }), ctx);

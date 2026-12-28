@@ -353,6 +353,10 @@ impl Gnb {
                 self.second_stopped(gnb, &it, ctx);
                 report_ignored(gnb, ignored, ctx);
             }
+            Xnap::XnUAddressIndication(it) => {
+                self.note_addresses(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
             Xnap::SNodeReleaseRequired(it) => {
                 self.second_stops(gnb, &it, ctx);
                 report_ignored(gnb, ignored, ctx);

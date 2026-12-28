@@ -261,10 +261,10 @@ impl Gnb {
             return;
         };
         let admitted = answer.admitted.as_deref().unwrap_or_default();
+        self.leave_second_behind(id, CauseRadioNetwork::MnMobility, ctx);
         self.forward_to(gnb, phone, id, admitted);
         self.deliver_before_leaving(id, ctx);
         self.handovers.enter(id, Stage::Left, ctx);
-        self.end_second(id, CauseRadioNetwork::MnMobility, ctx);
         let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to: gnb,
@@ -637,7 +637,7 @@ impl Gnb {
         }
         for SessionItem { session, .. } in answer.released.iter().flatten() {
             let session = *session;
-            if self.remove_session(ran_id, session, ctx) {
+            if self.remove_session(ran_id, session, false, ctx) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
             }
         }

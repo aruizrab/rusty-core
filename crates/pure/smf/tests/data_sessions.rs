@@ -26,9 +26,9 @@ use rusty_core_codec::{
     ngap::{
         self, BearerForwarding, Cause, CauseNas, CauseRadioNetwork, FlowToMove,
         HandoverAcceptedTransfer, HandoverCommandTransfer, HandoverRefusedTransfer,
-        HandoverRequiredTransfer, PathNotSwitchedTransfer, PathSwitchTransfer,
-        PathSwitchedTransfer, ReleaseCommandTransfer, SetupRequestTransfer, SetupResponseTransfer,
-        Transfer, TunnelAddress,
+        HandoverRequiredTransfer, ModifyConfirmTransfer, ModifyIndicationTransfer,
+        PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer, ReleaseCommandTransfer,
+        SetupRequestTransfer, SetupResponseTransfer, Transfer, TunnelAddress,
     },
     pfcp::{
         self, Addresses, ApplyAction, BitRates, FarId, LocalTunnel, NetworkInstance,
@@ -3695,6 +3695,122 @@ fn a_tunnel_that_cannot_follow_stays() {
 
     let (mut core, context, _) = suspended();
     refused(&mut core, context, has_moved(1), nsmf::Error::SystemFailure);
+    assert_suspended(&core);
+}
+
+/// The gNB of the phone wants its packets there, in a tunnel for this flow.
+fn wants_tunnel(address: Ipv4Addr, flow: u8) -> FromGnb {
+    let transfer = ModifyIndicationTransfer {
+        downlink: ngap::Tunnel {
+            address: TunnelAddress::V4(address),
+            teid: if address == GNB { AT_GNB } else { Teid(78) },
+        },
+        flows: vec![Qfi::new(flow).unwrap()],
+    };
+    FromGnb::MoveTunnel(transfer.encode().unwrap())
+}
+
+/// TS 23.502 §4.14.1: another gNB serves the phone too, and then does not any more. The UPF ends the
+/// tunnel before each time.
+#[test]
+fn a_gnb_can_have_packets_sent_to_another_one() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    let Some(ToGnb::SetUp(set_up)) = again(&transfer).gnb else {
+        panic!("{transfer:?}");
+    };
+    let confirm = ModifyConfirmTransfer {
+        flows: vec![Qfi::new(1).unwrap()],
+        uplink: SetupRequestTransfer::decode(&set_up.0).unwrap().uplink,
+        failed_flows: Vec::new(),
+    };
+    let answer = Updated {
+        nas: None,
+        gnb: Some(ToGnb::TunnelMoved(confirm.encode().unwrap())),
+    };
+    for (to, ended) in [(NEW_GNB, AT_GNB), (GNB, Teid(78))] {
+        let said = core.gnb_says(context, wants_tunnel(to, 1));
+        assert_eq!(said, (Ok(answer.clone()), vec![]));
+        assert_eq!(gnb_of_upf(&core), Some(to));
+        assert_eq!(ended_tunnels(&mut core), [ended]);
+    }
+}
+
+/// The gNB changes its mind before the UPF has answered. Then the connection ends.
+#[test]
+fn a_gnb_can_want_another_tunnel_soon() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    let wants = |core: &mut Core, address| {
+        core.update_from(AMF, context, None, Some(wants_tunnel(address, 1)));
+        RequestId(core.last)
+    };
+    let first = wants(&mut core, NEW_GNB);
+    let second = wants(&mut core, NEW_GNB);
+    let last = wants(&mut core, GNB);
+    assert!(matches!(
+        &core.sent()[..],
+        [(_, Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)))]
+            if response.id == second && is_not_moved(&response.result)
+    ));
+    core.network.run(SECONDS * 15);
+    let answers = core.sent().into_iter().map(|(_, message)| match message {
+        Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+            assert!(matches!(
+                response.result.unwrap().gnb,
+                Some(ToGnb::TunnelMoved(_))
+            ));
+            response.id
+        }
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(answers.collect::<Vec<_>>(), [first, last]);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    core.network.fate = common::lose_first(common::MODIFICATION, 1);
+    wants(&mut core, NEW_GNB);
+    core.suspend(context);
+    let late = wants(&mut core, GNB);
+    assert!(matches!(
+        &core.sent()[..],
+        [(_, Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)))]
+            if response.id == late && is_not_moved(&response.result)
+    ));
+    core.network.run(SECONDS * 15);
+    assert_suspended(&core);
+}
+
+fn is_not_moved(result: &Result<Updated, UpdateError>) -> bool {
+    let Err(UpdateError {
+        gnb: Some(ToGnb::TunnelNotMoved(transfer)),
+        ..
+    }) = result
+    else {
+        return false;
+    };
+    PathNotSwitchedTransfer::decode(&transfer.0).is_ok()
+}
+
+#[test]
+fn a_gnb_does_not_always_get_the_tunnel_that_it_wants() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let garbage = FromGnb::MoveTunnel(Transfer(vec![]));
+    // The session has another flow.
+    for said in [garbage, wants_tunnel(NEW_GNB, 2)] {
+        let (answer, sent) = core.gnb_says(context, said);
+        assert_eq!(sent, []);
+        assert!(is_not_moved(&answer), "{answer:?}");
+        assert_eq!(answer.unwrap_err().error, nsmf::Error::N2SmError);
+    }
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+
+    let (mut core, context, _) = suspended();
+    let (answer, _) = core.gnb_says(context, wants_tunnel(NEW_GNB, 1));
+    assert!(is_not_moved(&answer), "{answer:?}");
     assert_suspended(&core);
 }
 

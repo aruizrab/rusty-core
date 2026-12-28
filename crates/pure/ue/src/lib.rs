@@ -978,6 +978,11 @@ impl Node for Phone {
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
                     self.hear_second(downlink, ctx);
                 }
+                Message::Downlink(Downlink::Data { session, packet })
+                    if self.is_late_data(from, ctx.now()) =>
+                {
+                    self.receive_packet(session, &packet, ctx);
+                }
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }

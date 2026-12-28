@@ -117,6 +117,8 @@ impl Amf {
         self.stop_handover(id, NOT_NOW, ctx);
         // It can have moved on before the SMFs answered, and nobody waits for the answers any more.
         self.end_switch(id, ctx);
+        // What the old gNB asked for is outdated.
+        self.end_tunnel_move(id, ctx);
         let profile = self.phones.profile(id);
         let stored = profile.map(|profile| (&profile.capability).into());
         let has_wrong_capabilities = request.security_capabilities != stored;

@@ -26,6 +26,7 @@ use crate::{
     handover::Handover,
     path_switch::PathSwitch,
     sessions::{Activation, Delivery, radio::RadioSessions},
+    tunnel_move::TunnelMove,
 };
 
 /// How many messages can wait for one phone. Our choice: two for each of the 15 sessions
@@ -74,6 +75,8 @@ struct Phone {
     handover: Option<Box<Handover>>,
     /// It is at another gNB already, and the SMFs have to know.
     path_switch: Option<Box<PathSwitch>>,
+    /// Its gNB wants its packets in other tunnels, and the SMFs have to know.
+    tunnel_move: Option<Box<TunnelMove>>,
     /// Where the next key for a gNB comes from, once one has a key.
     keys: Option<KeyChain>,
     /// What a phone that is registered needs to come back, unless its step has that.
@@ -461,6 +464,7 @@ impl Phones {
             activation: None,
             handover: None,
             path_switch: None,
+            tunnel_move: None,
             keys: None,
             profile: None,
             entitlement: None,
@@ -807,6 +811,22 @@ impl Phones {
     pub(crate) fn end_switch(&mut self, id: AmfUeNgapId) -> Option<PathSwitch> {
         let switch = self.by_id.get_mut(&id)?.path_switch.take();
         switch.map(|switch| *switch)
+    }
+
+    /// The other tunnels that the gNB of a phone asked for.
+    pub(crate) fn tunnel_move(&mut self, id: AmfUeNgapId) -> Option<&mut TunnelMove> {
+        self.by_id.get_mut(&id)?.tunnel_move.as_deref_mut()
+    }
+
+    pub(crate) fn begin_tunnel_move(&mut self, id: AmfUeNgapId, change: TunnelMove) {
+        if let Some(phone) = self.by_id.get_mut(&id) {
+            phone.tunnel_move = Some(Box::new(change));
+        }
+    }
+
+    pub(crate) fn end_tunnel_move(&mut self, id: AmfUeNgapId) -> Option<TunnelMove> {
+        let change = self.by_id.get_mut(&id)?.tunnel_move.take();
+        change.map(|change| *change)
     }
 
     /// Whether a handover or a path switch waits for this answer of an SMF.

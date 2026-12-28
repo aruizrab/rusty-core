@@ -1,0 +1,495 @@
+//! Where the core sends the packets for phones that use a second gNB, as the first one sees it (TS
+//! 37.340 §10.2.2, steps 8 to 12).
+//!
+//! The first gNB has them sent straight to the second one for the sessions that this one serves, and
+//! back when that ends. The AMF hears of one change at a time for each phone. The next request says
+//! what is true by then, so nothing waits for the answer.
+//!
+//! On its way, a packet can still be sent to the gNB before. That one passes it on, in this way:
+//!
+//! - The first gNB passes on what comes in the tunnel of the session, until the UPF says that nothing
+//!   more does.
+//! - A session that comes back gets a new tunnel, because the old one can still be in use for the
+//!   other direction. The second gNB passes on what it gets, until the UPF says the same to it.
+//! - If another second gNB follows, packets go from the one before it through the first gNB.
+//!
+//! So each packet takes the way of those before it, and the phone gets them in order. A second gNB
+//! may forget the phone only when nothing goes there any more.
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
+use core::time::Duration;
+
+use rusty_core_codec::{
+    ngap::{
+        ModifyIndicationTransfer, PduSessionResourceModifyConfirm,
+        PduSessionResourceModifyIndication, RanUeNgapId, SessionItem, Tunnel,
+    },
+    xnap::{SessionForwarding, UeContextRelease},
+};
+use rusty_core_node::{NodeId, TimerId};
+use rusty_core_types::PduSessionId;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Ctx, Event, Gnb, Timer, second::Peer, sessions::DataSession, user_plane::Link, xn::send_xn,
+};
+
+/// How long the core may take. Our choice: longer than our AMF waits for an SMF, so that this only
+/// matters if a message is lost.
+const CORE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the gNB waits before it asks again for packets that have to come back to it, because it
+/// cannot do without them. Our choice.
+const PAUSE: Duration = Duration::from_secs(1);
+/// How often the gNB asks the core. Our choice.
+const CORE_TRIES: u8 = 3;
+
+/// The end of a tunnel from the UPF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct End {
+    /// `None` is this gNB.
+    gnb: Option<NodeId>,
+    tunnel: Tunnel,
+}
+
+/// What a phone with a second gNB needs, or one that had one shortly before.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Paths {
+    /// Where the UPF sends the packets of a session, if that is not its tunnel in this gNB.
+    elsewhere: BTreeMap<PduSessionId, End>,
+    /// The sessions of which packets went on to the second gNB.
+    given: BTreeSet<PduSessionId>,
+    asked: Option<Asked>,
+    /// The sessions that the core does not send where they belong.
+    refused: BTreeSet<PduSessionId>,
+    /// The gNBs that have stopped to be the second one, and still pass packets on.
+    stopped: Vec<Peer>,
+}
+
+/// What the core was asked for.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Asked {
+    /// After a refusal, only what the gNB is about to ask for again.
+    wanted: BTreeMap<PduSessionId, End>,
+    timer: TimerId,
+    tries: u8,
+}
+
+impl Paths {
+    fn is_over(&self) -> bool {
+        let Self {
+            elsewhere,
+            given,
+            asked,
+            refused,
+            stopped,
+        } = self;
+        elsewhere.is_empty()
+            && given.is_empty()
+            && asked.is_none()
+            && refused.is_empty()
+            && stopped.is_empty()
+    }
+
+    /// Whether the gNB waits for the core or for the end of a tunnel.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.asked.is_none() && self.stopped.is_empty()
+    }
+
+    /// Whether the core refused to send the packets of a session to the second gNB.
+    pub(crate) fn is_refused(&self, session: PduSessionId) -> bool {
+        self.refused.contains(&session)
+    }
+}
+
+impl Gnb {
+    fn own_end(&self, data: &DataSession) -> End {
+        End {
+            gnb: None,
+            tunnel: self.tunnel_to(data.downlink),
+        }
+    }
+
+    /// Whether the UPF will send nothing in the tunnel that a session has in this gNB.
+    pub(crate) fn is_unused(&self, id: RanUeNgapId, session: PduSessionId) -> bool {
+        let paths = self.seconds.paths.get(&id);
+        let Some((paths, data)) = paths.zip(self.sessions.get(id, session)) else {
+            return false;
+        };
+        let asked = paths.asked.iter().flat_map(|asked| &asked.wanted);
+        let mut asked = asked.filter(|(wanted, _)| **wanted == session);
+        let is_wanted = asked.any(|(_, end)| *end == self.own_end(data));
+        paths.elsewhere.contains_key(&session) && !is_wanted
+    }
+
+    /// From now on, packets for the sessions of the second gNB go there (TS 37.340 §10.2.2, step 8).
+    pub(crate) fn pass_on(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
+        let (Some(phone), Some((gnb, places))) = (phone, self.seconds.places(id)) else {
+            return;
+        };
+        let places = places.clone();
+        for (session, place) in places {
+            let Some(downlink) = self.sessions.get(id, session).map(|data| data.downlink) else {
+                continue;
+            };
+            let paths = self.seconds.paths.entry(id).or_default();
+            if !paths.given.insert(session) {
+                continue;
+            }
+            if let Some(there) = place.onward {
+                let to = (Link::Xn, gnb);
+                let ends_with_old = self.is_unused(id, session);
+                self.send_away((downlink, Some(phone)), to, there, ends_with_old, ctx);
+            }
+        }
+    }
+
+    /// The first gNB serves these sessions of a phone again, or all. Returns where it wants the
+    /// packets that the second one still gets (TS 37.340 §10.4.2, step 1).
+    pub(crate) fn take_back(
+        &mut self,
+        id: RanUeNgapId,
+        only: Option<&BTreeSet<PduSessionId>>,
+        ctx: &mut Ctx<'_>,
+    ) -> Vec<SessionForwarding> {
+        let Some(paths) = self.seconds.paths.get_mut(&id) else {
+            return Vec::new();
+        };
+        let is_meant = |session: &PduSessionId| only.is_none_or(|only| only.contains(session));
+        let back: Vec<_> = paths.given.extract_if(.., |it| is_meant(it)).collect();
+        let mut addresses = Vec::new();
+        for session in back {
+            let Some(data) = self.sessions.get(id, session) else {
+                continue;
+            };
+            let before = data.downlink;
+            let flows: Vec<_> = data.flows.iter().map(|flow| flow.id).collect();
+            let end = self.own_end(data);
+            if let Some(paths) = self.seconds.paths.get_mut(&id) {
+                // The core still sends there until it is asked again.
+                paths.elsewhere.entry(session).or_insert(end);
+            }
+            let downlink = self.sessions.new_tunnel(&self.forwards);
+            self.sessions.change_downlink(id, session, downlink);
+            self.forwards.note_end(before, false);
+            self.end_later(before, CORE_TIMEOUT, ctx);
+            let forwarding = self.accept_forwarding(&flows, &flows, (Link::Xn, downlink));
+            addresses.extend(forwarding.map(|forwarding| SessionForwarding {
+                session,
+                forwarding,
+            }));
+        }
+        addresses
+    }
+
+    /// The gNB can ask the core again for the sessions that the second gNB does not have any more.
+    pub(crate) fn forget_refusals(&mut self, id: RanUeNgapId) {
+        let places = self.seconds.places(id);
+        let places = places.map_or_default(|(_, places)| places.keys().copied().collect());
+        if let Some(paths) = self.seconds.paths.get_mut(&id) {
+            paths.refused = paths.refused.intersection(&places).copied().collect();
+        }
+    }
+
+    /// The second gNB did not give these sessions back after all.
+    pub(crate) fn leave_there(&mut self, id: RanUeNgapId, sessions: &BTreeSet<PduSessionId>) {
+        if let Some(paths) = self.seconds.paths.get_mut(&id) {
+            paths.given.extend(sessions);
+        }
+    }
+
+    /// The second gNB is gone, with the packets that it had. This one does not send any more there.
+    pub(crate) fn stop_passing_on(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let given = self.seconds.paths.get_mut(&id);
+        for session in given.map_or_default(|paths| core::mem::take(&mut paths.given)) {
+            if let Some(downlink) = self.sessions.get(id, session).map(|data| data.downlink) {
+                self.stop_forwarding(downlink, ctx);
+            }
+        }
+    }
+
+    /// Has the core send packets where they belong, unless it was asked for something already.
+    pub(crate) fn settle_paths(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let is_moving = self.handovers.has_left(id) || self.handovers.is_from_xn(id);
+        let is_asked = (self.seconds.paths.get(&id)).is_some_and(|paths| paths.asked.is_some());
+        // The next second gNB gets the packets once the phone is there.
+        if !is_moving && !is_asked && !self.seconds.is_awaited(id) {
+            self.ask_core(id, 1, &BTreeSet::new(), ctx);
+        }
+    }
+
+    /// Also names the sessions of which the gNB is not sure where the core sends their packets.
+    fn ask_core(
+        &mut self,
+        id: RanUeNgapId,
+        tries: u8,
+        unsure: &BTreeSet<PduSessionId>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let connection = self.connections.of_ran_id(id);
+        let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) else {
+            return;
+        };
+        let Some(paths) = self.seconds.paths.get(&id) else {
+            return;
+        };
+        let second = self.seconds.places(id);
+        let wanted = self.sessions.of(id).filter_map(|(session, data)| {
+            let own = self.own_end(data);
+            let there = second.and_then(|(gnb, places)| {
+                let gnb = Some(gnb);
+                let tunnel = places.get(&session)?.downlink;
+                Some(End { gnb, tunnel })
+            });
+            let there = there.unwrap_or(own);
+            let now = paths.elsewhere.get(&session).copied().unwrap_or(own);
+            let is_wrong = there != now || unsure.contains(&session);
+            (is_wrong && !paths.is_refused(session)).then_some((session, there))
+        });
+        let wanted: BTreeMap<_, _> = wanted.collect();
+        if wanted.is_empty() {
+            self.let_stopped_go(id, ctx);
+            return;
+        }
+        let sessions = wanted.iter().filter_map(|(session, end)| {
+            let data = self.sessions.get(id, *session)?;
+            let transfer = ModifyIndicationTransfer {
+                downlink: end.tunnel,
+                flows: data.flows.iter().map(|flow| flow.id).collect(),
+            };
+            // What the gNB says about a session is never too much for the encoder.
+            let transfer = transfer.encode().ok()?;
+            let session = *session;
+            Some(SessionItem { session, transfer })
+        });
+        let request = PduSessionResourceModifyIndication {
+            amf_ue_id,
+            ran_ue_id: id,
+            sessions: sessions.collect(),
+            location: Some(self.config.location()),
+        };
+        self.send_n2(request, ctx);
+        let timer = ctx.set_timer(CORE_TIMEOUT, Timer::Paths(id));
+        if let Some(paths) = self.seconds.paths.get_mut(&id) {
+            paths.asked = Some(Asked {
+                wanted,
+                timer,
+                tries,
+            });
+        }
+    }
+
+    /// The core has answered (TS 38.413 §8.2.5.2).
+    pub(crate) fn core_answers(
+        &mut self,
+        answer: &PduSessionResourceModifyConfirm,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let connection = self.identify(answer.amf_ue_id, answer.ran_ue_id, ctx);
+        let Some(id) = connection.map(|connection| connection.ran_id) else {
+            return;
+        };
+        let paths = self.seconds.paths.get_mut(&id);
+        let Some(asked) = paths.and_then(|paths| paths.asked.take()) else {
+            self.unexpected(ctx);
+            return;
+        };
+        ctx.cancel_timer(asked.timer);
+        // The gNB keeps the tunnel to the UPF, which never changes.
+        let modified = answer.modified.iter().flatten().map(|item| item.session);
+        let modified: BTreeSet<_> = modified.collect();
+        let mut again = BTreeMap::new();
+        for (session, end) in asked.wanted {
+            if modified.contains(&session) {
+                self.path_moved(id, session, end, ctx);
+            } else if end.gnb.is_none() && asked.tries < CORE_TRIES {
+                again.insert(session, end);
+            } else {
+                self.path_refused(id, session, end, ctx);
+            }
+        }
+        if let Some(paths) = self
+            .seconds
+            .paths
+            .get_mut(&id)
+            .filter(|_| !again.is_empty())
+        {
+            paths.asked = Some(Asked {
+                wanted: again,
+                timer: ctx.set_timer(PAUSE, Timer::Paths(id)),
+                tries: asked.tries,
+            });
+        }
+        self.go_on(id, ctx);
+        self.settle_paths(id, ctx);
+    }
+
+    /// The core did not answer, because either message may be lost, or it refused. The gNB asks again.
+    pub(crate) fn core_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let paths = self.seconds.paths.get_mut(&id);
+        let Some(asked) = paths.and_then(|paths| paths.asked.take()) else {
+            return;
+        };
+        if asked.tries < CORE_TRIES {
+            // The next second gNB can be on its way to take over. Then that asks.
+            if !self.seconds.is_awaited(id) && !self.handovers.has_left(id) {
+                let unsure = asked.wanted.into_keys().collect();
+                self.ask_core(id, asked.tries + 1, &unsure, ctx);
+            }
+            return;
+        }
+        for (session, end) in asked.wanted {
+            self.path_refused(id, session, end, ctx);
+        }
+        self.go_on(id, ctx);
+        self.settle_paths(id, ctx);
+    }
+
+    fn path_moved(&mut self, id: RanUeNgapId, session: PduSessionId, end: End, ctx: &mut Ctx<'_>) {
+        let data = self.sessions.get(id, session);
+        let paths = self.seconds.paths.get_mut(&id);
+        // It can have ended since.
+        let Some((data, paths)) = data.zip(paths) else {
+            return;
+        };
+        let downlink = data.downlink;
+        let is_own = end.gnb.is_none() && end.tunnel.teid == downlink;
+        let before = if is_own {
+            paths.elsewhere.remove(&session)
+        } else {
+            paths.elsewhere.insert(session, end)
+        };
+        // The UPF says so too, but that can get lost.
+        if let Some(End { gnb: None, tunnel }) = before {
+            self.end_soon(tunnel.teid, ctx);
+        }
+        if is_own {
+            self.expect_end_of(downlink, ctx);
+        } else {
+            self.end_soon(downlink, ctx);
+        }
+        let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
+        if let Some(phone) = phone {
+            let gnb = end.gnb.unwrap_or(ctx.node());
+            ctx.emit(|| Event::PathMoved {
+                phone,
+                session,
+                gnb,
+            });
+        }
+    }
+
+    /// The core goes on as before. If a session should go to the second gNB, that one has to give it
+    /// back.
+    fn path_refused(
+        &mut self,
+        id: RanUeNgapId,
+        session: PduSessionId,
+        end: End,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let data = self.sessions.get(id, session);
+        let paths = self.seconds.paths.get_mut(&id);
+        let Some((data, paths)) = data.zip(paths) else {
+            return;
+        };
+        let downlink = data.downlink;
+        if let Some(phone) = self.connections.of_ran_id(id).and_then(|it| it.phone) {
+            ctx.emit(|| Event::PathNotMoved { phone, session });
+        }
+        let is_given = paths.given.contains(&session);
+        if end.gnb.is_some() && is_given {
+            paths.refused.insert(session);
+            if !paths.elsewhere.contains_key(&session) {
+                // Nothing goes there, so nothing has to come back.
+                paths.given.remove(&session);
+                self.stop_forwarding(downlink, ctx);
+            }
+            return;
+        }
+        match paths.elsewhere.get(&session).copied() {
+            // It stays in the tunnel that it had here before.
+            Some(End { gnb: None, tunnel }) if end.tunnel.teid == downlink && !is_given => {
+                paths.elsewhere.remove(&session);
+                self.let_through(downlink, ctx);
+                self.stop_forwarding(tunnel.teid, ctx);
+                self.sessions.change_downlink(id, session, tunnel.teid);
+            }
+            Some(_) if end.gnb.is_none() && !is_given => {
+                paths.refused.insert(session);
+            }
+            // It is not there any more, so the gNB asks for something else next.
+            _ => {}
+        }
+    }
+
+    /// The core sends a phone nothing in the tunnels of a session any more, because that ended.
+    pub(crate) fn forget_path(
+        &mut self,
+        id: RanUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(paths) = self.seconds.paths.get_mut(&id) else {
+            return;
+        };
+        paths.given.remove(&session);
+        paths.refused.remove(&session);
+        if let Some(End { gnb: None, tunnel }) = paths.elsewhere.remove(&session) {
+            self.stop_forwarding(tunnel.teid, ctx);
+        }
+    }
+
+    /// The phone is gone. If it is at another gNB, packets may still come for it.
+    pub(crate) fn forget_paths(&mut self, id: RanUeNgapId, has_moved: bool, ctx: &mut Ctx<'_>) {
+        let Some(paths) = self.seconds.paths.get_mut(&id) else {
+            return;
+        };
+        if let Some(asked) = paths.asked.take() {
+            ctx.cancel_timer(asked.timer);
+        }
+        for end in core::mem::take(&mut paths.elsewhere).into_values() {
+            if end.gnb.is_none() && has_moved {
+                self.end_soon(end.tunnel.teid, ctx);
+            } else if end.gnb.is_none() {
+                self.stop_forwarding(end.tunnel.teid, ctx);
+            }
+        }
+        self.let_stopped_go(id, ctx);
+        self.seconds.paths.remove(&id);
+    }
+
+    /// A gNB is not the second one any more. It may forget the phone as soon as nothing has to come
+    /// from there (TS 37.340 §10.4.2, step 9).
+    pub(crate) fn let_go_later(&mut self, id: Option<RanUeNgapId>, peer: Peer, ctx: &mut Ctx<'_>) {
+        let paths = id.and_then(|id| Some((id, self.seconds.paths.get_mut(&id)?)));
+        if let Some((id, paths)) = paths {
+            paths.stopped.push(peer);
+            self.settle_paths(id, ctx);
+        } else {
+            let_go(peer, ctx);
+        }
+    }
+
+    fn let_stopped_go(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        if let Some(paths) = self.seconds.paths.get_mut(&id) {
+            for peer in core::mem::take(&mut paths.stopped) {
+                let_go(peer, ctx);
+            }
+            if paths.is_over() {
+                self.seconds.paths.remove(&id);
+            }
+        }
+    }
+}
+
+fn let_go(peer: Peer, ctx: &mut Ctx<'_>) {
+    let release = UeContextRelease {
+        source_id: peer.second_id,
+        target_id: peer.first_id,
+    };
+    send_xn(peer.gnb, release, ctx);
+}

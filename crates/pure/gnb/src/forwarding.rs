@@ -5,16 +5,19 @@
 //! The new gNB says where it wants them, with one tunnel for each session. It gives the phone what
 //! comes there first, and only then what comes from the UPF, so that all packets stay in order.
 //! An end marker says that no more come from the old gNB.
+//!
+//! It is the same between the two gNBs of a phone that uses both, when a session goes from one to the
+//! other (see [`paths`](crate::paths)). The old gNB of a session is then the one that had it before.
 
 use alloc::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     vec::Vec,
 };
 use core::time::Duration;
 
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel, TunnelAddress},
+    ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel},
     traffic::{Amount, TunnelDatagram},
     xnap::{AdmittedSession, Forwarding},
 };
@@ -53,19 +56,45 @@ pub(crate) struct Forwards {
     here: BTreeMap<Teid, Here>,
     /// For each tunnel from another gNB, how its packets come and the tunnel from the UPF.
     from_gnbs: BTreeMap<Teid, (Link, Teid)>,
+    /// The tunnels in which the UPF does not send any more, although nobody else has the session yet.
+    #[serde(default)]
+    ended: BTreeSet<Teid>,
 }
 
 /// Where the packets of a session go.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Away {
-    phone: NodeId,
+    /// If it is known here.
+    phone: Option<NodeId>,
     /// The new gNB, or the UPF.
     to: (Link, NodeId),
     /// The tunnel there.
     tunnel: Teid,
     flows: Vec<Qfi>,
+    /// Whether the UPF sends nothing here, so that the end marker of the gNB before this one is the
+    /// last thing to pass on.
+    #[serde(default)]
+    ends_with_old: bool,
     /// Once the phone is known to be there.
     timer: Option<TimerId>,
+}
+
+/// Where another gNB wants the packets of a session.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Onward {
+    tunnel: Teid,
+    flows: Vec<Qfi>,
+}
+
+impl Onward {
+    /// `None` if it wants none. The address of the tunnel does not matter, because the gNB knows the
+    /// other one anyway.
+    pub(crate) fn to(wanted: &Forwarding) -> Option<Self> {
+        Some(Self {
+            tunnel: wanted.downlink?.teid,
+            flows: wanted.flows.clone(),
+        })
+    }
 }
 
 /// What waits for its turn.
@@ -118,6 +147,15 @@ impl Forwards {
     /// Whether packets from the UPF in this tunnel go to another gNB.
     pub(crate) fn is_away(&self, tunnel: Teid) -> bool {
         self.away.contains_key(&tunnel)
+    }
+
+    /// The UPF says that it sends nothing more in this tunnel, or it sends something after all.
+    pub(crate) fn note_end(&mut self, tunnel: Teid, has_ended: bool) {
+        if has_ended {
+            self.ended.insert(tunnel);
+        } else {
+            self.ended.remove(&tunnel);
+        }
     }
 
     /// Whether packets from the UPF in this tunnel have to wait.
@@ -186,10 +224,20 @@ impl Gnb {
         self.forwards.from_gnbs.insert(tunnel, (link, downlink));
         Some(Forwarding {
             flows,
-            downlink: Some(Tunnel {
-                address: TunnelAddress::V4(self.config.n3_address),
-                teid: tunnel,
-            }),
+            downlink: Some(self.tunnel_to(tunnel)),
+        })
+    }
+
+    /// The tunnel that the gNB has made for the packets of these flows, if it still expects some.
+    pub(crate) fn accepted_forwarding(
+        &self,
+        downlink: Teid,
+        offered: Vec<Qfi>,
+    ) -> Option<Forwarding> {
+        let here = self.forwards.here.get(&downlink)?;
+        (!offered.is_empty()).then(|| Forwarding {
+            flows: offered,
+            downlink: Some(self.tunnel_to(here.tunnel)),
         })
     }
 
@@ -211,14 +259,48 @@ impl Gnb {
             };
             if let Some(Tunnel { teid, .. }) = wanted.downlink {
                 let away = Away {
-                    phone,
+                    phone: Some(phone),
                     to: (Link::Xn, gnb),
                     tunnel: teid,
                     flows: wanted.flows.clone(),
+                    ends_with_old: self.is_unused(id, session),
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
             }
+        }
+    }
+
+    /// The same for the packets in one tunnel from the UPF. The other gNB of the phone wants them
+    /// there.
+    pub(crate) fn send_away(
+        &mut self,
+        (downlink, phone): (Teid, Option<NodeId>),
+        to: (Link, NodeId),
+        Onward { tunnel, flows }: Onward,
+        ends_with_old: bool,
+        ctx: &mut Ctx<'_>,
+    ) {
+        self.stop_forwarding(downlink, ctx);
+        let away = Away {
+            phone,
+            to,
+            tunnel,
+            flows,
+            ends_with_old,
+            timer: None,
+        };
+        self.forwards.away.insert(downlink, away);
+        if self.forwards.ended.contains(&downlink) {
+            // The end marker came before the news from the other gNB.
+            let end = Packet {
+                teid: downlink,
+                sequence: None,
+                container: None,
+                message: gtpu::Message::EndMarker,
+            };
+            self.forward(downlink, &end, &TunnelDatagram::new(Vec::new()), ctx);
+            self.stop_forwarding(downlink, ctx);
         }
     }
 
@@ -244,10 +326,11 @@ impl Gnb {
             };
             if let Some(upf) = self.upf_at(address) {
                 let away = Away {
-                    phone,
+                    phone: Some(phone),
                     to: (Link::N3, upf),
                     tunnel: teid,
                     flows,
+                    ends_with_old: self.is_unused(id, session),
                     timer: None,
                 };
                 self.forwards.away.insert(data.downlink, away);
@@ -270,6 +353,9 @@ impl Gnb {
             self.forwards.from_gnbs.get(&here.tunnel),
             Some((Link::N3, _))
         );
+        if !is_on_n2 && sender == Sender::Upf && here.timer.is_none() {
+            here.timer = Some(ctx.set_timer(LONGEST_WAIT, Timer::Forwarding(here.tunnel)));
+        }
         if is_on_n2 && sender == Sender::Upf && here.from_upf.is_empty() && here.timer.is_some() {
             // Now it is known that the UPF sends here.
             cancel(here.timer, ctx);
@@ -353,22 +439,33 @@ impl Gnb {
     /// The phone is here, and gets what the other gNB has sent already.
     pub(crate) fn deliver_forwarded(&mut self, phone: NodeId, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         for downlink in self.downlinks(id) {
-            let Some(here) = self.forwards.here.get_mut(&downlink) else {
-                continue;
-            };
-            let waiting = core::mem::take(&mut here.from_gnb);
-            let lost = core::mem::take(&mut here.lost);
-            if lost != Amount::default() {
-                // Now it is known whose packets these were.
-                let of_phone = self.lost_between_gnbs.entry(phone).or_default();
-                *of_phone = of_phone.plus(lost);
-                let unknown = &mut self.lost_before_arrival;
-                unknown.packets = unknown.packets.saturating_sub(lost.packets);
-                unknown.octets = unknown.octets.saturating_sub(lost.octets);
-            }
-            for (link, from, datagram) in waiting {
-                self.receive_in_tunnel(link, from, datagram, ctx);
-            }
+            self.stop_keeping(downlink, Some(phone), ctx);
+        }
+    }
+
+    /// The same for one session. Its packets go on to another gNB if that wants them. Without a
+    /// phone, they are lost otherwise.
+    pub(crate) fn stop_keeping(
+        &mut self,
+        downlink: Teid,
+        phone: Option<NodeId>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(here) = self.forwards.here.get_mut(&downlink) else {
+            return;
+        };
+        let waiting = core::mem::take(&mut here.from_gnb);
+        let lost = core::mem::take(&mut here.lost);
+        if let Some(phone) = phone.filter(|_| lost != Amount::default()) {
+            // Now it is known whose packets these were.
+            let of_phone = self.lost_between_gnbs.entry(phone).or_default();
+            *of_phone = of_phone.plus(lost);
+            let unknown = &mut self.lost_before_arrival;
+            unknown.packets = unknown.packets.saturating_sub(lost.packets);
+            unknown.octets = unknown.octets.saturating_sub(lost.octets);
+        }
+        for (link, from, datagram) in waiting {
+            self.receive_in_tunnel(link, from, datagram, ctx);
         }
     }
 
@@ -379,11 +476,40 @@ impl Gnb {
             HandoverPath::N2 => LONGEST_WAIT_ON_N2,
         };
         for downlink in self.downlinks(id) {
-            if let Some(here) = self.forwards.here.get_mut(&downlink) {
-                let timer = Timer::Forwarding(here.tunnel);
-                here.timer = Some(ctx.set_timer(longest, timer));
-            }
+            self.expect_end_for(downlink, longest, ctx);
         }
+    }
+
+    /// The same for one session that goes from one gNB of a phone to the other.
+    pub(crate) fn expect_end_of(&mut self, downlink: Teid, ctx: &mut Ctx<'_>) {
+        self.expect_end_for(downlink, LONGEST_WAIT, ctx);
+    }
+
+    fn expect_end_for(&mut self, downlink: Teid, longest: Duration, ctx: &mut Ctx<'_>) {
+        if let Some(here) = self.forwards.here.get_mut(&downlink) {
+            let timer = Timer::Forwarding(here.tunnel);
+            cancel(here.timer.take(), ctx);
+            here.timer = Some(ctx.set_timer(longest, timer));
+        }
+    }
+
+    /// Another tunnel takes the place of this one, in which packets may still come from the UPF or
+    /// from another gNB.
+    pub(crate) fn end_later(&mut self, downlink: Teid, time: Duration, ctx: &mut Ctx<'_>) {
+        if let Some(away) = self.forwards.away.get_mut(&downlink) {
+            let timer = ctx.set_timer(time, Timer::Forwarding(downlink));
+            cancel(away.timer.replace(timer), ctx);
+        }
+        if let Some(here) = self.forwards.here.get_mut(&downlink)
+            && here.timer.is_none()
+        {
+            here.timer = Some(ctx.set_timer(time, Timer::Forwarding(here.tunnel)));
+        }
+    }
+
+    /// The UPF does not send in this tunnel any more, so its end marker has to come soon.
+    pub(crate) fn end_soon(&mut self, downlink: Teid, ctx: &mut Ctx<'_>) {
+        self.end_later(downlink, LONGEST_FORWARDING, ctx);
     }
 
     /// Gives the phone what came from the UPF. A packet in the wrong order is better than none, and
@@ -410,16 +536,35 @@ impl Gnb {
         }
     }
 
-    /// Sends a packet or an end marker for a session to the other gNB. If that one does not want it,
-    /// returns the phone.
+    /// The other gNB of a session says that nothing more comes from there. If that was all, whoever
+    /// gets the packets next hears the same.
+    pub(crate) fn old_gnb_ends(
+        &mut self,
+        downlink: Teid,
+        packet: &Packet<'_>,
+        datagram: &TunnelDatagram,
+        ctx: &mut Ctx<'_>,
+    ) {
+        self.let_through(downlink, ctx);
+        let away = self.forwards.away.get(&downlink);
+        if away.is_some_and(|away| away.ends_with_old) {
+            self.forward(downlink, packet, datagram, ctx);
+            self.stop_forwarding(downlink, ctx);
+        }
+    }
+
+    /// Sends a packet or an end marker for a session to the other gNB. Returns whether that one wants
+    /// it.
     pub(crate) fn forward(
         &self,
         downlink: Teid,
         packet: &Packet<'_>,
         datagram: &TunnelDatagram,
         ctx: &mut Ctx<'_>,
-    ) -> Option<NodeId> {
-        let away = self.forwards.away.get(&downlink)?;
+    ) -> bool {
+        let Some(away) = self.forwards.away.get(&downlink) else {
+            return false;
+        };
         let is_wanted = match packet.container {
             Some(PduSessionContainer::Downlink(about)) => away.flows.contains(&about.qfi),
             _ => packet.message == gtpu::Message::EndMarker,
@@ -430,7 +575,7 @@ impl Gnb {
         };
         // It is as long as before.
         let Some(octets) = there.encode().ok().filter(|_| is_wanted) else {
-            return Some(away.phone);
+            return false;
         };
         let datagram = TunnelDatagram {
             octets,
@@ -439,7 +584,12 @@ impl Gnb {
         };
         let (link, to) = away.to;
         ctx.send(to, link.message(datagram));
-        None
+        true
+    }
+
+    /// Whose packets in this tunnel go to another gNB.
+    pub(crate) fn sent_away(&self, downlink: Teid) -> Option<NodeId> {
+        self.forwards.away.get(&downlink)?.phone
     }
 
     /// Nothing more comes from the UPF for the other gNB.
@@ -466,16 +616,19 @@ impl Gnb {
         self.wait_no_longer(downlink, ctx);
     }
 
-    /// Removes a session of a phone. Returns whether it had it.
+    /// Removes a session of a phone. Returns whether it had it. If another gNB has it now, packets
+    /// still go there for a while.
     pub(crate) fn remove_session(
         &mut self,
         id: RanUeNgapId,
         session: PduSessionId,
+        has_moved: bool,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         if let Some(downlink) = self.sessions.get(id, session).map(|data| data.downlink) {
-            self.end_forwarding(downlink, false, ctx);
+            self.end_forwarding(downlink, has_moved, ctx);
         }
+        self.forget_path(id, session, ctx);
         self.sessions.remove(id, session)
     }
 
@@ -490,17 +643,15 @@ impl Gnb {
         for downlink in self.downlinks(id) {
             self.end_forwarding(downlink, has_moved, ctx);
         }
+        self.forget_paths(id, has_moved, ctx);
         self.sessions.remove_all(id)
     }
 
     fn end_forwarding(&mut self, downlink: Teid, has_moved: bool, ctx: &mut Ctx<'_>) {
+        self.forwards.note_end(downlink, false);
         if has_moved && self.forwards.is_away(downlink) {
-            // It came and went on at once.
-            self.let_through(downlink, ctx);
-            if let Some(away) = self.forwards.away.get_mut(&downlink) {
-                let timer = Timer::Forwarding(downlink);
-                away.timer = Some(ctx.set_timer(LONGEST_FORWARDING, timer));
-            }
+            // Something may still come from the gNB before, too, and goes first.
+            self.end_soon(downlink, ctx);
             return;
         }
         self.stop_forwarding(downlink, ctx);

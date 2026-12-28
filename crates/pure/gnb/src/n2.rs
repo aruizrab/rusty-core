@@ -7,9 +7,9 @@ use rusty_core_codec::ngap::{
     DownlinkNasTransport, ErrorIndication, HandoverCancel, HandoverNotify,
     HandoverPreparationFailure, InitialContextSetupFailure, InitialContextSetupRequest,
     InitialContextSetupResponse, InitialUeMessage, Message as Ngap, NgReset, NgSetupFailure,
-    NgSetupResponse, Paging, RanUeNgapId, Received, TimeToWait, TriggeringMessage,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
-    UplinkNasTransport, UplinkRanStatusTransfer,
+    NgSetupResponse, Paging, PduSessionResourceModifyIndication, RanUeNgapId, Received, TimeToWait,
+    TriggeringMessage, UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest,
+    UeNgapIds, UplinkNasTransport, UplinkRanStatusTransfer,
 };
 use rusty_core_crypto::key::KGnb;
 
@@ -71,6 +71,11 @@ impl Gnb {
             }
             Ngap::PduSessionResourceReleaseCommand(command) => {
                 self.release_sessions(command, ignored, ctx);
+            }
+            Ngap::PduSessionResourceModifyConfirm(answer) => {
+                let ids = (Some(answer.amf_ue_id), Some(answer.ran_ue_id));
+                self.core_answers(&answer, ctx);
+                self.report_ignored(ids, ignored, ctx);
             }
             Ngap::HandoverCommand(command) => {
                 let ids = (Some(command.amf_ue_id), Some(command.ran_ue_id));
@@ -156,6 +161,10 @@ impl Gnb {
             Ngap::HandoverCancel(message) => {
                 let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
                 self.refuse(HandoverCancel::PROCEDURE_CODE, ids, ctx);
+            }
+            Ngap::PduSessionResourceModifyIndication(message) => {
+                let ids = (Some(message.amf_ue_id), Some(message.ran_ue_id));
+                self.refuse(PduSessionResourceModifyIndication::PROCEDURE_CODE, ids, ctx);
             }
             Ngap::InitialUeMessage(message) => {
                 let ids = (None, Some(message.ran_ue_id));

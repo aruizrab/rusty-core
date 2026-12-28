@@ -201,7 +201,9 @@ fn session_operations_are_saved_and_have_no_keys() {
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::HandoverRefused(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::PathSwitch(transfer())))),
         nsmf::Message::UpdateSmContext(update(Some(FromGnb::NoPathSwitch(transfer())))),
+        nsmf::Message::UpdateSmContext(update(Some(FromGnb::MoveTunnel(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(None)),
+        nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::TunnelMoved(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::HandOver(transfer())))),
         nsmf::Message::UpdateSmContextResponse(updated(Some(ToGnb::SetUp(transfer())))),
         nsmf::Message::UpdateSmContextResponse(update(None).respond(Err(UpdateError {
@@ -218,7 +220,11 @@ fn session_operations_are_saved_and_have_no_keys() {
         nsmf::Message::ReleaseSmContextResponse(release.respond(Err(Error::ContextNotFound))),
         nsmf::Message::ReleaseSmContext(release),
     ]);
+}
 
+/// What an SMF asks about the sessions that a subscriber may have.
+#[test]
+fn session_data_is_saved_and_has_no_keys() {
     let get = Request {
         id: ID,
         operation: GetSessionData {

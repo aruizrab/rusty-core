@@ -73,13 +73,17 @@ pub use messages::{
     InitialContextSetupFailure, InitialContextSetupRequest, InitialContextSetupResponse,
     InitialUeMessage, Message, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest,
     NgSetupResponse, Paging, PathSwitchRequest, PathSwitchRequestAcknowledge,
-    PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
+    PathSwitchRequestFailure, PduSessionResourceModifyConfirm, PduSessionResourceModifyIndication,
+    PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
     UplinkRanStatusTransfer,
 };
-pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
+pub use modification::{
+    ModifyConfirmTransfer, ModifyIndicationTransfer, ModifyRequestTransfer, ModifyResponseTransfer,
+    SessionToModify,
+};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};
 pub use reset::{ConnectionIds, ResetType};
 pub use session::{

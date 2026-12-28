@@ -71,6 +71,9 @@ impl Smf {
             (None, Some(FromGnb::PathSwitch(transfer))) => {
                 self.switch_path(context, update, &transfer, ctx);
             }
+            (None, Some(FromGnb::MoveTunnel(transfer))) => {
+                self.move_tunnel(context, update, &transfer, ctx);
+            }
             // TS 29.502 §5.2.2.3.3. The gNB can set it up again when there is something to send.
             (None, Some(FromGnb::NoPathSwitch(_))) => self.suspend(context, update, ctx),
             // These come with the state of the handover.
