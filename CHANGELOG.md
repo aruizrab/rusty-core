@@ -20,9 +20,9 @@ version. Scripts that read recordings may need changes:
 - The AMF numbers its phones from 1 and not from 0.
 - A gNB answers a phone without a connection with `NoConnection` on the radio, and no longer with `Release`.
 
-**The next version** will need changes in scenario files. It brings `format: 2`, in which one timeline holds everything
-that happens, and refuses the format of this version. Its messages will say what to write instead.
-[ADR 20](docs/adr/0020-one-timeline.md#files-of-format-1) has the whole list.
+**The next version** will need changes in scenario files. It brings `format: 2`, in which everything that happens in a run
+is a step with a name in one `timeline`, and refuses `format: 1`. For each place in an old file, `rusty-core validate`
+will then say what to write instead. [ADR 20](docs/adr/0020-one-timeline.md#files-of-format-1) has the whole list.
 
 Everything that is new or different:
 
