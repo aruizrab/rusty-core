@@ -50,7 +50,14 @@ const PARTS: readonly { kind: Kind; name: string; words: string }[] = [
   { kind: "groups", name: "Group", words: "Many phones that are alike" },
 ];
 
-const NOTHING: Content = { pieces: [], core: [], hasRadio: false, steps: [], end: "", pieceAt: () => undefined };
+const NOTHING: Content = {
+  pieces: [],
+  core: { functions: [], upfs: [], servers: [] },
+  hasRadio: false,
+  steps: [],
+  end: "",
+  pieceAt: () => undefined,
+};
 
 /** People place gNBs and phones here. Whatever they do changes the text of the scenario, which is next to it. */
 export function Builder({ name, history }: Draft) {
@@ -234,7 +241,7 @@ export function Builder({ name, history }: Draft) {
   const target = dragged && !isGnb(elementOf(dragged.key)) ? gnbAt(board, dragged.at) : undefined;
   const chosen = elementOf(selected.value);
   const words = wordsAt(view.zoom);
-  const isTooMuch = isLarge || elements.length > MOST;
+  const isTooMuch = isLarge || elements.length + core.upfs.length + core.servers.length > MOST;
   const run = () => void runScenario(name, () => text);
   return (
     <main
