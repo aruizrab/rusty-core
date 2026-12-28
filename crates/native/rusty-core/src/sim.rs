@@ -9,7 +9,7 @@ use std::{
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
+use rusty_core_setup::{AMF, AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
@@ -82,6 +82,10 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             totals.lost += gnb.lost_before_arrival().packets;
         }
     }
+    let amf = match sim.node(AMF) {
+        Some(AnyNode::Amf(amf)) => Some(amf),
+        _ => None,
+    };
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
@@ -100,15 +104,22 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
-                totals.registered += u32::from(phone.is_registered());
+                // A phone that the core gave up takes itself for registered until it hears of it.
+                let is_registered =
+                    phone.is_registered() && amf.is_some_and(|amf| amf.is_registered(phone.supi()));
+                totals.registered += u32::from(is_registered);
                 let is_predictable = !unpredictable.contains(&id);
-                match (phone.is_registered(), registered_at_end.contains(&id)) {
+                match (is_registered, registered_at_end.contains(&id)) {
                     _ if !is_predictable => {}
+                    (false, true) if phone.is_registered() => {
+                        failed.push(format!("the core has given up {}", name()));
+                    }
                     (false, true) => failed.push(format!("{} is not registered", name())),
                     (true, false) => failed.push(format!("{} is registered", name())),
                     (true, true) | (false, false) => {}
                 }
-                let open = phone.data_sessions().map(|(session, _)| (id, session));
+                let open = phone.data_sessions().filter(|_| is_registered);
+                let open = open.map(|(session, _)| (id, session));
                 let open: Vec<_> = open.collect();
                 totals.sessions += open.len();
                 if is_predictable {
@@ -308,6 +319,8 @@ fn wrong_sessions(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use rusty_core_setup::Between;
     use rusty_core_sim::Sim;
 
@@ -371,6 +384,46 @@ mod tests {
         simulation.registered_at_end.clear();
         let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
         assert_eq!(failed, ["phone-1 is registered"]);
+    }
+
+    /// The phone hears nothing any more, and has sent nothing for longer than the core waits.
+    #[test]
+    fn names_a_phone_that_the_core_gave_up() {
+        let ping = include_str!("../../../../scenarios/one-ping.yaml");
+        let yaml = ping
+            .replace("  at: 5s\n", "  at: 700s\n")
+            .replace("network:\n", "network:\n  periodic_update: 1min\n")
+            .replace(
+                "    tracking_area:",
+                "    inactivity_timer: 5s\n    tracking_area:",
+            );
+        let fault = "\nfaults: {mute: {at: 8s, do: drop, interface: radio, from: phone-1}}\n";
+        let scenario = Scenario::parse(&format!("{yaml}{fault}")).unwrap();
+        for (seconds, registered) in [(590, true), (620, false)] {
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::ZERO.after(Duration::from_secs(seconds));
+            let mut out = Vec::new();
+            let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            let last = text.lines().last().unwrap();
+            if registered {
+                assert_eq!(failed, Vec::<String>::new());
+                assert!(
+                    last.contains(", 1 of 1 phones registered, 1 data"),
+                    "{last}"
+                );
+            } else {
+                let expected = [
+                    "the core has given up phone-1",
+                    "phone-1 does not have data session 1",
+                ];
+                assert_eq!(failed, expected);
+                assert!(
+                    last.contains(", 0 of 1 phones registered, 2 pings"),
+                    "{last}"
+                );
+            }
+        }
     }
 
     #[test]

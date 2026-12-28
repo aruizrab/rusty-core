@@ -54,15 +54,18 @@ impl Slices {
         (!slices.is_empty()).then_some(slices)
     }
 
-    /// The network accepted a registration or an update of it.
-    pub(crate) fn accepted(&mut self, accept: &RegistrationAccept, ctx: &mut Ctx<'_>) {
+    /// The network accepted a registration or an update of it. Returns whether the phone can ask
+    /// for slices again that were refused only in the area before (§4.6.2.2 c).
+    pub(crate) fn accepted(&mut self, accept: &RegistrationAccept, ctx: &mut Ctx<'_>) -> bool {
+        let mut can_ask = false;
         if let Some(known) = &mut self.0 {
-            known.enter(accept.tracking_areas.as_ref());
+            can_ask = known.enter(accept.tracking_areas.as_ref());
             if let Some(allowed) = &accept.allowed_slices {
                 known.allow(allowed);
             }
         }
         self.refused(&accept.refused_slices, ctx);
+        can_ask
     }
 
     /// The network changed the slices of a registered phone (§5.4.4.3).
@@ -126,14 +129,16 @@ impl Slices {
 }
 
 impl Known {
-    /// In another registration area, what the last one lacked does not count any more.
-    fn enter(&mut self, area: Option<&Vec<Tai>>) {
-        if let Some(area) = area
-            && *area != self.area
-        {
-            self.area.clone_from(area);
-            self.forget(SliceRefusal::NotInArea);
-        }
+    /// In another registration area, what the last one lacked does not count any more. Returns
+    /// whether there was anything.
+    fn enter(&mut self, area: Option<&Vec<Tai>>) -> bool {
+        let Some(area) = area.filter(|area| **area != self.area) else {
+            return false;
+        };
+        self.area.clone_from(area);
+        let before = self.refused.len();
+        self.forget(SliceRefusal::NotInArea);
+        self.refused.len() < before
     }
 
     fn allow(&mut self, allowed: &[Snssai]) {
