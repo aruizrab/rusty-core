@@ -13,7 +13,7 @@ use serde_saphyr::{Location, Spanned};
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Spread, Start, When,
+    Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
     events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
     faults::DATA_NETWORK,
     start::in_order,
@@ -139,11 +139,25 @@ pub(super) struct Window {
     pub(super) first: Duration,
     /// The latest one, if everything that it waits for happens at once.
     pub(super) last: Duration,
-    /// Whether an event decides it, so that it can also begin later.
+    /// Whether only the run decides it, by an event or by how many are in a queue, so that it can
+    /// also begin later.
     pub(super) is_open: bool,
+    /// Whether everybody begins at a moment of their own.
+    pub(super) is_each: bool,
+    /// Which of the steps at the same moment goes first.
+    pub(super) rank: usize,
+    /// The latest moment at which somebody does it, in the last round if there is one.
+    pub(super) done: Duration,
     /// The same for when it is over.
     over: [Duration; 2],
+    /// Whether only the run decides how long it takes.
+    is_over_open: bool,
+    /// See [`StepFile::rest`], also that of steps that this one follows for each one.
+    rest: Duration,
 }
+
+/// When each step can begin.
+pub(super) type Windows<'a> = BTreeMap<&'a Name, Window>;
 
 impl Window {
     /// Whether the file alone says when it begins.
@@ -177,9 +191,15 @@ impl StepFile {
     }
 
     /// The step that has to begin before this one.
-    fn named(&self) -> Option<&Spanned<Name>> {
+    pub(super) fn named(&self) -> Option<&Spanned<Name>> {
         let names = [&self.after, &self.with, &self.each_after];
         names.into_iter().flatten().next()
+    }
+
+    /// The earliest moment at which it can begin, as far as this step alone says it.
+    pub(super) fn earliest(&self) -> Duration {
+        let at = self.at.as_ref();
+        at.map_or_default(|at| at.value.span().from)
     }
 
     pub(super) fn start(&self) -> Start {
@@ -272,7 +292,7 @@ impl WhenFile {
 impl File {
     /// When each step can begin. A step is missing if it waits for one that does not exist, or in a
     /// circle, or for one that does.
-    pub(super) fn windows(&self) -> BTreeMap<&Name, Window> {
+    pub(super) fn windows(&self) -> Windows<'_> {
         let mut windows = BTreeMap::<_, Window>::new();
         let steps: Vec<_> = self.timeline.iter().collect();
         for number in in_order(&self.named_steps()) {
@@ -298,14 +318,46 @@ impl File {
             let over = over.map_or([first, last], |over| {
                 [0, 1].map(|end| over[end].saturating_add(wait[end]))
             });
-            let length = self.length(step);
+            let own = self.length(step);
+            let [shortest, longest] = own.unwrap_or_else(|| {
+                let of_one = step.length(Some(1)).unwrap_or_default();
+                [of_one, of_one]
+            });
+            let before_it = before.filter(|_| step.each_after.is_some());
+            let rest = before_it.map_or_default(|before| before.rest);
+            // A phone that misbehaves does its rounds by itself, and can do so until the run ends.
+            let rounds = step.repeat().map_or_default(|_| step.last_round());
+            let lasts = step.lasts.as_ref();
+            let lasts = lasts.map_or_else(Span::default, |lasts| lasts.value.span());
+            let length =
+                [(shortest, lasts.from), (longest, lasts.longest())].map(|(own, lasts)| {
+                    own.saturating_add(step.rest())
+                        .saturating_add(step.last_round())
+                        .saturating_add(lasts)
+                });
             let window = Window {
                 first,
                 last,
-                is_open: when.is_some() || before.is_some_and(|before| before.is_open),
+                is_open: when.is_some()
+                    || before.is_some_and(|before| {
+                        before.is_open || (before.is_over_open && step.with.is_none())
+                    }),
+                is_over_open: own.is_none(),
+                is_each: step.each_after.is_some(),
+                rank: 0,
+                done: over[1]
+                    .saturating_sub(rest)
+                    .saturating_add(rounds)
+                    .saturating_add(longest),
+                rest: rest.saturating_add(step.rest()),
                 over: [0, 1].map(|end| over[end].saturating_add(length[end])),
             };
             windows.insert(name, window);
+        }
+        for (rank, number) in self.in_order().into_iter().enumerate() {
+            if let Some(window) = windows.get_mut(steps[number].0) {
+                window.rank = rank;
+            }
         }
         windows
     }
@@ -348,7 +400,7 @@ impl File {
             }
             if let Some(other) = &step.each_after
                 && let Some(before) = self.timeline.get(&other.value)
-                && !step.can_share_members(before)
+                && !self.can_share_members(step, before)
             {
                 let message = format!(
                     "nobody who does this step does {} too, so use `after` instead",
@@ -434,19 +486,16 @@ impl File {
         self.kind_of(name)
     }
 
-    /// The least and the most time from the beginning of a step until it is over.
-    fn length(&self, step: &StepFile) -> [Duration; 2] {
-        let count = step.phones().and_then(|who| self.groups.get(who));
-        let count = count.map_or(1, |group| group.count.value);
-        let spread = match step.spread() {
-            // Its end is when the time has passed, and not when the last one happens to begin.
-            Spread::Over(time) => time,
-            spread => spread.longest(count),
+    /// The least and the most time from the beginning of a round until the last one has begun.
+    /// `None` if only the run knows how many are in a queue.
+    fn length(&self, step: &StepFile) -> Option<[Duration; 2]> {
+        let longest = step.length(self.most(step))?;
+        let shortest = if self.has_exact_number(step) {
+            longest
+        } else {
+            step.length(Some(1))?
         };
-        let lasts = step.lasts.as_ref();
-        let lasts = lasts.map_or_else(Span::default, |lasts| lasts.value.span());
-        let before = spread.saturating_add(step.rounds());
-        [lasts.from, lasts.longest()].map(|lasts| before.saturating_add(lasts))
+        Some([shortest, longest])
     }
 
     /// Reports an event that no node in this file can have.

@@ -313,23 +313,18 @@ fn reads_misbehavior_at_any_time() {
 
 #[test]
 fn rejects_wrong_details_of_misbehavior() {
-    let only = "only belongs to `replay`, `flood`, `malformed` and `wrong_keys`";
     for (step, message) in [
-        ("register, times: 2", format!("`times` {only}")),
-        ("register, every: 2s", format!("`every` {only}")),
+        ("register, times: 2", "`times` needs the key `every`"),
         (
             "flood, every: 1s, times: 0",
-            "`times` has to be more than zero".into(),
+            "`times` has to be more than zero",
         ),
-        (
-            "flood, every: 0s",
-            "`every` has to be more than zero".into(),
-        ),
-        ("flood, times: 2", "`times` needs the key `every`".into()),
-        ("flood, count: 2", "`count` only belongs to `drop`".into()),
-        ("flood, session: 1", "`session` only belongs to".into()),
+        ("flood, every: 0s", "`every` has to be more than zero"),
+        ("flood, times: 2", "`times` needs the key `every`"),
+        ("flood, count: 2", "`count` only belongs to `drop`"),
+        ("flood, session: 1", "`session` only belongs to"),
     ] {
-        rejects(&timeline(&[step]), &[("s0: ", &message)]);
+        rejects(&timeline(&[step]), &[("s0: ", message)]);
     }
 }
 
