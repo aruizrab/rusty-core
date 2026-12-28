@@ -821,6 +821,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::DataSessionOpened {
             session, address, ..
         } => format!("opened session {session} of a phone with address {address}"),
+        smf::Event::DataSessionWaits { session, .. } => {
+            format!("lets session {session} of a phone wait for a UPF that restarted")
+        }
         smf::Event::DataSessionRefused { session, cause, .. } => {
             format!("refused session {session} of a phone: {cause:?}")
         }
@@ -1653,6 +1656,10 @@ timeline:
                     cause,
                 },
                 "refused session 1 of a phone: NetworkFailure",
+            ),
+            (
+                smf::Event::DataSessionWaits { supi, session },
+                "lets session 1 of a phone wait for a UPF that restarted",
             ),
             (
                 smf::Event::DataSessionReleased { supi, session },
