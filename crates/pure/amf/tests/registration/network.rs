@@ -17,7 +17,7 @@ use rusty_core_codec::{
         UeContextReleaseComplete, UplinkNasTransport, UserLocation,
     },
     sbi::{
-        Challenge,
+        self, Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
         nnssf, npcf,
         nudm::{self, AccessData, SubscribedSlices},
@@ -247,6 +247,8 @@ pub(crate) struct Network {
     pub id: AmfUeNgapId,
     /// How often a phone connected.
     pub connections: u64,
+    /// The number of the last subscription to the slices.
+    pub subscription: Option<sbi::RequestId>,
 }
 
 /// The number that the gNB gives a phone. Both sides count up, so the numbers of the AMF
@@ -330,6 +332,7 @@ impl Network {
             sim,
             id: 1.try_into().unwrap(),
             connections: 0,
+            subscription: None,
         };
         network.n2_from(GNB, setup(1, "999-70"));
         network.n2_from(OTHER_GNB, setup(2, "999-70"));

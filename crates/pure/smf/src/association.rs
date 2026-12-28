@@ -26,7 +26,9 @@ use crate::{Event, Loss, Purpose, Smf, Timer, data_sessions::Change};
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(60);
 
 /// How long to wait before a new try to set up an association. Our choice. It is never
-/// zero, so that a UPF that fails at once cannot keep the SMF busy forever.
+/// zero, so that a UPF that fails at once cannot keep the SMF busy forever. The pause also lets
+/// requests of before arrive, which could otherwise create a session in the new association that
+/// the SMF does not know (issue #164).
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// The state of the association with a UPF. One that the SMF released has none.
@@ -92,6 +94,7 @@ impl Smf {
             self.associations.insert(upf, requested);
         } else {
             self.associations.remove(&upf);
+            self.end_waiting(upf, ctx);
         }
     }
 
@@ -116,6 +119,7 @@ impl Smf {
                 ctx.cancel_timer(*timer);
                 self.associations.remove(&upf);
                 ctx.emit(|| Event::AssociationReleased(upf));
+                self.end_waiting(upf, ctx);
                 return;
             }
             // The UPF may have accepted a request that is under way.
@@ -151,6 +155,7 @@ impl Smf {
         ctx.emit(|| Event::AssociationReleased(upf));
         // "When receiving the response", so not before (TS 29.244 §6.2.8.2).
         self.lose_sessions(upf, ctx);
+        self.end_waiting(upf, ctx);
         if let Some(Association::Releasing { again: true }) = old {
             self.wait(upf, ctx);
         }
@@ -161,8 +166,12 @@ impl Smf {
     pub(crate) fn lose(&mut self, upf: NodeId, reason: Loss, ctx: &mut Ctx<'_, Self>) {
         self.stop(upf, ctx);
         ctx.emit(|| Event::AssociationLost { upf, reason });
-        self.lose_sessions(upf, ctx);
         self.wait(upf, ctx);
+        // If it answered, it works again.
+        if let Loss::Restarted | Loss::Forgotten = reason {
+            self.returning.insert(upf);
+        }
+        self.lose_sessions(upf, ctx);
     }
 
     fn lose_sessions(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
@@ -215,10 +224,12 @@ impl Smf {
                 };
                 self.associations.insert(upf, up);
                 ctx.emit(|| Event::Associated(upf));
+                self.end_waiting(upf, ctx);
             }
             Ok(Body::AssociationSetupResponse(response)) => {
                 let cause = response.cause;
                 ctx.emit(|| Event::AssociationRefused { upf, cause });
+                self.end_waiting(upf, ctx);
                 self.wait(upf, ctx);
             }
             // The delivery only passes on a response of the right kind.
@@ -229,6 +240,7 @@ impl Smf {
 
     fn not_associated(&mut self, upf: NodeId, reason: Failure, ctx: &mut Ctx<'_, Self>) {
         ctx.emit(|| Event::NotAssociated { upf, reason });
+        self.end_waiting(upf, ctx);
         self.wait(upf, ctx);
     }
 
