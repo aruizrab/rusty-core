@@ -6,10 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use super::RequestId;
 
-/// How long a request is remembered. Our choice: much longer than a function repeats one.
+/// How long a request is remembered, if there are not too many. Our choice: much longer than a
+/// function repeats one.
 const LIFETIME: Duration = Duration::from_mins(1);
-/// How many requests are remembered. Our choice: those of the last ten seconds if 800 phones
-/// register in each.
+/// So long it is remembered in any case, however many there are, because its sender may still repeat
+/// it. An AMF does so for 8 seconds.
+const REPEATED: Duration = Duration::from_secs(10);
+/// How many requests are remembered for longer than that. Our choice.
 const MAX_REQUESTS: usize = 16_384;
 
 /// The latest requests to a function, with its answers, so that it carries out each one only
@@ -19,6 +22,8 @@ const MAX_REQUESTS: usize = 16_384;
 /// delay one. TS 29.500 §5.2.8 lets the receiver recognize a copy by a key for this. Here that
 /// is the sender with its number, which a sender does not use again after a restart either, see
 /// [`RecoveryTime::first_number`](super::RecoveryTime::first_number).
+///
+/// Its size has no fixed limit, but grows only with what arrives in ten seconds.
 ///
 /// `M` is the type of the answers. An operation that changes nothing, or that does no harm if it
 /// is done again, does not need this.
@@ -58,9 +63,6 @@ impl<M: Clone> AnsweredRequests<M> {
         if let Some(answer) = known {
             return answer.clone().map_or(Arrival::Open, Arrival::Answered);
         }
-        if self.arrivals.len() >= MAX_REQUESTS {
-            self.forget_oldest();
-        }
         self.arrivals.push_back((now, from, id));
         self.by_sender.entry(from).or_default().insert(id, None);
         Arrival::New
@@ -75,7 +77,12 @@ impl<M: Clone> AnsweredRequests<M> {
     }
 
     fn forget_old(&mut self, now: Time) {
-        while (self.arrivals.front()).is_some_and(|(since, ..)| now.since(*since) >= LIFETIME) {
+        while let Some((since, ..)) = self.arrivals.front() {
+            let is_full = self.arrivals.len() >= MAX_REQUESTS;
+            let lifetime = if is_full { REPEATED } else { LIFETIME };
+            if now.since(*since) < lifetime {
+                break;
+            }
             self.forget_oldest();
         }
     }
@@ -136,15 +143,16 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_is_forgotten_if_there_are_too_many() {
+    fn many_are_remembered_only_while_they_can_be_repeated() {
         let mut requests = AnsweredRequests::<()>::default();
-        for id in (0..).map(RequestId).take(MAX_REQUESTS) {
-            requests.receive(AMF, id, at(0));
+        for id in (0..).map(RequestId).take(2 * MAX_REQUESTS) {
+            assert_eq!(requests.receive(AMF, id, at(0)), Arrival::New);
         }
-        let first = RequestId(0);
-        assert_eq!(requests.receive(AMF, first, at(0)), Arrival::Open);
-        requests.receive(OTHER, ID, at(0));
+        let (first, last) = (RequestId(0), RequestId(2 * MAX_REQUESTS as u64 - 1));
+        assert_eq!(requests.receive(AMF, first, at(9)), Arrival::Open);
+        requests.receive(OTHER, ID, at(10));
         assert_eq!(requests.arrivals.len(), MAX_REQUESTS);
-        assert_eq!(requests.receive(AMF, first, at(0)), Arrival::New);
+        assert_eq!(requests.receive(AMF, last, at(59)), Arrival::Open);
+        assert_eq!(requests.receive(AMF, first, at(59)), Arrival::New);
     }
 }

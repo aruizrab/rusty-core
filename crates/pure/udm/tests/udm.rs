@@ -529,6 +529,44 @@ fn a_copy_of_what_an_amf_said_counts_once() {
     assert_eq!(network.udm().serving_amf(supi()), Some(guami));
 }
 
+/// A repeated registration can overtake what the AMF said before. What it said last counts.
+#[test]
+fn an_older_request_of_an_amf_changes_nothing() {
+    let guami = "999-70-010041".parse().unwrap();
+    let amf = NodeId::new(4, 0);
+    let register = |id| {
+        let operation = RegisterAmf {
+            supi: supi(),
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(id);
+        Message::RegisterAmf(Request { id, operation })
+    };
+    let leave = |id| {
+        let operation = DeregisterAmf {
+            supi: supi(),
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(id);
+        Message::DeregisterAmf(Request { id, operation })
+    };
+    let mut network = Network::new(subscriber(0));
+    network.send_from(amf, register(5));
+
+    let late = network.send_from(amf, leave(4)).reported;
+    assert_eq!(late, [Event::Refused(Error::ContextNotFound)]);
+    assert_eq!(network.send_from(amf, register(2)).reported, []);
+    // It did not become the last word.
+    let late = network.send_from(amf, leave(3)).reported;
+    assert_eq!(late, [Event::Refused(Error::ContextNotFound)]);
+    assert_eq!(network.udm().serving_amf(supi()), Some(guami));
+
+    network.send_from(amf, leave(6));
+    assert_eq!(network.udm().serving_amf(supi()), None);
+}
+
 /// Two SMFs, of which the second takes a session over from the first.
 #[test]
 fn remembers_which_smf_serves_a_session() {
