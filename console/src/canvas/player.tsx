@@ -151,7 +151,7 @@ export function Player({ play }: { play: Play }) {
       </div>
       <p class="now" aria-live={isPlaying ? "off" : "polite"}>
         <span class="mono">{row === NONE ? "" : `${seconds(run.time[row] as number)} s`}</span>{" "}
-        {play.missing.value === until.value ? "Nothing like that comes after this. " : ""}
+        {!isMoving && play.missing.value === until.value ? "Nothing like that comes after this. " : ""}
         {isWaiting ? "The core goes on. " : ""}
         {now}
       </p>
