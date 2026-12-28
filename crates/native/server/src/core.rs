@@ -212,6 +212,10 @@ fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, 
                     Err(_) => return,
                 },
             };
+            // It may have come after a long wait.
+            if first.is_some() {
+                control.keep_up(start.elapsed(), INPUTS);
+            }
             let before = waiting.len();
             for command in first.into_iter().chain(commands.try_iter()).take(CALLS) {
                 if matches!(command, Command::Stop) {
@@ -468,6 +472,51 @@ mod tests {
         let run = "run-1".to_owned();
         let run = core.call("GetRun", request(&v1alpha1::GetRunRequest { run }));
         v1alpha1::Run::decode(&*run.await.unwrap()).unwrap()
+    }
+
+    /// Nothing happens in the run for a second, so only the calls themselves can move its time.
+    #[tokio::test]
+    async fn a_call_finds_a_run_with_a_speed_at_the_time_of_the_moment() {
+        let mut control = Control::new(Limits::default());
+        let scenario = include_str!("../../../../scenarios/one-ping.yaml").to_owned();
+        let create = v1alpha1::CreateRunRequest { scenario };
+        call(&mut control, "CreateRun", &request(&create)).unwrap();
+        let (core, commands) = connect();
+        let thread = std::thread::spawn(move || super::run(control, commands));
+        let run = || "run-1".to_owned();
+        let play = |speed| {
+            let play = v1alpha1::PlayRequest {
+                run: run(),
+                speed: Some(speed),
+                until_ns: None,
+            };
+            core.call("Play", request(&play))
+        };
+        let wait = Duration::from_millis(200);
+
+        let begin = Instant::now();
+        play(1.0).await.unwrap();
+        std::thread::sleep(wait);
+        let first = state(&core).await.time_ns;
+        std::thread::sleep(wait);
+        play(2.0).await.unwrap();
+        std::thread::sleep(wait);
+        let pause = v1alpha1::PauseRequest { run: run() };
+        let paused = core.call("Pause", request(&pause)).await.unwrap();
+        let most = 2 * begin.elapsed().as_nanos();
+        let paused = v1alpha1::Run::decode(&*paused).unwrap();
+
+        // It starts a moment after the answer. There is time to spare for slow machines.
+        let slack = Duration::from_millis(50);
+        assert!(u128::from(first) >= (wait - slack).as_nanos(), "{first}");
+        let least = (4 * wait - 2 * slack).as_nanos();
+        assert!(
+            (least..=most).contains(&paused.time_ns.into()),
+            "{paused:?}"
+        );
+        assert_eq!(state(&core).await, paused);
+        core.stop();
+        thread.join().unwrap();
     }
 
     #[tokio::test]

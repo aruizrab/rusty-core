@@ -320,6 +320,15 @@ impl Control {
         runs.filter_map(|run| run.advance(now, inputs)).min()
     }
 
+    /// Does the same, but only for runs that play with a speed. Whoever waited as long as
+    /// [`Control::advance`] said, or less, calls this before a call is answered. Otherwise, the
+    /// call finds these runs where they were before the wait, and one that it pauses loses that time.
+    pub fn keep_up(&mut self, now: Duration, inputs: u32) {
+        for run in self.runs.values_mut().filter(|run| run.has_speed()) {
+            run.advance(now, inputs);
+        }
+    }
+
     fn hello(&self) -> api::HelloResponse {
         let capabilities = [
             api::Capability::CreateRuns,

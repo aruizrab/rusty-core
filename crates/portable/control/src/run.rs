@@ -247,6 +247,11 @@ impl Run {
         described
     }
 
+    /// Whether it plays as fast as somebody wants, and not as fast as it can.
+    pub(crate) const fn has_speed(&self) -> bool {
+        matches!(&self.stage, Stage::Playing(play) if play.speed.is_some())
+    }
+
     /// Goes on by at most `inputs` steps, or fewer if they lead to many events, if it plays or is
     /// restored. Returns how long nothing has to be done, or nothing if it stands still.
     pub(crate) fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {

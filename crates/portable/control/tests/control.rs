@@ -238,6 +238,24 @@ fn a_stream_has_the_rows_of_the_recording() {
     check(&control);
 }
 
+/// Otherwise, every call would make more events than anybody has the time to read.
+#[test]
+fn only_runs_with_a_speed_keep_up_with_the_clock() {
+    let mut control = Control::default();
+    let speeds = [None, Some(2.0), Some(1.0)];
+    for (number, speed) in (1..).zip(speeds) {
+        create(&mut control, PING).unwrap();
+        play(&mut control, &format!("run-{number}"), speed, None).unwrap();
+    }
+    let run = "run-3".to_owned();
+    let _: Run = call(&mut control, "Pause", &PauseRequest { run }).unwrap();
+    control.keep_up(Duration::ZERO, 1000);
+    control.keep_up(Duration::from_millis(300), 1000);
+    let times = ["run-1", "run-2", "run-3"].map(|run| get(&mut control, run).unwrap().time_ns);
+    assert_eq!(times, [0, 600_000_000, 0]);
+    assert_eq!(get(&mut control, "run-1").unwrap().steps, 0);
+}
+
 #[test]
 fn the_speed_decides_how_the_time_passes() {
     let mut control = Control::default();
