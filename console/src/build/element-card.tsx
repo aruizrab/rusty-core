@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "preact/hooks";
+import { Field } from "./field.tsx";
 import {
   type Action,
   addStep,
@@ -44,16 +45,6 @@ export function ElementCard(props: {
   const action = useRef<HTMLSelectElement>(null);
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
   const what = { gnbs: "gNB", phones: "Phone", groups: "Group" }[kind];
-  /** A field that shows what is in the file again if that was not possible. */
-  const field = (value: string, change: (text: string, typed: string) => string, after?: (typed: string) => void) => ({
-    value,
-    onChange: ({ currentTarget }: { currentTarget: HTMLInputElement }) => {
-      const typed = currentTarget.value.trim();
-      if (typed === value) return;
-      if (onChange((text) => change(text, typed))) after?.(typed);
-      else currentTarget.value = value;
-    },
-  });
   return (
     <section
       ref={card}
@@ -77,25 +68,20 @@ export function ElementCard(props: {
           ✕ {words}
         </p>
       ))}
-      <label>
-        Name
-        <input
-          type="text"
-          autocapitalize="off"
-          spellcheck={false}
-          {...field(name, (text, typed) => rename(text, name, typed), onRename)}
-        />
-      </label>
+      <Field
+        label="Name"
+        value={name}
+        onDone={(typed) => {
+          if (onChange((text) => rename(text, name, typed))) onRename(typed);
+        }}
+      />
       {kind === "groups" && (
-        <label>
-          Phones
-          <input
-            type="number"
-            min="1"
-            inputMode="numeric"
-            {...field(String(count), (text, typed) => resize(text, name, Number(typed)))}
-          />
-        </label>
+        <Field
+          isNumber
+          label="Phones"
+          value={String(count)}
+          onDone={(typed) => onChange((text) => resize(text, name, Number(typed)))}
+        />
       )}
       {kind === "phones" && (
         <label>
@@ -141,16 +127,13 @@ export function ElementCard(props: {
       {kind === "gnbs" && position && (
         <div class="place">
           {(["x", "y"] as const).map((axis) => (
-            <label key={axis}>
-              {axis === "x" ? "Meters east" : "Meters north"}
-              <input
-                type="number"
-                step="1"
-                {...field(String(position[axis]), (text, typed) =>
-                  move(text, name, { ...position, [axis]: Number(typed) }),
-                )}
-              />
-            </label>
+            <Field
+              isNumber
+              key={axis}
+              label={axis === "x" ? "Meters east" : "Meters north"}
+              value={String(position[axis])}
+              onDone={(typed) => onChange((text) => move(text, name, { ...position, [axis]: Number(typed) }))}
+            />
           ))}
         </div>
       )}
@@ -161,11 +144,12 @@ export function ElementCard(props: {
             const what = WORDS[step.does as Action] ?? step.does;
             return (
               <div key={step.name}>
-                <input
-                  type="text"
-                  aria-label={`When: ${what}`}
+                <Field
+                  isUnseen
+                  label={`When: ${what}`}
                   title="From the start of the run, such as 2s or 1500ms"
-                  {...field(step.at, (text, typed) => retime(text, step.name, typed))}
+                  value={step.at}
+                  onDone={(typed) => onChange((text) => retime(text, step.name, typed))}
                 />
                 <span>{what}</span>
                 <button
