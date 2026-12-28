@@ -1,5 +1,5 @@
-//! Phones that do what no honest one does: they replay, flood, talk nonsense, or use keys
-//! that nobody knows.
+//! Phones that do what no honest one does: they replay, flood, talk nonsense, use keys that
+//! nobody knows, or claim to be somebody else.
 //!
 //! The rest of the phone does not know about it, and goes on as if nothing happened.
 
@@ -57,6 +57,8 @@ pub(crate) struct Misbehaving {
     last: Option<Time>,
     /// When it registers after it misbehaved.
     comeback: Option<TimerId>,
+    /// The last identity with which it tried to get the connection of somebody else.
+    identity: u16,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -186,6 +188,7 @@ impl Phone {
             }
             Misbehavior::Malformed => self.send_malformed(ctx),
             Misbehavior::WrongKeys => self.send_with_wrong_keys(ctx),
+            Misbehavior::TakeOver => self.take_over(ctx),
         }
     }
 
@@ -274,6 +277,17 @@ impl Phone {
             }
         };
         self.send_somehow(protected.expect("short messages always fit"), ctx);
+    }
+
+    /// Claims to be a phone that comes from another gNB. A gNB counts such phones, so this one tries
+    /// the numbers one by one. It can only guess the code.
+    fn take_over(&mut self, ctx: &mut Ctx<'_>) {
+        let misbehaving = self.misbehaving.get_or_insert_default();
+        misbehaving.identity = misbehaving.identity.wrapping_add(1);
+        let identity = misbehaving.identity;
+        let mut code = [0; 4];
+        ctx.fill_random(&mut code);
+        ctx.send(self.gnb, Message::Uplink(Uplink::Arrive { identity, code }));
     }
 
     /// The keys that the phone uses for its messages.

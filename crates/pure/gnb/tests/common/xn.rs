@@ -10,8 +10,8 @@
 use core::time::Duration;
 
 use super::{
-    Bench, Did, GNB, OTHER_GNB, PHONE, THIRD_GNB, amf_id, config, connect, downlink_nas, good,
-    handover_request, neighbor, session, set_up, setup_response,
+    Bench, Did, GNB, OTHER_GNB, PHONE, THIRD_GNB, amf_id, arrive_with, config, connect,
+    downlink_nas, good, handover_request, neighbor, session, set_up, setup_response,
 };
 use rusty_core_codec::{
     ngap::{
@@ -27,6 +27,7 @@ use rusty_core_codec::{
         XnSetupResponse,
     },
 };
+use rusty_core_crypto::key;
 use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Uplink};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_sim::Sim;
@@ -167,13 +168,22 @@ pub(crate) const fn unexpected(from: NodeId) -> Did {
 }
 
 /// What the phone has to be told to go to the other gNB.
-pub(crate) fn command(identity: u16) -> Transfer {
-    let command = rrc::HandoverCommand {
+pub(crate) fn for_phone(identity: u16) -> rrc::HandoverCommand {
+    rrc::HandoverCommand {
         identity,
         chaining_count: 0.try_into().unwrap(),
         has_new_key: false,
-    };
-    Transfer(command.encode().to_vec())
+    }
+}
+
+pub(crate) fn command(identity: u16) -> Transfer {
+    Transfer(for_phone(identity).encode().to_vec())
+}
+
+/// The phone comes with the key of [`handover_request`].
+pub(crate) fn arrive(identity: u16) -> Uplink {
+    let key = handover_request().context.key;
+    arrive_with(identity, &key::KGnb::from_bytes(*key.as_bytes()))
 }
 
 pub(crate) fn ready(source_id: u32) -> HandoverRequestAcknowledge {
@@ -200,7 +210,7 @@ pub(crate) fn sent_away() -> Bench {
 pub(crate) fn sent_away_from(mut bench: Bench) -> Bench {
     bench.phone(PHONE, BETTER);
     let done = xn(&mut bench, OTHER_GNB, ready(1));
-    let (phone, to, identity) = (PHONE, OTHER_GNB, 9);
+    let (phone, to) = (PHONE, OTHER_GNB);
     assert_eq!(
         done,
         [
@@ -208,7 +218,7 @@ pub(crate) fn sent_away_from(mut bench: Bench) -> Bench {
                 PHONE,
                 Downlink::HandOver {
                     to,
-                    identity,
+                    command: for_phone(9),
                     without: vec![]
                 }
             ),
@@ -315,7 +325,7 @@ pub(crate) fn arrived_at(mut bench: Bench) -> Bench {
     bench.save_and_load();
     let (phone, session) = (PHONE, session(5));
     assert_eq!(
-        bench.phone(PHONE, Uplink::Arrive(identity)),
+        bench.phone(PHONE, arrive(identity)),
         [
             Did::ToPhone(PHONE, Downlink::Arrived),
             switch_request(),
