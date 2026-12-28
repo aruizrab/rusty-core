@@ -5,8 +5,9 @@ an approach in an issue before writing a large change.
 
 ## Workflow
 
-1. Find or [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose).
-   [Tracking](docs/tracking.md) explains labels, status and when to comment.
+1. Find or [open an issue](https://github.com/aruizrab/rusty-core/issues/new/choose). A good one can be understood
+   and checked without asking its author. [Tracking](docs/tracking.md) says what it needs, explains labels and status,
+   and says when to comment.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
    say `Closes #N`. A draft gets only the quick checks.
