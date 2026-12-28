@@ -53,6 +53,18 @@ pub enum Message {
     Nudm(nudm::Message),
 }
 
+impl From<nausf::Message> for Message {
+    fn from(message: nausf::Message) -> Self {
+        Self::Nausf(message)
+    }
+}
+
+impl From<nudm::Message> for Message {
+    fn from(message: nudm::Message) -> Self {
+        Self::Nudm(message)
+    }
+}
+
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {

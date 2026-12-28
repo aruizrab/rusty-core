@@ -26,6 +26,7 @@
   {"name": "area:ops", "color": "bfd4f2", "description": "Deployment, configuration and observability"},
   {"name": "area:console", "color": "bfd4f2", "description": "Web console and landing page"},
   {"name": "area:ci", "color": "bfd4f2", "description": "Continuous integration, tests and releases"},
+  {"name": "area:scenario", "color": "bfd4f2", "description": "Scenarios, the simulator, runs and datasets"},
   {"name": "area:repo", "color": "bfd4f2", "description": "Process, tooling and community files"},
   {"name": "breaking-change", "color": "b60205", "description": "Requires action from users when upgrading"},
   {"name": "good first issue", "color": "7057ff", "description": "Good for newcomers"},
