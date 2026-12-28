@@ -12,9 +12,9 @@ use rusty_core_codec::{
     sbi::{
         RecoveryTime, Request, RequestId, Response,
         npcf::{
-            self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, CreateSmPolicy, DeleteAmPolicy,
-            DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateAmPolicy,
-            UpdateNotify,
+            self, AmError, AmPolicy, AmPolicyRef, Counting, CreateAmPolicy, CreateSmPolicy,
+            DeleteAmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef,
+            UpdateAmPolicy, UpdateNotify, UpdateSmPolicy, Used,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
@@ -162,7 +162,7 @@ impl Network {
     }
 
     fn delete(&mut self, policy: SmPolicyRef) -> Result<(), Error> {
-        let operation = DeleteSmPolicy { policy };
+        let operation = DeleteSmPolicy { policy, used: None };
         let log = self.send(
             SMF,
             npcf::Message::DeleteSmPolicy(Request { id: ID, operation }),
@@ -296,6 +296,7 @@ fn open_sessions_follow_a_change_of_their_slice() {
         policy: policy.reference,
         context: context(phone, 5),
         decision,
+        counting: None,
     };
     let of = |notices: &[(NodeId, Request<UpdateNotify>)]| -> Vec<_> {
         let each = notices.iter();
@@ -344,6 +345,31 @@ fn a_session_that_is_gone_is_forgotten() {
     assert_eq!(network.revert(1), []);
     // The answer comes after the end.
     assert_eq!(network.answer(SMF, notices[0].1.id, Ok(())), []);
+}
+
+/// It did not ask for this, so it wants no more of it.
+#[test]
+fn reports_of_used_data_stop() {
+    let mut network = Network::new();
+    let known = network.create(1, 5, 1).reference;
+    let mut unknown = known;
+    unknown.number += 1;
+    let error = Error::PolicyAssociationNotFound;
+    for (policy, result, reported) in [
+        (known, Ok(Counting { threshold: None }), vec![]),
+        (unknown, Err(error), vec![Event::Refused(error)]),
+    ] {
+        let used = Used {
+            uplink: 1,
+            downlink: 2,
+        };
+        let operation = UpdateSmPolicy { policy, used };
+        let request = npcf::Message::UpdateSmPolicy(Request { id: ID, operation });
+        let log = network.send(SMF, request);
+        let answer = npcf::Message::UpdateSmPolicyResponse(Response { id: ID, result });
+        assert_eq!((log.sent, log.reported), (vec![(SMF, answer)], reported));
+    }
+    assert_eq!(network.sessions(), 1);
 }
 
 /// Nothing stays behind of any of these, so it is as if they had never been.
@@ -411,7 +437,12 @@ fn drops_what_only_a_pcf_can_say() {
                 policy: policy.reference,
                 context: context(1, 5),
                 decision: subscribed(),
+                counting: None,
             },
+        }),
+        npcf::Message::UpdateSmPolicyResponse(Response {
+            id: ID,
+            result: Ok(Counting::default()),
         }),
         npcf::Message::DeleteSmPolicyResponse(Response {
             id: ID,

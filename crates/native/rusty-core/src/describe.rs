@@ -329,6 +329,8 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         }
         npcf::Message::UpdateNotify(_) => "notice that a session policy changed",
         npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
+        npcf::Message::UpdateSmPolicy(_) => "report of the data that a session used",
+        npcf::Message::UpdateSmPolicyResponse(_) => "answer to the report of used data",
         npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
         npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
         npcf::Message::CreateAmPolicy(_) => "phone policy request",
@@ -894,6 +896,24 @@ fn both_addresses(address: Option<Ipv4Addr>, prefix: Option<Ipv6Addr>) -> String
     given.join(" and ")
 }
 
+const fn why_not_forwarded(reason: smf::NotForwarded) -> &'static str {
+    match reason {
+        smf::NotForwarded::Busy => "the UPF could not be asked for a tunnel",
+        smf::NotForwarded::TooSlow => "the UPF was too slow to make a tunnel",
+        smf::NotForwarded::Refused => "the UPF refused to make a tunnel",
+        smf::NotForwarded::Unusable => "the address for them cannot be used",
+    }
+}
+
+fn why_not_changed(reason: ChangeFailure) -> String {
+    match reason {
+        ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause:?}"),
+        ChangeFailure::Gnb(None) => "the gNB did only a part of it".to_owned(),
+        ChangeFailure::Phone(cause) => format!("the phone refused: {cause:?}"),
+        ChangeFailure::Silence => "no answer".to_owned(),
+    }
+}
+
 /// Leaves out which subscriber it is about.
 fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
@@ -950,26 +970,24 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
-            let reason = match reason {
-                ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause:?}"),
-                ChangeFailure::Gnb(None) => "the gNB did only a part of it".to_owned(),
-                ChangeFailure::Phone(cause) => format!("the phone refused: {cause:?}"),
-                ChangeFailure::Silence => "no answer".to_owned(),
-            };
+            let reason = why_not_changed(*reason);
             format!("could not change session {session} of a phone: {reason}")
         }
+        smf::Event::DataUsed {
+            session,
+            uplink,
+            downlink,
+            ..
+        } => format!(
+            "session {session} of a phone used {uplink} octets up and {downlink} down since the last report"
+        ),
         smf::Event::NothingToRelease { session, .. } => {
             format!("could not end session {session} of a phone, because it does not have it")
         }
         smf::Event::NotForwarded {
             session, reason, ..
         } => {
-            let reason = match reason {
-                smf::NotForwarded::Busy => "the UPF could not be asked for a tunnel",
-                smf::NotForwarded::TooSlow => "the UPF was too slow to make a tunnel",
-                smf::NotForwarded::Refused => "the UPF refused to make a tunnel",
-                smf::NotForwarded::Unusable => "the address for them cannot be used",
-            };
+            let reason = why_not_forwarded(*reason);
             format!(
                 "moves session {session} of a phone without the packets on their way, because {reason}"
             )
@@ -1801,6 +1819,15 @@ timeline:
             (
                 smf::Event::DataSessionReleased { supi, session },
                 "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::DataUsed {
+                    supi,
+                    session,
+                    uplink: 1500,
+                    downlink: 0,
+                },
+                "session 1 of a phone used 1500 octets up and 0 down since the last report",
             ),
             (
                 smf::Event::NothingToRelease { supi, session },
