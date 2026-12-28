@@ -661,6 +661,15 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         });
         let mut lost: Vec<_> = under_way.collect();
         lost.extend(self.hook.give_up(ends));
+        self.publish_lost(lost, (fault, cause), observer);
+    }
+
+    fn publish_lost(
+        &mut self,
+        lost: Vec<Carried<N::Message>>,
+        (fault, cause): (u32, EventId),
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) {
         for Carried {
             cause: request,
             from,
@@ -715,6 +724,10 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 let input = Input::Start;
                 self.queue
                     .insert((self.now, fault_id), Pending { to: node, input });
+                let now = self.now;
+                let lost =
+                    self.with_reports(observer, |hook, reports| hook.restarted(now, node, reports));
+                self.publish_lost(lost, (fault, fault_id), observer);
             }
             Incident::Disconnect {
                 from,

@@ -8,6 +8,10 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
+  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
+  `Unreadable`.
+
 ## [0.3.0] - 2026-12-28
 
 Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real

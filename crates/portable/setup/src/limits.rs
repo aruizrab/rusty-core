@@ -194,6 +194,10 @@ impl Limits {
     ) -> Option<(Time, Carried<Message>)> {
         if at <= now {
             self.phone_leaves(now, &carried, reports);
+        } else if !self.cells.is_empty() && cells_left(&carried).is_some() {
+            // The phone is there until then, even if nothing else holds this message.
+            self.delayed.insert((at, carried.cause), carried);
+            return None;
         }
         let Some((gnb, phone, direction)) = place(&carried) else {
             return Some((at, carried));
@@ -265,6 +269,33 @@ impl Limits {
         Some(Released::Left(now.after(delay), carried))
     }
 
+    /// A gNB that restarts forgets what it had not sent yet. What waits in a phone stays there.
+    pub(crate) fn restarted(
+        &mut self,
+        now: Time,
+        node: NodeId,
+        reports: &mut Reports<'_, Event>,
+    ) -> Vec<Carried<Message>> {
+        let Some(state) = self.cells.get_mut(&node) else {
+            return Vec::new();
+        };
+        state.last_sent.clear();
+        let Some(side) = &mut state.down else {
+            return Vec::new();
+        };
+        let lost = side.cell.remove_all(now).into_iter();
+        let lost = lost.map(|Removed { before, item }| {
+            let mut carried = item.carried;
+            cut(&mut carried.message, before, u64::MAX);
+            carried
+        });
+        side.too_long.clear();
+        side.count = 0;
+        side.free(node, Direction::Down, reports);
+        self.wake_later(node, Direction::Down);
+        lost.collect()
+    }
+
     /// If a phone says with this message that it left a cell, takes back what waits for or from it there.
     fn phone_leaves(
         &mut self,
@@ -273,12 +304,8 @@ impl Limits {
         reports: &mut Reports<'_, Event>,
     ) {
         let phone = carried.from;
-        let has_left: fn(NodeId, NodeId) -> bool = match carried.message {
-            Message::Uplink(Uplink::Arrive(_)) => |gnb, to| gnb != to,
-            Message::Uplink(Uplink::Release) => |gnb, to| gnb == to,
-            // It drops what it had.
-            Message::Uplink(Uplink::Connect { .. }) => |_, _| true,
-            _ => return,
+        let Some(has_left) = cells_left(carried) else {
+            return;
         };
         // Only cells in which something waits have to act.
         let left = self
@@ -574,6 +601,18 @@ fn octets_of_one(amount: Amount) -> u64 {
     amount.octets.div_ceil(amount.packets.max(1)).max(1)
 }
 
+/// If a phone leaves cells with this message, whether that of a gNB is one of them. The second gNB is the
+/// receiver.
+const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
+    match carried.message {
+        Message::Uplink(Uplink::Arrive(_)) => Some(|gnb, to| gnb != to),
+        Message::Uplink(Uplink::Release) => Some(|gnb, to| gnb == to),
+        // It drops what it had.
+        Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
+        _ => None,
+    }
+}
+
 /// The gNB, the phone and the direction of a message on the radio. Those that no radio has take no part.
 const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)> {
     match carried.message {
@@ -630,11 +669,12 @@ fn fitting(amount: Amount, room: u64) -> Option<Amount> {
 mod tests {
     use rusty_core_codec::ngap::{NasPdu, RrcEstablishmentCause};
     use rusty_core_node::{EventKind, Input, Observer, RunEvent};
+    use rusty_core_scenario::Scenario;
     use rusty_core_sim::Sim;
     use rusty_core_types::{PduSessionId, Qfi};
 
     use super::*;
-    use crate::{AnyNode, Between, Timer};
+    use crate::{AnyNode, Between, Simulation, Timer};
 
     const GNB: NodeId = NodeId::new(100, 0);
     const PHONES: [NodeId; 2] = [NodeId::new(200, 1), NodeId::new(200, 2)];
@@ -954,6 +994,42 @@ mod tests {
                 .iter()
                 .filter(|(_, text)| text.starts_with("returned"));
             assert_eq!(count.count(), returned, "{:?}", seen.0);
+        }
+    }
+
+    /// The phone is there until its message leaves, whatever has a limit.
+    #[test]
+    fn who_leaves_later_takes_everything_then() {
+        let example = include_str!("../../../../scenarios/traffic.yaml");
+        let faults = "faults:\n  late: {at: 1ms, do: delay, by: 1ms, interface: radio}\n\ncapture:";
+        let scenario = Scenario::parse(&example.replace("capture:", faults)).unwrap();
+        let faults = Simulation::new(&scenario)
+            .unwrap()
+            .sim
+            .hook()
+            .faults
+            .clone();
+        let [phone, _] = PHONES;
+        let elsewhere = NodeId::new(100, 1);
+        for (to, message) in [(GNB, Uplink::Release), (elsewhere, Uplink::Arrive(1))] {
+            let mut sim = sim();
+            sim.hook_mut().faults = faults.clone();
+            let mut seen = Log::default();
+            sim.send(GNB, phone, data(5), &mut seen);
+            sim.run_until(Time::from_nanos(1_000_000), &mut seen);
+            sim.send(phone, to, Message::Uplink(message), &mut seen);
+            assert_eq!(sim.waiting(), 2);
+            sim.run_until(Time::from_nanos(100_000_000), &mut seen);
+            let expected = [
+                (2000, "returned 5"),
+                (2000, "5 packets, not sent"),
+                (2000, "signaling"),
+            ];
+            let mut expected = said(expected);
+            for log in [&mut seen.0, &mut expected] {
+                log.sort();
+            }
+            assert_eq!(seen.0, expected);
         }
     }
 

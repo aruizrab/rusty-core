@@ -409,6 +409,35 @@ fn a_message_that_missed_the_phone_is_sent_again_after_the_path_switch() {
     assert_eq!(repeated(&network.n2(late)), [(NEW_RAN_ID, 3)]);
 }
 
+/// By then the AMF has sent again whatever needs an answer.
+#[test]
+fn a_message_that_missed_the_phone_long_ago_is_not_sent_again() {
+    let (mut network, _) = with_sessions();
+    let [early, late] = [1, 2].map(|octet| not_delivered(&network, octet));
+    network.n2(early).assert_silent();
+    network.wait(Duration::from_millis(6001));
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    let log = answer_all(&mut network, &log, [done(1), done(2)]);
+    assert_eq!(repeated(&log), []);
+    network.wait(Duration::from_millis(6001));
+    // The old gNB should not know the phone any more.
+    let log = network.n2(late);
+    assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
+}
+
+/// The old gNB is the phone's gNB again, but means the time before.
+#[test]
+fn a_phone_that_comes_back_gets_what_missed_it() {
+    let (mut network, _) = with_sessions();
+    let late = not_delivered(&network, 1);
+    let there = moved(&network, &[5, 6], &[]);
+    let log = network.n2_from(OTHER_GNB, there.clone());
+    answer_all(&mut network, &log, [done(1), done(2)]);
+    let log = network.n2(there);
+    answer_all(&mut network, &log, [done(1), done(2)]);
+    assert_eq!(repeated(&network.n2(late)), [(NEW_RAN_ID, 1)]);
+}
+
 /// The phone asks at its new gNB for the user plane of a session that did not move with it. That
 /// gNB hears of it after the path switch, and the phone after that.
 #[test]

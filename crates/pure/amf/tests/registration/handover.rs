@@ -637,6 +637,48 @@ fn a_message_that_missed_the_phone_is_sent_again_after_the_handover() {
     assert_eq!(repeated(&network.n2(cancel)), [(ran_id, 1)]);
 }
 
+/// The new gNB can be faster than the old one, which knows the phone by its old number.
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_also_after_the_phone_arrived() {
+    let (mut network, _) = with_sessions();
+    let id = commanded(&mut network);
+    let told = not_delivered(&network, 1);
+    network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(repeated(&network.n2(told)), [(NEW_RAN_ID, 1)]);
+}
+
+/// Otherwise any gNB could send what it wants to any phone.
+#[test]
+fn only_a_gnb_that_had_the_phone_can_say_that_a_message_missed_it() {
+    let (mut network, _) = with_sessions();
+    let told = NasNonDeliveryIndication {
+        ran_ue_id: RanUeNgapId(4242),
+        ..not_delivered(&network, 0x66)
+    };
+    let log = network.n2_from(OTHER_GNB, told);
+    let [ngap::Message::ErrorIndication(ErrorIndication { cause, .. })] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let unknown = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
+    assert_eq!(*cause, Some(unknown));
+    // Nothing was kept either.
+    let id = commanded(&mut network);
+    assert_eq!(repeated(&network.n2_from(OTHER_GNB, arrived(id))), []);
+}
+
+#[test]
+fn a_message_that_missed_the_phone_for_another_reason_is_not_sent_again() {
+    let (mut network, _) = with_sessions();
+    let id = commanded(&mut network);
+    let lost = CauseRadioNetwork::RadioConnectionWithUeLost;
+    let told = NasNonDeliveryIndication {
+        cause: Some(Cause::RadioNetwork(lost)),
+        ..not_delivered(&network, 1)
+    };
+    assert_eq!(network.n2(told).reported, [Event::Ignored]);
+    assert_eq!(repeated(&network.n2_from(OTHER_GNB, arrived(id))), []);
+}
+
 /// TS 38.413 §8.4.5: before and after the new gNB is ready.
 #[test]
 fn the_old_gnb_can_cancel() {

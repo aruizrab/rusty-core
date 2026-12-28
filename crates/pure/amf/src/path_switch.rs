@@ -124,7 +124,7 @@ impl Amf {
             ctx.emit(|| Event::WrongCapabilities(id));
         }
         let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
-        let mut left = self.phones.change_gnb(id, connection, &sessions);
+        let mut left = self.phones.change_gnb(id, connection, &sessions, ctx.now());
         for SessionItem { session, transfer } in request.failed.into_iter().flatten() {
             if !sessions.contains(&session) {
                 left.retain(|other| *other != session);

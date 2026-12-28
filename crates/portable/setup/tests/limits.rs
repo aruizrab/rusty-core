@@ -34,6 +34,8 @@ struct Radio {
     /// What came back because a phone had left, and how many packets a gNB sent after it.
     returned: Amount,
     forwarded: u64,
+    /// What waited in a gNB that restarted.
+    gone: Amount,
     /// Packets that a gNB could give to nobody.
     lost: u64,
     /// The time from sending to arrival, the longest for signaling and for packets.
@@ -123,6 +125,18 @@ impl Observer<AnyNode> for Radio {
                 }
             },
             EventKind::Reported(Event::Gnb(gnb::Event::PacketDropped(_))) => self.lost += 1,
+            EventKind::Fault {
+                effect:
+                    FaultEffect::LostUnderWay {
+                        message, request, ..
+                    },
+                ..
+            } => {
+                if let Some(amount) = packets(message.with_keys()) {
+                    self.take(*request, amount);
+                    self.gone = self.gone.plus(amount);
+                }
+            }
             _ => {}
         }
     }
@@ -333,6 +347,39 @@ fn phones_that_move_take_along_what_waits() {
         _ => None,
     });
     assert!(phones.all(|is_registered| is_registered));
+}
+
+/// A gNB that starts again knows nothing of what it had not sent yet.
+#[test]
+fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
+    const CRASH: Time = Time::from_nanos(15_000_000_000);
+    let yaml = EXAMPLE.replace(
+        "capture:",
+        "faults:\n  crash: {at: 15s, do: restart, node: gnb-1}\n\ncapture:",
+    );
+    assert_ne!(yaml, EXAMPLE);
+    let limits = CellLimits {
+        downlink: megabits(1),
+        delay: Duration::from_millis(4),
+        queue: Some(2_000_000),
+        ..CellLimits::default()
+    };
+    let mut simulation = of_scenario(&yaml, Some(limits));
+    let mut radio = Radio::default();
+    simulation.sim.run_until(CRASH, &mut radio);
+    assert!(radio.gone.packets > 100, "{:?}", radio.gone);
+    assert!(radio.full.iter().all(|(.., end)| end.is_some()));
+    // Only what was sent already arrives.
+    let before: Vec<_> = radio.under_way.keys().copied().collect();
+    simulation
+        .sim
+        .run_until(CRASH.after(limits.delay), &mut radio);
+    assert!(!before.iter().any(|id| radio.under_way.contains_key(id)));
+    simulation.sim.run_until(END, &mut radio);
+    let under_way = radio.under_way.values().map(|(_, amount)| *amount);
+    let rest = under_way.fold(Amount::default(), Amount::plus);
+    let all = (radio.received.plus(radio.dropped)).plus(radio.gone.plus(rest));
+    assert_eq!(radio.sent, all, "nothing gets lost without a word");
 }
 
 /// The meters say something every five seconds, so the gNB lets them go in between.

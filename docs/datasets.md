@@ -144,7 +144,7 @@ is the number of the node, as in its `started` row.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
 
 | `interface` | Between | Content |
 |---|---|---|

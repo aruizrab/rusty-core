@@ -17,7 +17,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
-use rusty_core_node::{NodeId, TimerId};
+use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
@@ -26,11 +26,15 @@ use crate::{
     handover::Handover,
     path_switch::PathSwitch,
     sessions::{Activation, Delivery, radio::RadioSessions},
+    waiting::PHONE_TIMEOUT,
 };
 
 /// How many messages can wait for one phone. Our choice: two for each of the 15 sessions
 /// that a phone can have (TS 24.007 §11.2.3.1b), and some more.
 const MAX_HELD: usize = 32;
+
+/// How many gNBs that a phone just left are remembered. Our choice.
+const MAX_LEFT: usize = 4;
 
 /// How many counts are kept for the messages that give a phone new keys. Our choice: half
 /// of what is left when that starts.
@@ -66,8 +70,8 @@ struct Phone {
     /// What waits until the phone has switched to new keys or another gNB, or has updated its
     /// registration, in the order of arrival.
     held: Vec<Delivery>,
-    /// Messages for the phone that its gNB could not send, because the phone went to another one.
-    not_delivered: Vec<NasPdu>,
+    /// What a move to another gNB left open.
+    move_rest: Option<Box<MoveRest>>,
     /// What the gNB was told about the sessions of the phone.
     radio: RadioSessions,
     /// The user planes that the phone waits for, if it asked for some.
@@ -90,6 +94,30 @@ struct Phone {
     /// Whether the phone has another connection that counts for it. This one is for a handover, or
     /// left over from it.
     is_second: bool,
+}
+
+/// What can still come after a phone went to another gNB: messages that its old one could not give to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MoveRest {
+    /// The messages, and when the gNB said so. They wait until the phone is at its new gNB.
+    not_delivered: Vec<(Time, NasPdu)>,
+    /// The gNBs that it left without a new number, its number there, and when.
+    left: Vec<(NodeId, RanUeNgapId, Time)>,
+    /// If it got a new number and this is the old one, the new one.
+    moved_to: Option<AmfUeNgapId>,
+}
+
+impl MoveRest {
+    /// Forgets what is too old. By then, the AMF has sent again whatever needs an answer.
+    fn clean(&mut self, now: Time) {
+        self.not_delivered
+            .retain(|&(since, _)| is_recent(since, now));
+        self.left.retain(|&(.., since)| is_recent(since, now));
+    }
+}
+
+fn is_recent(since: Time, now: Time) -> bool {
+    now.since(since) <= PHONE_TIMEOUT
 }
 
 /// Where the next key for the radio comes from (TS 33.501 §6.9.2.1.1). It is made only when a
@@ -459,7 +487,7 @@ impl Phones {
             numbers: Numbers::default(),
             security: None,
             held: Vec::new(),
-            not_delivered: Vec::new(),
+            move_rest: None,
             radio: RadioSessions::default(),
             activation: None,
             handover: None,
@@ -840,11 +868,21 @@ impl Phones {
         id: AmfUeNgapId,
         connection: Connection,
         sessions: &[PduSessionId],
+        now: Time,
     ) -> Vec<PduSessionId> {
         let Some(phone) = self.by_id.get_mut(&id) else {
             return Vec::new();
         };
         let old = core::mem::replace(&mut phone.connection, connection);
+        let rest = phone.move_rest.get_or_insert_default();
+        rest.clean(now);
+        // The new gNB has the phone, so it did not leave that.
+        let is_now = |gnb, ran_id| (gnb, ran_id) == (connection.gnb, connection.ran_id);
+        rest.left.push((old.gnb, old.ran_id, now));
+        rest.left.retain(|&(gnb, ran_id, _)| !is_now(gnb, ran_id));
+        if rest.left.len() > MAX_LEFT {
+            rest.left.remove(0);
+        }
         let mut left = phone.radio.take();
         left.retain(|session| !sessions.contains(session));
         phone.radio = RadioSessions::with(sessions);
@@ -951,7 +989,11 @@ impl Phones {
             new.numbers = core::mem::take(&mut old.numbers);
             new.security = old.security.take();
             new.held = core::mem::take(&mut old.held);
-            new.not_delivered = core::mem::take(&mut old.not_delivered);
+            new.move_rest = old.move_rest.take();
+            old.move_rest = Some(Box::new(MoveRest {
+                moved_to: Some(new_id),
+                ..MoveRest::default()
+            }));
             new.activation = old.activation.take();
             new.keys = old.keys.take().map(KeyChain::in_use);
             new.profile = old.profile.take();
@@ -1264,18 +1306,59 @@ impl Phones {
         }
     }
 
-    /// Keeps a message that did not reach the phone, until it is at its new gNB. Returns whether there was
-    /// room for it.
-    pub(crate) fn hold_not_delivered(&mut self, id: AmfUeNgapId, nas: NasPdu) -> bool {
-        let phone = self.by_id.get_mut(&id);
-        let phone =
-            phone.filter(|phone| phone.released.is_none() && phone.not_delivered.len() < MAX_HELD);
-        phone.map(|phone| phone.not_delivered.push(nas)).is_some()
+    /// Whether a phone just left this gNB, where it had this number, and kept the number of the AMF.
+    pub(crate) fn has_left(
+        &self,
+        id: AmfUeNgapId,
+        (gnb, ran_id): (NodeId, RanUeNgapId),
+        now: Time,
+    ) -> bool {
+        let phone = self.by_id.get(&id);
+        let rest = phone.and_then(|phone| phone.move_rest.as_ref());
+        rest.is_some_and(|rest| {
+            let mut left = rest.left.iter();
+            left.any(|&(other, number, since)| {
+                (other, number) == (gnb, ran_id) && is_recent(since, now)
+            })
+        })
     }
 
-    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId) -> Vec<NasPdu> {
+    /// The number that a phone has now, if this is an old one that is not released yet.
+    pub(crate) fn moved_to(&self, mut id: AmfUeNgapId) -> Option<AmfUeNgapId> {
+        let next = |id| self.by_id.get(&id)?.move_rest.as_ref()?.moved_to;
+        let mut newest = None;
+        while let Some(new) = next(id) {
+            id = new;
+            newest = Some(new);
+        }
+        newest
+    }
+
+    /// Keeps a message that did not reach the phone, until it is at its new gNB. Returns whether there was
+    /// room for it.
+    pub(crate) fn hold_not_delivered(&mut self, id: AmfUeNgapId, nas: NasPdu, now: Time) -> bool {
         let phone = self.by_id.get_mut(&id);
-        phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.not_delivered))
+        let Some(phone) = phone.filter(|phone| phone.released.is_none()) else {
+            return false;
+        };
+        let rest = phone.move_rest.get_or_insert_default();
+        rest.clean(now);
+        let has_room = rest.not_delivered.len() < MAX_HELD;
+        if has_room {
+            rest.not_delivered.push((now, nas));
+        }
+        has_room
+    }
+
+    /// Takes the messages that did not reach the phone, without those that are too old.
+    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId, now: Time) -> Vec<NasPdu> {
+        let phone = self.by_id.get_mut(&id);
+        let Some(rest) = phone.and_then(|phone| phone.move_rest.as_mut()) else {
+            return Vec::new();
+        };
+        rest.clean(now);
+        let messages = core::mem::take(&mut rest.not_delivered);
+        messages.into_iter().map(|(_, nas)| nas).collect()
     }
 
     /// Whether something waits for [`Self::take_held`].

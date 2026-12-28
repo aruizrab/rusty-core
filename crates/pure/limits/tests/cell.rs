@@ -152,6 +152,36 @@ fn a_new_rate_counts_for_what_waits() {
 }
 
 #[test]
+fn a_cell_that_stops_gives_everything_back() {
+    let mut cell = cell();
+    cell.push(micros(0), (1, DATA), Size::burst(2000, 100), BEST, "burst");
+    cell.push(micros(0), (2, DATA), 100, BEST, "other");
+    cell.push(micros(0), (1, DATA), 100, BEST, "later");
+    let now = cell.next_time().unwrap();
+    assert_eq!(cell.pop(now, |_| BEST).unwrap().item, "burst");
+    cell.push(now, (2, SIGNALING), 10, BEST, "signaling");
+    let all = cell.remove_all(now);
+    let all: Vec<_> = all.iter().map(|it| (it.item, it.before)).collect();
+    assert_eq!(
+        all,
+        [
+            ("burst", 1200),
+            ("other", 0),
+            ("later", 0),
+            ("signaling", 0)
+        ]
+    );
+    assert!(cell.is_empty());
+    // It goes on as an empty one.
+    cell.push(now, (1, DATA), 100, BEST, "new");
+    assert_eq!(cell.octets_of(now, 1), 100);
+    assert_eq!(
+        cell.next_time(),
+        Some(now.after(Duration::from_micros(800)))
+    );
+}
+
+#[test]
 fn who_leaves_takes_everything_along() {
     let mut cell = cell();
     cell.push(micros(0), (1, DATA), 100, BEST, "a");

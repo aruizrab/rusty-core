@@ -4,7 +4,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     vec::Vec,
 };
-use core::{num::NonZeroU64, time::Duration};
+use core::{iter, num::NonZeroU64, time::Duration};
 
 use rusty_core_node::Time;
 use serde::{Deserialize, Serialize};
@@ -356,12 +356,16 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             }
             !level.phones.is_empty()
         });
-        items.sort_unstable_by_key(|item| item.number);
-        let items = items.into_iter().map(|item| Removed {
-            before: item.before,
-            item: item.content,
-        });
-        items.collect()
+        in_order(items)
+    }
+
+    /// Takes out all that waits for anybody, in the order in which it came.
+    pub fn remove_all(&mut self, now: Time) -> Vec<Removed<T>> {
+        self.count(now);
+        let levels = core::mem::take(&mut self.levels).into_values();
+        let queues = levels.flat_map(|level| level.phones.into_values());
+        let items = queues.flat_map(|queue| iter::once(queue.first).chain(queue.behind));
+        in_order(items.collect())
     }
 
     /// Counts what was carried until now.
@@ -490,6 +494,15 @@ impl<T> Queue<T> {
         self.all_end = without + needs(octets, share);
         self.share = share;
     }
+}
+
+fn in_order<T>(mut items: Vec<Item<T>>) -> Vec<Removed<T>> {
+    items.sort_unstable_by_key(|item| item.number);
+    let items = items.into_iter().map(|item| Removed {
+        before: item.before,
+        item: item.content,
+    });
+    items.collect()
 }
 
 /// How many octets go through in the next turn of something of which `before` are through.

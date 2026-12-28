@@ -667,7 +667,7 @@ impl Amf {
         self.renew_keys_if_needed(id, ctx);
     }
 
-    /// A gNB could not give a message to a phone, usually because that went to another gNB. It gets it there
+    /// A gNB could not give a message to a phone because that went to another gNB. It gets it there
     /// (TS 24.501 §5.4.1.3.7, §5.4.2.7 and others). It never got it, so it takes it as it is.
     pub(crate) fn not_delivered(
         &mut self,
@@ -677,16 +677,19 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let (id, ran_id) = (message.amf_ue_id, message.ran_ue_id);
-        let connection = self.phones.connection(id);
-        // The new gNB can be faster than this one, and has the phone already.
-        let has_moved = connection.is_some_and(|it| it.gnb != gnb);
-        if !has_moved && !self.identify(gnb, id, ran_id, ctx) {
+        // The new gNB can be faster than the old one, and has the phone already. Only a gNB that had it may
+        // still say something about it.
+        let new_id = self.phones.moved_to(id);
+        let has_left = (self.phones).has_left(new_id.unwrap_or(id), (gnb, ran_id), ctx.now());
+        if !has_left && !self.identify(gnb, id, ran_id, ctx) {
             return;
         }
         report_ignored(gnb, id, ran_id, ignored, ctx);
-        let is_held = message
-            .nas
-            .is_some_and(|nas| self.phones.hold_not_delivered(id, nas));
+        let has_moved = has_left || new_id.is_some();
+        let id = new_id.unwrap_or(id);
+        // For any other reason, the phone gets nothing more, or the AMF sends it again in time.
+        let nas = message.nas.filter(|_| is_handover(message.cause));
+        let is_held = nas.is_some_and(|nas| self.phones.hold_not_delivered(id, nas, ctx.now()));
         if !is_held {
             ctx.emit(|| Event::Ignored);
         } else if has_moved
@@ -698,7 +701,7 @@ impl Amf {
     }
 
     fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        for nas in self.phones.take_not_delivered(id) {
+        for nas in self.phones.take_not_delivered(id, ctx.now()) {
             self.send_nas(id, nas, ctx);
         }
     }
@@ -713,4 +716,15 @@ impl Amf {
             self.deliver_now(id, held, ctx);
         }
     }
+}
+
+/// Whether a gNB says that a phone goes to another one of this network (TS 38.413 §8.6.4.2).
+const fn is_handover(cause: Option<Cause>) -> bool {
+    matches!(
+        cause,
+        Some(Cause::RadioNetwork(
+            CauseRadioNetwork::NgIntraSystemHandoverTriggered
+                | CauseRadioNetwork::XnHandoverTriggered
+        ))
+    )
 }
