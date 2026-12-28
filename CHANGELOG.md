@@ -46,6 +46,9 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
+- On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
+  a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
+  `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
 
 ## [0.3.0] - 2026-12-28
 
