@@ -170,8 +170,6 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
         ]);
     }
     let mut network = Network::new(&steps);
-    assert_eq!(network.simulation.registered_at_end, [].into());
-    assert_eq!(network.simulation.sessions_at_end, [].into());
     let mut states = [const { Vec::new() }; 3];
     for (way, number) in ways.iter().zip(1..) {
         let at = number * 10_000;
@@ -196,6 +194,9 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
         let position = WAYS_TO_LEAVE.iter().position(|other| other == way);
         states[position.unwrap()].push(network.state());
     }
+    let expected = network.simulation.expected();
+    assert_eq!(expected.registered, [].into());
+    assert_eq!(expected.sessions, [].into());
     // The first round is different, because nobody has registered before.
     for states in &mut states {
         states.remove(0);
@@ -247,7 +248,7 @@ fn a_phone_without_a_connection_can_be_removed() {
     assert_eq!(network.sessions(true), [0, 0, 0]);
     let session = PduSessionId::new(1).unwrap();
     assert_eq!(
-        network.simulation.sessions_at_end,
+        network.simulation.expected().sessions,
         [(phone, session)].into()
     );
 }
@@ -290,8 +291,8 @@ fn a_registration_wins_over_a_removal_at_the_same_time() {
             steps.extend(ways.map(|way| (2000, way)));
             let mut network = Network::new(&steps);
             network.run_until(60_000);
-            assert!(!network.simulation.registered_at_end.is_empty());
-            assert_eq!(network.simulation.sessions_at_end, [].into());
+            assert!(!network.simulation.expected().registered.is_empty());
+            assert_eq!(network.simulation.expected().sessions, [].into());
             assert_eq!(network.sessions(true), [0, 0, 0]);
         }
     }

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{Action, Growth, OpenScenario, Scenario, What};
+use rusty_core_scenario::{Action, Growth, OpenScenario, Scenario, Spread, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const NOW: Duration = Duration::from_secs(2);
@@ -60,30 +60,36 @@ timeline:
     assert_eq!(new.phones.len(), 1);
     assert_eq!(new.groups.len(), 1);
     assert_eq!(new.phone_count(), 3);
-    let steps = added.every_step();
-    let steps = steps.iter();
-    let steps: Vec<_> = steps
-        .map(|step| (step.at, step.step, step.phone.as_str(), step.action.clone()))
-        .collect();
-    let Some((ping, steps)) = steps.split_last() else {
-        panic!("there are steps");
+    let steps = new.timeline.iter().filter_map(|(name, step)| {
+        let What::Phones { who, action } = &step.what else {
+            return None;
+        };
+        assert_eq!(who.of.len(), 1);
+        let number = added.number_of(name).unwrap();
+        let who = who.of[0].as_str();
+        Some((step.at, number, who, step.spread, action.clone()))
+    });
+    let mut steps: Vec<_> = steps.collect();
+    let (at, number, who, _, Action::Ping(ping)) = steps.pop().unwrap() else {
+        panic!("the last one is a ping");
     };
-    assert_eq!((ping.0, ping.1, ping.2), (after(7), 9, "crowd-2"));
-    assert!(matches!(&ping.3, Action::Ping(ping) if ping.session.get() == 1));
+    assert_eq!((at, number, who), (after(7), 9, "crowd-2"));
+    assert_eq!(ping.session.get(), 1);
+    let gap = Spread::Gap(Duration::from_millis(1));
+    let (register, leave) = (Action::Register, Action::Deregister);
     // The example has the first four.
     assert_eq!(
         steps,
         [
-            (after(0), 5, "late", Action::Register),
-            (after(5), 6, "crowd-1", Action::Register),
-            (after(6), 6, "crowd-2", Action::Register),
-            (after(7), 7, "sensors-3", Action::Deregister),
+            (after(0), 5, "late", Spread::Together, register.clone()),
+            (after(5), 6, "crowd", gap, register),
+            (after(7), 7, "sensors-3", Spread::Together, leave),
         ]
     );
     assert_eq!(new.timeline["again"].at, after(2));
     let no_answer = &new.timeline["no-answer"];
     assert_eq!(no_answer.at, after(1));
-    assert_eq!(no_answer.end(), Some(after(11)));
+    assert_eq!(no_answer.lasts, Some(Duration::from_millis(10)));
     assert!(matches!(no_answer.what, What::Messages(_)));
 
     let grown = added.grown.scenario();
@@ -106,30 +112,35 @@ timeline:
     }
 }
 
-/// Also of groups that the run has already.
+/// Also of groups and steps that the run has already.
 #[test]
-fn new_steps_can_be_about_whole_groups() {
+fn new_steps_can_be_about_what_the_run_has() {
     let piece = "timeline: {go: {at: 1ms, who: sensors, do: register, gap: 2ms}}";
     let added = example().add(piece, NOW).unwrap();
     assert!(added.new.groups.is_empty());
-    let steps = added.every_step();
-    let steps = steps.iter();
-    let steps = steps.map(|step| step.at.checked_sub(NOW).unwrap().as_millis());
-    assert_eq!(steps.collect::<Vec<_>>(), [1, 3, 5]);
-}
-
-/// Also what the run has planned for that phone, but nothing about others.
-#[test]
-fn all_steps_of_the_phones_that_a_piece_names_are_known() {
-    let planned = "timeline: {z: {at: 1ms, who: sensors, do: register}}";
-    let open = example().add(planned, NOW).unwrap().grown;
-    let piece = "timeline: {a: {at: 2ms, who: sensors-2, do: deregister}}";
-    let steps = open.add(piece, NOW).unwrap().every_step();
-    let steps: Vec<_> = steps
-        .iter()
-        .map(|step| (step.step, step.phone.as_str(), step.by_itself))
-        .collect();
-    assert_eq!(steps, [(4, "sensors-2", false), (5, "sensors-2", false)]);
+    assert_eq!(added.number_of(&"go".parse().unwrap()), Some(4));
+    let run = added.grown;
+    let rest = "timeline:
+  a-rest: {at: 1ms, who: {of: sensors, except: go}, do: register}
+  b-more: {at: 2ms, who: {step: a-rest, share: 50%}, do: deregister, every: 1s, times: 3}";
+    let new = run.add(rest, NOW).unwrap().new;
+    let What::Phones { who, .. } = &new.timeline["a-rest"].what else {
+        panic!("it is about phones");
+    };
+    assert_eq!(who.except.as_ref().unwrap().as_str(), "go");
+    let unknown = "timeline:\n  a: {at: 1ms, who: {step: gone}, do: deregister}";
+    assert_eq!(problems(&run, unknown), ["2 there is no step named gone"]);
+    let link = "timeline: {cut: {at: 0s, do: drop, who: {interface: n2}, for: 1s}}";
+    let run = run.add(link, NOW).unwrap().grown;
+    let nobody = "timeline:\n  a: {at: 1ms, who: {step: cut}, do: deregister}";
+    let expected = "2 nobody who can do this step can have begun cut";
+    assert_eq!(problems(&run, nobody), [expected]);
+    let later = "timeline: {late: {at: 3s, who: sensors, do: register}}";
+    let run = run.add(later, Duration::ZERO).unwrap().grown;
+    let early = "timeline:\n  a: {at: 1ms, who: {step: late}, do: deregister}";
+    let expected = "2 nobody has begun late by then. Steps at the same moment happen in the order of \
+                    their names";
+    assert_eq!(problems(&run, early), [expected]);
 }
 
 #[test]
@@ -176,7 +187,7 @@ fn lines_are_those_of_the_piece() {
         ),
         (
             "timeline:\n  go: {at: 1ms, who: phone-1, do: register, times: 2}",
-            "2 `times` only belongs to `replay`, `flood`, `malformed`, `wrong_keys` and `take_over`",
+            "2 `times` needs the key `every`, the time from one to the next",
         ),
         (
             "phones:\n  phone-1: {supi: imsi-999700000000201, gnb: gnb-1}",
@@ -525,4 +536,11 @@ fn the_size_counts_what_phones_are_told() {
         let piece = format!("{piece}timeline: {{go: {{at: 0s, who: more, do: register}}}}");
         assert_eq!(size(&piece).phone_steps, start.phone_steps + 20);
     }
+    // Those of a step of the run, in each round.
+    let run = base
+        .with("timeline: {go: {at: 0s, who: {of: sensors, count: 2}, do: register}}")
+        .unwrap();
+    let again = "timeline: {again: {at: 0s, who: {step: go}, do: ping, every: 1s, times: 5}}";
+    let more = run.with(again).unwrap().size().phone_steps - run.size().phone_steps;
+    assert!((10..=15).contains(&more), "{more}");
 }
