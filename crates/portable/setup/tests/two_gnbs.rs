@@ -71,7 +71,8 @@ fn views(simulation: &Simulation) -> [BTreeSet<Pair>; 3] {
     }
     for (second, gnb) in gnbs(simulation) {
         for (phone, first) in gnb.guests() {
-            views[2].insert((phone, first, second, gnb.guest_sessions(phone).collect()));
+            let sessions = gnb.guest_sessions(phone).map(|(session, _)| session);
+            views[2].insert((phone, first, second, sessions.collect()));
         }
     }
     views

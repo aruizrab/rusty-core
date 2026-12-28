@@ -41,9 +41,13 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 
 **Procedures**
 
-- One procedure at a time for each phone. What the core changes meanwhile waits for its end. The
-  first gNB refuses what the second asks for while it has a request of its own open, for which TS
-  38.423 §8.3.3.4 has an example.
+- One procedure at a time for each phone. What the core changes meanwhile waits for its end, however
+  it ends. The first gNB refuses what the second asks for while it has a request of its own open,
+  for which TS 38.423 §8.3.3.4 has an example.
+- A new session is always at the first gNB, also if it has the number of an ended one that was at the
+  second. If the second gNB cannot do what the core changed in a session, it has to stop.
+- The second gNB gets the limit for all sessions of the phone when it is asked, and does not hear of
+  a new one. No gNB limits the traffic of a phone yet.
 - To end the second gNB always goes first, and nobody can refuse it. TS 38.423 §8.3.6.3 would allow
   a refusal.
 - A handover of the phone goes before anything about its second gNB (§8.3.4.4 and §8.3.5.4).

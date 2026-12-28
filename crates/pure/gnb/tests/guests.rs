@@ -33,7 +33,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, Downlink, Event, Message, Uplink};
+use rusty_core_gnb::{Command, DataSession, Downlink, Event, Message, Uplink};
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Teid};
 use serde_json::json;
@@ -159,7 +159,11 @@ fn assert_serves(bench: &Bench, sessions: &[u8]) {
 }
 
 fn sessions_here(bench: &Bench) -> Vec<PduSessionId> {
-    bench.gnb().guest_sessions(PHONE).collect()
+    bench
+        .gnb()
+        .guest_sessions(PHONE)
+        .map(|(id, _)| id)
+        .collect()
 }
 
 #[track_caller]
@@ -504,6 +508,28 @@ fn no_change(cause: Cause) -> Did {
         cause: Some(cause),
         diagnostics: None,
     })
+}
+
+/// The two gNBs would have different flows.
+#[test]
+fn a_flow_that_the_guest_does_not_have_cannot_be_changed() {
+    let mut bench = serving();
+    let request = change(PhoneChange {
+        to_change: vec![SessionToChange {
+            flows: vec![flow(1, 8), flow(2, 8)],
+            ..to_change(5)
+        }],
+        ..PhoneChange::default()
+    });
+    let unknown = radio(CauseRadioNetwork::UnknownPduSessionId);
+    let before: Vec<_> = data(&bench);
+    assert_eq!(xn(&mut bench, OTHER_GNB, request), [no_change(unknown)]);
+    assert_eq!(data(&bench), before);
+}
+
+fn data(bench: &Bench) -> Vec<DataSession> {
+    let sessions = bench.gnb().guest_sessions(PHONE);
+    sessions.map(|(_, data)| data.clone()).collect()
 }
 
 /// TS 38.423 §8.3.3.2.

@@ -66,6 +66,9 @@ struct Pair {
     change: Option<Change>,
     /// The sessions that the core has changed, which the second gNB does not know yet.
     changed: Sessions,
+    /// The sessions that the core has ended since no procedure was under way. New ones can have the
+    /// same numbers, and are only at this gNB.
+    ended: Sessions,
 }
 
 /// How the two gNBs name a phone.
@@ -206,6 +209,13 @@ impl Seconds {
     pub(crate) fn note_change(&mut self, id: RanUeNgapId, session: PduSessionId) {
         if let Some(pair) = self.phones.get_mut(&id) {
             pair.changed.insert(session);
+        }
+    }
+
+    /// The core has ended a session.
+    pub(crate) fn note_end(&mut self, id: RanUeNgapId, session: PduSessionId) {
+        if let Some(pair) = self.phones.get_mut(&id) {
+            pair.ended.insert(session);
         }
     }
 }
@@ -593,9 +603,9 @@ impl Gnb {
             first_id,
             second_id,
         } = *peer;
-        let changed = core::mem::take(&mut pair.changed);
-        let changed = changed.iter().filter(|session| sessions.contains(session));
-        let to_change = changed.filter_map(|session| {
+        let mut changed = core::mem::take(&mut pair.changed);
+        changed.retain(|session| sessions.contains(session) && !to_release.contains(session));
+        let to_change = changed.iter().filter_map(|session| {
             let data = self.sessions.get(id, *session)?;
             Some(SessionToChange {
                 session: *session,
@@ -632,7 +642,7 @@ impl Gnb {
     /// Tells the second gNB of a phone what the core has changed in the meantime, unless a procedure
     /// is under way. Then this comes after it.
     pub(crate) fn go_on(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
-        let Some(pair) = self.seconds.phones.get(&id) else {
+        let Some(pair) = self.seconds.phones.get_mut(&id) else {
             return;
         };
         if pair.is_busy() {
@@ -642,15 +652,15 @@ impl Gnb {
             self.seconds.phones.remove(&id);
             return;
         };
-        let is_there = |session: &&PduSessionId| self.sessions.get(id, **session).is_some();
-        let gone: Sessions = (second.sessions.iter())
-            .filter(|session| !is_there(session))
-            .copied()
-            .collect();
+        let gone: Sessions = second.sessions.intersection(&pair.ended).copied().collect();
         if gone == second.sessions {
             self.end_second(id, CauseRadioNetwork::NormalRelease, ctx);
         } else if !gone.is_empty() || !pair.changed.is_disjoint(&second.sessions) {
             self.ask_for_change(id, Sessions::new(), &gone, ctx);
+        } else {
+            // They were about sessions that only this gNB has.
+            pair.changed.clear();
+            pair.ended.clear();
         }
     }
 
@@ -692,7 +702,13 @@ impl Gnb {
             let cause = None;
             ctx.emit(|| Event::SecondGnbNotChanged { phone, gnb, cause });
         }
-        self.go_on(id, ctx);
+        let refused = answer.not_changed.iter().flat_map(|it| &it.0);
+        if refused.into_iter().all(|it| change.to_add.contains(it)) {
+            self.go_on(id, ctx);
+        } else {
+            // The core wanted it, so the second gNB cannot go on.
+            self.end_second(id, CauseRadioNetwork::Unspecified, ctx);
+        }
     }
 
     /// The second gNB has changed nothing (§8.3.3.3). If the core wanted it, that one cannot go on.

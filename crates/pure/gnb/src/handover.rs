@@ -326,7 +326,9 @@ impl Gnb {
         if is_busy || !has_sessions {
             return;
         }
-        self.stop_asking(ran_ue_id, SecondCause::MnMobility, ctx);
+        if self.stop_asking(ran_ue_id, SecondCause::MnMobility, ctx) {
+            self.go_on(ran_ue_id, ctx);
+        }
         if self.ask_over_xn(connection, to, ctx) {
             let path = HandoverPath::Xn;
             ctx.emit(|| Event::HandoverRequested { phone, to, path });

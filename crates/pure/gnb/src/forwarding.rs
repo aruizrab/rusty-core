@@ -475,6 +475,7 @@ impl Gnb {
     ) -> bool {
         if let Some(downlink) = self.sessions.get(id, session).map(|data| data.downlink) {
             self.end_forwarding(downlink, false, ctx);
+            self.seconds.note_end(id, session);
         }
         self.sessions.remove(id, session)
     }

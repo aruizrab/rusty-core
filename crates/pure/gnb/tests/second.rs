@@ -824,6 +824,74 @@ fn what_the_core_changes_during_another_procedure_comes_after_it() {
     }
 }
 
+/// It would go on with the old session.
+#[test]
+fn a_second_gnb_that_cannot_follow_the_core_has_to_stop() {
+    let mut bench = shared(&[5, 6]);
+    bench.amf(modify(5));
+    bench.amf(release(&[6]));
+    let done = xn(&mut bench, OTHER_GNB, is_changed(&[], &[], &[5]));
+    let unspecified = CauseRadioNetwork::Unspecified;
+    let expected = to_gnb(OTHER_GNB, release_request(1, true, unspecified));
+    assert_eq!(on_xn(done), [expected]);
+    assert_eq!(second(&bench), None);
+}
+
+#[test]
+fn a_second_gnb_without_sessions_has_to_stop() {
+    let mut bench = shared(&[5, 6]);
+    bench.amf(modify(5));
+    for number in [5, 6] {
+        assert_eq!(on_xn(bench.amf(release(&[number]))), []);
+        bench.amf(set_up(vec![good(number)]));
+    }
+    let done = xn(&mut bench, OTHER_GNB, is_changed(&[], &[], &[]));
+    let normal = CauseRadioNetwork::NormalRelease;
+    let expected = to_gnb(OTHER_GNB, release_request(1, true, normal));
+    assert_eq!(on_xn(done), [expected]);
+}
+
+/// It has the number of one that the second gNB has.
+#[test]
+fn a_new_session_is_only_at_the_first_gnb() {
+    let ended = || {
+        change(PhoneChange {
+            to_release: to_release(&[5]),
+            ..PhoneChange::default()
+        })
+    };
+    let mut bench = shared(&[5, 6]);
+    bench.amf(modify(6));
+    bench.amf(release(&[5]));
+    bench.amf(set_up(vec![good(5)]));
+    bench.amf(modify(5));
+    bench.save_and_load();
+    let done = on_xn(xn(&mut bench, OTHER_GNB, is_changed(&[], &[], &[])));
+    assert_eq!(done, [ended()]);
+    let done = xn(&mut bench, OTHER_GNB, is_changed(&[], &[5], &[]));
+    assert_eq!(done, [serves(&[6]), changed(OTHER_GNB)]);
+    assert_shared(&bench, OTHER_GNB, &[6]);
+    // It goes there as any other.
+    move_sessions(&mut bench, &[5], &[]);
+    let done = xn(&mut bench, OTHER_GNB, is_changed(&[5], &[], &[]));
+    assert_eq!(done, [serves(&[5, 6]), changed(OTHER_GNB)]);
+}
+
+/// Whatever happened to a session before it goes to the second gNB is of no interest to that one.
+#[test]
+fn the_second_gnb_hears_nothing_of_what_was_before() {
+    let mut bench = shared(&[5]);
+    bench.amf(modify(6));
+    bench.amf(release(&[6]));
+    bench.amf(set_up(vec![good(6)]));
+    bench.amf(modify(6));
+    add(&mut bench, THIRD_GNB, &[6]);
+    xn(&mut bench, THIRD_GNB, accept(2, &[6]));
+    let done = on_xn(bench.phone(PHONE, USES));
+    assert_eq!(done, [to_gnb(THIRD_GNB, complete(2))]);
+    assert_eq!(second(&bench), Some((THIRD_GNB, some(&[6]))));
+}
+
 /// A session that the second gNB does not have, and that goes there later.
 #[test]
 fn a_session_goes_to_the_second_gnb_as_it_is_now() {

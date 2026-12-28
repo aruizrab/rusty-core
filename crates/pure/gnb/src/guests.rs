@@ -11,7 +11,7 @@ use alloc::{
 use core::time::Duration;
 
 use rusty_core_codec::{
-    ngap::{self, CriticalityDiagnostics, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
+    ngap::{self, CriticalityDiagnostics, QosFlow, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
     xnap::{
         AddedSession, AdmittedSession, Cause, CauseMisc, CauseRadioNetwork, Changed, NotAdded,
@@ -30,7 +30,7 @@ use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Gnb, Message, Setup, Timer,
+    Ctx, DataSession, Downlink, Event, Gnb, Message, Setup, Timer,
     xn::{WRONG_STATE, send_xn},
 };
 
@@ -191,10 +191,12 @@ impl Gnb {
     }
 
     /// The sessions that a guest has here.
-    pub fn guest_sessions(&self, phone: NodeId) -> impl Iterator<Item = PduSessionId> {
+    pub fn guest_sessions(
+        &self,
+        phone: NodeId,
+    ) -> impl Iterator<Item = (PduSessionId, &DataSession)> {
         let id = self.guests.phones.get(&phone);
-        let sessions = id.into_iter().flat_map(|id| self.sessions.of(*id));
-        sessions.map(|(session, _)| session)
+        id.into_iter().flat_map(|id| self.sessions.of(*id))
     }
 
     /// Another gNB wants this one to serve a phone too (§8.3.1.2). It does if at least one of the
@@ -439,14 +441,15 @@ impl Gnb {
         ctx.emit(|| Event::GuestChanged { gnb });
     }
 
-    /// Changes a session as the core wants. Returns whether the guest has it.
+    /// Changes a session as the core wants. Returns whether the guest has it, with these flows.
     fn change_session(&mut self, id: RanUeNgapId, change: &SessionToChange) -> bool {
         // An address that this gNB cannot use is as good as no session.
         let is_usable = |uplink: &Tunnel| !matches!(uplink.address, TunnelAddress::V6(_));
         let Some(data) = self.sessions.get_mut(id, change.session) else {
             return false;
         };
-        if !change.uplink.iter().all(is_usable) {
+        let has_flow = |new: &QosFlow| data.flows.iter().any(|flow| flow.id == new.id);
+        if !change.uplink.iter().all(is_usable) || !change.flows.iter().all(has_flow) {
             return false;
         }
         data.ambr = change.ambr.or(data.ambr);

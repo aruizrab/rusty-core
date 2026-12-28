@@ -12,8 +12,8 @@ use core::time::Duration;
 use std::collections::BTreeSet;
 
 use common::{
-    AMF, GNB, OTHER_GNB, THIRD_GNB, amf_id, config, connect, decode, flow, good, release, session,
-    set_up, setup_response,
+    AMF, GNB, OTHER_GNB, THIRD_GNB, amf_id, config, connect, decode, flow, good, item, release,
+    session, set_up, setup_response, wanted,
     xn::{CAPABILITIES, FIRST_KEY, other},
 };
 use rusty_core_codec::ngap::{
@@ -21,10 +21,10 @@ use rusty_core_codec::ngap::{
     SessionToModify,
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, Config, Downlink, Event, Gnb, Message, Timer, Uplink};
+use rusty_core_gnb::{Command, Config, DataSession, Downlink, Event, Gnb, Message, Timer, Uplink};
 use rusty_core_node::{Ctx, EventKind, Input, Node, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::{Action, Hook, Interference, RandomStream, Sending, Sim, Tampering};
-use rusty_core_types::{GnbId, PduSessionId};
+use rusty_core_types::{GnbId, PduSessionId, Teid};
 use serde::{Deserialize, Serialize};
 
 const GNBS: [NodeId; 3] = [GNB, OTHER_GNB, THIRD_GNB];
@@ -85,7 +85,10 @@ impl Node for Any {
                 Message::Downlink(Downlink::SecondServes(sessions)) => {
                     second.as_mut().unwrap().2 = sessions;
                 }
-                Message::Downlink(Downlink::LeaveSecond | Downlink::Release) => *second = None,
+                // It never gets to the gNB that it is handed over to.
+                Message::Downlink(
+                    Downlink::LeaveSecond | Downlink::Release | Downlink::HandOver { .. },
+                ) => *second = None,
                 _ => {}
             },
             _ => {}
@@ -256,7 +259,7 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
     let mut command = |node, command| {
         sim.send(node, node, Message::Command(command), events);
     };
-    match random.below(24) {
+    match random.below(26) {
         0..6 => command(
             own,
             Command::AddSecond {
@@ -298,43 +301,84 @@ fn act(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
             sim.send(phone, at, Message::Uplink(connect()), events);
         }
         19..23 => change_in_core(sim, random, events),
+        23..25 => {
+            let better = Message::Uplink(Uplink::HearsBetter(other));
+            sim.send(phone, own, better, events);
+        }
         _ => {
             sim.send(phone, own, Message::Uplink(connect()), events);
         }
     }
 }
 
-/// The core ends or changes a session.
+/// What the core does with a session.
+#[derive(Clone, Copy, Debug)]
+enum InCore {
+    End,
+    /// Sets it up with this end of its tunnel in the UPF.
+    SetUp(u32),
+    /// Treats its flow in this way.
+    Change(u8),
+}
+
 fn change_in_core(sim: &mut World, random: &mut RandomStream, events: &mut Seen) {
-    let Some(Any::Amf(known)) = sim.node(AMF) else {
-        panic!("no AMF");
-    };
-    let index = random.below(known.len() as u64);
-    let (node, ran_ue_id) = known[usize::try_from(index).unwrap()];
-    let amf_ue_id = amf_id(index);
+    let index = random.below(known(sim).len() as u64);
     let number = SESSIONS[usize::try_from(random.below(3)).unwrap()];
-    let message: ngap::Message = if random.below(3) == 0 {
-        ngap::PduSessionResourceReleaseCommand {
+    let any = u8::try_from(random.below(5)).unwrap();
+    let steps: &[_] = match random.below(4) {
+        0 => &[InCore::End],
+        1 => &[InCore::SetUp(any.into())],
+        2 => &[InCore::End, InCore::SetUp(any.into())],
+        _ => &[InCore::Change(5 + any)],
+    };
+    for step in steps {
+        in_core(sim, index, number, *step, events);
+    }
+}
+
+fn known(sim: &World) -> &[(NodeId, ngap::RanUeNgapId)] {
+    match sim.node(AMF) {
+        Some(Any::Amf(known)) => known,
+        _ => panic!("no AMF"),
+    }
+}
+
+fn in_core(sim: &mut World, index: u64, number: u8, step: InCore, events: &mut Seen) {
+    let (node, ran_ue_id) = known(sim)[usize::try_from(index).unwrap()];
+    let amf_ue_id = amf_id(index);
+    let message: ngap::Message = match step {
+        InCore::End => ngap::PduSessionResourceReleaseCommand {
             amf_ue_id,
             ran_ue_id,
             ..release(&[number])
         }
-        .into()
-    } else {
-        let transfer = ModifyRequestTransfer {
-            ambr: None,
-            flows: vec![flow(1, 8)],
-        };
-        PduSessionResourceModifyRequest {
-            amf_ue_id,
-            ran_ue_id,
-            sessions: vec![SessionToModify {
-                session: session(number),
-                nas: None,
-                transfer: transfer.encode().unwrap(),
-            }],
+        .into(),
+        InCore::SetUp(tunnel) => {
+            let mut transfer = wanted();
+            transfer.uplink.teid = Teid(1000 + tunnel);
+            ngap::PduSessionResourceSetupRequest {
+                amf_ue_id,
+                ran_ue_id,
+                ..set_up(vec![item(number, transfer.encode().unwrap())])
+            }
+            .into()
         }
-        .into()
+        InCore::Change(five_qi) => {
+            let transfer = ModifyRequestTransfer {
+                ambr: None,
+                flows: vec![flow(1, five_qi)],
+            };
+            PduSessionResourceModifyRequest {
+                amf_ue_id,
+                ran_ue_id,
+                sessions: vec![SessionToModify {
+                    session: session(number),
+                    nas: None,
+                    transfer: transfer.encode().unwrap(),
+                }],
+            }
+            .into()
+        }
     };
     sim.send(AMF, node, Message::N2(message.encode().unwrap()), events);
 }
@@ -354,7 +398,17 @@ fn check(sim: &World) -> usize {
             let sessions: Vec<_> = sessions.collect();
             let there = gnb(sim, second);
             assert!(there.guests().any(|guest| guest == (phone, node)));
-            assert_eq!(there.guest_sessions(phone).collect::<Vec<_>>(), sessions);
+            let guest: Vec<_> = there.guest_sessions(phone).collect();
+            assert_eq!(guest.iter().map(|it| it.0).collect::<Vec<_>>(), sessions);
+            // Only the tunnels to the two gNBs differ.
+            for (id, data) in guest {
+                let mut own = gnb(sim, node).data_sessions(phone);
+                let own = own.find(|(own, _)| *own == id).map(|(_, own)| DataSession {
+                    downlink: data.downlink,
+                    ..own.clone()
+                });
+                assert_eq!(own.as_ref(), Some(data), "{phone}, {id}");
+            }
             assert_ne!(sessions, [], "{phone}");
             let Some(Any::Phone(Some((gnb, _, own)))) = sim.node(phone) else {
                 panic!("{phone} does not know its second gNB");
@@ -407,7 +461,7 @@ fn run(seed: u64, faults: u64, total: &mut Seen) -> usize {
 fn gnbs_agree_whatever_overlaps() {
     let mut events = Seen::default();
     let pairs: usize = (0..60).map(|seed| run(seed, 0, &mut events)).sum();
-    assert!(pairs > 40, "{pairs}");
+    assert!(pairs > 20, "{pairs}");
     for name in [
         "SecondGnbAdded",
         "SecondGnbNotAdded",
@@ -426,7 +480,7 @@ fn gnbs_agree_whatever_overlaps() {
 fn gnbs_agree_after_faults() {
     let mut events = Seen::default();
     let pairs: usize = (100..160).map(|seed| run(seed, 6, &mut events)).sum();
-    assert!(pairs > 40, "{pairs}");
+    assert!(pairs > 20, "{pairs}");
 }
 
 /// One phone, whose sessions move in quick succession, while something happens to one of the messages.
@@ -473,7 +527,10 @@ fn move_quickly(seed: u64, fault: Option<(usize, Fault)>) -> Option<bool> {
         .second_of(phone)
         .map(|(_, it)| it.collect::<Vec<_>>());
     let guest = gnb(&sim, other).guests().any(|it| it == (phone, own));
-    let second = guest.then(|| gnb(&sim, other).guest_sessions(phone).collect::<Vec<_>>());
+    let second = guest.then(|| {
+        let sessions = gnb(&sim, other).guest_sessions(phone);
+        sessions.map(|(session, _)| session).collect::<Vec<_>>()
+    });
     (first == second).then_some(first.is_some())
 }
 
@@ -499,4 +556,98 @@ fn gnbs_agree_after_quick_changes() {
         }
     }
     assert!(kept > 10, "{kept}");
+}
+
+/// A phone with a second gNB for some of its sessions, or none.
+fn with_second(seed: u64, sessions: &[u8], events: &mut Seen) -> World {
+    let mut sim = world(seed);
+    wait(&mut sim, 3000, events);
+    sim.send(phone(0), GNB, Message::Uplink(connect()), events);
+    wait(&mut sim, 100, events);
+    if !sessions.is_empty() {
+        let add = Command::AddSecond {
+            phone: phone(0),
+            gnb: OTHER_GNB,
+            sessions: sessions.iter().copied().map(session).collect(),
+        };
+        sim.send(GNB, GNB, Message::Command(add), events);
+        wait(&mut sim, 200, events);
+    }
+    sim
+}
+
+/// Whatever the core does with a session, at each moment of each procedure, whichever message of that
+/// is lost.
+#[test]
+fn gnbs_agree_on_what_the_core_changes_meanwhile() {
+    let phone = phone(0);
+    let some = |numbers: &[u8]| numbers.iter().copied().map(session).collect::<Vec<_>>();
+    let add = |gnb, sessions: &[u8]| {
+        Message::Command(Command::AddSecond {
+            phone,
+            gnb,
+            sessions: some(sessions),
+        })
+    };
+    let move_sessions = |to_second: &[u8], to_first: &[u8]| {
+        Message::Command(Command::MoveSessions {
+            phone,
+            to_second: some(to_second),
+            to_first: some(to_first),
+        })
+    };
+    let replace = Message::Command(Command::ReplaceSecond {
+        phone,
+        gnb: THIRD_GNB,
+    });
+    // The sessions at the second gNB before, who gets what, and whether the phone hears a better gNB
+    // while the first one still asks another one.
+    let procedures: [(&[u8], NodeId, Message, bool); 9] = [
+        (&[], GNB, add(OTHER_GNB, &[5, 6]), false),
+        (&[], GNB, add(OTHER_GNB, &[5]), false),
+        (&[5, 6], GNB, add(THIRD_GNB, &[]), false),
+        (&[5, 6], OTHER_GNB, replace, false),
+        (&[6], GNB, move_sessions(&[5], &[]), false),
+        (&[5, 6], GNB, move_sessions(&[], &[5]), false),
+        (&[5, 6], OTHER_GNB, move_sessions(&[], &[5]), false),
+        (&[], GNB, add(OTHER_GNB, &[5, 6]), true),
+        (&[5, 6], GNB, add(THIRD_GNB, &[]), true),
+    ];
+    let changes: [&[InCore]; 5] = [
+        &[InCore::End],
+        &[InCore::Change(8)],
+        &[InCore::End, InCore::SetUp(1)],
+        &[InCore::End, InCore::SetUp(1), InCore::Change(8)],
+        &[InCore::Change(8), InCore::End, InCore::SetUp(1)],
+    ];
+    let mut events = Seen::default();
+    let mut kept = 0;
+    for (before, to, message, hears_better) in &procedures {
+        for change in changes {
+            for lost in (0..8).map(Some).chain([None]) {
+                for moment in (0..=60).step_by(5) {
+                    let mut sim = with_second(0, before, &mut events);
+                    sim.hook_mut().one = lost.map(|number| (number, Fault::Lost));
+                    sim.send(*to, *to, message.clone(), &mut events);
+                    let hears = if *hears_better { 15 } else { moment };
+                    wait(&mut sim, moment.min(hears), &mut events);
+                    let better = Message::Uplink(Uplink::HearsBetter(THIRD_GNB));
+                    if moment > hears {
+                        sim.send(phone, GNB, better.clone(), &mut events);
+                        wait(&mut sim, moment - hears, &mut events);
+                    }
+                    for step in change {
+                        in_core(&mut sim, 0, 5, *step, &mut events);
+                    }
+                    if *hears_better && moment <= hears {
+                        wait(&mut sim, hears - moment, &mut events);
+                        sim.send(phone, GNB, better, &mut events);
+                    }
+                    wait(&mut sim, 60_000, &mut events);
+                    kept += check(&sim);
+                }
+            }
+        }
+    }
+    assert!(kept > 1000, "{kept}");
 }
