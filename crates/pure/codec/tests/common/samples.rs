@@ -735,6 +735,13 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        ngap::PduSessionResourceNotify {
+            amf_ue_id,
+            ran_ue_id,
+            released: Some(vec![item(5, release_command_transfer().encode().unwrap())]),
+            location: Some(location()),
+        }
+        .into(),
         ngap::NgReset {
             cause: Some(ngap::Cause::Misc(ngap::CauseMisc::HardwareFailure)),
             reset: ngap::ResetType::All,

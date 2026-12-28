@@ -70,7 +70,10 @@ impl Smf {
                 self.switch_path(context, update, &transfer, ctx);
             }
             // TS 29.502 §5.2.2.3.3. The gNB can set it up again when there is something to send.
-            (None, Some(FromGnb::NoPathSwitch(_))) => self.suspend(context, update, ctx),
+            // If the gNB let it go because the UPF lost it, the SMF finds that out here.
+            (None, Some(FromGnb::NoPathSwitch(_) | FromGnb::LetGo(_))) => {
+                self.suspend(context, update, ctx);
+            }
             // These come with the state of the handover.
             (
                 None,

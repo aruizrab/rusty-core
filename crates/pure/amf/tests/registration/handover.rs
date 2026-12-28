@@ -932,3 +932,43 @@ fn a_handover_copes_with_changes() {
     let log = answer_all(&mut network, &asked, [stays()]);
     assert_refused(&log, &network, FAILED);
 }
+
+/// A gNB should cancel the handover first, but need not.
+#[test]
+fn a_session_that_the_old_gnb_let_go_does_not_move() {
+    let (mut network, _) = with_sessions();
+    let asked = network.n2(required(&network));
+    answer_all(
+        &mut network,
+        &asked,
+        [
+            for_gnb(ToGnb::SetUp(Transfer(vec![1]))),
+            for_gnb(ToGnb::SetUp(Transfer(vec![2]))),
+        ],
+    );
+    let notify = ngap::PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        released: items(&[5]),
+        location: None,
+    };
+    let log = network.n2(notify);
+    let states: Vec<_> = (log.smf.iter())
+        .map(|sent| {
+            let told = &update(std::slice::from_ref(sent)).operation;
+            (told.context, told.handover, told.gnb.clone())
+        })
+        .collect();
+    let cancelled = Some(HandoverState::Cancelled);
+    let let_go = Some(FromGnb::LetGo(Transfer(vec![5])));
+    let expected = [
+        (FIRST, cancelled, None),
+        (SECOND, cancelled, None),
+        (FIRST, None, let_go),
+    ];
+    assert_eq!(states, expected);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::HandoverPreparationFailure(_)]
+    ));
+}

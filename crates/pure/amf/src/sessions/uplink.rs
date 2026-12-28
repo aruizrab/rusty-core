@@ -1,5 +1,7 @@
 //! What phones and gNBs say about sessions, on the way to the SMF.
 
+use alloc::vec::Vec;
+
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer, RequestType, UlNasTransport},
     ngap::{
@@ -172,6 +174,31 @@ impl Amf {
         }
     }
 
+    /// The gNB let sessions go by itself (TS 38.413 §8.2.4.2). The SMFs decide what becomes of them.
+    pub(crate) fn sessions_let_go(
+        &mut self,
+        id: AmfUeNgapId,
+        released: Vec<SessionItem>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        // What was prepared at the other gNB would have the session.
+        self.stop_moving(id, ctx);
+        for SessionItem { session, transfer } in released {
+            let is_news = self
+                .phones
+                .radio(id)
+                .is_some_and(|radio| radio.let_go(session));
+            if is_news {
+                self.report_from_gnb(supi, session, FromGnb::LetGo(transfer), ctx);
+            } else {
+                ctx.emit(|| Event::Ignored);
+            }
+        }
+    }
+
     /// Passes on what the gNB said, unless the session is gone since.
     fn gnb_answered(
         &mut self,
@@ -190,7 +217,8 @@ impl Amf {
             | FromGnb::HandoverAccepted(_)
             | FromGnb::HandoverRefused(_)
             | FromGnb::PathSwitch(_)
-            | FromGnb::NoPathSwitch(_) => return,
+            | FromGnb::NoPathSwitch(_)
+            | FromGnb::LetGo(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
@@ -235,9 +263,9 @@ impl Amf {
         self.send_update(owner.smf, supi, session, operation, ctx)
     }
 
-    /// Tells the SMF of a session whether the new gNB of the phone has it. Returns the number of
-    /// the question, if there is such a session.
-    pub(crate) fn report_switch(
+    /// Tells the SMF of a session what the gNB of the phone said without being asked, such as whether
+    /// a new gNB has the session. Returns the number of the question, if there is such a session.
+    pub(crate) fn report_from_gnb(
         &mut self,
         supi: Supi,
         session: PduSessionId,

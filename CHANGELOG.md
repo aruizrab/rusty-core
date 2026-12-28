@@ -68,6 +68,8 @@ says how a new section is made.
 - The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
   UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
   `DataSessionWaits` of the SMF is new.
+- When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
+  the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.

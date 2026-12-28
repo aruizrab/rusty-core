@@ -135,14 +135,36 @@ impl Gnb {
                 };
                 send_about_tunnels((link, from), &answer, ctx);
             }
-            gtpu::Message::ErrorIndication { teid, .. } => {
-                if self.forwards.lose_tunnel((link, from), teid, ctx) || link == Link::N3 {
+            gtpu::Message::ErrorIndication { teid, address } => {
+                let was_forwarding = self.forwards.lose_tunnel((link, from), teid, ctx);
+                if was_forwarding || link == Link::N3 {
                     ctx.emit(|| Event::TunnelLost(teid));
                 }
+                self.lose_uplink(from, (address, teid), ctx);
             }
             gtpu::Message::EchoResponse | gtpu::Message::SupportedExtensionHeaders(_) => {
                 ctx.emit(|| Event::Unexpected { from });
             }
+        }
+    }
+
+    /// A UPF does not know the tunnel of a session, for example because it restarted. The gNB lets the
+    /// session go and tells the core (TS 23.527 §5.3.3.1).
+    fn lose_uplink(&mut self, upf: NodeId, (address, teid): (IpAddr, Teid), ctx: &mut Ctx<'_>) {
+        let IpAddr::V4(address) = address else {
+            return;
+        };
+        let is_from_there = self.config.upfs.get(&address) == Some(&upf);
+        let found = self.sessions.of_uplink(address, teid);
+        let Some((id, session)) = found.filter(|_| is_from_there) else {
+            return;
+        };
+        // The new gNB of a phone that is about to change finds out by itself.
+        if self.handovers.has_left(id) {
+            return;
+        }
+        if let Some(connection) = self.connections.of_ran_id(id) {
+            self.let_go(connection, session, ctx);
         }
     }
 

@@ -140,6 +140,21 @@ impl RadioSessions {
         self.0.remove(&session);
     }
 
+    /// The gNB let a session go without being told to. Returns whether that is news: if it was
+    /// told to release the session as well, that goes on as if nothing had happened.
+    pub(crate) fn let_go(&mut self, session: PduSessionId) -> bool {
+        let is_set_up = self.is_set_up(session);
+        let Some(radio) = self.0.get_mut(&session) else {
+            return false;
+        };
+        radio.is_there = false;
+        if (radio.pending.iter()).any(|told| told.task == Task::Release) {
+            return false;
+        }
+        self.lost(session);
+        is_set_up
+    }
+
     /// The sessions that the gNB has, or will have.
     pub(crate) fn set_up(&self) -> Vec<PduSessionId> {
         let there = self.0.iter().filter(|(_, radio)| radio.is_set_up());

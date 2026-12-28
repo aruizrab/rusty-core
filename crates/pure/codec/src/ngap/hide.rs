@@ -10,7 +10,7 @@ use super::{
     InitialUeMessage, KGnb, Message, NasPdu, NgReset, NgResetAcknowledge, NgSetupFailure,
     NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest, PathSwitchRequestAcknowledge,
     PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
-    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
+    PduSessionResourceNotify, PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
     SessionToSetUp, SourceContainer, Transfer, UeContextModificationFailure,
     UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
@@ -353,6 +353,12 @@ fn parts(message: &Message) -> Parts<'_> {
             released: _,
             location: _,
             diagnostics: _,
+        })
+        | Message::PduSessionResourceNotify(PduSessionResourceNotify {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            released: _,
+            location: _,
         })
         | Message::NgReset(NgReset { cause: _, reset: _ })
         | Message::NgResetAcknowledge(NgResetAcknowledge {

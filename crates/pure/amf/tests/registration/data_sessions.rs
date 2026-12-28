@@ -12,9 +12,9 @@ use rusty_core_codec::{
     },
     ngap::{
         self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceModifyResponse,
-        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem, Transfer,
-        UeContextReleaseRequest,
+        PduSessionResourceNotify, PduSessionResourceReleaseCommand,
+        PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
+        SessionItem, Transfer, UeContextReleaseRequest,
     },
     sbi::{
         RecoveryTime, Request, RequestId, Response,
@@ -1533,4 +1533,56 @@ fn new_keys_wait_until_the_user_planes_are_back() {
     let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
     assert_eq!(log.ausf.len(), 1);
+}
+
+/// The gNB of the phone let sessions go by itself.
+fn let_go(network: &Network, sessions: &[u8]) -> ngap::Message {
+    let notify = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        released: items(sessions),
+        location: None,
+    };
+    notify.into()
+}
+
+/// TS 38.413 §8.2.4.2.
+#[test]
+fn an_smf_learns_which_sessions_a_gnb_let_go() {
+    let (mut network, _) = with_sessions();
+    // The gNB has not answered about 6 yet, has never heard of 7, and nobody has 8.
+    let log = network.n2(let_go(&network, &[5, 6, 7, 8]));
+    let told: Vec<_> = (log.smf.iter())
+        .map(|sent| update(std::slice::from_ref(sent)).operation.clone())
+        .collect();
+    let said = |number| FromGnb::LetGo(Transfer(vec![number]));
+    assert_eq!(told, [from_gnb(FIRST, said(5)), from_gnb(SECOND, said(6))]);
+    assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
+    assert_eq!(log.n2, []);
+    // Only once, also when the connection ends.
+    let log = network.n2(let_go(&network, &[5]));
+    assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+    assert_eq!(suspended(&network.disconnect().smf), []);
+    let nothing = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        released: None,
+        location: None,
+    };
+    assert_eq!(network.n2(nothing).smf, []);
+}
+
+/// The two cross. The SMF gets the answer that it waits for.
+#[test]
+fn a_gnb_can_let_a_session_go_that_it_has_to_release() {
+    let (mut network, _) = with_sessions();
+    let release = ToGnb::Release(Transfer(vec![2]));
+    transfer(&mut network, SMF, 5, release);
+    let log = network.n2(let_go(&network, &[5]));
+    assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+    let log = gnb_released(&mut network, &[5]);
+    let expected = from_gnb(FIRST, FromGnb::Released(Transfer(vec![5])));
+    assert_eq!(update(&log.smf).operation, expected);
+    // Nothing of it is left.
+    assert_eq!(network.n2(let_go(&network, &[5])).smf, []);
 }

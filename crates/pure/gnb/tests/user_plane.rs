@@ -8,10 +8,12 @@
 mod common;
 
 use common::{
-    AMF, Bench, Did, OTHER_PHONE, PHONE, UPF, flow, good, item, release, session, set_up, wanted,
+    AMF, Bench, Did, OTHER_PHONE, PHONE, UPF, amf_id, flow, good, item, release, session, set_up,
+    wanted,
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
+    ngap::{self, Cause, CauseTransport, RanUeNgapId, ReleaseCommandTransfer},
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{Downlink, DropReason, Event, Gnb, Message, Uplink};
@@ -267,6 +269,59 @@ fn the_gnb_answers_what_is_not_about_a_phone() {
 
     let did = bench.upf(&about_nothing(gtpu::Message::EchoResponse));
     assert_eq!(did, [Did::Reported(Event::Unexpected { from: UPF })]);
+}
+
+/// TS 23.527 §5.3.3.1.
+#[test]
+fn a_session_that_the_upf_does_not_know_ends() {
+    let unknown = |teid, address: [u8; 4]| Packet {
+        teid: Teid(0),
+        sequence: Some(0),
+        container: None,
+        message: gtpu::Message::ErrorIndication {
+            teid,
+            address: address.into(),
+        },
+    };
+    let mut bench = Bench::with_session();
+    // They are about another tunnel.
+    for (teid, last) in [(Teid(501), 100), (TO_UPF, 101)] {
+        let did = bench.upf(&unknown(teid, [192, 0, 2, last]));
+        assert_eq!(did, [Did::Reported(Event::TunnelLost(teid))]);
+    }
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
+
+    let mut did = bench.upf(&unknown(TO_UPF, [192, 0, 2, 100]));
+    let Some(Did::ToAmf(ngap::Message::PduSessionResourceNotify(notify))) = did.pop() else {
+        panic!("{did:?}");
+    };
+    let (phone, session) = (PHONE, session(1));
+    let expected = [
+        Did::Reported(Event::TunnelLost(TO_UPF)),
+        Did::Reported(Event::SessionReleased { phone, session }),
+        Did::ToPhone(phone, Downlink::SessionReleased { session }),
+    ];
+    assert_eq!(did, expected);
+    assert_eq!(
+        (notify.amf_ue_id, notify.ran_ue_id),
+        (amf_id(7), RanUeNgapId(0))
+    );
+    let released = notify.released.unwrap();
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].session, session);
+    let transfer = ReleaseCommandTransfer::decode(&released[0].transfer.0).unwrap();
+    let cause = CauseTransport::TransportResourceUnavailable;
+    assert_eq!(transfer.cause, Cause::Transport(cause));
+    assert!(notify.location.is_some());
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 0);
+
+    // Only once, and the core can release it or set it up again as ever.
+    let did = bench.upf(&unknown(TO_UPF, [192, 0, 2, 100]));
+    assert_eq!(did, [Did::Reported(Event::TunnelLost(TO_UPF))]);
+    let did = bench.amf(release(&[1]));
+    assert!(matches!(did.last(), Some(Did::ToAmf(_))), "{did:?}");
+    bench.amf(set_up(vec![good(1)]));
+    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
 }
 
 /// TS 29.281 §7.3.2.1.

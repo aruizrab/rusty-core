@@ -4,9 +4,10 @@ use rusty_core_codec::ngap::{
     self, AmfUeNgapId, Cause, CauseMisc, CauseNas, CauseProtocol, CauseRadioNetwork,
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
-    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
-    UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
+    PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceNotify,
+    PduSessionResourceReleaseCommand, PduSessionResourceSetupRequest, RanUeNgapId,
+    TriggeringMessage, UeContextModificationFailure, UeContextReleaseCommand, UeNgapIds,
+    UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::Snssai;
@@ -102,6 +103,9 @@ impl Amf {
                     self.sessions_released(id, response, ctx);
                 }
             }
+            ngap::Message::PduSessionResourceNotify(notify) => {
+                self.notified(from, notify, ignored, ctx);
+            }
             ngap::Message::HandoverRequired(request) => {
                 let id = request.amf_ue_id;
                 if self.identify(from, id, request.ran_ue_id, ctx) {
@@ -114,15 +118,13 @@ impl Amf {
             ngap::Message::HandoverFailure(failure) => self.handover_refused(from, &failure, ctx),
             ngap::Message::HandoverNotify(notify) => {
                 let id = notify.amf_ue_id;
-                if self.identify(from, id, notify.ran_ue_id, ctx) {
-                    report_ignored(from, id, notify.ran_ue_id, ignored, ctx);
+                if self.identify_and_report(from, (id, notify.ran_ue_id), ignored, ctx) {
                     self.phone_arrived(id, &notify, ctx);
                 }
             }
             ngap::Message::UplinkRanStatusTransfer(transfer) => {
                 let id = transfer.amf_ue_id;
-                if self.identify(from, id, transfer.ran_ue_id, ctx) {
-                    report_ignored(from, id, transfer.ran_ue_id, ignored, ctx);
+                if self.identify_and_report(from, (id, transfer.ran_ue_id), ignored, ctx) {
                     self.pass_status_on(id, transfer.status, ctx);
                 }
             }
@@ -141,6 +143,36 @@ impl Amf {
                 ctx.emit(|| Event::Ignored);
             }
         }
+    }
+
+    /// The gNB let sessions of a phone go by itself (TS 38.413 §8.2.4.2).
+    fn notified(
+        &mut self,
+        from: NodeId,
+        notify: PduSessionResourceNotify,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let id = notify.amf_ue_id;
+        if self.identify_and_report(from, (id, notify.ran_ue_id), ignored, ctx) {
+            self.sessions_let_go(id, notify.released.unwrap_or_default(), ctx);
+        }
+    }
+
+    /// Identifies a phone by a message that has no answer, so that the gNB learns in an error what
+    /// the AMF did not understand of it.
+    fn identify_and_report(
+        &mut self,
+        from: NodeId,
+        (id, ran_id): (AmfUeNgapId, RanUeNgapId),
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
+        let is_known = self.identify(from, id, ran_id, ctx);
+        if is_known {
+            report_ignored(from, id, ran_id, ignored, ctx);
+        }
+        is_known
     }
 
     /// The gNB gave the connection to a phone up.
