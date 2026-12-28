@@ -172,6 +172,23 @@ pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGn
     network.send(smf, Sent::Namf(message))
 }
 
+/// The AMF sends a message of an SMF to the phone. This is what its gNB gets.
+pub(crate) fn sent_to_phone(network: &mut Network, octet: u8) -> NasPdu {
+    let operation = N1N2MessageTransfer {
+        supi: supi(),
+        session: session(5),
+        slice: "1".parse().unwrap(),
+        nas: Some(container(octet)),
+        gnb: None,
+        skip_if_idle: false,
+        notify: None,
+    };
+    let id = RequestId(7);
+    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
+    let log = network.send(SMF, Sent::Namf(message));
+    NasPdu(log.nas().to_vec())
+}
+
 pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
     let id = RequestId(7);
     let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });

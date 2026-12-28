@@ -9,7 +9,7 @@ use alloc::{
 
 use rusty_core_codec::{
     eap,
-    nas::{GmmCause, KeySet, RefusedSlice, SecurityContext, UeSecurityCapability},
+    nas::{self, GmmCause, KeySet, RefusedSlice, SecurityContext, UeSecurityCapability},
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, NasPdu, RanUeNgapId},
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
@@ -99,19 +99,30 @@ struct Phone {
 /// What can still come after a phone went to another gNB: messages that its old one could not give to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct MoveRest {
-    /// The messages, and when the gNB said so. They wait until the phone is at its new gNB.
-    not_delivered: Vec<(Time, NasPdu)>,
+    not_delivered: Vec<NotDelivered>,
     /// The gNBs that it left without a new number, its number there, and when.
     left: Vec<(NodeId, RanUeNgapId, Time)>,
     /// If it got a new number and this is the old one, the new one.
     moved_to: Option<AmfUeNgapId>,
 }
 
+/// A message of the AMF that a gNB could not give to a phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct NotDelivered {
+    /// The count that it was sent with.
+    count: u32,
+    /// As long as it waits for the phone to be at its new gNB. After that, only the count stays, so that a
+    /// gNB cannot have it sent again and again.
+    nas: Option<NasPdu>,
+    /// When the gNB said so, or when it was sent again. `None` if it waits for a handover, whose end counts.
+    since: Option<Time>,
+}
+
 impl MoveRest {
     /// Forgets what is too old. By then, the AMF has sent again whatever needs an answer.
     fn clean(&mut self, now: Time) {
         self.not_delivered
-            .retain(|&(since, _)| is_recent(since, now));
+            .retain(|it| it.since.is_none_or(|since| is_recent(since, now)));
         self.left.retain(|&(.., since)| is_recent(since, now));
     }
 }
@@ -1334,31 +1345,50 @@ impl Phones {
         newest
     }
 
-    /// Keeps a message that did not reach the phone, until it is at its new gNB. Returns whether there was
-    /// room for it.
+    /// Keeps a message that did not reach the phone, until it is at its new gNB. Returns whether it does: it has
+    /// to be one that the AMF sent and that is not reported yet, and there must be room for it.
     pub(crate) fn hold_not_delivered(&mut self, id: AmfUeNgapId, nas: NasPdu, now: Time) -> bool {
         let phone = self.by_id.get_mut(&id);
         let Some(phone) = phone.filter(|phone| phone.released.is_none()) else {
             return false;
         };
+        let security = phone.security.as_ref();
+        let Some(Ok((count, _))) = security.map(|it| it.context.open_own(&nas.0)) else {
+            return false;
+        };
         let rest = phone.move_rest.get_or_insert_default();
         rest.clean(now);
-        let has_room = rest.not_delivered.len() < MAX_HELD;
-        if has_room {
-            rest.not_delivered.push((now, nas));
+        let count = count.into();
+        let is_known = rest.not_delivered.iter().any(|it| it.count == count);
+        if is_known || rest.not_delivered.len() >= MAX_HELD {
+            return false;
         }
-        has_room
+        rest.not_delivered.push(NotDelivered {
+            count,
+            nas: Some(nas),
+            since: phone.handover.is_none().then_some(now),
+        });
+        true
     }
 
-    /// Takes the messages that did not reach the phone, without those that are too old.
-    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId, now: Time) -> Vec<NasPdu> {
-        let phone = self.by_id.get_mut(&id);
-        let Some(rest) = phone.and_then(|phone| phone.move_rest.as_mut()) else {
+    /// Takes the messages that did not reach the phone, in the order in which they were sent and without those that
+    /// are too old.
+    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId, now: Time) -> Vec<nas::Message> {
+        let Some(phone) = self.by_id.get_mut(&id) else {
+            return Vec::new();
+        };
+        let (Some(rest), Some(security)) = (&mut phone.move_rest, &phone.security) else {
             return Vec::new();
         };
         rest.clean(now);
-        let messages = core::mem::take(&mut rest.not_delivered);
-        messages.into_iter().map(|(_, nas)| nas).collect()
+        rest.not_delivered.sort_unstable_by_key(|it| it.count);
+        let messages = rest.not_delivered.iter_mut().filter_map(|it| {
+            let nas = it.nas.take()?;
+            it.since = Some(now);
+            let (_, message) = security.context.open_own(&nas.0).ok()?;
+            Some(message)
+        });
+        messages.collect()
     }
 
     /// Whether something waits for [`Self::take_held`].

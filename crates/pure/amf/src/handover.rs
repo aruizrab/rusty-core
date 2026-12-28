@@ -668,7 +668,7 @@ impl Amf {
     }
 
     /// A gNB could not give a message to a phone because that went to another gNB. It gets it there
-    /// (TS 24.501 §5.4.1.3.7, §5.4.2.7 and others). It never got it, so it takes it as it is.
+    /// (TS 24.501 §5.4.1.3.7, §5.4.2.7 and others).
     pub(crate) fn not_delivered(
         &mut self,
         gnb: NodeId,
@@ -691,7 +691,7 @@ impl Amf {
         let nas = message.nas.filter(|_| is_handover(message.cause));
         let is_held = nas.is_some_and(|nas| self.phones.hold_not_delivered(id, nas, ctx.now()));
         if !is_held {
-            ctx.emit(|| Event::Ignored);
+            ctx.emit(|| Event::NotRepeated(id));
         } else if has_moved
             && self.phones.handover(id).is_none()
             && self.phones.path_switch(id).is_none()
@@ -700,9 +700,10 @@ impl Amf {
         }
     }
 
+    /// Each message gets a new count (TS 24.501 §4.4.3.1). The phone may have a later one already.
     fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        for nas in self.phones.take_not_delivered(id, ctx.now()) {
-            self.send_nas(id, nas, ctx);
+        for message in self.phones.take_not_delivered(id, ctx.now()) {
+            self.send(id, message, ctx);
         }
     }
 

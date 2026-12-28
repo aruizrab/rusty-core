@@ -543,6 +543,12 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             name(names, *gnb),
             new_number.get()
         ),
+        amf::Event::NotRepeated(phone) => {
+            format!(
+                "does not send again what did not reach phone {}",
+                phone.get()
+            )
+        }
         amf::Event::HandoverFailed { phone, cause } => {
             format!("gave up the handover of phone {}: {cause:?}", phone.get())
         }

@@ -216,6 +216,24 @@ impl SecurityContext {
         })
     }
 
+    /// Reads one of the last 256 messages that this side sent itself, for when it hears that one did not
+    /// arrive. Returns its count too. To send it again, [`protect`](Self::protect) it again.
+    ///
+    /// # Errors
+    ///
+    /// If it is not such a message.
+    pub fn open_own(&self, octets: &[u8]) -> Result<(NasCount, Message), OpenError> {
+        let Ok(Pdu::Protected(message)) = Pdu::decode(octets) else {
+            return Err(OpenError::NotProtected);
+        };
+        let count = self.next_sent.latest_before(message.sequence_number());
+        let count = count.ok_or(OpenError::NotAuthentic)?;
+        let direction = self.side.sends();
+        self.check(count, direction, &message)?;
+        let decoded = self.read(count, direction, &message)?;
+        Ok((count, decoded))
+    }
+
     /// Checks, deciphers and decodes what arrived.
     ///
     /// Use it for everything that arrives once messages are protected, because it
@@ -232,9 +250,19 @@ impl SecurityContext {
     /// If the message is not authentic, was accepted before, or cannot be decoded.
     pub fn open(&mut self, octets: &[u8]) -> Result<Message, OpenError> {
         let (count, message) = self.verify(octets)?;
+        self.read(count, self.side.receives(), &message)
+    }
+
+    /// Deciphers and decodes an authentic message.
+    fn read(
+        &self,
+        count: NasCount,
+        direction: Direction,
+        message: &ProtectedMessage<'_>,
+    ) -> Result<Message, OpenError> {
         let mut payload = message.payload().to_vec();
         if message.header().is_ciphered() {
-            self.apply_cipher(count, self.side.receives(), &mut payload);
+            self.apply_cipher(count, direction, &mut payload);
         }
         let decoded = Message::decode(&payload).map_err(OpenError::Decode)?;
         // The code does not cover the header type.
@@ -297,14 +325,25 @@ impl SecurityContext {
         };
         let counter = self.next_received.estimate(message.sequence_number());
         let count = counter.current().ok_or(OpenError::NotAuthentic)?;
-        let direction = self.side.receives();
-        let expected = self.k_nas_int.nia2(count, direction, message.covered());
-        // Compares in constant time.
-        if NasMac::from_bytes(message.code()) != expected {
-            return Err(OpenError::NotAuthentic);
-        }
+        self.check(count, self.side.receives(), &message)?;
         self.next_received = counter.next();
         Ok((count, message))
+    }
+
+    /// Checks the code of a message.
+    fn check(
+        &self,
+        count: NasCount,
+        direction: Direction,
+        message: &ProtectedMessage<'_>,
+    ) -> Result<(), OpenError> {
+        let expected = self.k_nas_int.nia2(count, direction, message.covered());
+        // Compares in constant time.
+        if NasMac::from_bytes(message.code()) == expected {
+            Ok(())
+        } else {
+            Err(OpenError::NotAuthentic)
+        }
     }
 
     /// The count of the latest message that was accepted, or `None` before the first.
@@ -435,6 +474,14 @@ impl Counter {
 
     const fn next(self) -> Self {
         Self(self.0.saturating_add(1))
+    }
+
+    /// The last count before this one that has this sequence number.
+    fn latest_before(self, sequence_number: u8) -> Option<NasCount> {
+        let last = self.0.checked_sub(1)?;
+        let [.., latest] = last.to_be_bytes();
+        let behind = latest.wrapping_sub(sequence_number);
+        Self(last.checked_sub(behind.into())?).current()
     }
 
     /// The first count from this one on that has the sequence number of a message.
