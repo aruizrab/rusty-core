@@ -20,12 +20,12 @@ use rusty_core_control::v1alpha1::{self as api, step_request::To};
 use rusty_core_control::{Control, Limits};
 use rusty_core_dataset::{Known, Recorder};
 use rusty_core_node::{Observer, Time};
-use rusty_core_playback::{Playback, Snapshot};
+use rusty_core_playback::{Playback, Rest, Snapshot};
 use rusty_core_setup::AnyNode;
 
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
-    record::{Options, Recording},
+    record::{Completed, Options, Recording},
     sim::{Printer, conclude},
 };
 
@@ -36,6 +36,8 @@ event <number>  Go on until the event with this number, as `id` in the event tab
 to <time>       Go on until everything up to this time has happened, such as 1.5, 1.5s or 1500ms
 play [speed]    Play in real time, or that many times as fast. The next line that you enter pauses it
 end             Go on until the scenario ends
+record <dir>    Record what happens from here on, in a new directory
+stop            End the recording. The run stays where it is
 save <file>     Save where the run is, for the commands `restore` and `fork` of the program
 where           Say where the run is
 help            Show this
@@ -112,6 +114,31 @@ impl Core {
         self.control.advance_watched(now, SLICE, &mut observer)
     }
 
+    /// Starts to record the run as it is now, in a new directory.
+    fn record(&self, directory: &Path) -> io::Result<Recording> {
+        let playback = self.playback();
+        let history = self.control.history(&self.run);
+        let history = history.expect("nobody else can delete the run");
+        let new = |create| {
+            let (scenario, yaml) = (playback.scenario(), playback.yaml());
+            Recorder::join(history, playback.simulation(), scenario, yaml, create)
+        };
+        let options = Options {
+            joined: Some(playback.moment().next_event),
+            ..Options::simulation(1)
+        };
+        Recording::start(directory, &options, new)
+    }
+
+    /// Ends a recording where the run is now.
+    fn complete(&self, mut recording: Recording, rest: Rest) -> io::Result<Completed> {
+        let playback = self.playback();
+        if let Some(recorder) = recording.recorder() {
+            playback.describe(recorder, rest)?;
+        }
+        recording.finish(Some(playback.simulation()))
+    }
+
     fn playback(&self) -> &Playback {
         let playback = self.control.playback(&self.run);
         playback.expect("nobody else can delete the run")
@@ -167,30 +194,22 @@ fn session(
 ) -> Result<(), String> {
     let playback = core.playback();
     let scenario = playback.scenario().clone();
-    let yaml = playback.yaml().to_owned();
-    let (names, addresses) = {
-        let simulation = playback.simulation();
-        (simulation.names.clone(), simulation.addresses.clone())
-    };
-    let cannot_record = |error: io::Error| {
-        let directory = directory.unwrap_or(path);
-        format!("cannot record in {}: {error}", directory.display())
-    };
-    let start = |directory| {
-        let new = |create| Recorder::new(&scenario, &yaml, names, addresses, create);
-        Recording::start(directory, &Options::simulation(1), new)
-    };
+    let start =
+        |directory| (core.record(directory)).map_err(|error| cannot_record(directory, &error));
     // Before there is a directory, which has to go if somebody interrupts.
     let interrupted = interrupts()?;
-    let mut recording = directory.map(start).transpose().map_err(cannot_record)?;
+    let mut recording = directory.map(start).transpose()?;
     if recording.is_none() {
         note_nothing_is_recorded(&scenario);
     }
 
     if let Err(error) = core.arrive(is_fork, recording.as_mut(), &interrupted) {
         // There is no run that anybody could want to keep.
-        let abandoned = recording.map_or(Ok(()), Recording::abandon);
-        abandoned.map_err(cannot_record)?;
+        if let Some(recording) = recording {
+            let directory = recording.directory().to_owned();
+            let abandoned = recording.abandon();
+            abandoned.map_err(|error| cannot_record(&directory, &error))?;
+        }
         return Err(format!("{}: {error}", path.display()));
     }
     // With what was added before the run was saved. Nothing more can be added here.
@@ -201,7 +220,6 @@ fn session(
         core,
         printer: Printer::new(&names, &steps, out),
         recording,
-        directory,
         input: lines(),
         interrupted,
         again: Command::Step(1),
@@ -216,7 +234,7 @@ fn session(
     let Session {
         core,
         printer,
-        mut recording,
+        recording,
         ..
     } = session;
     drop(printer);
@@ -228,17 +246,19 @@ fn session(
             .map_err(cannot_write_output)
             .and_then(|failed| judge(path, playback.simulation(), &failed));
     }
-    let (Some(directory), Some(mut recording)) = (directory, recording.take()) else {
+    let Some(recording) = recording else {
         return result;
     };
-    if let Some(recorder) = recording.recorder() {
-        playback.describe(recorder).map_err(cannot_record)?;
-    }
+    let directory = recording.directory().to_owned();
     // A run that did not end as it should is worth keeping too.
-    let end = Some(playback.simulation());
-    let completed = recording.finish(end).map_err(cannot_record)?;
-    let printed = print_recorded(directory, &completed);
+    let completed = core.complete(recording, Rest::Never);
+    let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
+    let printed = print_recorded(&directory, &completed);
     result.and(printed)
+}
+
+fn cannot_record(directory: &Path, error: &io::Error) -> String {
+    format!("cannot record in {}: {error}", directory.display())
 }
 
 /// What somebody can enter.
@@ -251,6 +271,8 @@ enum Command {
     /// As many virtual seconds in each second.
     Play(f64),
     End,
+    Record(String),
+    Stop,
     Save(String),
     Where,
     Help,
@@ -261,8 +283,6 @@ struct Session<'a> {
     core: Core,
     printer: Printer<'a, BufWriter<StdoutLock<'static>>>,
     recording: Option<Recording>,
-    /// Where it is recorded.
-    directory: Option<&'a Path>,
     input: Receiver<String>,
     /// Somebody wants the program to end.
     interrupted: Arc<AtomicBool>,
@@ -318,6 +338,8 @@ impl Session<'_> {
                     next = self.play(speed)?.filter(|line| !line.trim().is_empty());
                 }
                 Command::End => self.go_to(self.core.playback().end())?,
+                Command::Record(directory) => self.record(Path::new(&directory)),
+                Command::Stop => self.stop()?,
                 Command::Save(file) => self.save(Path::new(&file)),
                 Command::Where => {}
                 Command::Help => {
@@ -452,6 +474,41 @@ impl Session<'_> {
         Ok(line)
     }
 
+    /// Starts a recording, unless there is one.
+    fn record(&mut self, directory: &Path) {
+        if let Some(recording) = &self.recording {
+            let place = recording.directory().display();
+            tell(&format!(
+                "this is recorded in {place} already, which `stop` ends"
+            ));
+            return;
+        }
+        match self.core.record(directory) {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                tell(&format!("recording in {}", directory.display()));
+            }
+            Err(error) => tell(&cannot_record(directory, &error)),
+        }
+    }
+
+    /// Ends the recording, if there is one.
+    fn stop(&mut self) -> Result<(), String> {
+        let Some(recording) = self.recording.take() else {
+            tell("nothing is recorded, but `record` can start that");
+            return Ok(());
+        };
+        let directory = recording.directory().to_owned();
+        let completed = self.core.complete(recording, Rest::Unrecorded);
+        let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
+        for problem in &completed.problems {
+            tell(&format!("invalid dataset: {problem}"));
+        }
+        let (place, checksum) = (directory.display(), completed.checksum);
+        tell(&format!("recorded in {place}, sha256:{checksum}"));
+        Ok(())
+    }
+
     /// Writes a snapshot, and never over another file.
     fn save(&mut self, path: &Path) {
         if self.is_in_recording(path) {
@@ -475,7 +532,8 @@ impl Session<'_> {
     }
 
     fn is_in_recording(&self, path: &Path) -> bool {
-        let Some(directory) = self.directory.and_then(|path| path.canonicalize().ok()) else {
+        let directory = self.recording.as_ref().map(Recording::directory);
+        let Some(directory) = directory.and_then(|path| path.canonicalize().ok()) else {
             return false;
         };
         let parent = match path.parent() {
@@ -537,16 +595,19 @@ impl Command {
                         format!("`{rest}` is not a speed, so use it like `play 2`")
                     })?)
                 }
+                "record" if !rest.is_empty() => Self::Record(rest.to_owned()),
                 "save" if !rest.is_empty() => Self::Save(rest.to_owned()),
-                "end" | "where" | "help" | "quit" if !rest.is_empty() => {
+                "end" | "stop" | "where" | "help" | "quit" if !rest.is_empty() => {
                     return Err(format!("`{word}` stands alone"));
                 }
                 "end" => Self::End,
+                "stop" => Self::Stop,
                 "where" => Self::Where,
                 "help" => Self::Help,
                 "quit" => Self::Quit,
                 "to" => return Err("use it like `to 1.5` or `to 1500ms`".to_owned()),
                 "event" => return Err("use it like `event 100`".to_owned()),
+                "record" => return Err("use it like `record runs/one`".to_owned()),
                 "save" => return Err("use it like `save here.json`".to_owned()),
                 _ => return Err(format!("there is no command `{word}`, see `help`")),
             };
@@ -661,6 +722,9 @@ mod tests {
         assert_eq!(read("play"), Some(Command::Play(1.0)));
         let file = "a file.json".to_owned();
         assert_eq!(read("save a file.json"), Some(Command::Save(file)));
+        let directory = "a directory".to_owned();
+        assert_eq!(read("record a directory"), Some(Command::Record(directory)));
+        assert_eq!(read("stop"), Some(Command::Stop));
         assert_eq!(read("end"), Some(Command::End));
         assert_eq!(read("where"), Some(Command::Where));
         assert_eq!(read("help"), Some(Command::Help));
@@ -673,6 +737,8 @@ mod tests {
             ("to x", "`x` is not a time, "),
             ("play fast", "`fast` is not a speed, "),
             ("save", "use it like `save here.json`"),
+            ("record", "use it like `record runs/one`"),
+            ("stop now", "`stop` stands alone"),
             ("quit now", "`quit` stands alone"),
             ("fly", "there is no command `fly`"),
         ] {

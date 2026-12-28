@@ -21,7 +21,8 @@ breaks messages.
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
-| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added |
+| `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added, or if this is [a part of a run](#a-part-of-a-run) |
+| `start.json` | [What there was](#a-part-of-a-run) when the recording started | If something had happened before |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
@@ -69,6 +70,8 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `replaced_identities` | `true` if the permanent identities are [not the real ones](run.md#what-a-recording-says-about-people). Otherwise this key is missing |
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
+| `started` | Only if [something had happened before](#a-part-of-a-run) the recording: the time (`time_ns`) and the number of the first event that can be in it (`next_event`) |
+| `ended` | Only if the recording [ended while the run could go on](#a-part-of-a-run): the time, and the number that the next event would have had, as in `started` |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
 | `changes` | Only if somebody [added something](#runs-that-somebody-changed) to the run: how often. The `scenario` is then the one from the start, and alone gives another dataset |
 | `missing` | Only if a [core in real time](run.md) with `allow_gaps` did not wait for its recording. A list of gaps, each with the numbers of its first and last event (`first_event`, `last_event`), how many `events` are missing, and the times of these two (`from_ns`, `until_ns`). These events are neither in the tables nor in the captures, and `cause` of others can name them. Measurements in a gap are there, so their totals are right |
@@ -89,6 +92,28 @@ rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 ```
 
 `scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes.
+
+### A part of a run
+
+With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
+missing, so:
+
+- **`start.json` says what there was.** It has the place of the start (`time_ns` and `next_event`) and two lists:
+  - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
+    node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
+  - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
+    last one. If it is connected, `connection` has the numbers that N2 calls it by. `data_sessions` has the
+    `number`, `address`, `data_network` and `slice` of each open session, what N4 calls it (`n4`), and the numbers of its tunnel on N3
+    (`n3`), which it only has while the phone is connected.
+- **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
+  `timer`.
+- **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.
+- **The first [measurements](#measurements) can cover time before the start,** because each is about a whole interval.
+- **Captures begin like those of a new association,** so the numbers of SCTP start at 1.
+
+`snapshot.json` leads to the rest: [`restore`](playing.md#save-and-restore) with it and a new directory records the run from its
+beginning up to where this recording ended.
 
 ## Is the dataset valid
 
@@ -124,6 +149,10 @@ many there are.
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a round that the end of the run [cut short](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
+
+That a recording is only [a part of a run](#a-part-of-a-run) does not make it invalid. What went wrong before it started is not
+held against it, and a fault that struck before has struck. If it ended while the run could go on, nobody knows what comes, so
+`faults` and `outcome` are `not_checked`, and `steps` only looks at what phones could not do and at steps that had nobody.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
 

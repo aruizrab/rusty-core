@@ -1,0 +1,347 @@
+//! A recording that starts in the middle of a run has the same from there on as one from the start,
+//! and says what there was.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::io;
+use std::time::Duration;
+
+use rusty_core_dataset::{Dataset, History, Known, Recorder};
+use rusty_core_node::{Observer, RunEvent, Time};
+use rusty_core_playback::{Playback, Rest, Restoring, Snapshot, Until};
+use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use serde_json::{Value, json};
+
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const MISBEHAVING: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+
+type Create = fn(&str) -> io::Result<Vec<u8>>;
+type Files = Recorder<Vec<u8>, Create>;
+
+const CREATE: Create = |_| Ok(Vec::new());
+
+/// Follows a run as whoever plays it does, with any number of recordings.
+struct Run {
+    playback: Playback,
+    known: Known,
+    watching: Watching,
+}
+
+struct Watching {
+    history: History,
+    recorders: Vec<Files>,
+}
+
+impl Observer<AnyNode> for Watching {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.history.follow(event);
+        for recorder in &mut self.recorders {
+            recorder.event(event);
+        }
+    }
+}
+
+impl Run {
+    fn new(yaml: &str) -> Self {
+        let playback = Playback::new(yaml).unwrap();
+        Self::of(playback)
+    }
+
+    fn of(playback: Playback) -> Self {
+        Self {
+            known: Known::new(playback.simulation()),
+            watching: Watching {
+                history: History::new(playback.scenario(), playback.simulation()),
+                recorders: Vec::new(),
+            },
+            playback,
+        }
+    }
+
+    fn record(&mut self) {
+        let (scenario, yaml) = (self.playback.scenario(), self.playback.yaml());
+        let recorder = Recorder::join(
+            &self.watching.history,
+            self.playback.simulation(),
+            scenario,
+            yaml,
+            CREATE,
+        );
+        self.watching.recorders.push(recorder.unwrap());
+    }
+
+    fn go(&mut self, until: Until) {
+        self.playback.advance(until, u64::MAX, &mut self.watching);
+    }
+
+    fn play_to(&mut self, millis: u64) {
+        self.go(Until::Time(Time::ZERO.after(Duration::from_millis(millis))));
+    }
+
+    fn change(&mut self, yaml: &str) {
+        self.playback.change(yaml, &mut self.watching).unwrap();
+        self.learn();
+    }
+
+    fn learn(&mut self) {
+        if let Some(news) = self.known.learn(self.playback.simulation()) {
+            self.watching.history.add_steps(news.steps.clone());
+            for recorder in &mut self.watching.recorders {
+                recorder.learn(news.clone());
+            }
+        }
+    }
+
+    /// Ends the oldest recording.
+    fn finish(&mut self, rest: Rest) -> Dataset<Vec<u8>> {
+        let mut recorder = self.watching.recorders.remove(0);
+        self.playback.describe(&mut recorder, rest).unwrap();
+        recorder.finish(Some(self.playback.simulation())).unwrap()
+    }
+}
+
+/// With every file that a dataset can have.
+fn everything(yaml: &str) -> String {
+    let (before, _) = yaml.split_once("\ncapture:").unwrap();
+    let stop = yaml.split_once("\nstop:").unwrap().1;
+    let capture = "{interfaces: [n1, n2, n3, n4, xn], export_keys: true, decrypted_n1: true, \
+                   tables: [jsonl, parquet], measure_every: 1s}";
+    format!("{before}\ncapture: {capture}\nstop:{stop}")
+}
+
+fn json(dataset: &Dataset<Vec<u8>>, name: &str) -> Value {
+    serde_json::from_slice(&dataset.files[name]).unwrap()
+}
+
+/// The packets of a capture, with their times and comments.
+fn packets(dataset: &Dataset<Vec<u8>>, name: &str) -> Vec<Vec<u8>> {
+    const ENHANCED_PACKET: u32 = 6;
+    let mut rest = &dataset.files[name][..];
+    let number = |octets: &[u8]| u32::from_le_bytes(octets.try_into().unwrap());
+    let mut found = Vec::new();
+    while !rest.is_empty() {
+        let (block, others) = rest.split_at(number(&rest[4..8]) as usize);
+        if number(&block[..4]) == ENHANCED_PACKET {
+            found.push(block.to_vec());
+        }
+        rest = others;
+    }
+    found
+}
+
+const LATE: &str = "
+phones: {late: {supi: imsi-999700000900001, gnb: gnb-1}}
+timeline:
+  late-registers: {at: 0s, who: late, do: register}
+  late-connects: {at: 200ms, who: late, do: open_session}
+  late-lossy: {at: 300ms, do: drop, who: {interface: n2}, chance: 50%, for: 1s}
+";
+
+/// Records a run from its start and from several places, which has to give the same from there on.
+fn check(yaml: &str, places: &[u64], changes: &[(u64, &str)]) {
+    let yaml = everything(yaml);
+    let mut run = Run::new(&yaml);
+    run.record();
+    let mut moments = Vec::new();
+    let mut changes = changes.iter().peekable();
+    for &place in places {
+        while let Some((_, change)) = changes.next_if(|(at, _)| *at <= place) {
+            run.change(change);
+        }
+        run.go(Until::Steps(place - run.playback.place().steps));
+        moments.push(run.playback.moment());
+        run.record();
+    }
+    run.go(Until::Time(Time::MAX));
+    let whole = run.finish(Rest::Never);
+    assert!(json(&whole, "manifest.json").get("started").is_none());
+
+    for moment in moments {
+        let part = run.finish(Rest::Never);
+        let started = &json(&part, "manifest.json")["started"];
+        let expected = json!({
+            "time_ns": moment.time.as_nanos(),
+            "next_event": moment.next_event.as_u64(),
+        });
+        assert_eq!(*started, expected);
+        let table = |dataset: &Dataset<Vec<u8>>| {
+            String::from_utf8(dataset.files["events.jsonl"].clone()).unwrap()
+        };
+        let (rows, all) = (table(&part), table(&whole));
+        assert!(all.ends_with(&rows), "from {moment:?}");
+        let last_missing = all[..all.len() - rows.len()].lines().next_back().unwrap();
+        let last_missing: Value = serde_json::from_str(last_missing).unwrap();
+        assert!(last_missing["id"].as_u64().unwrap() < moment.next_event.as_u64());
+        for name in ["n1.pcapng", "n1-decrypted.pcapng"] {
+            let [part, whole] = [&part, &whole].map(|dataset| packets(dataset, name));
+            assert!(whole.ends_with(&part), "{name} from {moment:?}");
+        }
+        // What it cannot have does not make it invalid, but the rest is judged as always.
+        let report = json(&part, "validation.json");
+        assert_eq!(
+            report["checks"]["recording"]["result"], "passed",
+            "{report}"
+        );
+        for check in ["faults", "outcome"] {
+            let expected = &json(&whole, "validation.json")["checks"][check];
+            assert_eq!(report["checks"][check], *expected, "{check}");
+        }
+        assert!(part.files.contains_key("snapshot.json"));
+    }
+}
+
+#[test]
+fn it_is_the_end_of_a_whole_one() {
+    check(PING, &[1, 5, 10, 20, 30, 40, 60, 80], &[]);
+    check(FAULTS, &[3, 50, 111, 200, 300, 400], &[]);
+    check(MISBEHAVING, &[50, 100, 150, 200, 300, 500, 700], &[]);
+    check(MOVING, &[100, 500, 1000, 2000], &[]);
+}
+
+#[test]
+fn so_it_is_after_changes() {
+    let again = LATE.replace("late", "later").replace("900001", "900002");
+    let again: &str = &again;
+    let changes = [(20, LATE), (60, again)];
+    check(PING, &[20, 40, 60, 61, 70, 90, 100], &changes);
+    check(FAULTS, &[20, 60, 100, 300], &changes);
+}
+
+#[test]
+fn from_the_start_it_is_a_whole_one() {
+    let yaml = everything(PING);
+    let playback = Playback::new(&yaml).unwrap();
+    let simulation = playback.simulation();
+    let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
+    let new = Recorder::new(playback.scenario(), &yaml, names, addresses, CREATE);
+    let mut run = Run::new(&yaml);
+    run.record();
+    run.watching.recorders.push(new.unwrap());
+    run.go(Until::Time(Time::MAX));
+    let joined = run.finish(Rest::Never);
+    assert_eq!(joined.files, run.finish(Rest::Never).files);
+    assert!(!joined.files.contains_key("start.json"));
+    assert!(!joined.files.contains_key("snapshot.json"));
+}
+
+#[test]
+fn it_lists_what_there_was() {
+    let mut run = Run::new(&everything(PING));
+    run.play_to(2500);
+    run.change(LATE);
+    run.play_to(2600);
+    run.record();
+    run.play_to(5000);
+    let dataset = run.finish(Rest::Never);
+    let start = json(&dataset, "start.json");
+    assert_eq!(start["time_ns"], 2_600_000_000_u64);
+    let nodes = start["nodes"].as_array().unwrap();
+    let node = |name: &str| nodes.iter().find(|node| node["node"] == name).unwrap();
+    assert_eq!(node("gnb-1")["ready"], true);
+    assert!(node("upf")["address"].is_string());
+    assert!(node("amf").get("ready").is_none());
+    let [late, phone] = &start["phones"].as_array().unwrap()[..] else {
+        panic!("{start}");
+    };
+    // The order is that of the identities.
+    let (phone, late) = if phone["node"] == "late" {
+        (late, phone)
+    } else {
+        (phone, late)
+    };
+    assert_eq!(late["node"], "late");
+    assert_eq!(late["registered"], true);
+    assert_eq!(late["data_sessions"], json!([]));
+    assert_eq!(phone["gnb"], "gnb-1");
+    assert_eq!(
+        phone["connection"],
+        json!({"ran_ue_ngap_id": 0, "amf_ue_ngap_id": 1})
+    );
+    let session = &phone["data_sessions"][0];
+    assert_eq!(session["number"], 1);
+    assert_eq!(session["address"], "10.0.0.1");
+    assert_eq!(session["n4"]["upf"], "upf");
+    for (at, key) in [
+        ("n3", "gnb_teid"),
+        ("n3", "upf_teid"),
+        ("n4", "smf_seid"),
+        ("n4", "upf_seid"),
+    ] {
+        assert!(session[at][key].is_u64(), "{at} {key}: {session}");
+    }
+
+    // The keys are those of a phone that was there before, too.
+    let keys = json(&dataset, "keys.json");
+    assert!(keys["added_phones"]["late"].is_object());
+    assert_eq!(keys["authentications"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn its_snapshot_leads_to_what_is_missing() {
+    let yaml = everything(PING);
+    let mut run = Run::new(&yaml);
+    run.record();
+    run.play_to(2000);
+    run.record();
+    run.play_to(3000);
+    let whole = run.finish(Rest::Never);
+    let part = run.finish(Rest::Unrecorded);
+
+    let snapshot = Snapshot::from_json(&part.files["snapshot.json"]).unwrap();
+    let (playback, restoring) = Restoring::start(snapshot).unwrap();
+    let mut again = Run::of(playback);
+    again.record();
+    while !restoring
+        .advance(&mut again.playback, 1000, &mut again.watching)
+        .unwrap()
+    {
+        again.learn();
+    }
+    assert_eq!(again.finish(Rest::Never).files, whole.files);
+}
+
+#[test]
+fn a_recording_can_end_before_the_run() {
+    let mut run = Run::new(&everything(PING));
+    run.play_to(1000);
+    run.record();
+    run.play_to(2000);
+    let dataset = run.finish(Rest::Unrecorded);
+    let manifest = json(&dataset, "manifest.json");
+    assert_eq!(manifest["ended"]["time_ns"], 2_000_000_000_u64);
+    assert!(manifest.get("stopped").is_none());
+    let report = json(&dataset, "validation.json");
+    assert_eq!(report["valid"], true, "{report}");
+    for check in ["faults", "outcome"] {
+        assert_eq!(report["checks"][check]["result"], "not_checked");
+    }
+
+    // The next one has what came after.
+    run.record();
+    run.play_to(5000);
+    let next = run.finish(Rest::Unrecorded);
+    let next = json(&next, "manifest.json");
+    assert_eq!(next["started"], manifest["ended"]);
+    assert!(next.get("ended").is_none(), "the scenario has ended");
+}
+
+#[test]
+fn what_went_wrong_before_is_no_problem_of_it() {
+    let yaml = everything(PING).replace(
+        "\ntimeline:",
+        "\ntimeline:\n  early: {at: 1ms, who: phone-1, do: ping}",
+    );
+    let mut run = Run::new(&yaml);
+    run.record();
+    run.play_to(3500);
+    run.record();
+    run.play_to(5000);
+    let [whole, part] = [Rest::Never; 2].map(|rest| json(&run.finish(rest), "validation.json"));
+    assert_eq!(whole["checks"]["steps"]["result"], "failed", "{whole}");
+    assert_eq!(part["checks"]["steps"]["result"], "passed", "{part}");
+}

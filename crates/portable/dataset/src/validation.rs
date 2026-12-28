@@ -32,6 +32,8 @@ pub(crate) struct Captured {
 pub(crate) struct Lost {
     /// Where the run ended, if that was before its scenario did.
     pub stopped: Option<Moment>,
+    /// Whether the recording ended while the run could go on.
+    pub has_ended: bool,
     /// How many events were not recorded, because the run did not wait.
     pub missing: u64,
 }
@@ -84,7 +86,7 @@ struct Excuses {
 }
 
 /// What has to be remembered of a run.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Seen {
     /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
@@ -103,6 +105,14 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    /// Forgets what a dataset that starts now is not about. What was before stays the reason for
+    /// what comes.
+    pub(crate) fn start(&mut self) {
+        self.nobody.clear();
+        self.undone.clear();
+        self.sent.clear();
+    }
+
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
             EventKind::Sent { to, message } => match message.with_keys() {
@@ -175,8 +185,12 @@ impl Seen {
     ) -> Report {
         let recording = self.recording(captured, lost);
         let (steps, faults, outcome) = match end {
+            // What comes later is none of its business.
+            Some(end) if lost.has_ended => {
+                (self.steps(end, false), Check::default(), Check::default())
+            }
             Some(end) => (
-                self.steps(end),
+                self.steps(end, true),
                 self.faults(end),
                 outcome(end, lost.stopped),
             ),
@@ -234,13 +248,14 @@ impl Seen {
     }
 
     /// Every step has to happen. What a phone then could not do counts against the dataset
-    /// unless something that had happened by then can be why.
-    fn steps(&self, end: &Simulation) -> Check {
+    /// unless something that had happened by then can be why. With `is_whole`, none may be left to
+    /// do.
+    fn steps(&self, end: &Simulation, is_whole: bool) -> Check {
         // It knows the names of all nodes, also of those that were added while it went on.
         let names = &end.names;
         let mut problems = Found::default();
         let mut notes = Found::default();
-        for (at, number, node) in end.steps_to_come() {
+        for (at, number, node) in end.steps_to_come().filter(|_| is_whole) {
             problems.add(|| {
                 let step = usize::try_from(number)
                     .ok()
@@ -423,8 +438,8 @@ mod tests {
     #[test]
     fn a_gap_makes_a_dataset_invalid() {
         let lost = Lost {
-            stopped: None,
             missing: 3,
+            ..Lost::default()
         };
 
         let report = Seen::default().judge(&[], lost, None);

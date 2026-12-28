@@ -136,6 +136,16 @@ impl Rows {
         self.steps.extend(steps);
     }
 
+    /// Follows the next event without its row. What of it arrives later has to be read again then.
+    pub(crate) fn follow(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.labels.next(event, &self.steps);
+    }
+
+    /// Forgets the names of what is under way, which are found out again when it arrives.
+    pub(crate) fn forget_names(&mut self) {
+        self.under_way.clear();
+    }
+
     /// The row of the next event. `names` says what to call the nodes.
     ///
     /// # Errors
@@ -244,6 +254,12 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
+    /// Goes on with what somebody else has followed. Nothing may be in the files yet.
+    pub(crate) fn go_on_from(&mut self, rows: Rows) {
+        self.rows = rows;
+        self.missed();
+    }
+
     /// As [`Rows::add_steps`].
     pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
         self.rows.add_steps(steps);
@@ -274,7 +290,7 @@ impl<W: Write + Send> Tables<W> {
     /// Events are missing. Messages under way may have arrived in them, and must not be remembered
     /// forever. The names of the others are found out again when they arrive.
     pub(crate) fn missed(&mut self) {
-        self.rows.under_way.clear();
+        self.rows.forget_names();
     }
 
     /// How many octets the files get only at the end, besides rows that wait.

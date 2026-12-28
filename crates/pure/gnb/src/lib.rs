@@ -284,6 +284,13 @@ impl Gnb {
         self.connections.of_phone(phone)?.limit
     }
 
+    /// The number of a connected phone here, and the one at the AMF once that said it.
+    #[must_use]
+    pub fn numbers(&self, phone: NodeId) -> Option<(ngap::RanUeNgapId, Option<ngap::AmfUeNgapId>)> {
+        let connection = self.connections.of_phone(phone)?;
+        Some((connection.ran_id, connection.amf_id))
+    }
+
     /// The data sessions of a phone that are set up, in the order of their numbers.
     pub fn data_sessions(
         &self,
