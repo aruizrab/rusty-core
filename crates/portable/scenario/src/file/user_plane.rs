@@ -320,7 +320,7 @@ impl File {
             let each = names.value.iter();
             problems.repeats(
                 each.map(|other| (other.referenced, &other.value)).collect(),
-                |other, line| format!("{other} is already {line}"),
+                |other, place| format!("{other} is already {place}"),
             );
         }
         let each = |names: &'_ Option<Names>| -> Vec<(Location, Name)> {

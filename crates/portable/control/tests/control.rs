@@ -1212,6 +1212,15 @@ fn steps_go_as_far_as_somebody_wants() {
     let arrived = |event: &&Event| event.kind == "received";
     assert_eq!(new.iter().filter(arrived).count(), 1);
 
+    // Many at once are the same as one after another.
+    let mut other = Control::default();
+    create(&mut other, GROUPS).unwrap();
+    step(&mut other, &run, Some(To::Steps(10))).unwrap();
+    let three = Some(To::Messages(3));
+    let there = step(&mut other, &run, three).unwrap();
+    let third = step(&mut control, &run, Some(To::Messages(1))).unwrap();
+    assert_eq!(there, third);
+
     let event = new.last().unwrap().id + 100;
     let there = step(&mut control, &run, Some(To::Event(event))).unwrap();
     let ids = events(&control, &all(&run));
@@ -1232,6 +1241,7 @@ fn steps_go_as_far_as_somebody_wants() {
     for (to, expected) in [
         (To::Event(newest), Code::OutOfRange),
         (To::Steps(0), Code::InvalidArgument),
+        (To::Messages(0), Code::InvalidArgument),
         (To::NextMessage(false), Code::InvalidArgument),
     ] {
         let error = step(&mut control, &run, Some(to)).unwrap_err();
@@ -1720,4 +1730,17 @@ fn restoring_changes_has_the_same_limits() {
         assert_eq!(error.code, Code::ResourceExhausted);
         assert!(error.message.contains(problem), "{error}");
     }
+}
+
+#[test]
+fn without_room_for_events_a_run_goes_the_same_way() {
+    let ends = [Limits::default(), Limits::NONE].map(|limits| {
+        let mut control = Control::new(limits);
+        create(&mut control, PING).unwrap();
+        play(&mut control, "run-1", None, None).unwrap();
+        advance(&mut control, 1_000);
+        get(&mut control, "run-1").unwrap()
+    });
+    assert!(ends[0].events > 100, "{:?}", ends[0]);
+    assert_eq!(ends[1], ends[0]);
 }

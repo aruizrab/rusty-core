@@ -6,7 +6,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     sbi::{
-        Request, RequestId, ResponseTo,
+        Life, Request, RequestId, ResponseTo,
         npcf::{
             self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, DeleteAmPolicy, UpdateAmPolicy,
         },
@@ -62,17 +62,6 @@ struct Phone {
 }
 
 impl Phones {
-    pub(crate) const fn new() -> Self {
-        Self {
-            limit: Limit {
-                uplink: None,
-                downlink: None,
-            },
-            known: BTreeMap::new(),
-            notices: BTreeMap::new(),
-        }
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.known.len()
     }
@@ -83,6 +72,18 @@ impl Phones {
             self.notices.remove(&notice);
         }
     }
+
+    /// An AMF restarted, so its phones of before are gone (TS 23.527 §6.4.2).
+    fn forget_all_of(&mut self, amf: NodeId) {
+        let notices = &mut self.notices;
+        self.known.retain(|_, known| {
+            let stays = known.amf != amf;
+            if let (false, Some(notice)) = (stays, known.notice) {
+                notices.remove(&notice);
+            }
+            stays
+        });
+    }
 }
 
 impl Pcf {
@@ -92,10 +93,22 @@ impl Pcf {
         &mut self,
         from: NodeId,
         request: &CreateAmPolicy,
+        ctx: &mut Ctx<'_, Self>,
     ) -> Result<AmPolicy, AmError> {
         let &CreateAmPolicy {
-            supi, originated, ..
+            supi,
+            originated,
+            recovery_time,
+            ..
         } = request;
+        match self.peers.heard(from, recovery_time) {
+            Life::Current => {}
+            Life::New => {
+                ctx.emit(|| Event::PeerRestarted(from));
+                self.phones.forget_all_of(from);
+            }
+            Life::Former => return Err(AmError::LateOverlappingRequest),
+        }
         let known = self.phones.known.get(&supi);
         if known.is_some_and(|known| known.originated > originated) {
             return Err(AmError::LateOverlappingRequest);
