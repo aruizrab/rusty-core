@@ -1,0 +1,289 @@
+# 22. Limits stand between the nodes
+
+Date: 2026-12-28. Status: accepted. Built in [#727](https://github.com/aruizrab/rusty-core/issues/727) to
+[#733](https://github.com/aruizrab/rusty-core/issues/733).
+
+## Context
+
+The maintainer wants networks that [can get full](https://github.com/aruizrab/rusty-core/issues/726): off by default,
+with ready-made settings that mimic real life, or with limits of one's own. Today, messages take no time ([ADR
+10](0010-node-interface.md)), and cells, links and core functions take any number of them at once.
+
+A limit decides when every message arrives. So it is part of the bytes of a dataset, and all later work on congestion
+builds on its form. A run of 100,000 phones also has [little time and memory left](../performance.md).
+
+## Decision
+
+- **Waiting, sharing and losing happen between the nodes.** The part of the runtime that also makes
+  [faults](0010-node-interface.md) happen holds the messages that wait. Nodes do not know how they travel.
+- **Refusing happens in the nodes**, because 3GPP says how to refuse, and a refusal is a message.
+- **There are three kinds of limits**: of a cell, a link and a core function. A message can meet several, one after
+  the other: that of the cell or link that carries it, and then that of the function that it reaches.
+- **Without a limit in the file, nothing of this exists.** The bytes stay the same, and it costs [next to
+  nothing](#what-it-costs).
+
+| What happens | Where |
+|---|---|
+| It **waits** until it is its turn | Everywhere |
+| It gets a **smaller share**, so it takes longer | Cells |
+| It is **dropped**, because the queue is full | Everywhere but for signaling in cells. On N2 and Xn, signaling is sent again |
+| It is **refused**, with a time to wait | Phones in a cell with too many, handovers, and requests to a function that defends itself |
+
+## In a scenario
+
+```yaml
+limits:
+  preset: crowded_place/1
+  scale: "5%"
+  cell: {downlink: 800Mbps, uplink: 80Mbps, delay: 4ms, queue: 2MB, phones: 400}
+  links:
+    n2: {delay: 5ms}
+    n3: {rate: 10Gbps, delay: 5ms, queue: 5MB}
+  functions:
+    amf: {at_once: 4, time: 1ms, times: {InitialUEMessage: 5ms}, queue: 5000}
+    upf: {user_plane: {packets: 1000000, rate: 10Gbps, queue: 5MB}}
+
+gnbs:
+  village:
+    id: 000009/24
+    tracking_area: "000001"
+    limits: {cell: {downlink: 100Mbps}, links: {n3: {rate: 1Gbps}}}
+
+timeline:
+  # Half of what the file says, for ten minutes.
+  digger: {at: 5m, for: 10m, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%"}
+```
+
+- **Each number can be there alone.** What is absent has no limit and takes no time. So `links: {n2: {delay: 5ms}}` is
+  all that a scenario needs for messages that take time ([#558](https://github.com/aruizrab/rusty-core/issues/558)).
+- **`cell` holds for every cell, and each of `links` for every link of its kind.** Each link and each direction has
+  all of it for itself. The names of the links are those of the interfaces: `n2`, `n3`, `n4`, `n6`, `xn`, and `sbi`
+  for the calls between functions, which can only have a `delay`, because they have no size here.
+- **A gNB can have `limits` of its own**, for its cell and its links. For `xn`, that is what it sends. A gNB group can
+  have them too.
+- **The gNB's own number counts first, then that of the section, then that of the preset.** Each number is looked up
+  alone, and `none` takes a limit away. A step wins over all three while it holds.
+- **`change_limits` is a new word of the [timeline](0020-one-timeline.md#what).** A gNB as `who` means its cell, a
+  link is named as for a fault, and a core function by its name. The keys are those above. A share, such as `"50%"`,
+  is of what holds without any step, so two steps do not multiply. It is refused where there is no limit, while a
+  number can also set a new one. `for` and `undo` work. It counts as a fault only with `fault: true`.
+- **A change does not lose what already waits.** Those messages go on at the new speed, also if the queue is now too
+  long. Only new ones have to fit. When `phones` falls, nobody has to leave.
+- **`preset` works as for [phones](https://github.com/aruizrab/rusty-core/issues/715)**: a name with a version that
+  never changes, and the recording holds all its numbers.
+- **`run` has no limits.** Its radios and networks are real and have their own, and a limit of ours on top would look
+  like theirs.
+
+### Fewer phones than in real life
+
+A crowded place has tens of thousands of phones. `scale: "5%"` says that the scenario has 5% of them, and that all
+limits are written for the real place. Rates, packets per second, `phones`, and the queues of links and functions are
+then 5% of what is written, also in steps. At least one phone and one message always fit. Delays and the queue of a
+phone in a cell stay. A message still takes a function its usual time, but keeps it busy 20 times as long, as if 19
+other phones had asked the same. One phone alone is then slower than in the real place, because the whole cell is
+smaller.
+
+## Cells
+
+A cell is a gNB, and its two directions do not disturb each other.
+
+- **`downlink` and `uplink` are what the cell carries if every phone hears it as well as possible.** They count the
+  octets of IP packets, without headers of the radio, as speed tests do.
+- **A weak signal takes more of it.** TR 38.803 §5.2.7 approximates the throughput that a signal allows
+  ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.803/)). What counts is its value for this signal,
+  divided by that for the best one: 30 dB down and 22 dB up. Below -10 dB the document says zero. We take the value at
+  -10 dB there, because a weak signal [loses no message](../scenarios.md#movement) in this model. Both directions use
+  the `sinr` that the phone measured last. What counts is the signal when the turn of a message begins. Without the
+  section `radio`, or for a phone without `mobility`, the signal is the best.
+- **The queue belongs to a phone and direction.** It counts all that is not sent yet, also of the message whose turn
+  it is. What finds no room is dropped.
+- **Who goes first:**
+  1. signaling, which is never dropped, and takes time only for the octets of NAS messages, because the rest has no
+     encoding here
+  2. flows with a guaranteed rate, up to that rate
+  3. all else by the priority level of its flow, the lowest number first (TS 23.501 §5.7.3.3)
+- **Within a step of this list, all who wait get the same time on air, all at once.** So a phone with a weak signal
+  gets less data, and does not slow down the others more than anyone else does. This is an ideal, as a real
+  scheduler hands out slots. Without slots, it costs one step for each message, whatever its size.
+- **What still waits when a phone leaves goes back to the one who sent it.** The gNB forwards it to the new gNB as it
+  does with late packets today, and the phone sends it there. Without a new gNB, it is lost. So nothing is sent in a
+  cell that the phone has left.
+- **A phone with something waiting is not quiet.** The gNB is told when something for or from a phone waits longer
+  than `full_after`, and when that is over, and does not let it go in between.
+- **`phones` is the most that can be connected.** The gNB refuses others with a time to wait, random between 1 and 16
+  s, which is the range of TS 38.331 §6.3.2. A handover to it is refused because there are no radio resources (TS
+  38.413 §9.3.1.2), and the phone stays or tries another gNB. Emergency calls, priority users and phones that answer a
+  page get in anyway, which is our choice.
+
+## Links
+
+- **A link sends one message after the other**, each for as long as its octets need at `rate`. Then `delay` passes. It
+  counts the octets of the IP packets of the interface, with the headers of the tunnel, and those of the messages
+  themselves on N2, N4 and Xn.
+- **`queue` is how many octets can be there that are not sent yet.** What does not fit on N3, N4, N6 and in the
+  tunnels between gNBs is lost, because UDP and IP do not repeat it. PFCP on N4 repeats its requests by itself.
+- **On N2 and for signaling on Xn, it is sent again**, because SCTP does that: after 1 s, then 2, 4 and so on, up to
+  60 s, the values that RFC 9260 §16 recommends. Signaling that was sent later on this link waits for it, so signaling becomes
+  slow and is not lost. Real associations are often faster, because they also notice a loss from what arrives after
+  it.
+- **Nothing overtakes on a link**, also when its delay becomes shorter. Only a fault can change the order, as today.
+- **`validate` refuses a queue that is too short for the longest packet**, on links and in cells.
+
+## Core functions
+
+- **`at_once` messages are handled at the same time, each for its `time`.** One that is absent is 1. `times` has
+  others for single kinds of messages, by their `name` in the [event tables](../datasets.md#events). The function
+  handles the message, and answers it, when its time is over.
+- **Only messages cost time.** Timers expire while messages wait. So a slow function makes others ask again, and that
+  makes it slower.
+- **`queue` is how many messages can wait.** One more is lost, and whoever asked waits for an answer until its timer
+  expires.
+- **The UPF has a second queue for user packets**, `user_plane`, because it handles them apart from N4. A packet takes
+  as long as `packets` per second or `rate` say, whichever is longer.
+- **What waits in a function that fails or restarts is lost.** What is still on a link to it arrives, as today.
+- **A function is told when it is too full, and when that is over**, at the same moments as the rows `Full` and `Free`
+  [below](#in-the-dataset), like a gNB is told that N2 is lost. No interface carries this. What it does then, 3GPP
+  decides (TS 23.501 §5.19): [#730](https://github.com/aruizrab/rusty-core/issues/730) builds it, and a scenario can
+  turn each reaction off.
+
+## One message for many packets
+
+Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic).
+
+- **It counts as all its packets**, also with the headers of each, and goes on when the last of them would.
+- **If only some fit, the message goes on for these**, with a smaller `stands_for`, and the others are dropped and
+  counted. It keeps the first packet, as a queue does that fills up. If none fits, the message is lost.
+- [#168](https://github.com/aruizrab/rusty-core/issues/168) uses the same rule for the rates of sessions.
+
+So a burst waits as long and loses as much as its real packets. One thing differs: a host answers a burst when all of
+it is there, and not its first packet. In a cell that is full in both directions, answers come later than with real
+packets.
+
+## In the dataset
+
+- **Congestion is not a fault, and has no label.** Its rows have a kind of their own, `limit`, and pass on the label
+  of their cause, if it has one.
+
+| `name` | Says | `cause` |
+|---|---|---|
+| `Dropped` | A message, or a part of it, found no room. `data` has the packets and octets | What happened to the message before: its `sent` row, a `fault`, or a row of this kind |
+| `SentAgain` | It found no room on N2 or Xn. `data` says when it is tried again | The same |
+| `Returned` | It waited for a phone that left the cell, or for the gNB that it left | The same |
+| `Full`, `Free` | The limit became full, or that is over | None |
+
+- **Each row names its limit** in `data`: what it is, and the step that changed it last, if there is one. `node` is
+  the gNB, the sender on a link, or the function. `peer` is the other end.
+- **A message that waited says so where it arrives.** Its `received` row has in `data` how long it waited for which
+  limit. Its cause is the last row that is about this message, as with faults.
+- **A limit is full** from when it drops something, or lets something wait for longer than `full_after`, until nothing
+  waits there. For `phones`, it is from the first refusal until there is room. `full_after` is a key of the section,
+  100 ms if absent, which is our choice, and less than 1 s, so that it is shorter than every `inactivity_timer`. There
+  is no row for each short wait.
+- **Refusals are reported by the node that refuses**, with the limit that made it do so.
+- **`when` and `expect` can also name rows of the kind `limit`**, next to the kinds of [ADR
+  20](0020-one-timeline.md#when). So a step can begin when a cell is full.
+- **With a limit, a run succeeds as with faults**: nobody can say what should happen, so the last line says what would
+  be wrong without limits. `expect` says what must be true.
+- Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
+  others ([ADR 14](0014-measurements.md)).
+
+What follows from congestion in other ways has no trail of causes, such as a phone that asks again since its timer
+expired. That is so for faults too. The same run without `limits` shows it.
+
+## How apps react
+
+That belongs to the [profiles of phones](https://github.com/aruizrab/rusty-core/issues/715), not here. Traffic never
+sees a limit. It learns what a real app learns: how much came back, and when. Whether it then sends less, and when it
+tries again, is part of its description. Waits that the network asks for are 3GPP behavior of every phone
+([#376](https://github.com/aruizrab/rusty-core/issues/376)), unless its profile is broken on purpose.
+
+## How it repeats
+
+- **Integers only.** Rates, times and shares are integers, rounded always in the same way. The signal is the one float
+  before that, from the [radio model](../architecture.md#rules), and a table of whole dB turns it into an integer.
+- **Between the nodes, limits use no random numbers.** Only the time to wait in a refusal is one, from the node that
+  refuses. At the same moment, messages keep the order of their events.
+- **A fault comes first.** It strikes a message when it is sent, and what is left of the message meets the limits when
+  the delay of the fault is over. A lost one uses no capacity.
+- **What waits is part of the state of a run**, so [snapshots and forks](0017-snapshots.md) include it.
+
+## What it costs
+
+A prototype had cells, links and functions as above, without the rows, signal and guaranteed rates. It ran the [scale
+target](../performance.md), 100,000 phones, three times. All three programs ran side by side:
+
+| | Time | Memory per phone | Instructions per phone |
+|---|---|---|---|
+| `main` | 23.6 to 24.1 s | 10.0 KiB | 2.33 million |
+| Prototype, no limits | 23.9 to 24.9 s | 10.0 KiB | 2.35 million |
+| Prototype, every message meets limits | 28.3 to 28.9 s | 10.1 KiB | 2.41 million |
+
+- **Switched off, it costs 1% more instructions**, and the recorded files of 500 phones are the same, except for the
+  version in the manifest.
+- **Switched on, a run takes about a fifth longer**, and with traffic of 20,000 smartphones a fourth to a third
+  longer. The target of 60 s still has room.
+- **A full queue of real packets needs memory.** 200 cameras in cells that are too small needed 0.5 GB, and 13 MB in
+  cells with room. A message that stands for many packets needs no more than one packet.
+- 30 phones with real packets, and the same ones with one message for each burst, had the same longest wait, to the
+  nanosecond, in a busy cell. With queues that overflow in one direction, both lost the same 49,744 packets. With both
+  directions full, one lost 38,915 and the other 33,193, for the reason [above](#one-message-for-many-packets).
+
+Instructions are from Valgrind with 1,000 phones, and the times from a shared cloud machine with 4 processors, on 28
+December 2026.
+
+## Ready-made settings
+
+[#733](https://github.com/aruizrab/rusty-core/issues/733) chooses the numbers for `normal_day`, `crowded_place` and
+`small_core`, and compares runs with measurements. This is what we found so far:
+
+| About | Found | Source |
+|---|---|---|
+| What one phone gets from a cell, down | 819 Mbit/s on average with 80 MHz and a good signal. 880 Mbit/s by day with 100 MHz | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000), [China, 2020](https://www.cs.princeton.edu/courses/archive/spring21/cos563/papers/5G_measurement.pdf) |
+| The same, up | Mostly 20 to 80 Mbit/s, and little more than 100 at best | [Europe and US, 2023](https://arxiv.org/pdf/2310.11000) |
+| Delay between gNB and N6 | 20 ms are set aside for it for most traffic. That is a budget, not a measurement | TS 23.501 table 5.7.4-1 |
+| A stadium with 77,622 people | One operator fell from a median of 270 Mbit/s to between 53 and 61. Sending a picture took 15 to 17 s instead of 1.4 s with two others | [Notre Dame, 2025](https://arxiv.org/pdf/2607.16008) |
+| Queues in 3G and 4G | Delays of up to 10 s | [Bufferbloat, 2012](https://techrep.csc.ncsu.edu/2012/TR-2012-6.pdf) |
+| Time that a core needs | 0.7 to 7.7 ms for each step of a registration, in a core built from serverless functions | [Serverless5GC, 2026](https://arxiv.org/html/2603.27618v1) |
+
+- **We found no public number** for the queue of a phone in a 5G cell, for how many phones a real gNB accepts, or for
+  how much a commercial core can take. These will be our own choice, and the documentation says so for each.
+- The numbers of the papers were read with an automatic reader. #733 checks them again before it uses one.
+- **Every number in the scenario above is an example**, not a recommendation.
+
+## Consequences
+
+- Messages can now overtake each other between a phone and its gNB: signaling goes before data. Nodes must not rely on
+  the order there.
+- A phone's timers can expire while its messages wait. That is wanted, and it will find mistakes in nodes that so far
+  only saw answers at once.
+- The scheduler gets two more places where the runtime can keep a message: when it leaves its sender, and when it
+  reaches its receiver.
+- The message with a packet for a phone has to name its flow, which it does not today.
+- A restart, a lost association or a phone that vanishes now also takes the messages with it that wait there.
+- Overload can last: what waits at the end of a run never arrives, and traffic no longer adds up to what was sent.
+
+## Left out
+
+- **Slots, resource blocks, antennas, the random access channel, and repeated transmissions on the radio.** They would
+  cost events for each millisecond of each cell, and no core function sees them.
+- **A signal that gets worse because neighbor cells are busy.** All cells always send with full power, as the radio
+  model says.
+- **Queues for each priority on a link**, by the marking of packets. A later key can add them.
+- **Time for timers and for a start.** Functions do these at once.
+- **Limits of the host in the data network.** How it answers belongs to the profiles.
+
+## Alternatives
+
+- **Limits inside the nodes.** gNB, phone and functions would each need queues, timers and events for them, all in
+  different forms. An uplink that phones share would need messages to ask for turns. The links would still need
+  something in between.
+- **Computing the arrival when a message is sent.** Enough for a link that never changes, and the cheapest. But in a
+  cell the share of a phone depends on who comes later, and a change of a limit could not reach what already waits.
+- **Random loss and delay that grow with the load.** Simple, but nothing would really wait, so no cause could be
+  named, and phones would not feel each other.
+- **A network simulator such as ns-3.** Exact, but it has its own scheduler and event order, and is far larger than
+  the rest of this project. It could not run in the same deterministic loop.
+- **A general switch, `congestion: true`.** Which numbers it means would be hidden. A preset with a name and a version
+  says it.
+- **Times instead of octets for a queue.** Easier to imagine, but if a link loses half its rate, the memory of its
+  router does not change.
