@@ -304,14 +304,18 @@ pub(super) enum Members {
     /// They begin together.
     Together(Vec<NodeId>),
     /// Each has a moment of its own to begin.
-    Each(Vec<(Time, NodeId)>),
+    Each {
+        own: Vec<(Time, NodeId)>,
+        /// When the last one can begin at the latest, as the file says.
+        last: Time,
+    },
 }
 
 impl Members {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Together(nodes) => nodes.len(),
-            Self::Each(nodes) => nodes.len(),
+            Self::Each { own, .. } => own.len(),
         }
     }
 
@@ -319,11 +323,12 @@ impl Members {
     pub(super) fn later(self, by: Duration) -> Self {
         match self {
             Self::Together(nodes) => Self::Together(nodes),
-            Self::Each(mut nodes) => {
-                for (at, _) in &mut nodes {
+            Self::Each { mut own, last } => {
+                for (at, _) in &mut own {
                     *at = at.after(by);
                 }
-                Self::Each(nodes)
+                let last = last.after(by);
+                Self::Each { own, last }
             }
         }
     }
@@ -339,7 +344,7 @@ impl Members {
     ) -> Vec<(Time, NodeId)> {
         let own = match self {
             Self::Together(nodes) => return pace.times(nodes, start, round, dice),
-            Self::Each(own) => own,
+            Self::Each { own, .. } => own,
         };
         // What it adds to the moment of each.
         let nodes: Vec<_> = own.iter().map(|(_, node)| *node).collect();
@@ -358,14 +363,11 @@ impl Members {
         times
     }
 
-    /// The last moment at which one of them begins.
+    /// The last moment at which one of them can begin.
     fn last(&self, start: Time) -> Time {
         match self {
             Self::Together(_) => start,
-            Self::Each(nodes) => {
-                let times = nodes.iter().map(|(at, _)| *at);
-                times.max().unwrap_or(start).max(start)
-            }
+            Self::Each { last, .. } => *last,
         }
     }
 }

@@ -338,6 +338,12 @@ impl Waiting {
             .is_some_and(|step| step.optional)
     }
 
+    /// The name of the step that this one names.
+    pub(crate) fn follows(&self, number: u32) -> Option<Name> {
+        let step = |number| self.steps.get(usize::try_from(number).ok()?);
+        Some(step(step(number)?.named?)?.name.clone())
+    }
+
     /// The event for which the step waited, once it has happened.
     pub(crate) fn event(&self, number: u32) -> Option<EventId> {
         match self.steps.get(usize::try_from(number).ok()?)?.state {

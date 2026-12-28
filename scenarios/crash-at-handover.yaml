@@ -40,7 +40,7 @@ groups:
     mobility:
       model: random_waypoint
       area: {from: {x: -200, y: -200}, to: {x: 1200, y: 200}}
-      speed: 5km/h
+      speed: 15km/h
       pause: 10s
 
 timeline:

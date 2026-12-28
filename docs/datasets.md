@@ -170,6 +170,7 @@ same places, because nothing goes back then. For a step with
 | In `data` | Says |
 |---|---|
 | `members` | How many phones or nodes do this part of the step, also those whose turn comes only after the end of the run |
+| `follows` | The step that it names in `after`, `with` or `each_after`. Only with `Began` |
 | `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
 | `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
 | `round`, `stage` | Which one this is, from 2 on |

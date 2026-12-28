@@ -67,6 +67,10 @@ impl Observer<AnyNode> for Log {
                 );
                 self.events.push((event.id, event.time, name));
             }
+            EventKind::Fault { effect, .. } => {
+                let name = format!("fault {effect:?} at {:?}", event.node);
+                self.events.push((event.id, event.time, name));
+            }
             _ => {}
         }
     }
@@ -101,13 +105,19 @@ impl std::fmt::Debug for Log {
 }
 
 fn simulation(timeline: &str) -> Simulation {
-    let scenario = Scenario::parse(&format!("{NETWORK}{timeline}")).unwrap();
-    Simulation::new(&scenario).unwrap()
+    simulation_of(&format!("{NETWORK}{timeline}"))
+}
+
+fn simulation_of(yaml: &str) -> Simulation {
+    Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap()
 }
 
 fn run(timeline: &str) -> Log {
+    run_all(simulation(timeline))
+}
+
+fn run_all(mut simulation: Simulation) -> Log {
     let mut log = Log::default();
-    let mut simulation = simulation(timeline);
     simulation
         .sim
         .run_until(Time::ZERO.after(simulation_end()), &mut log);
@@ -482,4 +492,67 @@ fn a_step_that_the_run_cuts_short_says_so() {
             left.map(|(left, optional)| (10_000.0, json!({ "optional": optional, "left": left })));
         assert_eq!(found, expected, "{step}");
     }
+}
+
+/// The phones send something at the moment of the restart, which must not come into the middle of it.
+#[test]
+fn a_restart_is_one_piece_however_it_begins() {
+    let network = NETWORK.replace(
+        "gnbs: [gnb-1]}",
+        "gnbs: [gnb-1], open_session_after: 1s, \
+         traffic: {every: 1s, timing: steady, uplink: {packets: 1, octets: 100}}}",
+    );
+    let run = |steps: &str| {
+        let join = "  all: {at: 1s, who: trio, do: register}\n";
+        let log = run_all(simulation_of(&format!("{network}{join}{steps}")));
+        assert_eq!(log.began("crash"), 5000.0);
+        let events = log.events.into_iter().map(|(_, at, name)| (at, name));
+        events.collect::<Vec<_>>()
+    };
+    let expected = run("  crash: {at: 5s, who: amf, do: restart}");
+    let sent = expected.iter().filter(|(at, name)| {
+        *at == Time::ZERO.after(std::time::Duration::from_secs(5)) && name.starts_with("radio")
+    });
+    assert!(sent.count() > 0, "nothing else happens then");
+    for steps in [
+        "  crash: {after: all, wait: 4s, who: amf, do: restart}",
+        "  crash: {at: 5s, who: amf, do: restart}
+  never: {when: {kind: reported, node: phone-1, name: Registered}, within: 1ms, optional: true, \
+         who: phone-1, do: ping}",
+    ] {
+        assert!(run(steps) == expected, "{steps}");
+    }
+}
+
+/// Only the plan counts for the steps behind it, as `validate` checks it.
+#[test]
+fn a_step_for_each_one_begins_and_ends_as_the_file_says() {
+    let log = run("
+  all: {at: 1s, who: trio, do: register, over: 4s}
+  each: {each_after: all, wait: 500ms, do: open_session, over: 1s}
+  beside: {with: each, who: phone-1, do: register}
+  behind: {after: each, who: phone-1, do: open_session}
+  last: {each_after: each, wait: 1s, do: ping}
+  end: {after: last, who: phone-1, do: deregister}
+");
+    assert_eq!(log.began("each"), 1500.0);
+    assert_eq!(log.began("beside"), 1500.0);
+    assert_eq!(log.began("behind"), 6500.0);
+    assert_eq!(log.began("last"), 2500.0);
+    assert_eq!(log.began("end"), 7500.0);
+}
+
+#[test]
+fn a_step_says_which_one_it_follows() {
+    let log = run("
+  all: {at: 1s, who: trio, do: register}
+  after: {after: all, who: phone-1, do: register}
+  each: {each_after: all, do: open_session}
+  seen: {with: all, when: {kind: reported, name: Registered}, who: udm, do: restart}
+");
+    assert_eq!(log.said("Began", "all").1.get("follows"), None);
+    for step in ["after", "each", "seen"] {
+        assert_eq!(log.said("Began", step).1["follows"], "all");
+    }
+    assert!(log.said("Began", "seen").1["event"].is_u64());
 }

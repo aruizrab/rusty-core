@@ -49,6 +49,9 @@ pub enum StepEvent {
         /// something else.
         #[serde(skip_serializing_if = "Option::is_none")]
         members: Option<usize>,
+        /// The step that it comes after or with, if it names one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        follows: Option<Name>,
         /// The event for which it waited, if it did.
         #[serde(skip_serializing_if = "Option::is_none")]
         event: Option<EventId>,
@@ -303,7 +306,7 @@ enum Happens {
     /// The second step is new, and begins for each member of the first one, which began before.
     Joins(u32, u32),
     /// The step begins, and these do it, each from a moment of its own.
-    BeginsForEach(u32, Vec<(Time, NodeId)>),
+    BeginsForEach(u32, Members),
     /// These do the step again. The round is the first number.
     NextRound(u32, u32, Members),
     /// The next of these parts does the step. The stage is the first number.
@@ -447,6 +450,10 @@ impl Timeline {
     /// Whether that comes after everything else at the same time. New nodes start before
     /// anybody uses them, or a gNB would turn phones away.
     pub(crate) fn gives_way(&self) -> bool {
+        if !self.due.is_empty() {
+            // The rest of what goes on, such as a restart, is one thing with what came before.
+            return false;
+        }
         let first = self.queue.first_key_value().map(|(place, _)| *place);
         first.is_some_and(|place| {
             let is_start = self.starting == Some(place.at) && place.turn >= Turn::Begun;
@@ -485,7 +492,6 @@ impl Timeline {
                 Happens::Begins(step) => return self.begin(step, nodes, faults),
                 Happens::Joins(before, step) => self.join(before, step, nodes),
                 Happens::BeginsForEach(step, members) => {
-                    let members = Members::Each(members);
                     self.go_on_after(step, &members, &[], nodes);
                     return self.start_round(1, step, members, faults);
                 }
@@ -635,7 +641,9 @@ impl Timeline {
         let Some(step) = self.step(number).filter(|_| !behind.is_empty()) else {
             return;
         };
-        let over = step.over(*at, members, parts, self.seed);
+        let Some(over) = step.over(*at, members, parts, self.seed) else {
+            return;
+        };
         let times = step.over_for_each(*at, members, parts, self.seed);
         for (number, wait) in behind {
             let Some(step) = self.step(number) else {
@@ -649,10 +657,10 @@ impl Timeline {
                 Some((at, node))
             });
             let members: Vec<_> = members.collect();
-            // If there is nobody, it still begins, as any other step without members.
-            let first = members.iter().map(|(at, _)| *at).min();
-            let first = first.or_else(|| Some(over?.after(wait).max(self.now)));
-            if let Some(first) = first.filter(|first| *first < self.stop) {
+            // For steps that name it, only the plan counts, and not when its members do it.
+            let [first, last] = [*at, over].map(|time| time.after(wait).max(self.now));
+            if first < self.stop {
+                let members = Members::Each { own: members, last };
                 let begins = Happens::BeginsForEach(number, members);
                 self.enqueue(first, Turn::Begun, self.rank(number), begins);
             }
@@ -823,6 +831,7 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members,
+                    follows: self.waiting.follows(number),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,
@@ -871,6 +880,7 @@ impl Timeline {
                 StepEvent::Began {
                     step: name,
                     members: Some(members),
+                    follows: self.waiting.follows(number),
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns: None,
@@ -1109,9 +1119,9 @@ impl Timeline {
                         self.has_amf_now(step, stage.pace, 1, &Members::Together(part))
                     })
                 }),
-                Happens::BeginsForEach(step, members) => restarts(step).is_some_and(|step| {
-                    self.has_amf_now(step, step.pace, 1, &Members::Each(members.clone()))
-                }),
+                Happens::BeginsForEach(step, members) => {
+                    restarts(step).is_some_and(|step| self.has_amf_now(step, step.pace, 1, members))
+                }
                 Happens::NextRound(round, step, members) => restarts(step)
                     .is_some_and(|step| self.has_amf_now(step, step.pace, *round, members)),
                 Happens::NextStage(stage, step, parts) => restarts(step).is_some_and(|step| {

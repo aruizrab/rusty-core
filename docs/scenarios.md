@@ -480,7 +480,7 @@ What `do` can say depends on `who`:
 | Key | The step begins |
 |---|---|
 | `at` | At this time since the start of the run, or at a random one in a range, such as `{from: 10s, to: 20s}` |
-| `after` | When another step is over: the last phone of a group had its turn, all rounds of `every` are done, and `for` has passed |
+| `after` | When another step is over: the last phone of a group had its turn, all rounds of `every` are done, and `for` has passed. Without `for`, the step is over at once, and what it did stays |
 | `with` | Together with another step |
 | `each_after` | For each phone on its own, when its part of another step is over |
 | `when` | When something [happens](#waiting-for-something-to-happen) |
@@ -501,7 +501,10 @@ timeline:
   phones were told, whether or not they are registered by then.
 - **The seed decides a random time**, once for the step. The end of the range is not in it. The same seed gives the same
   time, whatever else is in the file.
-- **`validate` refuses** steps that wait for each other in a circle, for one that never ends, or longer than the run.
+- **For steps that name one with `each_after`**, that one begins when the step before it does, plus `wait`, and is over
+  when the step before it is over, plus `wait` and its own time. When the phones have their turns does not matter.
+- **`validate` refuses** steps that wait for each other in a circle, for one that repeats without an end, or longer than
+  the run.
 
 ### Waiting for something to happen
 
