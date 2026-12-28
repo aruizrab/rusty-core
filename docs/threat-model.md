@@ -44,8 +44,8 @@ risks we accept for that reason.
 | Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
-| Person or AI agent on the control API (planned) | Reads state, operates the core, changes the experiment | As far as their role goes |
-| Other websites in the user's browser (planned) | Try to reach a core on the same computer | No |
+| Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. Roles are planned |
+| Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, makes official releases | Yes |
 | AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
 | Contributor, and anyone who writes on GitHub | Proposes code and text | No, until it is reviewed |
@@ -67,6 +67,8 @@ risks we accept for that reason.
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only `run` opens them, on Linux. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
+| Control API: gRPC and REST on one TCP port, 5117 by default | Only while `serve` runs. Calls to create, play and read simulated runs. Whoever reaches the port can send to it, but only holders of the token get an answer to a call. Without a configuration, only the same machine reaches it, and elsewhere it needs TLS | [control-api.md](control-api.md) |
+| Configuration, token and TLS key of `serve` | Files, read before a socket opens. It warns if others can read the token or the key | [control-api.md](control-api.md#configuration) |
 | Measurements for Prometheus (TCP 9464) | Only in `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine. `run` warns if others can | [run.md](run.md#prometheus) |
 | Recordings opened in the [console](console.md) | Files that the user chose, read in the page. Whoever made the recording can write anything into them | [console.md](console.md) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
@@ -77,7 +79,6 @@ risks we accept for that reason.
 
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
-| Control API: gRPC and REST | A live core runs in the browser | Whoever reaches the port, and websites in the user's browser | Local machine only, a token for every caller, TLS beyond that machine, checks of `Host` and `Origin` ([#52](https://github.com/aruizrab/rusty-core/issues/52), [#61](https://github.com/aruizrab/rusty-core/issues/61)) |
 | MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
 | Python package for reinforcement learning, and text exported for language models | AI agents operate the core | The user. The text holds what came from phones and gNBs | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)), and no keys in the text ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
 | Calls between functions (HTTP/2) and N4 (UDP 8805) | The core runs on a Kubernetes cluster | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
@@ -110,7 +111,7 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. So are the AMF on N2 and the UPF on N3 and N4, in the middle of a run with phones, which also shows whether they remember too much after a flood. Scenarios can send damaged and random messages | |
+| A malformed message stops the core | High | **High** | Decoders return errors, set limits before they reserve memory and are [fuzzed](fuzzing.md) on each pull request and for hours every night. So are the AMF on N2 and the UPF on N3 and N4, in the middle of a run with phones, which also shows whether they remember too much after a flood on N2 or N3. Scenarios can send damaged and random messages | |
 | A phone claims to be another one | Medium | **High** | 5G-AKA or EAP-AKA'. A new connection replaces the old one only after the phone has proved who it is. Answers are compared in constant time. After a handover, the simulated gNB does not check who arrives, and no simulated phone abuses that | **[#494](https://github.com/aruizrab/rusty-core/issues/494)** |
 | Someone changes or repeats the signaling of a phone | Medium | **High** | Integrity protection is always on (128-NIA2), a count is accepted once, and new keys come before the counts run out (TS 33.501 §6.4.3.2, TS 24.501 §4.4.3.5) | Other algorithms: **[#41](https://github.com/aruizrab/rusty-core/issues/41)** |
 | Someone follows a phone by its identity | Medium | Medium | SUCI with both profiles, on by default. Temporary identities are random and change with each registration (TS 33.501 §6.12.2 and §6.12.3) | In `run`, they come from the operating system |
@@ -145,8 +146,9 @@ missing.
 
 | Threat | Likely | Damage | What stands in the way | Missing |
 |---|---|---|---|---|
-| Someone on the network, or another user of the computer, reads identities and traffic or operates the core | High | **High** | Not built yet | **[#52](https://github.com/aruizrab/rusty-core/issues/52)** |
-| A website drives the core on the user's computer | Medium | **High** | Not built yet | **[#61](https://github.com/aruizrab/rusty-core/issues/61)**, **[#52](https://github.com/aruizrab/rusty-core/issues/52)** |
+| Someone on the network, or another user of the computer, reads identities and traffic or operates the core | High | **High** | [Every call needs a token](control-api.md#who-can-use-it), compared in constant time. By default it has 256 random bits, and is only in the output of the program. A test goes through all calls of the definition without it. Other machines reach the core only with TLS 1.3. Whoever sees the terminal or the memory of the user has the token | |
+| A website drives the core on the user's computer | Medium | **High** | It does not have the token. Even with it, requests from pages of other origins are refused, and those for a name that is not configured, which is how a website pretends that the core is a part of it | **[#61](https://github.com/aruizrab/rusty-core/issues/61)** for the console |
+| Someone uses up the core through the API | Medium | Medium | Without the token: 512 connections, each for 10 seconds. Whoever opens new ones all the time keeps clients out, but does not stop the runs. With it: limits of runs, phones, streams, the memory for events, and of what all requests and answers together hold, with some room left for connections that have one call, and long work is cut into short pieces or has threads of its own. [All runs together](control-api.md#who-can-use-it) can still need about 4 GB | [#300](https://github.com/aruizrab/rusty-core/issues/300) |
 | Someone does more than their role allows | Medium | **High** | Not built yet | **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
 | Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
 | Someone hides what they did | Low | Medium | Not built yet | [#196](https://github.com/aruizrab/rusty-core/issues/196) |
