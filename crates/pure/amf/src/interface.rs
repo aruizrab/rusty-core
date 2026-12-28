@@ -106,6 +106,9 @@ pub enum Timer {
     Release(AmfUeNgapId),
     /// T3513: a phone without a connection has to answer when it is called.
     Paging(Supi),
+    /// The mobile reachable timer, and then the implicit de-registration timer: a phone without a
+    /// connection has to say that it is still there.
+    Reachability(Supi),
     /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
     /// arrive. Or it moved already, and only the SMFs have to do something.
     Handover(AmfUeNgapId),
@@ -379,6 +382,8 @@ pub enum Departure {
     Wanted,
     /// The phone is switched off.
     SwitchedOff,
+    /// The phone did not say for a long time that it is still there.
+    Silent,
     /// The [operator](Command::Deregister) wanted it to leave, for this reason.
     Removed(GmmCause),
 }

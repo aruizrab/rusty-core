@@ -431,6 +431,10 @@ impl Phones {
         self.registered.len()
     }
 
+    pub(crate) fn is_registered(&self, supi: Supi) -> bool {
+        self.registered.contains(&supi)
+    }
+
     /// A number for a connection, which no other has.
     ///
     /// Numbers count up, so that one is not used again soon after it became free

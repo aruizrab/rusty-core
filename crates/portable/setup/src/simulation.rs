@@ -24,7 +24,7 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
-use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Supi};
+use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Gnbs;
@@ -122,8 +122,6 @@ impl Simulation {
 
         let home_network_key = home_network_key(scenario);
         let concealment_key = home_network_key.as_ref().map(concealment_key);
-        let gnbs = scenario.gnbs.values().zip(0..);
-        let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
         let core = Core {
             plmn: network.plmn,
             slices: &network.slices,
@@ -131,11 +129,12 @@ impl Simulation {
             has_pcf: network.pcf.is_some(),
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
+            periodic_update: network.periodic_update,
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
-            gnbs: Gnbs::Listed(gnbs.collect()),
+            gnbs: addresses_of_gnbs(scenario),
             checks_senders: false,
             upf_address: UPF_ADDRESS,
             epoch: EPOCH,
@@ -619,13 +618,13 @@ fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, Inv
     devices.collect::<Result<_, _>>().map(Some)
 }
 
-/// The device that a simulated phone is in, which follows from its subscription: the last 12
-/// digits of the IMSI are its serial number, after two zeros. Phones of one network never
-/// share a device.
+/// The device that a simulated phone is in, which follows from its subscription. Its serial
+/// number is a 1 and what the IMSI has after its first five digits, so that phones of one
+/// network never share a device, also when their MSINs differ only in zeros at the front.
 fn device(supi: Supi) -> Result<Imeisv, InvalidIdentifier> {
-    let digits = format!("{:0>12}", supi.without_prefix());
-    let serial = digits.get(digits.len() - 12..).unwrap_or_default();
-    Imeisv::new(format!("00{serial}").parse()?, 0)
+    let imsi = supi.without_prefix();
+    let serial = format!("1{}", imsi.get(5..).unwrap_or_default());
+    Imeisv::new(format!("00{serial:0>12}").parse()?, 0)
 }
 
 /// The phone always has the right key. If the scenario wants a wrong one, the core
@@ -654,9 +653,30 @@ fn create_phone(
     })?)
 }
 
+/// The cells, prepared for where phones go.
+fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
+    /// How many values the map may keep for each phone that moves. A phone needs hundreds with
+    /// each measurement if there are many cells, so this pays off after a few of them.
+    const FOR_EACH_PHONE: usize = 1000;
+    /// That is 64 MiB.
+    const AT_MOST: usize = 1 << 23;
+
+    let mut map = scenario.radio_map()?;
+    let groups = scenario.groups.values();
+    let moving = groups.filter_map(|group| Some((group.mobility.as_ref()?.area(), group.count)));
+    let all = moving
+        .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
+    if let Some((area, count)) = all {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        map.prepare(area, count.saturating_mul(FOR_EACH_PHONE).min(AT_MOST));
+    }
+    Some(map)
+}
+
 /// Makes the phones of a group share what they need to know about the cells.
 struct Movements<'a> {
     gnbs: &'a BTreeMap<Name, GnbSection>,
+    network: Plmn,
     /// The cells in the order of the gNBs, and what phones do with them.
     radio: Option<(RadioMap, &'a Radio)>,
     /// For each list of gNBs that phones may use.
@@ -667,7 +687,8 @@ impl<'a> Movements<'a> {
     fn new(scenario: &'a Scenario) -> Self {
         Self {
             gnbs: &scenario.gnbs,
-            radio: scenario.radio_map().zip(scenario.radio.as_ref()),
+            network: scenario.network.plmn,
+            radio: radio_map(scenario).zip(scenario.radio.as_ref()),
             cells: BTreeMap::new(),
         }
     }
@@ -679,9 +700,14 @@ impl<'a> Movements<'a> {
         let cells = self.cells.entry(Arc::clone(usable)).or_insert_with(|| {
             let gnbs = self.gnbs.iter();
             let gnbs = gnbs.map(|(name, gnb)| usable.contains(name).then(|| gnb_node(gnb.id)));
+            let areas = self.gnbs.values().map(|gnb| Tai {
+                plmn: self.network,
+                tac: gnb.tracking_area,
+            });
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                areas: areas.collect(),
             })
         });
         Some(ue::Movement {
@@ -809,5 +835,24 @@ impl From<InvalidSlices> for SetupError {
 impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
+    }
+}
+
+/// Where the UPF finds each gNB.
+fn addresses_of_gnbs(scenario: &Scenario) -> Gnbs {
+    let gnbs = scenario.gnbs.values().zip(0..);
+    let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
+    Gnbs::Listed(gnbs.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device;
+
+    #[test]
+    fn imsis_that_differ_in_zeros_have_their_own_devices() {
+        let of = |imsi: &str| device(imsi.parse().unwrap()).unwrap().to_string();
+        assert_eq!(of("imsi-001010000000001"), "imeisv-0001000000000100");
+        assert_eq!(of("imsi-00101000000001"), "imeisv-0000100000000100");
     }
 }

@@ -260,6 +260,14 @@ pub enum Timer {
     Seconds(u64),
 }
 
+impl Timer {
+    /// Whether the network can tell a phone to update its registration this often.
+    #[must_use]
+    pub fn fits_periodic_updates(self) -> bool {
+        super::convert::timer_to_wire(self).is_ok()
+    }
+}
+
 /// What a phone wants with the session of a message that it sends
 /// (TS 24.501 §9.11.3.47).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

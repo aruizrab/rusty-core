@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Amf, Config, Event, Failure, Limits, Message as Sent, SmfChoice};
+use rusty_core_amf::{
+    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
+};
 use rusty_core_codec::{
     nas::{
         self, AuthenticationResponse, IdentityRequest, IdentityType, KeySet, MobileIdentity,
@@ -251,6 +253,28 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
     RanUeNgapId(RAN_ID.0 + count - 1)
 }
 
+pub(crate) fn config() -> Config {
+    Config {
+        name: "amf-1".try_into().unwrap(),
+        guami: "999-70-010041".parse().unwrap(),
+        slices: slices(&["1", "2", "3", "4"]),
+        gnbs: None,
+        limits: None,
+        ciphering: NasAlgorithm::Aes,
+        periodic_update: PERIODIC_UPDATE,
+        ausf: AUSF,
+        udm: UDM,
+        nssf: None,
+        eir: None,
+        smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
+            .map(|(slice, smf, dnn)| {
+                let default_dnn = dnn.parse().unwrap();
+                (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
+            })
+            .into(),
+    }
+}
+
 impl Network {
     pub(crate) fn new() -> Self {
         Self::with(NasAlgorithm::Aes)
@@ -269,39 +293,25 @@ impl Network {
         limits: Option<Limits>,
         nssf: Option<NodeId>,
     ) -> Self {
-        Self::with_functions(ciphering, limits, nssf, None)
+        Self::with_config(Config {
+            ciphering,
+            limits,
+            nssf,
+            ..config()
+        })
     }
 
     /// With an equipment identity register.
     pub(crate) fn with_eir() -> Self {
-        Self::with_functions(NasAlgorithm::Aes, None, None, Some(EIR))
+        Self::with_config(Config {
+            eir: Some(EIR),
+            ..config()
+        })
     }
 
-    fn with_functions(
-        ciphering: NasAlgorithm,
-        limits: Option<Limits>,
-        nssf: Option<NodeId>,
-        eir: Option<NodeId>,
-    ) -> Self {
+    pub(crate) fn with_config(config: Config) -> Self {
         let mut sim = Sim::new(1);
-        let amf = Amf::new(Config {
-            name: "amf-1".try_into().unwrap(),
-            guami: "999-70-010041".parse().unwrap(),
-            slices: slices(&["1", "2", "3", "4"]),
-            gnbs: None,
-            limits,
-            ciphering,
-            ausf: AUSF,
-            udm: UDM,
-            nssf,
-            eir,
-            smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
-                .map(|(slice, smf, dnn)| {
-                    let default_dnn = dnn.parse().unwrap();
-                    (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
-                })
-                .into(),
-        });
+        let amf = Amf::new(config);
         sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
         let mut network = Self {
             sim,

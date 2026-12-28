@@ -55,7 +55,8 @@ impl Amf {
         let (Some(MobileIdentity::Imeisv(pei)), Some(eir), Some(supi)) =
             (&response.identity, self.config.eir, self.phones.supi(id))
         else {
-            // A phone that does not say what it asked for cannot be checked.
+            // A phone that does not say what it was asked for cannot be checked. To refuse it
+            // with this cause is our choice.
             return self.reject(id, GmmCause::UeIdentityCannotBeDerived, ctx);
         };
         let pei = *pei;

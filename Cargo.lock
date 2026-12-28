@@ -2106,6 +2106,7 @@ version = "0.2.0"
 dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
+ "rusty-core-sim",
  "rusty-core-types",
  "serde",
 ]

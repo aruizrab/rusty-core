@@ -82,6 +82,32 @@ Two things change the time:
   On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
   without it.
 
+## Phones that move
+
+Phones with [`mobility`](scenarios.md) measure all cells five times per second unless the scenario says
+otherwise. This is the scenario from above, but the gNBs are 500 m apart and the phones walk between them, so
+that they are also handed over. A phone is there for half of the run on average, and measures
+50 cells 140 times. On 27 December 2026, on a shared cloud machine that needs 21 s for phones
+without `mobility`, this took:
+
+| | Time | Per phone | Memory |
+|---|---|---|---|
+| Nothing recorded | 121 to 127 s | 1.2 to 1.3 ms | 1.03 GiB |
+| Everything recorded | 170 s | 1.7 ms | 1.07 GiB, and 13 GB of files |
+
+**Phones that move miss the targets of time and memory**, which are about phones that register and open a data
+session. [#409](https://github.com/aruizrab/rusty-core/issues/409) has the rest of the work. A longer
+`measure_every` makes a run faster nearly in proportion.
+
+About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
+of the area before the run, with at most 64 MiB. The rest goes into waking up the phones: each one waits in
+memory that the processor has long forgotten. CI does not measure this scenario. Repeat it with
+
+```sh
+target/release/examples/measure moving 100000            # Nothing recorded
+target/release/examples/measure moving 100000 runs/moving # Everything recorded
+```
+
 ## A run with everything
 
 The numbers above are for phones that send no traffic. In
@@ -208,14 +234,16 @@ With [`run`](run.md#real-networks), one TCP connection of a phone, through the t
 
 | Way | From the phone | To the phone |
 |---|---|---|
-| Ordinary sockets | 1.9 Gbit/s | 1.9 to 2.2 Gbit/s |
-| A TUN device | 2.8 Gbit/s | 2.1 Gbit/s |
+| Ordinary sockets | 1.7 to 2.1 Gbit/s | 1.4 to 1.7 Gbit/s |
+| A TUN device | 1.8 to 2.3 Gbit/s | 1.5 to 1.7 Gbit/s |
 
 One thread of the core handles the packets of all phones and all signaling. It is busy nearly all the time at these speeds, so
-all phones share them, and more connections do not make it faster. Threads that read and write add up to 60% of another processor core.
+all phones share them, and more connections do not make it faster. Threads that read and write add up to 90% of another processor core.
 
 Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
-(Intel Xeon). A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and was not measured.
+(Intel Xeon at 2.1 GHz), in six runs with sockets and four with a TUN device. Such a machine varies much: the version before, which put every
+packet into words also when it did not [print](run.md) them, had 1.4 to 1.7 and 1.0 to 1.3 Gbit/s with sockets in runs in between, about a fifth
+less. A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and is not in these numbers.
 
 If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
 less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on

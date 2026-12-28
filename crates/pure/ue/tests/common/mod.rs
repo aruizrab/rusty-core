@@ -31,6 +31,8 @@ use rusty_core_types::{Guti, PduSessionId, Qfi, STmsi};
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
 pub(crate) const GNB: NodeId = NodeId::new(1, 0);
+/// Where a phone that moves can go.
+pub(crate) const OTHER_GNB: NodeId = NodeId::new(1, 2);
 pub(crate) const PHONE: NodeId = NodeId::new(2, 0);
 pub(crate) const USER: NodeId = NodeId::new(3, 0);
 
@@ -75,7 +77,7 @@ impl Observer<Phone> for Recorder {
                 (_, Message::Uplink(uplink @ (Uplink::Listen(_) | Uplink::StopListening(_)))) => {
                     return self.listening.push(uplink.clone());
                 }
-                (GNB, Message::Uplink(uplink)) => Raw::Sent(uplink.clone()),
+                (GNB | OTHER_GNB, Message::Uplink(uplink)) => Raw::Sent(uplink.clone()),
                 (to, message) => panic!("the phone sent {message:?} to {to}"),
             },
             EventKind::Reported(event) => Raw::Reported(event.clone()),
@@ -129,7 +131,7 @@ impl Bench {
         Self::registering_with(config())
     }
 
-    fn registering_with(config: Config) -> Self {
+    pub(crate) fn registering_with(config: Config) -> Self {
         let mut bench = Self::with(config);
         bench.register();
         bench
@@ -152,7 +154,7 @@ impl Bench {
         Self::registering().secure()
     }
 
-    fn secure(self) -> Self {
+    pub(crate) fn secure(self) -> Self {
         let (mut bench, expected) = self.challenge();
         bench.network = Some(expected.security(NasAlgorithm::Aes));
         bench.protected(command(NasAlgorithm::Aes));

@@ -100,8 +100,8 @@ fn a_stolen_device_is_kept_out() {
     assert_eq!(
         checked,
         [
-            ("imeisv-0070000000000100".to_owned(), permitted),
-            ("imeisv-0070000000000200".to_owned(), prohibited),
+            ("imeisv-0001000000000100".to_owned(), permitted),
+            ("imeisv-0001000000000200".to_owned(), prohibited),
         ]
     );
     // It was not expected to get in, so the run does not fail for it.
