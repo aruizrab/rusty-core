@@ -94,7 +94,7 @@ jobs:
           ref: ${{ needs.check.outputs.commit }} # Empty for a pull request, which means its own.
       - run: rustup toolchain install && rustup target add "$TARGET"
       # The compiler for the memory allocator and the cryptography of TLS, which are C.
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends musl-tools
+      - run: scripts/apt-get.sh install musl-tools
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: tools
         if: github.event_name == 'pull_request'
