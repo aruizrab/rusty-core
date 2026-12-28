@@ -545,7 +545,7 @@ it.
 | Datasets | `host.json`, with the time and machine of a run, is not part of the same bytes | It is there to differ. The manifest leaves it out |
 | Datasets | A new version can change the bytes, so the promise is per version | The goal says "same scenario, seed and version" |
 | Hardening | A scenario can export keys into the dataset, but only keys that the simulation generated itself, never configured ones | Encrypted signaling cannot be read without them. [#290](https://github.com/aruizrab/rusty-core/issues/290) adds a decrypted copy that needs no keys |
-| Core functions | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue with a milestone when it is found | The specifications are too large for this project |
+| Core functions | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue when it is found, and one that no goal needs [waits in a list for later](tracking.md#what-belongs-to-a-goal) | The specifications are too large for this project |
 | Hardening, Real bytes | Security algorithms based on SNOW 3G and ZUC are missing, and the documentation says so | Both need a signed undertaking and a fee, and ZUC a patent license too. [#41](https://github.com/aruizrab/rusty-core/issues/41) stays open for when that changes |
 | Scale | With everything recorded and `profile_b` concealment, which is not the default, a run misses the target for time | It takes about twice as long as a recorded run with the default. The target stays, and [#313](https://github.com/aruizrab/rusty-core/issues/313) plans it. [performance.md](performance.md) has the numbers for the other cases |
 

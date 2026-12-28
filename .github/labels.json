@@ -27,6 +27,7 @@
   {"name": "area:console", "color": "bfd4f2", "description": "Web console and landing page"},
   {"name": "area:ci", "color": "bfd4f2", "description": "Continuous integration, tests and releases"},
   {"name": "area:repo", "color": "bfd4f2", "description": "Process, tooling and community files"},
+  {"name": "later", "color": "c5def5", "description": "A gap found on the way that no goal needs"},
   {"name": "breaking-change", "color": "b60205", "description": "Requires action from users when upgrading"},
   {"name": "good first issue", "color": "7057ff", "description": "Good for newcomers"},
   {"name": "help wanted", "color": "008672", "description": "Contributions especially welcome"}

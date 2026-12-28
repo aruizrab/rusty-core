@@ -15,7 +15,8 @@ existing one first. An issue has:
 | Status | `status:triage` `status:ready` `status:in-progress` `status:blocked` `status:in-review` | exactly one while open, none when closed |
 | Priority | `priority:critical` `priority:high` `priority:medium` `priority:low` | exactly one after triage |
 | Area | `area:*` | one or more after triage |
-| Milestone | | set once the work is committed to, and always for missing 3GPP behavior. An issue without one can be taken at any time |
+| Milestone | | only when [the goal needs the issue](#what-belongs-to-a-goal). An issue without one can be taken at any time |
+| `later` | `later` | a gap found on the way that no goal needs, such as missing 3GPP behavior. Never together with a milestone |
 
 Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
@@ -26,11 +27,20 @@ Dependencies between issues use GitHub's "blocked by" relation. Labels are defin
 [milestone](#milestones), and the others are standing rules that apply to every
 change. Goals have no issues of their own.
 
-- Give every new feature, and every bug or test that serves a goal, its milestone.
 - When an issue covers a requirement that no listed issue covers, name it there in
   `goals.md`, in the same or an earlier pull request.
 - The wording and the requirements belong to the maintainer. Adding an issue to a
   requirement is routine. Changing a requirement is not.
+
+## What belongs to a goal
+
+A milestone holds only the issues that its goal needs to be reached: `goals.md` names them as requirements, or
+"Achieved when" would not honestly hold without them. A related topic is not enough.
+
+- Give a feature, bug or test its milestone when the goal needs it. When in doubt, it does.
+- A gap found on the way that no goal needs gets the label `later` and no milestone. It stays open. The
+  [later list](https://github.com/aruizrab/rusty-core/issues?q=is%3Aissue+is%3Aopen+label%3Alater) shows them all.
+- Moving a requirement out of its goal needs the maintainer's yes. Never move an issue so that a goal can close.
 
 ## Status
 
@@ -80,8 +90,9 @@ one exception is a new name: change the title on GitHub right before the merge,
 because the workflow finds milestones by their title. In documents, name a
 planned feature's milestone, not a version.
 
-It closes when all its requirements are met and the maintainer agrees. Move unfinished issues out
-explicitly, with a comment, rather than letting a milestone linger.
+It closes when all its requirements are met, no open issue is left in it and the maintainer agrees. A closed goal
+means "it does what we promised", not "nothing is missing": the closing comment names the known gaps, with their
+issues. Move an issue out explicitly, with a comment that says why.
 
 Milestones are not a queue. Work on several can go on at once, and a milestone
 never holds an issue back. Only an open issue in its "blocked by" list
