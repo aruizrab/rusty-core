@@ -111,6 +111,30 @@ impl Sessions {
         }
     }
 
+    /// The sessions that this SMF has a context for.
+    pub(crate) fn known_to(&self, smf: NodeId) -> Vec<(Supi, PduSessionId)> {
+        let of_smf = self.known().filter(|(supi, session)| {
+            let route = self.route(*supi, *session);
+            route.is_some_and(|route| route.smf == smf)
+        });
+        of_smf.collect()
+    }
+
+    /// Those that any SMF has a context for.
+    pub(crate) fn known(&self) -> impl Iterator<Item = (Supi, PduSessionId)> {
+        self.routes.iter().flat_map(|(supi, of_phone)| {
+            let known = of_phone.iter().filter(|(_, route)| route.owner().is_some());
+            known.map(|(session, _)| (*supi, *session))
+        })
+    }
+
+    /// The questions about sessions that this SMF has not answered yet.
+    pub(crate) fn open_updates(&self, smf: NodeId) -> Vec<RequestId> {
+        let open = self.questions.iter();
+        let open = open.filter(|(_, asked)| asked.smf == smf && asked.context.is_some());
+        open.map(|(id, _)| *id).collect()
+    }
+
     pub(crate) fn asked(&mut self, id: RequestId, question: Question) {
         self.questions.insert(id, question);
     }
