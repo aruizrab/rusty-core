@@ -90,7 +90,11 @@ Rusty Core, [build it from source](CONTRIBUTING.md#build-and-run).
 ## Download and verify
 
 To do by hand what the [install script](docs/install.md) does, download an archive from the
-[releases](https://github.com/aruizrab/rusty-core/releases). Before you run it, you can check that it was built from this repository. This needs the [GitHub CLI](https://cli.github.com), signed in to any account:
+[releases](https://github.com/aruizrab/rusty-core/releases). It holds a static program for Linux on x86-64 or ARM64, the example
+scenarios and, after v0.3.0, a [skill for AI agents](docs/ai-agents.md).
+
+Before you run it, check that it was built from this repository. This needs the
+[GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
 tag=v0.3.0 # The release that you downloaded.
@@ -121,6 +125,7 @@ above. These links stay on the branch that you are reading, and `main` can be ah
 | Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
+| Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |
 | Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
 | See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |

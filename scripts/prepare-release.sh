@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Set a version in Cargo.toml, both lock files and the pages that say how to get it, and write
 # its section of the changelog: the text under Unreleased, then the commits since the last release.
+# Then make the skill for AI agents in skills/rusty-core again, from the documentation of this commit.
 # The result depends only on the commit, its tags and the arguments.
 # Usage: scripts/prepare-release.sh <version> <YYYY-MM-DD>
 set -euo pipefail
@@ -61,3 +62,6 @@ sed -i -E "s,^tag=$old,tag=v$version,
   s,(ghcr\.io/aruizrab/rusty-core:)$old,\1v$version,g
   s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" \
   README.md docs/README.md docs/quick-start.md docs/container.md site/index.html
+
+rm -rf skills/rusty-core
+scripts/build-skill.sh --release skills/rusty-core
