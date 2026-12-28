@@ -225,7 +225,7 @@ fn record(
     let addresses = std::mem::take(&mut simulation.addresses);
     let mut recorder = Recorder::new(scenario, yaml, names, addresses, create)?;
     simulation.sim.run_until(end(), &mut recorder);
-    recorder.finish()?;
+    recorder.finish(Some(simulation))?;
     Ok(())
 }
 
@@ -343,6 +343,8 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Uplink(_) => "radio, uplink",
         Message::Downlink(_) => "radio, downlink",
         Message::N2Lost
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)

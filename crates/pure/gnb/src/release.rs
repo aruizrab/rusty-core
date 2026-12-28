@@ -145,6 +145,10 @@ impl Gnb {
         let Some(last_used) = self.connections.last_used(id) else {
             return;
         };
+        // What the gNB sent can still wait in the cell, or have done so for long.
+        let connection = self.connections.of_ran_id(id);
+        let underway = connection.and_then(|connection| ctx.last_underway(connection.phone?));
+        let last_used = underway.map_or(last_used, |time| time.max(last_used));
         let rest = last_used.after(limit).since(ctx.now());
         if !rest.is_zero() {
             ctx.set_timer(rest, Timer::Inactivity(id));
@@ -155,7 +159,6 @@ impl Gnb {
             // It belongs to another gNB, or the AMF does not know yet that it is here.
             return;
         }
-        let connection = self.connections.of_ran_id(id);
         // Before its first answer, the AMF has no number for the phone.
         if let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) {
             let sessions: Vec<_> = self.sessions.of(id).map(|(id, _)| id).collect();

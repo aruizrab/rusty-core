@@ -75,8 +75,10 @@ fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
         anchors: vec![smf::Anchor {
             upf: UPF,
             gnbs: None,
+            weight: 1,
             addresses: AddressRange::new(first.into(), last.into()).unwrap(),
         }],
+        choice: smf::UpfChoice::Nearest,
         default_qos: DefaultQos {
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {

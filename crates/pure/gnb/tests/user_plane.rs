@@ -12,7 +12,7 @@ use common::{
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    traffic::{Amount, IpPacket, TunnelDatagram},
+    traffic::{Amount, Example, IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{Downlink, DropReason, Event, Gnb, Message, Uplink};
 use rusty_core_sim::Sim;
@@ -29,9 +29,12 @@ fn qfi(number: u8) -> Qfi {
 }
 
 /// What an example can stand for.
-const MANY: Option<Amount> = Some(Amount {
-    packets: 1000,
-    octets: 60_000,
+const MANY: Option<Example> = Some(Example {
+    amount: Amount {
+        packets: 1000,
+        octets: 60_000,
+    },
+    before: 0,
 });
 
 /// The gNB carries anything and does not look into it.
@@ -126,6 +129,7 @@ fn a_packet_in_a_tunnel_goes_to_its_phone() {
     };
     let expected = Downlink::Data {
         session: session(1),
+        flow: qfi(1),
         packet: IpPacket {
             octets: b"packet".to_vec(),
             stands_for: datagram.stands_for,
@@ -237,6 +241,7 @@ fn every_session_has_its_own_tunnel() {
         let did = bench.upf(&for_phone(Teid(number.into()), number, b"packet"));
         let expected = Downlink::Data {
             session: session(number),
+            flow: qfi(number),
             packet: ip(b"packet"),
         };
         assert_eq!(did, [Did::ToPhone(PHONE, expected)]);

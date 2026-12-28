@@ -3,6 +3,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusty_core_codec::{
     nas::{GmmCause, sm::SmCause},
@@ -24,6 +25,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, SMF, UDM, UPF},
     home_network_key,
+    limits::{CellLimits, Limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
@@ -96,6 +98,7 @@ impl Simulation {
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
+            limits: Limits::default(),
         };
         Ok(simulation)
     }
@@ -133,6 +136,7 @@ impl Simulation {
             limits: None,
             checks_senders: false,
             upfs,
+            upf_choice: user_plane::upf_choice(network),
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
@@ -154,6 +158,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
+                most_phones: None,
                 neighbors: neighbors(scenario, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -161,6 +166,23 @@ impl Simulation {
             simulation.addresses.insert(id, gnb_address(number));
         }
         Ok(simulation)
+    }
+
+    /// Limits what the cells of these gNBs carry and how many phones they take, before the run starts. A cell is full when it
+    /// drops something, or when something waits there for longer than `full_after`.
+    pub fn limit(&mut self, cells: &BTreeMap<NodeId, CellLimits>, full_after: Duration) {
+        self.sim.hook_mut().limits = Limits::new(cells, full_after);
+        for (&id, limits) in cells {
+            if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
+                gnb.set_most_phones(limits.phones);
+            }
+        }
+    }
+
+    /// What has not happened yet of the steps: when, the number of the step, and whom it was to
+    /// tell. Nobody is named for a step, a round or a stage that has not begun.
+    pub fn steps_to_come(&self) -> impl Iterator<Item = (Time, u32, Option<NodeId>)> {
+        self.sim.hook().timeline.to_come()
     }
 
     /// Remembers what a change can ask for later: what every phone sent last, so that it can

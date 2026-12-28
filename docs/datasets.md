@@ -32,6 +32,7 @@ breaks messages.
 | `n4.pcapng` | The messages between the SMF and UPFs (PFCP) | If `interfaces` has `n4` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
+| `validation.json` | Whether the dataset is [valid](#is-the-dataset-valid), and why not | Always |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
 | `manifest.json` | What ran, and a checksum of each file above | Always, last |
 | `host.json` | When the run started, how long it took and on what kind of machine | Always |
@@ -72,6 +73,73 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
 
+## Is the dataset valid
+
+`validation.json` says whether a recording is complete and whether what its scenario asked for happened.
+`sim` and `play` also print what is wrong, one line for each check that failed, and
+[`batch`](scenarios.md#many-at-once) names the invalid datasets at the end. An invalid dataset is kept, because
+it shows what went wrong. The exit code of these commands does not depend on it.
+
+```json
+{
+  "format": 1,
+  "valid": false,
+  "checks": {
+    "faults": {
+      "result": "failed",
+      "problems": ["fault `late-answers` struck nothing"],
+      "problem_count": 1,
+      "notes": [],
+      "note_count": 0
+    }
+  }
+}
+```
+
+The example leaves out the other checks. `valid` is `false` if any check has the result `failed`. The other
+results are `passed` and `not_checked`. `problems` says why a check failed. `notes` says what differs from the
+scenario without making the dataset invalid. Each list has the first 100, and the count next to it says how
+many there are.
+
+| Check | Fails if |
+|---|---|
+| `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
+| `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a round that the end of the run [cut short](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
+
+What a phone could not do is only a `note` if something that had happened by then can be why:
+
+- A fault had struck, anywhere in the network.
+- The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register, or at that moment. That it had nothing
+  to replay still counts.
+- Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
+
+A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
+send one.
+
+With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
+should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing always
+make the dataset invalid. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+about them.
+
+[`run`](run.md) has no scenario, so only `recording` is checked.
+
+What the report does not say:
+
+- **That the files are still as they were written.** The checks are made while recording, and do not read the
+  files back. The checksums in `manifest.json` are for that.
+- **That a recording is whole.** A run that was cut short has no report. It also has no manifest, which is how
+  to tell.
+- **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
+  `network_close_session` of a session that does not exist.
+- **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
+  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+- **That a recording of `run` reached the end of the run.** One that ended at its
+  [size limit](run.md) passes, because what it has is complete. Only `run` says that it ended there.
+- **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
+  look for.
+
 ## Events
 
 A run writes its events as Parquet. `capture` can ask for lines of JSON (JSONL) instead, or for both:
@@ -97,7 +165,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 
 | Column | Type | Holds |
 |---|---|---|
-| `id` | 64-bit number | The number of the event. Some numbers are missing. It rises, except that the `fault` row of a message comes right after the message and can have a higher number than the rows that follow |
+| `id` | 64-bit number | The number of the event. Some numbers are missing. It rises, except that the `fault` and `limit` rows of a message can come right after the message and have higher numbers than the rows that follow |
 | `cause` | 64-bit number | The `id` of the event that led to this one |
 | `label` | 64-bit number | The `id` of the fault or misbehavior behind this event, see [Labels](#labels) |
 | `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
@@ -118,22 +186,44 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 |---|---|---|
 | `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again. For a phone that was [added later](control-api.md#calls), the `Changed` row |
 | `sent` | It sent a message | What the node was handling |
-| `received` | A message arrived | Its `sent` row, or the last `fault` that struck it |
+| `received` | A message arrived. With [limits](#limits), `data` can say how long it waited | Its `sent` row, or the last `fault` or `limit` that did something to it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
 | `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling |
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
 | `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
+| `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that | Depends on `name` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, or something is
-measured. Follow
+sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, a limit is reached, or
+something is measured. Follow
 `cause` or `timer` to get them for the other rows.
 
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
+
+If the network has several UPFs, the SMF reports `UpfChosen` for each data session, and once more each time that it
+[has to choose again](scenarios.md#upfs-and-servers). `upf` in `data` is the number of the
+node, and `reason` is what left only this one after all the steps above it:
+
+| `reason` of `UpfChosen` | Means |
+|---|---|
+| `OnlyOneInReach` | No other UPF reaches the gNB of the phone and a server, and serves the slice |
+| `OnlyOneWorking` | The SMF cannot use the others, for example because they do not answer |
+| `OnlyOneWithAddresses` | The others have no address left for a phone |
+| `OnlyOneNotSpare` | The others have `weight: 0` |
+| `Nearest` | It reaches fewer gNBs than the others |
+| `FewestSessions` | Counted with this one, it has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name |
+
+`NoUpf` says that there is none, so that the data session is refused:
+
+| `reason` of `NoUpf` | Means |
+|---|---|
+| `OutOfReach` | No UPF reaches the gNB of the phone and a server, and serves the slice |
+| `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
+| `NoAddresses` | Those that it can use have no address left for a phone |
 
 `name` of a `step` is `Began` or `Undone`, or `NextRound` or `NextStage` for each later [round](scenarios.md#steps-that-repeat)
 or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in the scenario as `step`, whether it is
@@ -157,7 +247,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -169,7 +259,8 @@ the names of the new `phones`, `groups` and `steps`.
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
-A packet with `stands_for` in `data` is an example for that many packets.
+A packet with `stands_for` in `data` is an example for that many packets. If it has `before` in there, it is a part of
+a burst, and so many packets of that went before.
 
 The tables hold no keys: they are zeros, as in the captures. They do hold the permanent
 identities (SUPI) of simulated phones in the clear. `run` replaces those of phones outside and records zeros
@@ -179,6 +270,30 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Limits
+
+A cell can carry only so much, if it has limits. No scenario can set them yet
+([#849](https://github.com/aruizrab/rusty-core/issues/849)). Then messages wait for each other, and rows of the kind
+`limit` say what happens because of that. `node` is where the limit is, such as the gNB of a cell. `limit` in `data`
+says which one it is: `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be
+connected.
+
+| `name` | Means | `cause` |
+|---|---|---|
+| `Dropped` | A message found no room in the queue of its phone, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
+| `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
+| `Free` | That is over: nothing waits any more, or a phone can connect again | None |
+
+There is no row for each message that waits. Instead, `data` in the row where it arrives has `waited`: for how many
+nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone.
+
+A burst that stands for many packets can arrive in parts. Each has a `received` row of its own with the same `cause`,
+and says in `stands_for` how many packets it is and how many of the burst came `before`.
+
+A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
+phone has to wait.
 
 ### Where phones are
 
@@ -306,7 +421,7 @@ What differs from TS 28.552, or is easy to misread:
 
 - **Means of numbers are exact.** The document takes samples. Here each number counts for as long
   as it stood, and then the mean is rounded.
-- **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults)
+- **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults) or a [limit](#limits)
   delays them, so times are often 0.
 - **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, handovers are
   not split by the other gNB, and requests for sessions are not split by their type, because all of

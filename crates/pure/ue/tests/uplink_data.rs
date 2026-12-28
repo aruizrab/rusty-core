@@ -224,7 +224,10 @@ fn says_what_it_could_not_send() {
     assert_eq!(bench.radio(Downlink::Release), [no_user_plane()]);
 
     let mut bench = asking();
-    assert_eq!(bench.radio(Downlink::Reject), [no_user_plane()]);
+    assert_eq!(
+        bench.radio(Downlink::Reject { wait: None }),
+        [no_user_plane()]
+    );
 
     // The phone may ask again after the first, but not after the second.
     for (cause, asks_again) in [
@@ -470,13 +473,13 @@ fn answers_in_a_restricted_area() {
     });
     // It cannot update its registration either.
     bench.radio(Downlink::Release);
-    bench.radio(Downlink::Reject);
+    bench.radio(Downlink::Reject { wait: None });
     assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NoUserPlane)]);
 
     // Whether the network serves it then or not, it may ask for nothing else (§5.3.5.2).
     let refused = || [not_sent(1, SendFailure::NoUserPlane)];
     answer_to_page(&mut bench);
-    assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+    assert_eq!(bench.radio(Downlink::Reject { wait: None }), NOTHING);
     assert_eq!(bench.ping(1), refused());
     answer_to_page(&mut bench);
     assert_eq!(bench.accept(Some(&[1, 2]), &[]), [SERVED]);
@@ -488,4 +491,25 @@ fn answers_in_a_restricted_area() {
     assert_eq!(did, [Did::Reported(not_closed)]);
     assert_eq!(bench.radio(Downlink::Release), NOTHING);
     assert_eq!(bench.ping(1), refused());
+}
+
+/// The core had the gNB release a session, and did not say why. The phone keeps it, and finds out
+/// when it wants to send (TS 24.501 §5.6.1.4.1).
+#[test]
+fn a_session_without_a_radio_part_is_asked_for_again() {
+    let mut bench = Bench::online();
+    bench.open(2, 2, accept());
+    let released = |session| Downlink::SessionReleased {
+        session: id(session),
+    };
+    assert_eq!(bench.radio(released(1)), NOTHING);
+    assert_eq!(bench.radio(released(9)), NOTHING);
+    assert_eq!(pings(&bench.ping(2)), [id(2)]);
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    let did = bench.accept(Some(&[2]), &[1]);
+    let closed = |did: &Did| matches!(did, Did::Reported(Event::SessionClosed { session, .. }) if *session == id(1));
+    assert_eq!(did.iter().filter(|did| closed(did)).count(), 1);
+    assert_eq!(did.last(), Some(&not_sent(1, SendFailure::NotOpen)));
+    assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NotOpen)]);
+    assert_eq!(pings(&bench.ping(2)), [id(2)]);
 }

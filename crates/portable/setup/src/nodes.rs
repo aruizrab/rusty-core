@@ -20,12 +20,14 @@ use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::{self as pcf, Pcf};
 use rusty_core_smf::{self as smf, Smf};
+use rusty_core_types::Snssai;
 use rusty_core_udm::{self as udm, Udm};
 use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    limits::LimitEvent,
     measurements::Measured,
     timeline::{Change, StepEvent},
 };
@@ -96,6 +98,10 @@ pub enum Message {
     Uplink(Uplink),
     /// From a gNB to a phone.
     Downlink(Downlink),
+    /// Back to a phone, in the name of the gNB: this was not sent yet when the phone left the cell.
+    UplinkNotSent(Uplink),
+    /// Back to a gNB, in the name of the phone: the same.
+    DownlinkNotSent(Downlink),
     /// What the user of a phone makes it do.
     Command(Command),
     /// What the operator of the AMF makes it do.
@@ -108,6 +114,17 @@ pub enum Message {
     PcfCommand(pcf::Command),
     /// What the operator of a gNB makes it do.
     GnbCommand(gnb::Command),
+}
+
+impl Message {
+    /// The slice that it tells the NSSF to take away.
+    #[must_use]
+    pub const fn withdrawn_slice(&self) -> Option<Snssai> {
+        match self {
+            Self::NssfCommand(nssf::Command::Withdraw { slice, .. }) => Some(*slice),
+            _ => None,
+        }
+    }
 }
 
 impl HideKeys for Message {
@@ -127,6 +144,8 @@ impl HideKeys for Message {
             Self::N6(packet) => Self::N6(packet.without_keys()),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
+            Self::UplinkNotSent(uplink) => Self::UplinkNotSent(uplink.without_keys()),
+            Self::DownlinkNotSent(downlink) => Self::DownlinkNotSent(downlink.without_keys()),
             // Carry no key.
             Self::N2Lost
             | Self::Command(
@@ -199,6 +218,8 @@ impl std::fmt::Debug for Message {
             Self::N6(packet) => packet.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
+            Self::UplinkNotSent(uplink) => write!(f, "NotSent({uplink:?})"),
+            Self::DownlinkNotSent(downlink) => write!(f, "NotSent({downlink:?})"),
             Self::Command(command) => command.fmt(f),
             Self::AmfCommand(command) => command.fmt(f),
             Self::SmfCommand(command) => command.fmt(f),
@@ -260,6 +281,9 @@ pub enum Event {
     Changed(Change),
     /// What was measured of the node in an interval that ends now.
     Measured(Measured),
+    /// What a limit did to the messages of others. The node is where it is, such as the gNB of a
+    /// cell.
+    Limit(LimitEvent),
 }
 
 impl Node for AnyNode {
@@ -371,6 +395,8 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Xn(_)
         | Message::XnU(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -395,6 +421,8 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::Namf(_)
         | Message::Nsmf(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -421,6 +449,8 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::Nnssf(_)
         | Message::Nsmf(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -447,6 +477,8 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::XnU(_)
         | Message::N6(_)
@@ -474,6 +506,8 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::XnU(_)
         | Message::N6(_)
@@ -503,6 +537,8 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::Nnssf(_)
         | Message::N3(_)
         | Message::N6(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
@@ -530,6 +566,8 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
@@ -552,6 +590,8 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -575,12 +615,14 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::GnbCommand(command) => Some(gnb::Message::Command(command)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
+        Message::DownlinkNotSent(downlink) => Some(gnb::Message::NotSent(downlink)),
         Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::UplinkNotSent(_)
         | Message::N6(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
@@ -594,6 +636,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
 fn to_phone(message: Message) -> Option<ue::Message> {
     match message {
         Message::Downlink(downlink) => Some(ue::Message::Downlink(downlink_to_phone(downlink))),
+        Message::UplinkNotSent(uplink) => Some(ue::Message::NotSent(uplink_to_phone(uplink))),
         Message::Command(command) => Some(ue::Message::Command(command)),
         Message::N2(_)
         | Message::N2Lost
@@ -605,6 +648,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::DownlinkNotSent(_)
         | Message::N3(_)
         | Message::N6(_)
         | Message::Uplink(_)
@@ -663,10 +707,19 @@ fn phone_timer(timer: Timer) -> Option<ue::Timer> {
 /// may depend on the other.
 fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
     match downlink {
-        Downlink::Reject => ue::Downlink::Reject,
+        Downlink::Reject { wait } => ue::Downlink::Reject { wait },
         Downlink::Nas(nas) => ue::Downlink::Nas(nas),
-        Downlink::Data { session, packet } => ue::Downlink::Data { session, packet },
+        Downlink::Data {
+            session,
+            flow,
+            packet,
+        } => ue::Downlink::Data {
+            session,
+            flow,
+            packet,
+        },
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
+        Downlink::SessionReleased { session } => ue::Downlink::SessionReleased { session },
         Downlink::HandOver {
             to,
             command,
@@ -699,10 +752,19 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
 
 fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
     match downlink {
-        ue::Downlink::Reject => Downlink::Reject,
+        ue::Downlink::Reject { wait } => Downlink::Reject { wait },
         ue::Downlink::Nas(nas) => Downlink::Nas(nas),
-        ue::Downlink::Data { session, packet } => Downlink::Data { session, packet },
+        ue::Downlink::Data {
+            session,
+            flow,
+            packet,
+        } => Downlink::Data {
+            session,
+            flow,
+            packet,
+        },
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
+        ue::Downlink::SessionReleased { session } => Downlink::SessionReleased { session },
         ue::Downlink::HandOver {
             to,
             command,
@@ -730,6 +792,52 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
         ue::Downlink::NoConnection => Downlink::NoConnection,
+    }
+}
+
+fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
+    match uplink {
+        ue::Uplink::Connect { cause, s_tmsi, nas } => Uplink::Connect { cause, s_tmsi, nas },
+        ue::Uplink::Nas(nas) => Uplink::Nas(nas),
+        ue::Uplink::Data {
+            session,
+            flow,
+            packet,
+        } => Uplink::Data {
+            session,
+            flow,
+            packet,
+        },
+        ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
+        ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
+        ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
+        ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
+        ue::Uplink::Listen(identity) => Uplink::Listen(identity),
+        ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
+        ue::Uplink::Release => Uplink::Release,
+    }
+}
+
+fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
+    match uplink {
+        Uplink::Connect { cause, s_tmsi, nas } => ue::Uplink::Connect { cause, s_tmsi, nas },
+        Uplink::Nas(nas) => ue::Uplink::Nas(nas),
+        Uplink::Data {
+            session,
+            flow,
+            packet,
+        } => ue::Uplink::Data {
+            session,
+            flow,
+            packet,
+        },
+        Uplink::HearsBetter(gnb) => ue::Uplink::HearsBetter(gnb),
+        Uplink::Arrive { identity, code } => ue::Uplink::Arrive { identity, code },
+        Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
+        Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
+        Uplink::Listen(identity) => ue::Uplink::Listen(identity),
+        Uplink::StopListening(identity) => ue::Uplink::StopListening(identity),
+        Uplink::Release => ue::Uplink::Release,
     }
 }
 
@@ -852,6 +960,7 @@ impl From<gnb::Message> for Message {
             gnb::Message::XnU(datagram) => Self::XnU(datagram),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),
+            gnb::Message::NotSent(downlink) => Self::DownlinkNotSent(downlink),
         }
     }
 }
@@ -860,29 +969,9 @@ impl From<ue::Message> for Message {
     fn from(message: ue::Message) -> Self {
         match message {
             ue::Message::Command(command) => Self::Command(command),
-            ue::Message::Uplink(uplink) => Self::Uplink(match uplink {
-                ue::Uplink::Connect { cause, s_tmsi, nas } => {
-                    Uplink::Connect { cause, s_tmsi, nas }
-                }
-                ue::Uplink::Nas(nas) => Uplink::Nas(nas),
-                ue::Uplink::Data {
-                    session,
-                    flow,
-                    packet,
-                } => Uplink::Data {
-                    session,
-                    flow,
-                    packet,
-                },
-                ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-                ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
-                ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
-                ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
-                ue::Uplink::Listen(identity) => Uplink::Listen(identity),
-                ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
-                ue::Uplink::Release => Uplink::Release,
-            }),
+            ue::Message::Uplink(uplink) => Self::Uplink(uplink_from_phone(uplink)),
             ue::Message::Downlink(downlink) => Self::Downlink(downlink_from_phone(downlink)),
+            ue::Message::NotSent(uplink) => Self::UplinkNotSent(uplink_from_phone(uplink)),
         }
     }
 }

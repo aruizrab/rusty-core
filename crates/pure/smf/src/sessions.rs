@@ -4,9 +4,9 @@ use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::pfcp::{
-    Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags, ReportType,
-    Seid, SessionDeletionRequest, SessionEstablishmentRequest, SessionModificationRequest,
-    SessionReportRequest, SessionReportResponse,
+    self, Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags,
+    ReportType, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
+    SessionModificationRequest, SessionReportRequest, SessionReportResponse,
     delivery::{Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -265,6 +265,8 @@ impl Smf {
                 }
             }
             _ if then_delete => self.deleted(id, ctx),
+            // It ends with the association below, and can be asked for again after that.
+            _ if response.cause == Cause::NoEstablishedPfcpAssociation => {}
             _ => {
                 self.sessions.remove(&id);
                 let operation = Operation::Establish;
@@ -430,6 +432,55 @@ impl Smf {
         self.sessions.remove(&id);
         ctx.emit(|| Event::SessionDeleted(id));
         self.user_plane_changed(id, &Change::Gone, ctx);
+    }
+
+    /// A UPF answers something that the SMF gave up, or asked in its former life. If that created a
+    /// session, nobody else would ever delete it.
+    pub(crate) fn answered_late(
+        &mut self,
+        upf: NodeId,
+        response: pfcp::Message,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let is_known = |id| self.sessions.contains_key(&id);
+        let is_asked = matches!(
+            self.associations.get(&upf),
+            Some(Association::Requested { .. } | Association::Up { .. })
+        );
+        let created = match response.body {
+            Body::SessionEstablishmentResponse(created) if created.cause.is_accepted() => created,
+            _ => return ctx.emit(|| Event::Ignored),
+        };
+        // It can be a copy of an answer that arrived before. If the UPF has not been asked for an
+        // association since, that deletes everything.
+        let Some(FSeid { seid: remote, .. }) = created.up_seid else {
+            return ctx.emit(|| Event::Ignored);
+        };
+        if response.header.session.is_none_or(is_known) || !is_asked {
+            return ctx.emit(|| Event::Ignored);
+        }
+        let (request, purpose) = (SessionDeletionRequest {}, Purpose::DeleteUnknown);
+        let result = self
+            .delivery
+            .request(upf, Some(remote), request, purpose, ctx);
+        if let Err(error) = result {
+            ctx.emit(|| Event::NotSent(error));
+        }
+    }
+
+    pub(crate) fn unknown_deleted(
+        &mut self,
+        upf: NodeId,
+        result: &Result<Body, Failure>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match result {
+            Ok(Body::SessionDeletionResponse(response)) if self.is_associated(upf) => {
+                self.check_association(upf, response.cause, ctx);
+            }
+            Ok(_) => {}
+            Err(_) => self.unusable(upf, result, ctx),
+        }
     }
 
     /// Nobody knows whether the UPF did what it was asked for. Starting anew is the only

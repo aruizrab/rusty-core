@@ -64,15 +64,18 @@ fn restore(snapshot: &Snapshot, observer: &mut impl Observer<AnyNode>) -> Playba
     playback
 }
 
-/// Records a run while `play` plays it.
-fn record(playback: &Playback, play: impl FnOnce(&mut dyn Observer<AnyNode>)) -> Dataset<Vec<u8>> {
+/// Records a run while `play` plays it, which returns where it got to.
+fn record(
+    playback: &Playback,
+    play: impl FnOnce(&mut dyn Observer<AnyNode>) -> Playback,
+) -> Dataset<Vec<u8>> {
     let names: BTreeMap<_, _> = playback.simulation().names.clone();
     let addresses = playback.simulation().addresses.clone();
     let create = |_: &str| Ok(Vec::new());
     let (scenario, yaml) = (playback.scenario(), playback.yaml());
     let mut recorder = Recorder::new(scenario, yaml, names, addresses, create).unwrap();
-    play(&mut recorder);
-    recorder.finish().unwrap()
+    let end = play(&mut recorder);
+    recorder.finish(Some(end.simulation())).unwrap()
 }
 
 #[test]
@@ -81,6 +84,7 @@ fn pausing_anywhere_changes_nothing() {
         let mut whole = start(yaml);
         let expected = record(&whole.clone(), |mut recorder| {
             to_the_end(&mut whole, &mut recorder);
+            whole.clone()
         });
         let state = whole.snapshot().unwrap();
 
@@ -98,6 +102,7 @@ fn pausing_anywhere_changes_nothing() {
                     break;
                 }
             }
+            paused.clone()
         });
 
         assert_eq!(paused.snapshot().unwrap(), state);
@@ -112,6 +117,7 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
         let mut whole = start(yaml);
         let expected = record(&whole.clone(), |mut recorder| {
             to_the_end(&mut whole, &mut recorder);
+            whole.clone()
         });
 
         let steps = whole.place().steps;
@@ -129,6 +135,7 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
                 assert_eq!(restored.place(), original.place());
                 assert_eq!(restored.snapshot().unwrap(), snapshot);
                 to_the_end(&mut restored, &mut recorder);
+                restored
             });
 
             assert_eq!(dataset.checksum, expected.checksum, "saved at step {at}");

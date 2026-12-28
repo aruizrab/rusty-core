@@ -22,11 +22,14 @@ use rusty_core_codec::{
     pfcp::{self, CreatedPdr, Seid, Tunnel},
     sbi::{
         Request, RequestId, Response, namf,
-        nsmf::{self, CreateError, NotifySmContextStatus, SmContextRef, UpdateError, Updated},
+        nsmf::{
+            self, CreateError, NotifySmContextStatus, ReleaseError, SmContextCreated, SmContextRef,
+            ToGnb, UpdateError, Updated,
+        },
         nudm::{self, DeregisterSmf},
     },
 };
-use rusty_core_node::{Ctx, NodeId, TimerId};
+use rusty_core_node::{Ctx, NodeId, Time, TimerId};
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -118,7 +121,11 @@ enum Stage {
         terms: Terms,
         /// The message that accepts the session.
         accept: NasContainer,
+        /// Until when it tries again if the UPF does not have the session.
+        until: Time,
     },
+    /// The UPF had restarted. It is asked, or asked again, after the next association.
+    Waiting { terms: Terms, until: Time },
     /// The AMF was asked to tell the phone and the gNB.
     Offering(Offer),
     /// The phone was registering, so the AMF has to be asked again.
@@ -354,6 +361,16 @@ fn answer_other_session(message: &sm::Message) -> Option<NasContainer> {
 }
 
 impl Smf {
+    /// The data sessions that it has a context for, with the address of each that has one.
+    pub fn data_sessions(&self) -> impl Iterator<Item = (Supi, PduSessionId, Option<Ipv4Addr>)> {
+        self.data_sessions.contexts.values().map(|session| {
+            let planes = &self.data_sessions.user_planes;
+            let plane = session.user_plane.and_then(|seid| planes.get(&seid));
+            let address = plane.map(|plane| plane.address);
+            (session.supi, session.session, address)
+        })
+    }
+
     pub(crate) fn receive_nsmf(
         &mut self,
         from: NodeId,
@@ -369,7 +386,10 @@ impl Smf {
                     self.close(id, End::ByAmf, ctx);
                     Ok(())
                 } else {
-                    Err(nsmf::Error::ContextNotFound)
+                    Err(ReleaseError {
+                        error: nsmf::Error::ContextNotFound,
+                        recovery_time: self.recovery_time,
+                    })
                 };
                 let response = request.respond(result);
                 let response = nsmf::Message::ReleaseSmContextResponse(response);
@@ -537,7 +557,10 @@ impl Smf {
             // The gNB or the AMF did not answer, or an answer was lost.
             Stage::Activating => self.give_up_activating(id, None, ctx),
             // The UPF or the loss of its association ends these.
-            Stage::Creating { .. } | Stage::Connecting { .. } | Stage::Suspending { .. } => {}
+            Stage::Creating { .. }
+            | Stage::Waiting { .. }
+            | Stage::Connecting { .. }
+            | Stage::Suspending { .. } => {}
         }
     }
 
@@ -562,10 +585,11 @@ impl Smf {
                 ..
             } = plane;
             self.data_sessions.give_back(slice, &dnn, address);
-            let session = context.and_then(|id| self.data_sessions.contexts.get_mut(&id));
-            if let Some(session) = session {
-                session.user_plane = None;
-                session.end_relay(ctx);
+            if let Some(id) = context {
+                if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+                    session.user_plane = None;
+                }
+                self.relay_lost(id, ctx);
             }
         }
         // Otherwise the SMF wanted this, or could not prevent it.
@@ -576,6 +600,7 @@ impl Smf {
             Change::Created(created) => self.user_plane_created(id, created, ctx),
             Change::Modified => self.user_plane_modified(id, ctx),
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
+            Change::Gone if self.try_again(id, ctx) => {}
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }
     }
@@ -596,7 +621,7 @@ impl Smf {
                 };
                 let error = nsmf::Error::UpfNotResponding;
                 for update in session.stage.updates() {
-                    answer_update(update, Err(update_error(error)), ctx);
+                    self.answer_update(update, Err(update_error(error)), ctx);
                 }
                 self.enter(id, stage, None, ctx);
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
@@ -605,18 +630,19 @@ impl Smf {
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
             // They have none.
-            Stage::Checking { .. } | Stage::Authorizing { .. } | Stage::Releasing(_) => {}
+            Stage::Checking { .. }
+            | Stage::Authorizing { .. }
+            | Stage::Waiting { .. }
+            | Stage::Releasing(_) => {}
         }
     }
 
     /// Has the UPF delete what it has for a session. The address is free again once that is
     /// done.
     fn drop_user_plane(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
-        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
-            return;
-        };
-        session.end_relay(ctx);
-        let Some(seid) = session.user_plane.take() else {
+        self.relay_lost(id, ctx);
+        let session = self.data_sessions.contexts.get_mut(&id);
+        let Some(seid) = session.and_then(|session| session.user_plane.take()) else {
             return;
         };
         if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
@@ -650,7 +676,11 @@ impl Smf {
             ctx.cancel_timer(timer);
         }
         if data.is_registered {
-            let operation = DeregisterSmf { supi, session };
+            let operation = DeregisterSmf {
+                supi,
+                session,
+                recovery_time: self.recovery_time,
+            };
             let request = |id| nudm::Message::DeregisterSmf(Request { id, operation }).into();
             self.tell(self.config.udm, request, ctx);
         }
@@ -670,14 +700,14 @@ impl Smf {
         match data.stage {
             Stage::Checking { create, .. } | Stage::Authorizing { create, .. } => {
                 let error = nsmf::Error::SystemFailure;
-                answer_creation(create, Err(CreateError { error, nas: None }), ctx);
+                self.answer_creation(create, Err((error, None)), ctx);
                 // This AMF never learned the name of the context.
                 end = End::ByAmf;
             }
             stage => {
                 let error = nsmf::Error::ContextNotFound;
                 for update in stage.updates() {
-                    answer_update(update, Err(update_error(error)), ctx);
+                    self.answer_update(update, Err(update_error(error)), ctx);
                 }
             }
         }
@@ -703,22 +733,63 @@ impl Smf {
     }
 }
 
-fn answer_creation(to: Asker, result: Result<SmContextRef, CreateError>, ctx: &mut Ctx<'_, Smf>) {
-    let id = to.request;
-    let response = nsmf::Message::CreateSmContextResponse(Response { id, result });
-    ctx.send(to.node, response.into());
+/// Why something about a session could not be done, for the AMF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NotUpdated {
+    error: nsmf::Error,
+    /// A message for the phone.
+    nas: Option<NasContainer>,
+    /// What the gNB has to do.
+    gnb: Option<ToGnb>,
 }
 
-fn answer_update(to: Asker, result: Result<Updated, UpdateError>, ctx: &mut Ctx<'_, Smf>) {
-    let id = to.request;
-    let response = nsmf::Message::UpdateSmContextResponse(Response { id, result });
-    ctx.send(to.node, response.into());
-}
-
-const fn update_error(error: nsmf::Error) -> UpdateError {
-    UpdateError {
+const fn update_error(error: nsmf::Error) -> NotUpdated {
+    NotUpdated {
         error,
         nas: None,
         gnb: None,
+    }
+}
+
+/// Everything that answers an AMF says when this SMF started, unless the context proves it.
+impl Smf {
+    fn answer_creation(
+        &self,
+        to: Asker,
+        result: Result<SmContextRef, (nsmf::Error, Option<NasContainer>)>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let recovery_time = self.recovery_time;
+        let result = match result {
+            Ok(context) => Ok(SmContextCreated {
+                context,
+                recovery_time,
+            }),
+            Err((error, nas)) => Err(CreateError {
+                error,
+                nas,
+                recovery_time,
+            }),
+        };
+        let id = to.request;
+        let response = nsmf::Message::CreateSmContextResponse(Response { id, result });
+        ctx.send(to.node, response.into());
+    }
+
+    fn answer_update(
+        &self,
+        to: Asker,
+        result: Result<Updated, NotUpdated>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let result = result.map_err(|NotUpdated { error, nas, gnb }| UpdateError {
+            error,
+            nas,
+            gnb,
+            recovery_time: self.recovery_time,
+        });
+        let id = to.request;
+        let response = nsmf::Message::UpdateSmContextResponse(Response { id, result });
+        ctx.send(to.node, response.into());
     }
 }

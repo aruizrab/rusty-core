@@ -198,6 +198,34 @@ fn lost_messages_do_no_harm_and_cannot_be_delivered_late() {
 }
 
 #[test]
+fn a_sender_can_read_what_it_sent_lately() {
+    let (_, mut network) = pair(NasAlgorithm::Aes);
+    let message = status(GmmCause::IllegalUe);
+    let mut sent: Vec<_> = (0..300)
+        .map(|_| network.protect(&message).unwrap())
+        .collect();
+    for (count, octets) in sent.iter().enumerate() {
+        let read = network.open_own(octets);
+        if count < 300 - 256 {
+            assert_eq!(read, Err(OpenError::NotAuthentic));
+        } else {
+            let (own, own_message) = read.unwrap();
+            assert_eq!(usize::try_from(u32::from(own)), Ok(count));
+            assert_eq!(own_message, message);
+        }
+    }
+    let last = sent.last_mut().unwrap();
+    *last.last_mut().unwrap() ^= 1;
+    assert_eq!(network.open_own(last), Err(OpenError::NotAuthentic));
+    // Not what the other side sent, or would send later.
+    let (mut phone, fresh) = pair(NasAlgorithm::Aes);
+    let theirs = phone.protect(&message).unwrap();
+    assert_eq!(network.open_own(&theirs), Err(OpenError::NotAuthentic));
+    assert_eq!(fresh.open_own(&sent[0]), Err(OpenError::NotAuthentic));
+    assert_eq!(network.open_own(&[]), Err(OpenError::NotProtected));
+}
+
+#[test]
 fn a_changed_message_is_refused_and_does_no_harm() {
     let (mut phone, mut network) = pair(NasAlgorithm::Aes);
     let message = status(GmmCause::IllegalUe);

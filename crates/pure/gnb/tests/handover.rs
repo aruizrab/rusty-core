@@ -938,6 +938,25 @@ fn a_request_that_cannot_be_understood_is_a_refusal() {
     assert_eq!(*reported, HandoverCause::N2(cause));
 }
 
+#[test]
+fn a_full_gnb_takes_no_phone() {
+    let mut bench = Bench::ready();
+    let gnb = bench.0.node_mut(GNB).unwrap();
+    gnb.set_most_phones(Some(0));
+    let done = bench.amf(request(vec![to_take_over(5, &wanted())]));
+    let cause = failed(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
+    let [
+        Did::Reported(Event::Full),
+        Did::ToAmf(Ngap::HandoverFailure(failure)),
+        Did::Reported(Event::PhoneNotTaken { .. }),
+    ] = &done[..]
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(failure.cause, Some(cause));
+    assert_eq!(bench.gnb().known_phones(), 0);
+}
+
 /// Each one needs an identity of 16 bits.
 #[test]
 fn only_so_many_phones_can_be_on_their_way() {

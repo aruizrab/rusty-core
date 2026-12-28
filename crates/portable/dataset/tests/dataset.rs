@@ -56,7 +56,10 @@ fn record(yaml: &str, watch: impl Observer<AnyNode>) -> Dataset<Vec<u8>> {
     let mut observers = (recorder.expect("memory can be written"), watch);
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut observers);
-    observers.0.finish().expect("memory can be written")
+    observers
+        .0
+        .finish(Some(&simulation))
+        .expect("memory can be written")
 }
 
 fn json(dataset: &Dataset<Vec<u8>>, name: &str) -> Value {
@@ -475,7 +478,8 @@ fn the_manifest_describes_every_other_file() {
             "n2.pcapng",
             "n3.pcapng",
             "n4.pcapng",
-            "scenario.yaml"
+            "scenario.yaml",
+            "validation.json"
         ]
     );
     assert_eq!(manifest["tables"]["schema"], 2);
@@ -565,7 +569,8 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
             "events.parquet",
             "manifest.json",
             "metrics.txt",
-            "scenario.yaml"
+            "scenario.yaml",
+            "validation.json"
         ]
     );
 }
@@ -1345,7 +1350,7 @@ fn a_full_disk_never_leaves_a_dataset_that_looks_complete() {
         .and_then(|mut recorder| {
             let end = Time::ZERO.after(scenario.stop.at);
             simulation.sim.run_until(end, &mut recorder);
-            recorder.finish()
+            recorder.finish(Some(&simulation))
         });
 
         assert_eq!(result.is_ok(), space == needed, "{space}");
@@ -1406,7 +1411,7 @@ fn record_copies(yaml: &str, left_out: Range<u64>) -> Dataset<Vec<u8>> {
     };
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut copies);
-    copies.recorder.finish().unwrap()
+    copies.recorder.finish(Some(&simulation)).unwrap()
 }
 
 /// If a fault struck a message, the row of its arrival needs it.

@@ -52,7 +52,7 @@ struct Keeper {
     size: Arc<AtomicU64>,
     limit: Option<u64>,
     /// What completing it gave, if it is complete because it was full.
-    full: Option<io::Result<String>>,
+    full: Option<io::Result<Completed>>,
 }
 
 type FileRecorder = Recorder<BufWriter<Counted>, Create>;
@@ -167,9 +167,17 @@ fn remove_empty(directories: &[PathBuf]) {
     }
 }
 
+/// What there is to say about a complete recording.
+pub(crate) struct Completed {
+    /// SHA-256 of the manifest.
+    pub(crate) checksum: String,
+    /// Why the dataset is not valid. Empty if it is.
+    pub(crate) problems: Vec<String>,
+}
+
 /// Records a simulation in a new directory while `run` runs it, and returns what that returned
-/// and the checksum. `yaml` is the text of the scenario, and `jobs` how many simulations go on at
-/// the same time.
+/// and what there is to say about the recording. `yaml` is the text of the scenario, and `jobs`
+/// how many simulations go on at the same time.
 pub(crate) fn record<T>(
     directory: &Path,
     scenario: &Scenario,
@@ -177,15 +185,15 @@ pub(crate) fn record<T>(
     jobs: usize,
     simulation: &mut Simulation,
     run: impl FnOnce(&mut Simulation, &mut Recording) -> T,
-) -> Result<(T, String), String> {
+) -> Result<(T, Completed), String> {
     let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |create| Recorder::new(scenario, yaml, names, addresses, create);
     let mut recording =
         Recording::start(directory, &Options::simulation(jobs), new).map_err(cannot_record)?;
     let result = run(simulation, &mut recording);
-    let checksum = recording.finish().map_err(cannot_record)?;
-    Ok((result, checksum))
+    let completed = recording.finish(Some(simulation)).map_err(cannot_record)?;
+    Ok((result, completed))
 }
 
 /// Who can read a recording.
@@ -335,7 +343,7 @@ impl Recording {
 
     /// Whether the files were as large as they may get, and what completing them gave then.
     #[cfg(target_os = "linux")]
-    pub(crate) fn take_full(&mut self) -> Option<io::Result<String>> {
+    pub(crate) fn take_full(&mut self) -> Option<io::Result<Completed>> {
         self.ended_keeper()?.full.take()
     }
 
@@ -355,9 +363,10 @@ impl Recording {
     }
 
     /// Completes the directory and returns the checksum of the dataset.
-    pub(crate) fn finish(mut self) -> io::Result<String> {
+    pub(crate) fn finish(mut self, end: Option<&Simulation>) -> io::Result<Completed> {
         let gone = || io::Error::other("it is complete already");
-        self.keeper().map_or_else(|| Err(gone()), Keeper::finish)
+        self.keeper()
+            .map_or_else(|| Err(gone()), |keeper| keeper.finish(end))
     }
 }
 
@@ -392,7 +401,7 @@ impl Keeper {
         if let Some(recorder) = &mut self.recorder {
             recorder.event(event);
             if self.is_full() {
-                self.full = Some(self.finish());
+                self.full = Some(self.finish(None));
             }
         }
     }
@@ -415,7 +424,7 @@ impl Keeper {
     }
 
     /// Completes the files, unless that has happened already.
-    fn finish(&mut self) -> io::Result<String> {
+    fn finish(&mut self, end: Option<&Simulation>) -> io::Result<Completed> {
         let recorder = self.recorder.take();
         let recorder = recorder.ok_or_else(|| io::Error::other("it is complete already"))?;
         let since_1970 = self.started_at.duration_since(UNIX_EPOCH);
@@ -427,7 +436,11 @@ impl Keeper {
         };
         let host = serde_json::to_string_pretty(&host)? + "\n";
         fs::write(self.directory.join("host.json"), host)?;
-        Ok(recorder.finish()?.checksum)
+        let dataset = recorder.finish(end)?;
+        Ok(Completed {
+            checksum: dataset.checksum,
+            problems: dataset.problems,
+        })
     }
 }
 

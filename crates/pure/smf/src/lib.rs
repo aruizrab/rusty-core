@@ -99,6 +99,9 @@
 //! The SMF controls them over N4 with PFCP (TS 29.244). [`Smf::establish`],
 //! [`Smf::modify`] and [`Smf::delete`] are what data sessions use.
 //!
+//! A UPF that restarted has lost its sessions, so they end. A session that a phone asks for before
+//! the next association waits for that one, or takes another UPF at once.
+//!
 //! ```text
 //! SMF                               UPF
 //!  │── Heartbeat ──────────────────>│   when did the UPF start?
@@ -118,9 +121,15 @@
 //! lost, and sets up a new association. That makes the UPF delete whatever it still has
 //! (TS 29.244 §6.2.6.2.2), so both start again with the same: nothing.
 //!
-//! One gap remains, and PFCP offers nothing to close it: the UPF cannot tell that a
-//! request is outdated if it arrives after the new association. It may then keep a
-//! session that the SMF does not know, until the next association.
+//! The UPF cannot tell that a request is outdated if it arrives after the new association. It
+//! then creates a session that the SMF does not know, for example one of before a restart of the
+//! SMF. The SMF deletes that as soon as the UPF answers. If the answer is lost, the UPF keeps it
+//! until the next association. A late request to set up or release an association can also delete
+//! sessions that the SMF still has (issue #164).
+//!
+//! An AMF that restarts has no sessions any more either. Its next request for one says when it
+//! started, and the SMF then ends all that it asked for before (TS 23.527 §6.4.2). The SMF says
+//! the same to AMFs, the UDM and the PCF, because they have to do so when the SMF restarts.
 
 #![no_std]
 
@@ -137,9 +146,12 @@ mod sessions;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::net::Ipv4Addr;
 
-use rusty_core_codec::pfcp::{
-    self, Body, Seid, Timestamp,
-    delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+use rusty_core_codec::{
+    pfcp::{
+        self, Body, Seid, Timestamp,
+        delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
+    },
+    sbi::{Peers, RecoveryTime},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{Dnn, Snssai};
@@ -151,7 +163,7 @@ pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
     Timer,
 };
-pub use policy::{Anchor, DataNetwork, SharedAddresses};
+pub use policy::{Anchor, DataNetwork, NoUpf, SharedAddresses, UpfChoice, UpfReason};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
 
@@ -182,10 +194,17 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Smf {
     config: Config,
-    /// When it started, which tells peers whether it restarted.
+    /// When it started, which tells UPFs whether it restarted.
     started: Timestamp,
+    /// The same for the other functions.
+    recovery_time: RecoveryTime,
+    /// When the AMFs started that ask for sessions.
+    amfs: Peers,
     delivery: Delivery<Purpose>,
     associations: BTreeMap<NodeId, Association>,
+    /// The UPFs that restarted and work again, but have no association yet. Sessions wait for it, so
+    /// whatever ends the tries to set it up must call `end_waiting`.
+    returning: BTreeSet<NodeId>,
     /// By the identifier that the SMF chose.
     sessions: BTreeMap<Seid, Session>,
     next_session: u64,
@@ -203,6 +222,8 @@ enum Purpose {
     /// Only the rules of its tunnel between two gNBs.
     ChangeRelay(Seid),
     Delete(Seid),
+    /// A session that the SMF does not know, see [`Smf::answered_late`].
+    DeleteUnknown,
 }
 
 impl Smf {
@@ -215,9 +236,12 @@ impl Smf {
         policy::check_addresses(&config.networks)?;
         Ok(Self {
             started: config.epoch,
+            recovery_time: RecoveryTime::ZERO,
+            amfs: Peers::default(),
             config,
             delivery: Delivery::default(),
             associations: BTreeMap::new(),
+            returning: BTreeSet::new(),
             sessions: BTreeMap::new(),
             next_session: 0,
             data_sessions: DataSessions::default(),
@@ -229,13 +253,21 @@ impl Smf {
         self.sessions.keys().copied()
     }
 
-    fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
-        self.started = self.config.epoch.after(ctx.now().since(Time::ZERO));
+    /// Takes note of when it started, before the first input. That can be a message, if one
+    /// arrives at the instant of a restart.
+    fn begin(&mut self, now: Time) {
+        let since = now.since(Time::ZERO);
+        self.started = self.config.epoch.after(since);
+        self.recovery_time = RecoveryTime::at(now);
         // Identifiers from before a restart must not name new sessions, or a late
-        // message would reach the wrong one.
-        let first = u64::from(self.started.0) << 32 | 1;
+        // message would reach the wrong one. The fraction of the second tells two restarts
+        // apart that follow each other quickly.
+        let first = (u64::from(self.started.0) << 32) + u64::from(since.subsec_nanos()) + 1;
         self.next_session = first;
         self.data_sessions.start(first);
+    }
+
+    fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
         self.delivery.start(ctx);
         for upf in self.config.upfs.clone() {
             self.associate(upf, ctx);
@@ -257,6 +289,7 @@ impl Smf {
             }
             Arrival::Response(purpose, result) => self.answered(from, purpose, result, ctx),
             Arrival::Repeated => {}
+            Arrival::Unasked(response) => self.answered_late(from, response.message, ctx),
             Arrival::Discarded => ctx.emit(|| Event::Ignored),
         }
     }
@@ -301,6 +334,7 @@ impl Smf {
             Purpose::Modify(session) => self.modification_answered(upf, session, result, ctx),
             Purpose::ChangeRelay(session) => self.relay_changed(upf, session, result, ctx),
             Purpose::Delete(session) => self.deletion_answered(upf, session, result, ctx),
+            Purpose::DeleteUnknown => self.unknown_deleted(upf, &result, ctx),
         }
     }
 
@@ -344,6 +378,9 @@ impl Node for Smf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        if self.next_session == 0 {
+            self.begin(ctx.now());
+        }
         match input {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {

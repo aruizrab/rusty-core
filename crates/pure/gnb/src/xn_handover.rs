@@ -330,7 +330,7 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
-        if let Err(cause) = self.can_take(gnb, &request) {
+        if let Err(cause) = self.can_take(gnb, &request, ctx) {
             refuse(gnb, source_id, cause, ignored, ctx);
             return;
         }
@@ -382,7 +382,12 @@ impl Gnb {
     }
 
     /// Why the gNB cannot take the phone. The specification leaves the causes to us.
-    fn can_take(&self, gnb: NodeId, request: &HandoverRequest) -> Result<(), Cause> {
+    fn can_take(
+        &mut self,
+        gnb: NodeId,
+        request: &HandoverRequest,
+        ctx: &mut Ctx<'_>,
+    ) -> Result<(), Cause> {
         let here = self.config.location();
         let cause = if self.setup != Setup::Complete || !self.links.is_up(gnb) {
             return Err(WRONG_STATE);
@@ -396,6 +401,8 @@ impl Gnb {
             // No two phones have the same number there. The gNB may still wait for the AMF to end
             // an older connection of this one, or for this one to come from another gNB.
             CauseRadioNetwork::Unspecified
+        } else if !self.finds_room(ctx) {
+            CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell
         } else {
             return Ok(());
         };
