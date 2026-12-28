@@ -343,6 +343,43 @@ fn a_change_of_the_sessions_comes_first() {
     assert_eq!(done[0], Did::Reported(refused));
 }
 
+/// The other gNB would not hear of it (TS 38.413 §8.3.4).
+#[test]
+fn a_change_of_the_limit_comes_first() {
+    let limit = |rate| {
+        let rate = BitRate::new(rate).unwrap();
+        ngap::UeContextModificationRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: HERE,
+            ue_ambr: Some(Ambr {
+                downlink: rate,
+                uplink: rate,
+            }),
+        }
+    };
+    let mut bench = with_session();
+    bench.phone(PHONE, BETTER);
+    let change = limit(44_000);
+    let done = bench.amf(change.clone());
+    let cause = CauseRadioNetwork::ProcedureCancelled;
+    assert_eq!(done[..2], [cancel(1, None, cause), stays(radio(cause))]);
+    let again = request(&bench.phone(PHONE, BETTER), OTHER_GNB);
+    assert_eq!(Some(again.context.ambr), change.ue_ambr);
+
+    let mut bench = sent_away();
+    let before = bench.gnb().limit(PHONE);
+    let refusal = ngap::UeContextModificationFailure {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: HERE,
+        cause: Some(ngap::Cause::RadioNetwork(
+            ngap::CauseRadioNetwork::XnHandoverTriggered,
+        )),
+        diagnostics: None,
+    };
+    assert_eq!(bench.amf(change), [Did::ToAmf(refusal.into())]);
+    assert_eq!(bench.gnb().limit(PHONE), before);
+}
+
 #[test]
 fn what_the_amf_says_about_handovers_is_not_about_one_over_xn() {
     let mut bench = with_session();
@@ -613,6 +650,33 @@ fn a_request_of_the_amf_does_not_replace_one_over_xn() {
     let cause = HandoverCause::N2(ngap::Cause::RadioNetwork(cause));
     assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
     assert_eq!(bench.phone(PHONE, Uplink::Arrive(identity)).len(), 4);
+}
+
+/// The AMF gives this gNB all that the next one has to know (TS 38.413 §9.2.3.4).
+#[test]
+fn a_phone_that_came_over_the_amf_can_go_on_over_xn() {
+    let mut bench = connected();
+    let done = bench.amf(request_of_amf(vec![ngap::SessionToTakeOver {
+        session: session(5),
+        slice: config().slices[0],
+        transfer: wanted().encode().unwrap(),
+    }]));
+    let Some(Did::ToAmf(ngap::Message::HandoverRequestAcknowledge(answer))) = done.first() else {
+        panic!("{done:?}");
+    };
+    let container = ngap::TargetContainer::decode(&answer.container.0).unwrap();
+    let command = rrc::HandoverCommand::decode(&container.rrc.0).unwrap();
+    bench.phone(PHONE, Uplink::Arrive(command.identity));
+    bench.run_until(after(20));
+    let request = request(&bench.phone(PHONE, BETTER), OTHER_GNB);
+    let cell = |number| TargetCell::new(number, 632_628).unwrap();
+    let here = key::KGnb::from_bytes(NEXT_HOP).for_target(cell(1));
+    assert_eq!(request.guami, handover_request().guami);
+    assert_eq!(request.context.security_capabilities, CAPABILITIES);
+    assert_eq!(
+        request.context.key.as_bytes(),
+        here.for_target(cell(2)).as_bytes()
+    );
 }
 
 fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::HandoverRequest {

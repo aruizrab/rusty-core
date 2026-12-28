@@ -8,6 +8,7 @@ use rusty_core_codec::{
     ngap::{
         self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
     },
+    session::Ambr,
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -267,6 +268,13 @@ pub enum Event {
     PhoneContextSetUp {
         /// The phone.
         phone: NodeId,
+    },
+    /// All data sessions of a phone together may use another rate.
+    PhoneLimited {
+        /// The phone.
+        phone: NodeId,
+        /// The most that they may use now.
+        limit: Ambr,
     },
     /// A phone can use a data session.
     SessionSetUp {
