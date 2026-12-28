@@ -1,7 +1,7 @@
 // Opens a dataset. This runs in a worker, so that the page stays usable meanwhile.
 import { derive, Glimpses, unclearReports } from "./derive.ts";
 import type { Dataset } from "./files.ts";
-import { members } from "./json.ts";
+import { copied, members } from "./json.ts";
 import { openJsonl } from "./jsonl.ts";
 import { type Manifest, readManifest, SCHEMA } from "./manifest.ts";
 import { only } from "./only.ts";
@@ -208,7 +208,8 @@ async function startsOf(run: Run, source: Source, earlier: Glimpses): Promise<Pi
   for (const [at, data] of (await source.data(places)).entries()) {
     const node = starts.get(places[at] as number) as number;
     const number = data && members(data).get("number");
-    if (number) numbers.set(number, node);
+    // No number of 64 bits is longer.
+    if (number && number.length <= 20) numbers.set(copied(number), node);
     const site = data && run.roles[node] === "gnb" && siteOf(node, data);
     if (site) sites.set(node, site);
   }

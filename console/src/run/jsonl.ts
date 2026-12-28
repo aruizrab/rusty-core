@@ -1,6 +1,6 @@
 import { members } from "./json.ts";
 import type { Row } from "./run.ts";
-import type { Content, Source } from "./source.ts";
+import { type Content, MOST_TEXT, type Source, TooMuchText } from "./source.ts";
 
 const NEW_LINE = 10;
 const CHUNK = 1 << 22;
@@ -9,7 +9,7 @@ const LONGEST = 1 << 26;
 
 const decoder = new TextDecoder();
 
-export async function openJsonl(file: File): Promise<Source> {
+export async function openJsonl(file: File, mostText = MOST_TEXT): Promise<Source> {
   const end = await lastTime(file);
   const { events, isExact } = await estimate(file);
   const each = async <T>(places: number[], read: (line: string) => T): Promise<T[]> => {
@@ -52,7 +52,14 @@ export async function openJsonl(file: File): Promise<Source> {
     async content(place) {
       return contentOf(await lineAt(file, place));
     },
-    data: (places) => each(places, (line) => members(line).get("data")),
+    data: (places) => {
+      let octets = 0;
+      return each(places, (line) => {
+        octets += line.length;
+        if (octets > mostText) throw new TooMuchText(file.name);
+        return members(line).get("data");
+      });
+    },
     octets: (places) => each(places, (line) => octetsIn(members(line))),
   };
 }

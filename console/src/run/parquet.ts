@@ -1,7 +1,7 @@
 import { type FileMetaData, parquetMetadataAsync, parquetRead } from "hyparquet";
 import { LIMIT } from "./run.ts";
 import { Damage, decompress } from "./snappy.ts";
-import type { Content, Source } from "./source.ts";
+import { type Content, MOST_TEXT, type Source, TooMuchText } from "./source.ts";
 
 const COLUMNS = ["id", "cause", "label", "time_ns", "node", "peer", "kind", "interface", "name"];
 /** How the pages of a file can be compressed for this. Rusty Core writes the second. */
@@ -9,8 +9,24 @@ const CODECS = new Set<string | undefined>(["UNCOMPRESSED", "SNAPPY"]);
 /** The columns that say what a node is. */
 const EARLIER = ["node", "peer", "kind", "interface", "name"];
 
-// Without these, hyparquet takes octets for text and rounds the numbers in `data`.
-const AS_WRITTEN = { utf8: false, parsers: { jsonFromBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes) } };
+const decoder = new TextDecoder();
+
+/** Takes text out of a file, up to so many octets of it. */
+class Texts {
+  #left: number;
+  readonly #name: string;
+
+  constructor(name: string, most: number) {
+    this.#name = name;
+    this.#left = most;
+  }
+
+  readonly decode = (octets: Uint8Array): string => {
+    this.#left -= octets.length;
+    if (this.#left < 0) throw new TooMuchText(this.#name);
+    return decoder.decode(octets);
+  };
+}
 
 /** A file that is not damaged, but that this cannot read. */
 class Foreign extends Error {}
@@ -20,17 +36,17 @@ async function reading<T>(file: File, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (error instanceof Foreign) throw error;
+    if (error instanceof Foreign || error instanceof TooMuchText) throw error;
     const why = error instanceof Damage ? ` (${error.message})` : "";
     throw new Error(`${file.name} is damaged or was cut short${why}.`, { cause: error });
   }
 }
 
-export function openParquet(file: File): Promise<Source> {
-  return reading(file, () => open(file));
+export function openParquet(file: File, mostText = MOST_TEXT): Promise<Source> {
+  return reading(file, () => open(file, mostText));
 }
 
-async function open(file: File): Promise<Source> {
+async function open(file: File, mostText: number): Promise<Source> {
   const buffer = {
     byteLength: file.size,
     slice: (start: number, end?: number) => file.slice(start, end).arrayBuffer(),
@@ -52,7 +68,12 @@ async function open(file: File): Promise<Source> {
     if (codec) throw new Foreign(`${file.name} is compressed with ${codec}, and the console only reads Snappy.`);
   }
   if (events !== inGroups) throw new Damage(`it says that it has ${events} rows, and its parts have ${inGroups}`);
-  const rowsOf = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
+  const rowsOf = async (
+    columns: string[],
+    rowStart: number,
+    rowEnd: number,
+    texts = new Texts(file.name, mostText),
+  ): Promise<unknown[][]> => {
     const missing = columns.find((name) => !columnsOfFile.has(name));
     if (missing) throw new Foreign(`${file.name} has no column "${missing}".`);
     let found: unknown[][] = [];
@@ -62,7 +83,9 @@ async function open(file: File): Promise<Source> {
       columns,
       rowStart,
       rowEnd,
-      ...AS_WRITTEN,
+      // Without these, hyparquet takes octets for text and rounds the numbers in `data`.
+      utf8: false,
+      parsers: { stringFromBytes: texts.decode, jsonFromBytes: texts.decode },
       compressors: { SNAPPY: decompress },
       onComplete: (complete) => {
         found = complete;
@@ -76,6 +99,7 @@ async function open(file: File): Promise<Source> {
   /** One column of some rows, reading no more groups than it has to. */
   const column = async (name: string, places: number[]): Promise<unknown[]> => {
     const found: unknown[] = [];
+    const texts = new Texts(file.name, mostText);
     let start = 0;
     let next = 0;
     for (const group of metadata.row_groups) {
@@ -84,7 +108,7 @@ async function open(file: File): Promise<Source> {
       while (last < places.length && (places[last] as number) < end) last++;
       if (last > next) {
         const first = places[next] as number;
-        const some = await rows([name], first, (places[last - 1] as number) + 1);
+        const some = await rows([name], first, (places[last - 1] as number) + 1, texts);
         for (; next < last; next++) found.push(some[(places[next] as number) - first]?.[0]);
       }
       start = end;

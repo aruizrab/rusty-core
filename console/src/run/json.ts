@@ -31,6 +31,11 @@ export function members(text: string): Map<string, string> {
   return found;
 }
 
+/** A copy of a short text that was cut out of a longer one, which would otherwise stay in memory with it. */
+export function copied(text: string): string {
+  return [...text].join("");
+}
+
 /** The same JSON on several lines, with every number as it was written. */
 export function indent(text: string): string {
   let out = "";

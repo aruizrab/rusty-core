@@ -8,20 +8,28 @@ export interface Column {
   /** How many values the page says that it has. */
   count?: number;
   /** The octets of the page, instead of the plain values. */
-  page?: { encoding: "PLAIN" | "RLE_DICTIONARY"; octets: number[] };
+  page?: { encoding: keyof typeof ENCODINGS; octets: number[] };
   /** The octets of the page after Snappy, which would come out with this length. */
   snappy?: { octets: number[]; length: number };
   /** The number of another compression that it says it has. */
   codec?: number;
 }
 
+/** The last one can say with a few octets that a value begins as the one before. */
+const ENCODINGS = { PLAIN: 0, RLE_DICTIONARY: 8, DELTA_BYTE_ARRAY: 7 };
+
 type Field = [number: number, type: number, octets: number[]];
 
 const [I32, I64, BINARY, LIST, STRUCT] = [5, 6, 8, 9, 12];
 const MAGIC = octetsOf("PAR1");
 
-/** `rows` is what its only group of rows says that it has, and `total` what the file says. */
-export function parquetFile(columns: Column[], rows = columns[0]?.values.length ?? 0, total = rows): File {
+/** `rows` is what each group of rows says that it has, and `total` what the file says. The groups are all the same. */
+export function parquetFile(
+  columns: Column[],
+  rows = columns[0]?.values.length ?? 0,
+  groups = 1,
+  total = rows * groups,
+): File {
   const file = [...MAGIC];
   const chunks = columns.map((column) => {
     const start = file.length;
@@ -31,7 +39,7 @@ export function parquetFile(columns: Column[], rows = columns[0]?.values.length 
     );
     const stored = column.snappy?.octets ?? column.page?.octets ?? plain;
     const count = column.count ?? column.values.length;
-    const encoding = column.page?.encoding === "RLE_DICTIONARY" ? 8 : 0;
+    const encoding = ENCODINGS[column.page?.encoding ?? "PLAIN"];
     file.push(
       ...struct(
         [1, I32, zigzag(0)],
@@ -68,7 +76,7 @@ export function parquetFile(columns: Column[], rows = columns[0]?.values.length 
     [1, I32, zigzag(1)],
     [2, LIST, list(STRUCT, [struct([4, BINARY, binary("schema")], [5, I32, zigzag(columns.length)]), ...schema])],
     [3, I64, zigzag(total)],
-    [4, LIST, list(STRUCT, [group])],
+    [4, LIST, list(STRUCT, new Array(groups).fill(group))],
   );
   return new File([Uint8Array.from([...file, ...end, ...little(end.length, 4), ...MAGIC])], "events.parquet");
 }

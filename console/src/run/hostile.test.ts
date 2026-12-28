@@ -3,13 +3,18 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, mock, test } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { capture, messagesOf } from "./capture.ts";
 import type { Dataset } from "./files.ts";
+import { openJsonl } from "./jsonl.ts";
 import { load, open } from "./load.ts";
+import { openParquet } from "./parquet.ts";
 import { type Column, parquetFile, varint } from "./parquet-file.ts";
 import { Reader } from "./reader.ts";
 import { TableBuilder } from "./run.ts";
 import { decompress } from "./snappy.ts";
+import type { Source } from "./source.ts";
 
 const example = async (name: string) => readFile(new URL(`../../example/${name}`, import.meta.url));
 const read = async (dataset: Omit<Dataset, "name">) => {
@@ -30,6 +35,7 @@ function table(lies: Partial<Record<string, Partial<Column>>> = {}, rows?: numbe
   return parquetFile(
     Object.entries(columns).map(([name, values]) => ({ name, values, ...lies[name] })),
     rows,
+    1,
     total,
   );
 }
@@ -148,6 +154,100 @@ describe("a table with too much in it", () => {
     assert.throws(() => add(1_000_000), /more than 1,000,000 nodes/);
   });
 
+  test("says a long text again and again", async () => {
+    // The second name is the first 1,000 characters of the first one, and nothing more.
+    const lengths = (first: number, change: number) => [128, 1, 4, 2, ...signed(first), ...signed(change), 0, 0, 0, 0];
+    const octets = [...lengths(0, 1000), ...lengths(1000, -1000), ...new Array(1000).fill(65)];
+    const file = table({ name: { page: { encoding: "DELTA_BYTE_ARRAY", octets } } });
+    const names = async (mostText: number) => (await load(await openParquet(file, mostText), {}, () => {})).run.names;
+    assert.deepEqual(await names(2100), ["A".repeat(1000)]);
+    await assert.rejects(names(2000), /^Error: events\.parquet has more text than fits into the memory of the page\.$/);
+  });
+
+  test("has more `data` than the page can hold, all parts together", async () => {
+    const parquet = new File([await example("events.parquet")], "events.parquet");
+    const lines = new File([await example("events.jsonl")], "events.jsonl");
+    for (const open of [(most?: number) => openParquet(parquet, most), (most?: number) => openJsonl(lines, most)]) {
+      const { events, isExact } = await open();
+      assert.ok(isExact);
+      const places = await placesOf(await open());
+      assert.equal(places.length, events);
+      const all = await (await open()).data(places);
+      const octets = all.reduce((sum, text) => sum + (text?.length ?? 0), 0);
+      await assert.rejects((await open(octets / 2)).data(places), /has more text than fits/);
+    }
+  });
+
+  test("has a long text in each part", async () => {
+    const text = "x".repeat(100);
+    const file = parquetFile(
+      [
+        { name: "time_ns", values: [0] },
+        { name: "data", values: [text] },
+      ],
+      1,
+      3,
+    );
+    assert.deepEqual(await (await openParquet(file, 300)).data([0, 1, 2]), [text, text, text]);
+    await assert.rejects((await openParquet(file, 299)).data([0, 1, 2]), /has more text than fits/);
+  });
+
+  test("does not keep what the first event of a node says for its number", async () => {
+    const setUp = Array.from(
+      { length: 200 },
+      (_, id) =>
+        `{"id":${id + 200},"time_ns":0,"node":"gnb-${id}","peer":"amf","kind":"sent","interface":"n2","name":"NgSetupRequest"}\n`,
+    );
+    const events = Array.from({ length: 200 }, (_, id) => {
+      const number = `1${String(id).padStart(id % 2 === 0 ? 17 : 200_000, "0")}`;
+      return `{"id":${id},"time_ns":0,"node":"gnb-${id}","kind":"started","data":{"number":${number},"more":"${"b".repeat(200_000)}"}}\n`;
+    });
+    const { source } = await open({ name: "hostile", jsonl: new File([...events, ...setUp], "events.jsonl") });
+    events.length = 0;
+    const before = heap();
+    const grown: number[] = [];
+    const data = (places: number[]) => {
+      grown.push(heap() - before);
+      return source.data(places);
+    };
+    await load({ ...source, data }, {}, () => {});
+    // After the first events come the reports that have only a number, and then those about handovers.
+    assert.equal(grown.length, 3);
+    const most = Math.max(...grown);
+    assert.ok(most < 10_000_000, `${most} octets are still in memory`);
+  });
+
+  test("does not keep a long reason of a failed handover for its first 80 characters", async () => {
+    const antenna = { position: { x: 0, y: 0 }, coverage: [] };
+    const told = (id: number, name: string, data: object) => ({
+      id,
+      time_ns: id,
+      node: "gnb-0",
+      kind: "reported",
+      name,
+      data,
+    });
+    const events: object[] = [
+      { id: 0, time_ns: 0, node: "gnb-0", kind: "started", data: { number: 1, antenna } },
+      { id: 1, time_ns: 0, node: "gnb-1", kind: "started", data: { number: 2, antenna } },
+      { id: 2, time_ns: 0, node: "phone", kind: "started", data: { number: 7 } },
+      { id: 3, time_ns: 0, node: "gnb-0", peer: "gnb-1", kind: "sent", interface: "xn", name: "XnSetup" },
+      { id: 4, time_ns: 0, node: "phone", peer: "gnb-0", kind: "sent", interface: "n1", name: "Hello" },
+    ];
+    for (let id = 5; id < 405; id += 2) {
+      events.push({ ...told(id, "HandoverRequested", { phone: 7, to: 2, path: "Xn" }), cause: 4 });
+      events.push({ ...told(id + 1, "HandoverFailed", { phone: 7, cause: "b".repeat(200_000) }), cause: 4 });
+    }
+    const file = jsonl(...events);
+    events.length = 0;
+    const before = heap();
+    const { run } = await read({ jsonl: file });
+    assert.equal(run.radio?.handovers.length, 200);
+    assert.equal(run.radio?.handovers.at(-1)?.why, "b".repeat(80));
+    const grown = heap() - before;
+    assert.ok(grown < 10_000_000, `${grown} octets are still in memory`);
+  });
+
   test("has its events in the wrong order", () => {
     const table = new TableBuilder();
     assert.throws(() => {
@@ -170,6 +270,25 @@ describe("a table with too much in it", () => {
     assert.equal((await read({ jsonl: table, manifest: seed })).about.manifest?.seed, undefined);
   });
 });
+
+/** As in the lengths of Parquet: small numbers take little room, also negative ones. */
+function signed(value: number): number[] {
+  return varint(value < 0 ? -2 * value - 1 : 2 * value);
+}
+
+async function placesOf(source: Source): Promise<number[]> {
+  const places: number[] = [];
+  const add = ({ place }: { place: number }) => places.push(place) > 0;
+  await source.read({ from: 0, to: Number.POSITIVE_INFINITY }, { before: add, add }, () => {});
+  return places;
+}
+
+/** The octets that are really in use. */
+function heap(): number {
+  setFlagsFromString("--expose-gc");
+  runInNewContext("gc")();
+  return process.memoryUsage().heapUsed;
+}
 
 /** The same numbers from 0 to 1 for the same seed. */
 function random(seed: number): () => number {
@@ -195,7 +314,7 @@ function damage(file: Uint8Array, seed: number, end: number): Uint8Array<ArrayBu
 
 describe("a damaged recording", () => {
   const clear =
-    /^(events\.\w+ (is damaged or was cut short( \([\w -]+\)| \(it says that it has -?\d+ rows, and its parts have -?\d+\))?|is compressed with [A-Z0-9_]+, and the console only reads Snappy|has no column "[^"]*"|has [\d,]+ rows in one part, and the console reads at most 4,000,000|has a line that is too long for an event)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
+    /^(events\.\w+ (is damaged or was cut short( \([\w -]+\)| \(it says that it has -?\d+ rows, and its parts have -?\d+\))?|is compressed with [A-Z0-9_]+, and the console only reads Snappy|has no column "[^"]*"|has [\d,]+ rows in one part, and the console reads at most 4,000,000|has a line that is too long for an event|has more text than fits into the memory of the page)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
   for (const [format, name, end, seeds] of [
     ["parquet", "events.parquet", 4000, 300],
     ["jsonl", "events.jsonl", 0, 60],

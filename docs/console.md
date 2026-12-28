@@ -27,7 +27,8 @@ end. The core has its own [limits](browser.md) for the size of a scenario.
 
 A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
 core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
-characters, no part of a Parquet file more than 4 million rows, no run more than a million nodes, and nothing may keep the browser busy for 60 seconds without getting further.
+characters, no part of a Parquet file more than 4 million rows, no run more than a million nodes, nothing that
+is read at once more than a billion octets of text, and nothing may keep the browser busy for 60 seconds without getting further.
 
 ## Play a run
 
