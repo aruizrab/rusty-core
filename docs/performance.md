@@ -82,6 +82,32 @@ Two things change the time:
   On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
   without it.
 
+## Phones that move
+
+Phones with [`mobility`](scenarios.md) measure all cells five times per second unless the scenario says
+otherwise. This is the scenario from above, but the gNBs are 500 m apart and the phones walk between them, so
+that they are also handed over. A phone is there for half of the run on average, and measures
+50 cells 140 times. On 27 December 2026, on a shared cloud machine that needs 21 s for phones
+without `mobility`, this took:
+
+| | Time | Per phone | Memory |
+|---|---|---|---|
+| Nothing recorded | 121 to 127 s | 1.2 to 1.3 ms | 1.03 GiB |
+| Everything recorded | 170 s | 1.7 ms | 1.07 GiB, and 13 GB of files |
+
+**Phones that move miss the targets of time and memory**, which are about phones that register and open a data
+session. [#409](https://github.com/aruizrab/rusty-core/issues/409) has the rest of the work. A longer
+`measure_every` makes a run faster nearly in proportion.
+
+About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
+of the area before the run, with at most 64 MiB. The rest goes into waking up the phones: each one waits in
+memory that the processor has long forgotten. CI does not measure this scenario. Repeat it with
+
+```sh
+target/release/examples/measure moving 100000            # Nothing recorded
+target/release/examples/measure moving 100000 runs/moving # Everything recorded
+```
+
 ## A run with everything
 
 The numbers above are for phones that send no traffic. In

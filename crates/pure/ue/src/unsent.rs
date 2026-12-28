@@ -48,7 +48,7 @@ impl Phone {
         } else {
             self.send_or_fail(unsent, ctx);
         }
-        self.advance(|phone, state| match state {
+        self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) => {
                 registered.needs_user_plane(session);
                 phone.stay(registered, ctx)
