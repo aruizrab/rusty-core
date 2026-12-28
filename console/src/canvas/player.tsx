@@ -42,6 +42,7 @@ export function playerKey(play: Play, event: KeyboardEvent): boolean {
 
 const UNTIL: [Until & string, string][] = [
   ["trouble", "a fault or a lost message"],
+  ["handover", "a handover"],
   ["timer", "a timer runs out"],
   ["report", "a report"],
   ["end", "the end"],
@@ -123,7 +124,7 @@ export function Player({ play }: { play: Play }) {
             until.value = UNTIL.find(([value]) => value === currentTarget.value)?.[0] ?? "trouble";
           }}
         >
-          {UNTIL.map(([value, words]) => (
+          {UNTIL.filter(([value]) => value !== "handover" || run.radio?.handovers.length).map(([value, words]) => (
             <option key={value} value={value}>
               {words}
             </option>

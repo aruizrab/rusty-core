@@ -1,5 +1,6 @@
 // A run in memory: one typed array for each column, because one object for each event would take
 // gigabytes (ADR 19). Rows are in the order of the table, so a cause is always an earlier row.
+import type { Radio } from "./radio.ts";
 
 /** More events than this do not open at once. */
 export const LIMIT = 4_000_000;
@@ -81,6 +82,8 @@ export interface Run extends Table {
   content: Float64Array;
   /** 1 for messages that arrived and led to nothing. */
   idle: Uint8Array;
+  /** Where everybody is, if the scenario says what the radio is like. */
+  radio?: Radio;
   /** If there is more of the run after the last row. */
   goesOn: boolean;
   /** The phones whose events are all here, if the others were left out. */

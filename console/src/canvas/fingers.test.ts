@@ -56,6 +56,14 @@ describe("a hand", () => {
     assert.equal(hand.move(1, at(20, 19), true), undefined, "the page takes it only after this");
     assert.deepEqual(hand.move(1, at(30, 28), true), { is: "drag", key: undefined, x: 30, y: 28 });
     hand.down(2, at(0), true, undefined);
+    for (const y of [30, 60, 90])
+      assert.equal(hand.move(2, at(y - 1, y), true), undefined, "this is for the page alone");
+    assert.deepEqual(
+      hand.move(2, at(10, 90), false),
+      { is: "drag", key: undefined, x: 10, y: 90 },
+      "without one to scroll",
+    );
+    hand.down(2, at(0), true, undefined);
     assert.deepEqual(hand.move(2, at(10, 5), true), { is: "drag", key: undefined, x: 10, y: 5 });
   });
 });

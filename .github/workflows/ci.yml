@@ -254,6 +254,7 @@ jobs:
       - run: scripts/check-image.sh
       - run: scripts/check-compose.sh
       - run: scripts/check-simulators.sh
+      - run: COMPOSE_FILE=compose.yaml:deploy/core-in-vm/compose.yaml scripts/check-simulators.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # What the core sent and got, and what the programs printed. The keys in it are public.
         if: ${{ failure() }}
@@ -308,7 +309,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck scripts/*.sh
+      - run: shellcheck scripts/*.sh deploy/core-in-vm/{init,start}
       - run: scripts/tests.sh
       - run: scripts/release-tests.sh
       - run: |
