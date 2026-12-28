@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusty_core_codec::damage::damage;
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::NodeId;
 use rusty_core_scenario::{FaultInterface, MessageEffect, MessageFault, Name, Scenario, What};
 use rusty_core_sim::{Interference, RandomStream, Sending, Tampering};
 use serde::{Deserialize, Serialize};
@@ -29,14 +29,15 @@ struct OnMessages {
     interface: FaultInterface,
     from: Option<NodeId>,
     to: Option<NodeId>,
-    start: Time,
-    /// From this moment on, nothing happens any more.
-    end: Time,
+    /// Whether it strikes messages now.
+    is_on: bool,
     /// In percent.
     chance: u8,
-    /// How many messages it still lets pass before it strikes one.
+    /// How many messages it lets pass before it strikes one, and how many it can strike. Any
+    /// number if absent.
+    each_time: (u32, Option<u32>),
+    /// What is left of that.
     skip: u32,
-    /// How many messages it can still strike. Any number if absent.
     left: Option<u32>,
     effect: Effect,
     /// Decides which messages it strikes.
@@ -71,12 +72,10 @@ impl Faults {
             let What::Messages(fault) = &step.what else {
                 continue;
             };
-            let end = step.end().unwrap_or(scenario.stop.at);
-            let time = [step.at, end.min(scenario.stop.at)].map(|at| Time::ZERO.after(at));
             let ends = [&fault.from, &fault.to];
             let [from, to] = ends.map(|end| end.as_ref().map(&find).transpose());
             let random = random_streams(scenario.seed, name);
-            all.push(OnMessages::new(fault, number, time, [from?, to?], random));
+            all.push(OnMessages::new(fault, number, [from?, to?], random));
         }
         Ok(Self(all))
     }
@@ -84,6 +83,26 @@ impl Faults {
     /// Adds those of steps that are added while the run goes on.
     pub(crate) fn add(&mut self, new: Self) {
         self.0.extend(new.0);
+    }
+
+    /// The step with this number begins or repeats.
+    pub(crate) fn start(&mut self, number: u32) {
+        if let Some(fault) = self.of_step(number) {
+            fault.is_on = true;
+            (fault.skip, fault.left) = fault.each_time;
+        }
+    }
+
+    /// The step is undone.
+    pub(crate) fn stop(&mut self, number: u32) {
+        if let Some(fault) = self.of_step(number) {
+            fault.is_on = false;
+        }
+    }
+
+    fn of_step(&mut self, number: u32) -> Option<&mut OnMessages> {
+        let mut faults = self.0.iter_mut();
+        faults.find(|fault| fault.number == number)
     }
 
     /// What happens to this message.
@@ -123,7 +142,6 @@ impl OnMessages {
     fn new(
         fault: &MessageFault,
         number: u32,
-        [start, end]: [Time; 2],
         [from, to]: [Option<NodeId>; 2],
         [chances, content]: [RandomStream; 2],
     ) -> Self {
@@ -132,11 +150,11 @@ impl OnMessages {
             interface: fault.interface,
             from,
             to,
-            start,
-            end,
+            is_on: false,
             chance: fault.chance,
-            skip: fault.skip.unwrap_or(0),
-            left: fault.count,
+            each_time: (fault.skip.unwrap_or(0), fault.count),
+            skip: 0,
+            left: None,
             effect: match fault.effect {
                 MessageEffect::Drop => Effect::Drop,
                 MessageEffect::Delay(by) => Effect::Delay(by),
@@ -153,7 +171,7 @@ impl OnMessages {
     /// that fault would change which messages this one strikes later.
     fn strikes(&mut self, sending: &Sending<'_, Message>) -> bool {
         let is = |wanted: Option<NodeId>, node| wanted.is_none_or(|wanted| wanted == node);
-        let strikes = (self.start..self.end).contains(&sending.now)
+        let strikes = self.is_on
             && self.left != Some(0)
             && is(self.from, sending.from)
             && is(self.to, sending.to)

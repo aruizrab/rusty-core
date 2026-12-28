@@ -17,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+pub mod chance;
 mod faults;
 mod file;
 mod groups;
@@ -36,8 +37,10 @@ pub use live::{
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
-pub use timeline::{NamedStep, PhoneRate, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
-pub use traffic::{Device, GroupTraffic, Timing, Traffic};
+pub use timeline::{
+    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+};
+pub use traffic::{Device, GroupTraffic, Timing};
 pub use user_plane::Upf;
 
 /// A validated experiment. Together with the version of the program, it
@@ -67,8 +70,7 @@ pub struct Scenario {
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
-    /// Everything that happens, by the name of the step. [`Scenario::every_step`] says what that is
-    /// for each phone.
+    /// Everything that happens, by the name of the step.
     pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
@@ -308,9 +310,6 @@ pub enum Action {
     NetworkCloseSession(PduSessionId),
     /// The phone sends one ping.
     Ping(Ping),
-    /// The phone exchanges traffic with a host in the data network from now on. Only phones
-    /// in groups do this.
-    StartTraffic(Traffic),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -425,7 +424,7 @@ pub struct Size {
     pub gnbs: usize,
     /// The steps that strike messages, or that restart or disconnect a node.
     pub faults: usize,
-    /// What phones are told to do, one by one.
+    /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,
     /// All entries in the lists of gNBs that groups and gNBs have, and in the lists of UPFs. A list
     /// that a UPF leaves out counts with all that it stands for.
@@ -446,6 +445,18 @@ pub enum TableFormat {
     Jsonl,
     /// Apache Parquet.
     Parquet,
+}
+
+impl OpenSession {
+    /// A data session with the usual properties.
+    #[must_use]
+    pub fn new(session: PduSessionId) -> Self {
+        Self {
+            session,
+            session_type: SessionType::default(),
+            dnn: None,
+        }
+    }
 }
 
 impl TableFormat {

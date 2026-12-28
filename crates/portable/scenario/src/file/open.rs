@@ -10,8 +10,10 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
-use super::{File, GroupFile, PhoneFile, Problems, StepFile, Time, present, read, read_scenario};
-use crate::{Name, PhoneStep, Problem, Scenario};
+use super::{
+    File, GroupFile, PhoneFile, Problems, StepFile, Time, order, present, read, read_scenario,
+};
+use crate::{Name, Problem, Scenario};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
@@ -87,8 +89,6 @@ pub struct OpenScenario {
     /// How many lines all texts so far have. Those of the next one count from there, so that it is
     /// known which text a value comes from.
     lines: u64,
-    /// The numbers of all steps. Those that are added later have higher ones.
-    numbers: BTreeMap<Name, u32>,
 }
 
 /// What [`OpenScenario::add`] makes of a piece of a scenario.
@@ -96,21 +96,16 @@ pub struct Added {
     /// The scenario with everything new.
     pub grown: OpenScenario,
     /// Only the new phones, groups and steps, in a scenario that is otherwise the same. Its times
-    /// are those of the run. Its steps can be about phones that are not in it.
+    /// are those of the run. Its steps can be about phones and other steps that are not in it.
     pub new: Scenario,
 }
 
 impl Added {
-    /// All that phones do which the new steps name, from the start of the run on, in order.
-    ///
-    /// The numbers of the steps are those that they have in the run: the new ones follow those of
-    /// the steps that the run has already, in the order of their names. What the run had planned
-    /// for these phones and is missing here is not to happen any more. That can only be what they do
-    /// [by themselves](PhoneStep::by_itself).
+    /// The number of this step in the run. The new ones follow those that the run has already, in
+    /// the order of their names.
     #[must_use]
-    pub fn every_step(&self) -> Vec<PhoneStep> {
-        let OpenScenario { numbers, .. } = &self.grown;
-        (self.grown.scenario()).steps_of_named(numbers, &self.new.timeline)
+    pub fn number_of(&self, step: &Name) -> Option<u32> {
+        self.grown.file.numbers.get(step).copied()
     }
 }
 
@@ -121,18 +116,14 @@ impl OpenScenario {
     ///
     /// The same.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let file = read_scenario(yaml)?;
+        let mut file = read_scenario(yaml)?;
         let mut problems = Problems::default();
         file.check(&mut problems);
-        file.check_order(&mut problems);
+        order::check(&file, &mut problems);
         problems.into_result()?;
+        file.numbers = file.timeline.keys().cloned().zip(0..).collect();
         let lines = lines(yaml);
-        let numbers = file.timeline.keys().cloned().zip(0..).collect();
-        Ok(Self {
-            file,
-            lines,
-            numbers,
-        })
+        Ok(Self { file, lines })
     }
 
     /// The scenario with everything that was added.
@@ -202,15 +193,11 @@ impl OpenScenario {
         problems.into_result().map_err(shift_all)?;
 
         let lines = known_lines.saturating_add(lines(yaml));
-        let mut numbers = self.numbers.clone();
         let new_steps = new.timeline.keys().cloned();
-        numbers.extend(new_steps.zip((0..).skip(self.numbers.len())));
+        let numbers = (0..).skip(self.file.numbers.len());
+        file.numbers.extend(new_steps.zip(numbers));
         Ok(Added {
-            grown: Self {
-                file,
-                lines,
-                numbers,
-            },
+            grown: Self { file, lines },
             new: new.into_scenario(),
         })
     }

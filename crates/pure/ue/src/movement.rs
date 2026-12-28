@@ -74,7 +74,7 @@ impl Cells {
 /// Where a phone goes, and what it hears there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Movement {
-    /// Where it is.
+    /// Where it goes. It leaves only when it registers for the first time.
     pub route: Route,
     /// What it can hear.
     pub cells: Arc<Cells>,
@@ -102,6 +102,9 @@ struct RefusedArea {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Moving {
     movement: Movement,
+    /// Whether it has left the place where its route starts, which it does when it registers for
+    /// the first time.
+    has_left: bool,
     timer: Option<TimerId>,
     /// The cells that are better than that of its gNB, while it has a connection.
     better: A3Monitor,
@@ -123,9 +126,16 @@ pub(crate) struct Moving {
 }
 
 impl Moving {
+    /// Where the phone is.
+    fn position(&mut self, now: Time) -> Position {
+        let now = if self.has_left { now } else { Time::ZERO };
+        self.movement.route.position(now)
+    }
+
     pub(crate) fn new(movement: Movement) -> Self {
         Self {
             movement,
+            has_left: false,
             timer: None,
             better: A3Monitor::default(),
             arrival: None,
@@ -191,7 +201,10 @@ impl Phone {
             if let Some(timer) = moving.timer.take() {
                 ctx.cancel_timer(timer);
             }
-            moving.movement.route.start(ctx.now());
+            if !moving.has_left {
+                moving.has_left = true;
+                moving.movement.route.start(ctx.now());
+            }
             self.measure(Radio::Free, ctx);
         }
     }
@@ -471,10 +484,10 @@ impl Phone {
             return;
         };
         moving.forget_old_refusals(ctx.now());
-        let movement = &mut moving.movement;
-        moving.timer = Some(ctx.set_timer(movement.measure_every, Timer::Measurement));
+        moving.timer = Some(ctx.set_timer(moving.movement.measure_every, Timer::Measurement));
 
-        let position = movement.route.position(ctx.now());
+        let position = moving.position(ctx.now());
+        let movement = &mut moving.movement;
         let heard = movement.cells.heard_at(position);
         let cells = &movement.cells;
         if radio == Radio::Free
@@ -526,7 +539,7 @@ impl Phone {
     pub(crate) fn choose_gnb(&mut self, now: Time) {
         if let Some(moving) = &mut self.moving {
             moving.forget_old_refusals(now);
-            let position = moving.movement.route.position(now);
+            let position = moving.position(now);
             let heard = moving.movement.cells.heard_at(position);
             if let Some(best) = moving.best(&heard) {
                 self.gnb = best;
