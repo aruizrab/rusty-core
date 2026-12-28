@@ -227,6 +227,38 @@ stop: {{at: 12s}}
     }
 }
 
+/// A slice is away only in the first area. The phone moves to the second one without Xn, and asks there
+/// only for the slices that it may ask for.
+#[test]
+fn a_phone_that_moves_gets_the_slice_that_was_away_before() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2", "3", "4"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, xn: []}
+  east: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, xn: []}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    requested_slices: ["1", "2", "3", "4"]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+timeline:
+  join: {at: 1s, who: w, do: register}
+  away: {at: 4s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
+  east: {at: 19s, who: nssf, do: withdraw_slice, slice: "4", tracking_areas: ["000002"]}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 20s}
+"#;
+    let (log, names, _) = run(yaml);
+    let told = log.changes[&names["w-1"]].last().unwrap();
+    assert_eq!(told, &["1", "2", "3"], "all except the last one to go");
+}
+
 /// Those that register while their only slice is away stay outside. Those that have it register
 /// again, and are rejected. Nobody expected more.
 #[test]

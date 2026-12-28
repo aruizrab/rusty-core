@@ -25,8 +25,9 @@ use crate::{
 /// if there is an NSSF, because only that changes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entitlement {
-    /// Those that the phone asked for last.
-    pub requested: Vec<Snssai>,
+    /// Those that the phone wants: what it asked for last, and before that, what it was refused and
+    /// may not ask for at the moment. At most [`SubscribedSlices::MAX_ALLOWED`].
+    pub wanted: Vec<Snssai>,
     /// Those that it may use.
     pub subscribed: SubscribedSlices,
     /// Its registration area, as the network told it last.
@@ -132,16 +133,16 @@ impl Amf {
         let in_network = &self.config.slices;
         let entitlement = self.phones.entitlement(id)?;
         let Entitlement {
-            requested,
+            wanted,
             subscribed,
             area: known_area,
             is_in_doubt,
         } = entitlement;
         let is_in_doubt = *is_in_doubt;
         let names_area = is_in_doubt || *known_area != area;
-        let allowed = subscribed.select(requested, &available);
+        let allowed = subscribed.select(wanted, &available);
         let refused = slices::refused(
-            requested,
+            wanted,
             &slices::in_network(subscribed, in_network),
             &available,
         );

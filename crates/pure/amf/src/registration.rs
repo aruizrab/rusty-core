@@ -700,7 +700,7 @@ impl Amf {
             && let Some(connection) = self.phones.connection(id)
         {
             let entitlement = Entitlement {
-                requested: request.slices.clone(),
+                wanted: request.slices.clone(),
                 subscribed: subscribed.clone(),
                 area: connection.tracking_area,
                 is_in_doubt: false,

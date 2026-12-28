@@ -54,7 +54,7 @@ impl Amf {
         let requested = if update.kind == RegistrationKind::PeriodicUpdate {
             // It names no slices (§8.2.6.5), so the phone still wants the same.
             let entitlement = self.phones.entitlement(id);
-            entitlement.map_or_else(Vec::new, |it| it.requested.clone())
+            entitlement.map_or_else(Vec::new, |it| it.wanted.clone())
         } else {
             update.requested_slices.clone().unwrap_or_default()
         };
@@ -104,13 +104,22 @@ impl Amf {
     ) -> AfterUpdate {
         let area = (self.phones.connection(id)).map(|connection| connection.tracking_area);
         if let Some(entitlement) = self.phones.entitlement(id) {
-            entitlement.requested = requested.to_vec();
+            let in_network = slices::in_network(&entitlement.subscribed, &self.config.slices);
+            // The phone leaves out what it was refused where it was (TS 24.501 §4.6.2.2), and still
+            // wants that. If it did not confirm its slices, nobody knows what it was refused.
+            let is_refused = |slice: &Snssai| {
+                let has = registration.allowed_slices.contains(slice);
+                in_network.contains(slice) && (!has || entitlement.is_in_doubt)
+            };
+            let refused_before = (entitlement.wanted.iter().copied()).filter(is_refused);
+            entitlement.wanted = slices::wanted(requested, refused_before);
             entitlement.area = area.unwrap_or(entitlement.area);
             // Until the phone confirms the answer, which can be lost.
             entitlement.is_in_doubt = true;
             let subscribed = &entitlement.subscribed;
-            let allowed = subscribed.select(requested, available);
-            let in_network = slices::in_network(subscribed, &self.config.slices);
+            // It may get slices that it did not ask for, but is only refused those that it asked for
+            // (§5.5.1.3.4).
+            let allowed = subscribed.select(&entitlement.wanted, available);
             return AfterUpdate {
                 default: slices::for_sessions(&allowed, subscribed),
                 refused: slices::refused(requested, &in_network, available),

@@ -7,8 +7,8 @@ use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
         self, ConfigurationUpdateCommand, ConfigurationUpdateComplete, GmmCause,
-        RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
-        SecurityContext, SliceRefusal, UlNasTransport,
+        RegistrationAccept, RegistrationComplete, RegistrationKind, RegistrationReject,
+        RegistrationRequest, SecurityContext, SliceRefusal, UlNasTransport,
     },
     ngap::{self, Cause, CauseNas},
     sbi::nsmf::{ReleaseCause, SmContextRef},
@@ -220,6 +220,57 @@ fn an_update_can_give_a_slice_back() {
     // From now on, this is what the phone wants.
     let command = command(&mut phone, &only(&mut network, &["1", "3"]));
     assert_eq!(command.allowed_slices, Some(slices(&["1"])));
+}
+
+/// The phone updates its registration with these slices, and gets the answer.
+fn update(network: &mut Network, phone: &mut SecurityContext, asks: &[&str]) -> RegistrationAccept {
+    let request = RegistrationRequest {
+        requested_slices: Some(slices(asks)),
+        ..changed(network, None)
+    };
+    network.leave();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let accept = open_accept(phone, &log);
+    network
+        .uplink(protected(phone, RegistrationComplete))
+        .assert_silent();
+    accept
+}
+
+/// TS 24.501 §4.6.2.2: the phone may not ask for a slice that it was refused in this area. It still
+/// wants it, and learns when it is back.
+#[test]
+fn a_phone_that_updates_while_a_slice_is_away_gets_it_back() {
+    let (mut network, mut phone) = registered(&["2", "3"]);
+    only(&mut network, &["1", "3"]);
+    confirm(&mut network, &mut phone);
+    for _ in 0..2 {
+        let accept = update(&mut network, &mut phone, &["3"]);
+        assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+        assert_eq!(accept.refused_slices, [], "it did not ask for others");
+    }
+    let log = only(&mut network, &["1", "2", "3"]);
+    let command = command(&mut phone, &log);
+    assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+    confirm(&mut network, &mut phone);
+
+    // It has the slice now, so if it does not ask for it, it does not want it any more.
+    let accept = update(&mut network, &mut phone, &["3"]);
+    assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+    only(&mut network, &["1", "3"]).assert_silent();
+    only(&mut network, &["1", "2", "3"]).assert_silent();
+}
+
+/// The phone heard that a slice went away, but the AMF not that it heard that. The slice is back before
+/// the phone updates its registration.
+#[test]
+fn a_phone_that_did_not_confirm_a_refusal_still_wants_the_slice() {
+    let (mut network, mut phone) = registered(&["2", "3"]);
+    command(&mut phone, &only(&mut network, &["1", "3"]));
+    only(&mut network, &["1", "2", "3"]).assert_silent();
+    let accept = update(&mut network, &mut phone, &["3"]);
+    assert_eq!(accept.allowed_slices, Some(slices(&["2", "3"])));
+    assert_eq!(accept.refused_slices, []);
 }
 
 /// TS 24.501 §8.2.6.5: a periodic update names no slices. The phone still wants the same.
