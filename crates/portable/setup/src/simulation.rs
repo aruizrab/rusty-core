@@ -170,6 +170,13 @@ impl Simulation {
         self.sim.hook().timeline.to_come()
     }
 
+    /// Whether a step gets in the way of nodes that do what they should, also one that was added. Then
+    /// nobody can say what comes out of the run.
+    #[must_use]
+    pub fn has_interference(&self) -> bool {
+        self.steps.iter().any(|step| step.interferes)
+    }
+
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
     /// replay that, and who has begun each step.
     pub fn remember(&mut self) {
@@ -491,7 +498,7 @@ pub(crate) struct Identity(pub(crate) NodeId);
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let node = self.0;
-        if node.group() & FIRST_PHONE_GROUP == 0 {
+        if !is_phone(node) {
             return node.fmt(f);
         }
         // The reverse of `phone_node`.
@@ -499,6 +506,16 @@ impl fmt::Display for Identity {
         let value = u64::from(node.group() & 0x3_FFFF) << 32 | u64::from(node.index());
         write!(f, "imsi-{value:0length$}")
     }
+}
+
+const fn is_phone(node: NodeId) -> bool {
+    node.group() & FIRST_PHONE_GROUP != 0
+}
+
+/// The permanent identity of a node that is a phone.
+#[must_use]
+pub fn phone_supi(node: NodeId) -> Option<Supi> {
+    is_phone(node).then(|| supi(node))
 }
 
 /// The SUPI of a phone: the reverse of [`phone_node`].

@@ -44,6 +44,6 @@ pub use live::{LiveCore, outside_address, outside_name};
 pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use outcome::Totals;
-pub use simulation::{SetupError, Simulation, signaling_address};
+pub use simulation::{SetupError, Simulation, phone_supi, signaling_address};
 pub use subscribers::subscribers;
 pub use timeline::{Change, StepEvent, StepName, TIMELINE, TIMELINE_NAME};

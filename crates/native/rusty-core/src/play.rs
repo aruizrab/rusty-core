@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use prost::Message;
 use rusty_core_control::v1alpha1::{self as api, step_request::To};
 use rusty_core_control::{Control, Limits};
-use rusty_core_dataset::Recorder;
+use rusty_core_dataset::{Known, Recorder};
 use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Snapshot};
 use rusty_core_setup::AnyNode;
@@ -63,14 +63,6 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> 
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
     let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
-    let saved = Snapshot::from_json(snapshot.as_bytes()).map_err(|error| explain(&error))?;
-    // A recorder learns at the start which nodes there are, and a dataset has one scenario.
-    if !saved.actions().is_empty() {
-        return Err(explain(
-            &"something was added to this run while it was running, which only `serve` can restore",
-        ));
-    }
-    drop(saved);
     let core = Core::new("RestoreRun", &api::RestoreRunRequest { snapshot });
     session(
         path,
@@ -130,16 +122,22 @@ impl Core {
     fn arrive(
         &mut self,
         is_fork: bool,
-        recording: Option<&mut Recording>,
+        mut recording: Option<&mut Recording>,
         interrupted: &AtomicBool,
     ) -> Result<(), String> {
-        let mut recorder = recording.map(Recording::observer);
-        let mut nobody = ();
-        let observer: &mut dyn Observer<AnyNode> = match &mut recorder {
-            Some(recorder) => recorder,
-            None => &mut nobody,
-        };
-        while self.advance(observer).is_some() {
+        let mut known = Known::new(self.playback().simulation());
+        while match &mut recording {
+            Some(recording) => self.advance(&mut recording.observer()),
+            None => self.advance(&mut ()),
+        }
+        .is_some()
+        {
+            // It stops right after each change that it repeats.
+            if let Some(recording) = &mut recording
+                && let Some(news) = known.learn(self.playback().simulation())
+            {
+                recording.learn(news);
+            }
             if interrupted.load(Ordering::Relaxed) {
                 return Err("interrupted before the run was where it was saved".to_owned());
             }
@@ -174,13 +172,12 @@ fn session(
         let simulation = playback.simulation();
         (simulation.names.clone(), simulation.addresses.clone())
     };
-    let steps = playback.simulation().steps.clone();
     let cannot_record = |error: io::Error| {
         let directory = directory.unwrap_or(path);
         format!("cannot record in {}: {error}", directory.display())
     };
     let start = |directory| {
-        let new = |create| Recorder::new(&scenario, &yaml, names.clone(), addresses, create);
+        let new = |create| Recorder::new(&scenario, &yaml, names, addresses, create);
         Recording::start(directory, &Options::simulation(1), new)
     };
     // Before there is a directory, which has to go if somebody interrupts.
@@ -196,6 +193,9 @@ fn session(
         abandoned.map_err(cannot_record)?;
         return Err(format!("{}: {error}", path.display()));
     }
+    // With what was added before the run was saved. Nothing more can be added here.
+    let simulation = core.playback().simulation();
+    let (names, steps) = (simulation.names.clone(), simulation.steps.clone());
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
         core,
@@ -207,7 +207,12 @@ fn session(
         again: Command::Step(1),
     };
     // From here on, whatever happens, what was recorded is worth keeping.
-    let ended = print(format_args!("{}\n", identity(&scenario))).and_then(|()| session.serve());
+    let changes = match session.core.playback().actions().len() {
+        0 => String::new(),
+        changes => format!("changes {changes}\n"),
+    };
+    let ended = print(format_args!("{}\n{changes}", identity(&scenario)));
+    let ended = ended.and_then(|()| session.serve());
     let Session {
         core,
         printer,
@@ -221,18 +226,13 @@ fn session(
         let out = BufWriter::new(io::stdout().lock());
         result = conclude(playback.simulation(), out)
             .map_err(cannot_write_output)
-            .and_then(|failed| judge(path, &scenario, &failed));
+            .and_then(|failed| judge(path, playback.simulation(), &failed));
     }
     let (Some(directory), Some(mut recording)) = (directory, recording.take()) else {
         return result;
     };
     if let Some(recorder) = recording.recorder() {
-        if let Some(parent) = playback.parent() {
-            recorder.forked_from(parent.clone());
-        }
-        if !playback.has_ended() {
-            recorder.stopped_at(playback.moment());
-        }
+        playback.describe(recorder).map_err(cannot_record)?;
     }
     // A run that did not end as it should is worth keeping too.
     let end = Some(playback.simulation());

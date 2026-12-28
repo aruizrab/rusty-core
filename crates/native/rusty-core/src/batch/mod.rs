@@ -339,7 +339,7 @@ impl Batch {
             simulation
                 .sim
                 .run_until(Time::ZERO.after(simulated), &mut ());
-            let (text, is_right) = outcome(&scenario, &simulation);
+            let (text, is_right) = outcome(&simulation);
             return Ok(Ended {
                 text,
                 is_right,
@@ -368,7 +368,7 @@ impl Batch {
         );
         // Half a dataset is of no use, and the disk may be full.
         let ((), completed) = recorded.inspect_err(|_| store.discard(&name))?;
-        let (text, is_right) = outcome(&scenario, &simulation);
+        let (text, is_right) = outcome(&simulation);
         let record = Record::new(&name, &scenario, is_right, text, completed);
         let record = store.keep(record)?;
         let left = self.hand_over(&name, &scenario, store, program.as_ref());
@@ -392,9 +392,9 @@ impl Batch {
 }
 
 /// What there is to say about a run at its end, and whether it ended as it should.
-fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
+fn outcome(simulation: &Simulation) -> (String, bool) {
     let (totals, wrong) = simulation.outcome();
-    let is_right = !sim::is_failure(scenario, &wrong);
+    let is_right = !sim::is_failure(simulation, &wrong);
     let wrong = match &wrong[..] {
         [] => return (totals.to_string(), is_right),
         [first] => first.clone(),

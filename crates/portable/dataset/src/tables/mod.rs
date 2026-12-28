@@ -244,6 +244,11 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
+    /// As [`Rows::add_steps`].
+    pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
+        self.rows.add_steps(steps);
+    }
+
     /// `sent` is what a node sent, without what must not be recorded, if the event is that.
     /// `identities` replaces those outside of octets.
     pub(crate) fn add(

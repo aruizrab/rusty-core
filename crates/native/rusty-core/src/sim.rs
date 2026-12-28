@@ -6,7 +6,7 @@ use std::{
 };
 
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::{NamedStep, Scenario};
+use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 
 use crate::describe::describe;
@@ -53,8 +53,8 @@ pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Resu
 
 /// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
 /// happen. That it ends is all that is certain.
-pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
-    !wrong.is_empty() && !scenario.has_interference()
+pub(crate) fn is_failure(simulation: &Simulation, wrong: &[String]) -> bool {
+    !wrong.is_empty() && !simulation.has_interference()
 }
 
 /// The name of a node, or its number if it has none.
@@ -131,6 +131,8 @@ mod tests {
 
     use rusty_core_setup::{Between, Expected};
     use rusty_core_sim::Sim;
+
+    use rusty_core_scenario::Scenario;
 
     use super::*;
 

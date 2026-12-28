@@ -8,6 +8,9 @@
 use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Output, Stdio};
 
+use rusty_core_node::Time;
+use rusty_core_playback::{Playback, Until};
+
 const EXAMPLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../scenarios/one-phone.yaml"
@@ -1374,6 +1377,55 @@ fn a_fork_names_its_parent() {
 }
 
 #[test]
+fn a_run_to_which_something_was_added_is_recorded_whole() {
+    let path = directory("changed");
+    let mut run = Playback::new(&std::fs::read_to_string(PING).unwrap()).unwrap();
+    let to = |run: &mut Playback, millis: u64| {
+        let time = Time::from_nanos(millis * 1_000_000);
+        run.advance(Until::Time(time), u64::MAX, &mut ());
+    };
+    to(&mut run, 1500);
+    let added = "
+phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}
+timeline:
+  late-registers: {at: 0s, who: late, do: register}
+  late-connects: {at: 2s, who: late, do: open_session}
+  cut: {at: 1s, do: disconnect, who: gnb-1}
+";
+    run.change(added, &mut ()).unwrap();
+    to(&mut run, 2000);
+    let saved = path("saved.json");
+    std::fs::write(&saved, run.snapshot().unwrap().to_json()).unwrap();
+
+    let (code, printed, answers) = enter("end\n", &["restore", &saved, &path("one")]);
+    assert_eq!(code, Some(0), "{answers}");
+    assert!(printed.contains("\nchanges 1\n"), "{printed}");
+    // What comes after the snapshot has the names of what came before.
+    assert!(printed.contains("  late  "), "{printed}");
+    assert!(printed.contains("cut"), "{printed}");
+    assert!(
+        printed.contains(", 2 of 2 phones registered, "),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("\nwithout faults, this would be wrong: "),
+        "{printed}"
+    );
+    let snapshot = path("one/snapshot.json");
+    let (code, again, _) = enter("quit\n", &["restore", &snapshot, &path("again")]);
+    assert_eq!(code, Some(0));
+    assert_eq!(checksum(&again), checksum(&printed));
+
+    let (code, fork, _) = enter("end\n", &["fork", &saved, &path("fork")]);
+    assert_eq!(code, Some(0));
+    assert_ne!(checksum(&fork), checksum(&printed));
+    let manifest = std::fs::read(path("fork/manifest.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(manifest["changes"], 1);
+    assert_eq!(manifest["parent"]["until"]["time_ns"], 2_000_000_000_u64);
+}
+
+#[test]
 fn a_run_that_was_stopped_says_so() {
     let path = directory("stopped");
     // The end of the input stops it as `quit` does.
@@ -1408,19 +1460,6 @@ fn refuses_what_is_not_a_snapshot() {
     enter(&format!("to 1.5\nsave {saved}\n"), &["play", PING]);
     let snapshot = std::fs::read_to_string(&saved).unwrap();
     let edited = path("edited.json");
-
-    // The control API saves such a run, which this could not record as it was.
-    let place = r#"{"steps": 0, "time": 0, "settled": false}"#;
-    let action = format!(r#""actions": [{{"place": {place}, "added": ""}}]"#);
-    let other = snapshot.replace(r#""actions": []"#, &action);
-    assert_ne!(other, snapshot);
-    std::fs::write(&edited, other).unwrap();
-    for command in ["restore", "fork"] {
-        let (code, _, answers) = enter("end\n", &[command, &edited, &path("recorded")]);
-        assert_eq!(code, Some(1));
-        assert!(answers.contains("only `serve` can restore"), "{answers}");
-        assert!(!std::path::Path::new(&path("recorded")).exists());
-    }
 
     // Only its replay shows that this one was edited. Then there is no recording either.
     let other = snapshot.replace("export_keys: true", "export_keys: false");

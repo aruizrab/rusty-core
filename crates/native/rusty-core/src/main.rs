@@ -221,12 +221,12 @@ fn print_run(
     let failed = writeln!(out, "{}", identity(scenario))
         .and_then(|()| sim::run(simulation, end, out, observer))
         .map_err(cannot_write_output)?;
-    judge(path, scenario, &failed)
+    judge(path, simulation, &failed)
 }
 
 /// Says whether a run ended as it should. `failed` lists what was not as it should be.
-fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), String> {
-    let is_failure = sim::is_failure(scenario, failed);
+fn judge(path: &Path, simulation: &Simulation, failed: &[String]) -> Result<(), String> {
+    let is_failure = sim::is_failure(simulation, failed);
     let wrong = failed.join(", ");
     if is_failure {
         let path = path.display();
