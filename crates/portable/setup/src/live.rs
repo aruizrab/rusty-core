@@ -17,7 +17,7 @@ use crate::{
     ciphering::nas_algorithm,
     core::{Core, INTERNET, SMF},
     measurements::Measurements,
-    subscribers::method,
+    subscribers::{PHONE_LIMIT, method},
     user_plane::{data_networks, n4_address_of_smf},
 };
 
@@ -177,6 +177,8 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(default, other)?,
+            // An outside gNB should get one (TS 38.413 §8.2.1.2).
+            ue_ambr: Some(PHONE_LIMIT),
             data_networks: data_networks(slices),
         };
         Ok((supi, subscriber))

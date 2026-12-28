@@ -597,7 +597,8 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, Cause::RadioNetwork(cause), ignored, ctx);
             return;
         }
-        self.connections.expect(ran_ue_id, amf_ue_id, ctx.now());
+        self.connections
+            .expect(ran_ue_id, amf_ue_id, request.ue_ambr, ctx.now());
         let identity = self.await_phone(ran_ue_id, ctx);
         let command = rrc::HandoverCommand {
             identity,
@@ -651,7 +652,6 @@ impl Gnb {
         let mut context = Context::new(
             request.guami,
             request.security_capabilities,
-            Some(request.ue_ambr),
             &request.security_context.next_hop,
             request.security_context.chaining_count,
         );
