@@ -43,6 +43,7 @@ const BEGINS: Record<string, Procedure> = {
   "command StartTraffic": "Traffic",
   "radio Data": "Traffic",
   "n3 Data": "Traffic",
+  "n9 Data": "Traffic",
   "n2 NgSetupRequest": "gNB setup",
   "xn XnSetupRequest": "gNB setup",
   "n4 AssociationSetupRequest": "N4 association",
@@ -51,12 +52,14 @@ const BEGINS: Record<string, Procedure> = {
 };
 
 export function derive(table: Table, earlier = new Glimpses(), goesOn = false): Run {
-  const roles = rolesOf(table, earlier);
+  const marks = marksIn(table, earlier);
+  const roles = rolesOf(table, marks);
   const phone = phonesOf(table, roles);
   const message = messagesOf(table, goesOn);
   return {
     ...table,
     roles,
+    parts: table.nodes.map((name, node) => partOf(name, marks[node] as number)),
     outside: outsideOf(table),
     phone,
     message,
@@ -77,13 +80,29 @@ const IN_NETWORK = 2;
 const IS_GNB = 4;
 const COMMANDS = 8;
 const OBEYS = 16;
+/** It is a UPF, or the gNB or SMF at the other end. */
+const FORWARDS = 32;
+/** It is a UPF or a server in the data network. */
+const ON_N6 = 64;
 
 /** What a message on an interface says about its sender and its receiver. */
 function marksOf(on: string): [node: number, peer: number] {
   if (on === "n1" || on === "radio") return [ON_RADIO, ON_RADIO];
   if (on === "command") return [COMMANDS, OBEYS];
   if (on === "xn") return [IS_GNB, IS_GNB];
+  if (on === "n3" || on === "n4" || on === "n9") return [IN_NETWORK | FORWARDS, IN_NETWORK | FORWARDS];
+  if (on === "n6") return [IN_NETWORK | ON_N6, IN_NETWORK | ON_N6];
   return [IN_NETWORK, IN_NETWORK];
+}
+
+/**
+ * What a function is usually called. A scenario can have several UPFs and servers with names of their own, but only one of
+ * everything else.
+ */
+function partOf(name: string, marks: number): string {
+  if (FUNCTIONS.has(name)) return name;
+  if (marks & FORWARDS) return "upf";
+  return marks & ON_N6 ? "internet" : name;
 }
 
 /** What events outside of the open part say about the nodes. */
@@ -107,7 +126,7 @@ export class Glimpses {
 }
 
 /** The table names nodes but does not say what they are. What they talk about does. */
-function rolesOf(table: Table, earlier: Glimpses): Role[] {
+function marksIn(table: Table, earlier: Glimpses): Uint8Array {
   const seen = Uint8Array.from(table.nodes, (name) => earlier.marks.get(name) ?? 0);
   const setup = table.names.indexOf("NgSetupRequest");
   const marks = table.interfaces.map(marksOf);
@@ -120,7 +139,11 @@ function rolesOf(table: Table, earlier: Glimpses): Role[] {
     seen[node] = (seen[node] as number) | mark[0] | (table.name[row] === setup && setup !== NONE ? IS_GNB : 0);
     if (peer !== NONE) seen[peer] = (seen[peer] as number) | mark[1];
   }
-  return Array.from(seen, (what, node) => {
+  return seen;
+}
+
+function rolesOf(table: Table, marks: Uint8Array): Role[] {
+  return Array.from(marks, (what, node) => {
     if (what & IS_GNB) return "gnb";
     if (what & ON_RADIO) return what & IN_NETWORK ? "gnb" : "phone";
     if (what & IN_NETWORK) return "function";

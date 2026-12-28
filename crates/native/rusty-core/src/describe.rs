@@ -27,7 +27,8 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_scenario::NamedStep;
+use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -41,7 +42,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
-    faults: &[String],
+    steps: &[NamedStep],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -64,14 +65,25 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
+        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
+            format!("step {step} begins")
+        }
+        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
+            format!("step {step} is undone")
+        }
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
-            let fault = number.and_then(|number| faults.get(number));
-            let fault = fault.map_or("without a name", String::as_str);
-            format!("fault {fault}: {}", fault_effect(effect, names))
+            let step = number.and_then(|number| steps.get(number));
+            let kind = if step.is_none_or(|step| step.fault) {
+                "fault"
+            } else {
+                "step"
+            };
+            let name = step.map_or("without a name", |step| &step.name);
+            format!("{kind} {name}: {}", fault_effect(effect, names))
         }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
@@ -159,7 +171,9 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::N3(datagram) | Message::XnU(datagram) => tunnel_packet_name(&datagram.octets),
+        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
+            tunnel_packet_name(&datagram.octets)
+        }
         Message::N6(packet) => packet_name(packet),
         Message::Uplink(uplink) => uplink_name(uplink),
         Message::Downlink(downlink) => downlink_name(downlink),
@@ -712,6 +726,17 @@ fn udm_event(event: &udm::Event) -> String {
     }
 }
 
+/// Goes on after "because".
+const fn why_this_upf(reason: smf::UpfReason) -> &'static str {
+    match reason {
+        smf::UpfReason::OnlyOneInReach => "no other one for the slice has a way to the gNB",
+        smf::UpfReason::OnlyOneWorking => "it cannot use the others",
+        smf::UpfReason::OnlyOneNotSpare => "the others are spares",
+        smf::UpfReason::Nearest => "it is the nearest",
+        smf::UpfReason::FewestSessions => "it has the fewest sessions for its weight",
+    }
+}
+
 /// Leaves out which subscriber it is about.
 fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
@@ -720,6 +745,31 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         } => format!("opened session {session} of a phone with address {address}"),
         smf::Event::DataSessionRefused { session, cause, .. } => {
             format!("refused session {session} of a phone: {cause:?}")
+        }
+        smf::Event::UpfChosen {
+            session,
+            upf,
+            through,
+            reason,
+            ..
+        } => {
+            let reason = why_this_upf(*reason);
+            let upf = name(names, *upf);
+            let through: Vec<_> = through.iter().map(|upf| name(names, *upf)).collect();
+            let through = match &through[..] {
+                [] => String::new(),
+                through => format!(", through {}", through.join(" and ")),
+            };
+            format!("chose {upf} for session {session} of a phone{through}, because {reason}")
+        }
+        smf::Event::NoUpf {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NoUpf::OutOfReach => "none for the slice has a way to the gNB",
+                smf::NoUpf::NotWorking => "it cannot use any that has a way to the gNB",
+            };
+            format!("has no UPF for session {session} of a phone, because {reason}")
         }
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
@@ -762,6 +812,21 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
+        smf::Event::NotAssociated { upf, reason } => {
+            format!("cannot use {}: {reason:?}", name(names, *upf))
+        }
+        smf::Event::AssociationLost { upf, reason } => {
+            let reason = match reason {
+                smf::Loss::Restarted => "it restarted".to_owned(),
+                smf::Loss::Forgotten => "it does not know the SMF any more".to_owned(),
+                smf::Loss::Failed(failure) => format!("{failure:?}"),
+            };
+            let upf = name(names, *upf);
+            format!("lost {upf} and all sessions there: {reason}")
+        }
+        smf::Event::AssociationReleased(upf) => {
+            format!("does not use {} any more", name(names, *upf))
+        }
         smf::Event::SessionEstablished { session, .. } => {
             format!("has the tunnels of session {:#x} in the UPF", session.0)
         }
@@ -797,6 +862,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         upf::Event::TunnelLost { teid, address } => {
             format!("learned that {address} does not know {}", tunnel(*teid))
         }
+        upf::Event::PathMeasured {
+            upf, round_trip, ..
+        } => format!("measured {round_trip:?} to {} and back", name(names, *upf)),
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),
     }
@@ -1458,6 +1526,82 @@ mod tests {
             ),
         ] {
             assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
+        }
+    }
+
+    /// A network can have several.
+    #[test]
+    fn names_the_upf_that_cannot_be_used() {
+        use rusty_core_codec::pfcp::delivery::Failure;
+
+        let upf = NodeId::new(5, 1);
+        let between = |number| NodeId::new(5, number);
+        let names = BTreeMap::from([
+            (upf, "edge".to_owned()),
+            (between(2), "west".to_owned()),
+            (between(3), "center".to_owned()),
+        ]);
+        let lost = |reason| smf::Event::AssociationLost { upf, reason };
+        let (supi, session) = (
+            "imsi-999700000000001".parse().unwrap(),
+            PduSessionId::new(1).unwrap(),
+        );
+        for (event, text) in [
+            (smf::Event::Associated(upf), "can use edge"),
+            (
+                smf::Event::UpfChosen {
+                    supi,
+                    session,
+                    upf,
+                    through: vec![],
+                    reason: smf::UpfReason::Nearest,
+                },
+                "chose edge for session 1 of a phone, because it is the nearest",
+            ),
+            (
+                smf::Event::UpfChosen {
+                    supi,
+                    session,
+                    upf,
+                    through: vec![between(2), between(3)],
+                    reason: smf::UpfReason::OnlyOneInReach,
+                },
+                "chose edge for session 1 of a phone, through west and center, because no other one \
+                 for the slice has a way to the gNB",
+            ),
+            (
+                smf::Event::NoUpf {
+                    supi,
+                    session,
+                    reason: smf::NoUpf::OutOfReach,
+                },
+                "has no UPF for session 1 of a phone, because none for the slice has a way to the gNB",
+            ),
+            (
+                smf::Event::NotAssociated {
+                    upf,
+                    reason: Failure::Silence,
+                },
+                "cannot use edge: Silence",
+            ),
+            (
+                lost(smf::Loss::Restarted),
+                "lost edge and all sessions there: it restarted",
+            ),
+            (
+                lost(smf::Loss::Forgotten),
+                "lost edge and all sessions there: it does not know the SMF any more",
+            ),
+            (
+                lost(smf::Loss::Failed(Failure::Silence)),
+                "lost edge and all sessions there: Silence",
+            ),
+            (
+                smf::Event::AssociationReleased(upf),
+                "does not use edge any more",
+            ),
+        ] {
+            assert_eq!(smf_event(&event, &names), text);
         }
     }
 

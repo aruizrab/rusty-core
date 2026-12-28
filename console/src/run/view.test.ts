@@ -41,7 +41,8 @@ const find = (text: string) => {
 
 describe("the list", () => {
   test("follows one phone through the network, in order", () => {
-    assert.deepEqual(said(phone1).slice(0, 3), [
+    assert.deepEqual(said(phone1).slice(0, 4), [
+      "A step of the scenario begins",
       "timeline sends Register to phone-1",
       "phone-1 sends RegistrationRequest to west",
       "west sends InitialUeMessage to amf",
@@ -133,9 +134,7 @@ describe("why something happened", () => {
         "west sends InitialUeMessage to amf",
         "phone-1 sends RegistrationRequest to west",
         "timeline sends Register to phone-1",
-        "The timer StepDue of timeline runs out",
-        "timeline sets the timer StepDue",
-        "timeline starts",
+        "A step of the scenario begins",
       ],
     );
     assert.ok(isComplete);
@@ -147,7 +146,7 @@ describe("why something happened", () => {
       lost.map((row) => sentence(run, row)),
       ["amf sends DownlinkNasTransport to west"],
     );
-    assert.deepEqual(lostBefore(run, find("The timer StepDue of timeline runs out")), []);
+    assert.deepEqual(lostBefore(run, find("The timer Burst of bus-1 runs out")), []);
   });
 
   test("goes forward too", () => {

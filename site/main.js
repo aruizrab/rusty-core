@@ -196,7 +196,7 @@ async function change(next, from) {
 function add(fault) {
   const { played, isOver } = player;
   // Pressed again at the same moment, a restart would be the same one.
-  if (faults.some((other) => fault.do === "restart" && other.at === fault.at && other.node === fault.node)) return;
+  if (faults.some((other) => fault.do === "restart" && other.at === fault.at && other.who === fault.who)) return;
   // All before the fault stays as it was, so it goes on where it is.
   const later = (run) => Math.max(run.steps.findIndex(({ time }) => time >= fault.at * 1e6), 0);
   change([...faults, fault], isOver || played === 0 ? later : () => played);
@@ -205,8 +205,8 @@ function add(fault) {
 /** What a fault does in this run. One that comes later in the run can miss its message because of another. */
 function describe(fault, index) {
   const time = `${(fault.at / 1e3).toFixed(3)} s`;
-  if (fault.do === "restart") return `${title(fault.node)} restarts at ${time}`;
-  const ends = `from ${title(fault.from)} to ${title(fault.to)}`;
+  if (fault.do === "restart") return `${title(fault.who)} restarts at ${time}`;
+  const ends = `from ${title(fault.who.from)} to ${title(fault.who.to)}`;
   const struck = struckBy(player.run, index);
   return struck
     ? `“${struck.name}” ${ends} is lost at ${time}`
@@ -215,7 +215,7 @@ function describe(fault, index) {
 
 // ---- The desk next to the network ----
 
-const INTERFACES = { n1: "N1", radio: "radio", n2: "N2", n3: "N3", n4: "N4", n6: "N6", xn: "Xn" };
+const INTERFACES = { n1: "N1", radio: "radio", n2: "N2", n3: "N3", n4: "N4", n6: "N6", n9: "N9", xn: "Xn" };
 const nameOf = (on) => INTERFACES[on] ?? on[0].toUpperCase() + on.slice(1);
 
 /** What is on the screen now: where, and what happens. */

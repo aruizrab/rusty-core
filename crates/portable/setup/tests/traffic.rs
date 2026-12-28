@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{Action, Scenario};
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{self as ue, TrafficCounts};
@@ -152,7 +152,7 @@ fn a_group_sends_the_same_whatever_the_others_do() {
         ("count: 30", "count: 60"),
         ("device: camera", "device: smartphone"),
         ("every: 5s", "every: 700ms"),
-        ("  cameras:", "  aliens:"),
+        ("cameras", "aliens"),
         ("\"0%\"", "\"100%\""),
     ] {
         let changed = Run::new(&edited(&[change]));
@@ -191,4 +191,61 @@ fn a_saved_run_goes_on_with_its_traffic() {
         serde_json::to_string(&restored).unwrap(),
         serde_json::to_string(&sim).unwrap()
     );
+}
+
+/// It opens its data session again each time, and its traffic goes on with it.
+#[test]
+fn traffic_goes_on_after_each_registration() {
+    let steps = "timeline:
+  again: {at: 10500ms, who: cameras-1, do: register}
+  leave: {at: 10500ms, who: cameras-2, do: switch_off}
+  return: {at: 20500ms, who: cameras-2, do: register}
+  gone: {at: 20500ms, who: cameras-3, do: deregister}
+  other: {at: 20500ms, who: cameras-4, do: open_session, session: 2}
+  other-ends: {at: 22500ms, who: cameras-4, do: close_session, session: 2}
+";
+    let yaml = edited(&[("timeline:\n", steps)]);
+    let run = Run::new(&yaml);
+    let sent = |phone: &str| {
+        let events = run.log.phones[phone].iter();
+        let sent = events.filter(|(_, event)| matches!(event, ue::Event::BurstSent { .. }));
+        let seconds = sent.map(|(time, _)| time / 1_000_000_000);
+        seconds.collect::<Vec<_>>()
+    };
+    // Each has its session a second after it registers, and sends for the first time a second
+    // later.
+    let seconds = |ranges: &[std::ops::RangeInclusive<u64>]| {
+        let seconds = ranges.iter().cloned().flatten();
+        seconds.collect::<Vec<_>>()
+    };
+    assert_eq!(sent("cameras-1"), seconds(&[3..=10, 12..=28]));
+    assert_eq!(sent("cameras-2"), seconds(&[3..=10, 22..=28]));
+    assert_eq!(sent("cameras-3"), (3..=20).collect::<Vec<_>>());
+    assert_eq!(sent("cameras-4"), (3..=28).collect::<Vec<_>>());
+
+    // What was under way when a phone let go of its session may be lost.
+    let simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+    let uncounted = simulation.uncounted_traffic.iter();
+    let uncounted: Vec<_> = uncounted.map(|id| &simulation.names[id]).collect();
+    assert_eq!(uncounted, ["cameras-1", "cameras-2", "cameras-3"]);
+}
+
+/// The wait for the session belongs to the registration before it.
+#[test]
+fn a_phone_that_leaves_before_it_opens_its_session_has_none() {
+    let steps = "timeline:
+  leave: {at: 1500ms, who: cameras-1, do: deregister}
+  again: {at: 1500ms, who: cameras-2, do: register}
+";
+    let yaml = edited(&[("timeline:\n", steps)]);
+    let scenario = Scenario::parse(&yaml).unwrap();
+    let opens = |phone: &str| {
+        let steps = scenario.every_step().into_iter();
+        let steps = steps.filter(|step| step.phone.as_str() == phone);
+        let opens = steps.filter(|step| matches!(step.action, Action::OpenSession(_)));
+        opens.map(|step| step.at.as_millis()).collect::<Vec<_>>()
+    };
+    assert_eq!(opens("cameras-1"), [0; 0]);
+    assert_eq!(opens("cameras-2"), [2500]);
+    assert_eq!(opens("cameras-3"), [2000]);
 }

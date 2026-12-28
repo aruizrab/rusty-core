@@ -120,6 +120,61 @@ pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession
     }
 }
 
+/// The rules for a UPF between a gNB and another UPF, which sends packets from the phone on to this
+/// tunnel. The other way works like in [`user_plane`]. It neither looks into packets nor limits
+/// them: the UPF at the data network does (TS 23.501 §5.7.1.8). `None` if it cannot use the tunnel.
+pub(crate) fn between(onward: ngap::Tunnel) -> Option<NewSession> {
+    let onward = gnb_tunnel(onward, [FLOW])?;
+    let pdr = |(id, far), source| CreatePdr {
+        id,
+        precedence: PDR_PRECEDENCE,
+        detection: Pdi {
+            source,
+            tunnel: Some(LocalTunnel::Choose {
+                family: Family::V4,
+                same_as: None,
+            }),
+            network: None,
+            phone: Vec::new(),
+            filters: Vec::new(),
+            application: None,
+            flows: vec![FLOW],
+        },
+        outer_header_removal: Some(OuterHeaderRemoval::GtpUdpIpv4),
+        far: Some(far),
+        urrs: Vec::new(),
+        qers: Vec::new(),
+        predefined_rules: Vec::new(),
+    };
+    Some(NewSession {
+        pdn_type: PdnType::Ipv4,
+        pdrs: vec![
+            pdr(UPLINK, SourceInterface::Access),
+            pdr(DOWNLINK, SourceInterface::Core),
+        ],
+        fars: vec![
+            CreateFar {
+                id: UPLINK.1,
+                action: ApplyAction::FORW,
+                forwarding: Some(ForwardingParameters {
+                    destination: DestinationInterface::Core,
+                    network: None,
+                    outer_header: Some(OuterHeaderCreation(onward)),
+                    transport_level_marking: None,
+                }),
+                bar: None,
+            },
+            CreateFar {
+                id: DOWNLINK.1,
+                action: ApplyAction::DROP,
+                forwarding: None,
+                bar: None,
+            },
+        ],
+        qers: Vec::new(),
+    })
+}
+
 /// Marks packets for the phone with their flow, and limits the rate of the whole session,
 /// which has no other flow.
 fn limits(ambr: Ambr) -> CreateQer {
@@ -149,6 +204,11 @@ fn maximum(ambr: Ambr) -> BitRates {
 /// The tunnel that the UPF chose for packets from the phone.
 pub(crate) fn uplink_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
     chosen_tunnel(created, UPLINK.0)
+}
+
+/// The tunnel that a UPF with the rules of [`between`] chose for packets to the phone.
+pub(crate) fn tunnel_between(created: &[CreatedPdr]) -> Option<Tunnel> {
+    gnb_tunnel(chosen_tunnel(created, DOWNLINK.0)?, [FLOW])
 }
 
 fn chosen_tunnel(created: &[CreatedPdr], rule: PdrId) -> Option<ngap::Tunnel> {
@@ -185,7 +245,7 @@ pub(crate) fn gnb_tunnel(
 /// What the UPF has to do in another way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PlaneChange {
-    /// Send packets for the phone to the gNB. If the second value is true, tell the gNB before that
+    /// Send packets for the phone to the gNB, or to the next UPF on the way there. If the second value is true, tell the gNB before that
     /// one that nothing more comes there (TS 23.501 §5.8.2.9.1).
     Towards(Tunnel, bool),
     /// Keep packets for the phone and report them, because no gNB takes them (TS 23.502 §4.2.6,

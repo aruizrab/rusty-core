@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# The packets of phones pass several UPFs on their way to a server. Only the one called central reaches
+# the data network. In the east there is one other UPF before it, and in the west there are two. The
+# way to the center is long: from there to the next UPF, each packet takes 10 ms, and back too.
+# For five seconds, the west is cut off.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  upfs:
+    central: {gnbs: [], servers: [internet]}
+    near-east: {gnbs: [east], servers: [], upfs: [central]}
+    near-west: {gnbs: [west], servers: [], upfs: [regional]}
+    regional: {gnbs: [], servers: [], upfs: [central]}
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  people:
+    count: 2 # The first one is in the west and the second one in the east.
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+  sensors:
+    count: 10
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    device: sensor
+
+timeline:
+  distance-there: {at: 0s, who: {interface: n9, to: central}, do: delay, by: 10ms, fault: false}
+  distance-back: {at: 0s, who: {interface: n9, from: central}, do: delay, by: 10ms, fault: false}
+  people-arrive: {at: 1s, who: people, do: register}
+  sensors-start: {at: 1s, who: sensors, do: register, over: 3s}
+  ping: {at: 6s, who: people, do: ping}
+  cut-off: {at: 10s, for: 5s, who: {interface: n9, from: near-west, to: regional}, do: drop}
+  during: {at: 12s, who: people, do: ping}
+  after: {at: 16s, who: people, do: ping}
+
+capture:
+  interfaces: [n3, n4, n9]
+  export_keys: true
+
+stop:
+  at: 20s

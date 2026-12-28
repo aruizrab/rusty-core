@@ -4,7 +4,7 @@
 # with registrations, one sends malformed messages, one uses wrong keys, and one claims to come
 # from another gNB. The run fails if an honest phone does not get what it asks for.
 # The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -44,7 +44,6 @@ groups:
     count: 20
     first_supi: imsi-999700000001001
     gnbs: [gnb-1, gnb-2]
-    arrival: {start: 1s, pattern: random, within: 20s}
     open_session_after: 1s
     traffic:
       every: 5s
@@ -52,24 +51,27 @@ groups:
       downlink: {packets: 1, octets: 60}
 
 timeline:
-  - {at: 1s, phone: honest, do: register}
-  - {at: 1s, phone: replayer, do: register}
-  - {at: 1s, phone: broken, do: register}
-  - {at: 1s, phone: impostor, do: register}
-  - {at: 2s, phone: honest, do: open_session}
-  - {at: 2s, phone: replayer, do: open_session}
-  - {at: 2s, phone: broken, do: open_session}
-  - {at: 5s, phone: replayer, do: replay, count: 100, every: 100ms}
-  - {at: 5s, phone: flooder, do: flood, count: 2000, every: 5ms}
-  - {at: 5s, phone: broken, do: malformed, count: 500, every: 20ms}
-  - {at: 5s, phone: impostor, do: wrong_keys, count: 100, every: 100ms}
-  - {at: 5s, phone: thief, do: take_over, count: 100, every: 100ms}
-  - {at: 10s, phone: honest, do: ping}
+  meters-start: {at: 1s, who: meters, do: register, over: 20s}
+  honest-joins: {at: 1s, who: honest, do: register}
+  honest-connects: {at: 2s, who: honest, do: open_session}
+  honest-pings: {at: 10s, who: honest, do: ping}
+
+  replayer-joins: {at: 1s, who: replayer, do: register}
+  replayer-connects: {at: 2s, who: replayer, do: open_session}
+  replays: {at: 5s, who: replayer, do: replay, every: 100ms, times: 100}
+  floods: {at: 5s, who: flooder, do: flood, every: 5ms, times: 2000}
+  broken-joins: {at: 1s, who: broken, do: register}
+  broken-connects: {at: 2s, who: broken, do: open_session}
+  breaks: {at: 5s, who: broken, do: malformed, every: 20ms, times: 500}
+  impostor-joins: {at: 1s, who: impostor, do: register}
+  pretends: {at: 5s, who: impostor, do: wrong_keys, every: 100ms, times: 100}
+  steals: {at: 5s, who: thief, do: take_over, every: 100ms, times: 100}
+
   # Whoever stops misbehaving is served like anyone else.
-  - {at: 40s, phone: flooder, do: register}
-  - {at: 40s, phone: broken, do: register}
-  - {at: 42s, phone: broken, do: open_session}
-  - {at: 43s, phone: broken, do: ping}
+  flooder-joins: {at: 40s, who: flooder, do: register}
+  broken-joins-again: {at: 40s, who: broken, do: register}
+  broken-connects-again: {at: 42s, who: broken, do: open_session}
+  broken-pings: {at: 43s, who: broken, do: ping}
 
 capture:
   interfaces: [n2, n3, n4]

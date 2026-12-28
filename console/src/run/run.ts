@@ -24,6 +24,7 @@ export const KINDS = [
   "reported",
   "fault",
   "measured",
+  "step",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;
@@ -65,6 +66,8 @@ export interface Phone {
 export interface Run extends Table {
   /** What each node is. */
   roles: Role[];
+  /** What each function is, by its usual name, such as `upf` for a UPF of any name. Means nothing for other nodes. */
+  parts: string[];
   /** Nodes that never do anything in the table, because they are not a part of the program. */
   outside: boolean[];
   /** The phones, sorted by name. */

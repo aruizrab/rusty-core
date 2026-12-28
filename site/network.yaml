@@ -2,7 +2,7 @@
 #
 # The network on the landing page: one phone registers, opens a data session, sends a packet every
 # ten seconds, and walks a street from one gNB to the other and back.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -31,7 +31,6 @@ groups:
     count: 1
     first_supi: imsi-999700000000001
     gnbs: [gnb-1, gnb-2]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 1s
     mobility:
       model: path
@@ -43,7 +42,8 @@ groups:
       uplink: {packets: 1, octets: 1000}
       downlink: {packets: 1, octets: 1000}
 
-timeline: []
+timeline:
+  start: {at: 1s, who: phone, do: register}
 
 capture:
   interfaces: [n1, n2, xn, n3, n4]

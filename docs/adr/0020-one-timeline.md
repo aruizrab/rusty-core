@@ -23,8 +23,8 @@ People, agents and the console will write these files, and vary them, so the for
 ```yaml
 timeline:
   # name       when                         who                               what               how it spreads
-  doors:      {at: 60s,                     who: fans,                        do: register,      over: 20m}
-  show:       {after: doors, wait: 10m,     who: {of: fans, share: "80%"},    do: change_traffic, device: camera}
+  doors:      {at: 60s,                     who: fans,                        do: register,      over: 20min}
+  show:       {after: doors, wait: 10min,   who: {of: fans, share: "80%"},    do: change_traffic, device: camera}
 ```
 
 The words after `do` and their keys grow with the issues that build them. The four parts below don't.
@@ -147,7 +147,7 @@ itself. A later step that makes it `register`, `deregister`, `switch_off` or mis
 ### Averages
 
 ```yaml
-night:   {at: 0s, who: residents, do: keep_online, average: "30%", stay: 20m, abrupt: "5%"}
+night:   {at: 0s, who: residents, do: keep_online, average: "30%", stay: 20min, abrupt: "5%"}
 morning: {at: {from: 7h, to: 9h}, who: residents, do: keep_online, average: {from: "80%", to: "90%"}, stay: 1h, ramp: 2h}
 ```
 
@@ -180,7 +180,7 @@ gNBs.
 
 ### Random values
 
-`at`, `wait`, `for`, `average` and `by` can be a value or a range, `{from: 1m, to: 5m}`. The value is drawn once for
+`at`, `wait`, `for`, `average` and `by` can be a value or a range, `{from: 1min, to: 5min}`. The value is drawn once for
 the step and is the same for everybody in it. With `every`, this is so for `at` and `wait`: they say when the first
 round begins, and each other one follows after exactly `every`. `for`, `average` and `by` are drawn anew for each
 round, and so are the random times of `over`. What differs between members is `over`. This is about ranges in steps.
@@ -248,7 +248,7 @@ The section `expect` maps names to conditions. It can be absent. A run says of e
 ```yaml
 expect:
   still-in:  {who: phone-1, is: registered}                                          # At the end of the run.
-  all-back:  {after: crash, within: 1m, who: walkers, is: registered, at_least: "95%"}  # At some moment in this minute.
+  all-back:  {after: crash, within: 1min, who: walkers, is: registered, at_least: "95%"}  # At some moment in this minute.
   moved:     {event: {kind: reported, node: walkers, name: HandedOver}, at_least: 10}
   no-answer: {after: replay, within: 10s, event: {kind: sent, node: amf, peer: gnb-1}, at_most: 0}
 ```
@@ -304,51 +304,51 @@ Only the timelines of others:
 # The AMF crashes during the first handover, and again as soon as it is back.
 timeline:
   join:  {at: 1s, who: walkers, do: register, over: 10s}
-  crash: {when: {kind: sent, interface: xn, name: HandoverRequest}, within: 5m, who: amf, do: fail, for: 3s}
+  crash: {when: {kind: sent, interface: xn, name: HandoverRequest}, within: 5min, who: amf, do: fail, for: 3s}
   again: {after: crash, who: amf, do: restart}
 expect:
-  recovers: {after: again, within: 2m, who: walkers, is: registered, at_least: "95%"}
+  recovers: {after: again, within: 2min, who: walkers, is: registered, at_least: "95%"}
 ```
 
 ```yaml
 # A power cut in one district. Its gNBs and phones vanish at the same moment. The gNBs are back first, and then all phones together.
 timeline:
   life:       {at: 0s, who: residents, do: keep_online, average: "60%", stay: 1h}
-  dark:       {at: {from: 1h, to: 2h}, who: {at_gnb: district}, do: vanish, for: 10m}
-  masts-dark: {with: dark, who: district, do: fail, for: 8m}
+  dark:       {at: {from: 1h, to: 2h}, who: {at_gnb: district}, do: vanish, for: 10min}
+  masts-dark: {with: dark, who: district, do: fail, for: 8min}
 ```
 
 ```yaml
 # Day and night for a week, and meters that all report every 15 minutes.
 timeline:
-  night:   {at: 0s, who: residents, do: keep_online, average: "30%", stay: 30m, ramp: 1h, every: 24h}
+  night:   {at: 0s, who: residents, do: keep_online, average: "30%", stay: 30min, ramp: 1h, every: 24h}
   day:     {at: {from: 7h, to: 9h}, who: residents, do: keep_online, average: {from: "80%", to: "90%"}, stay: 1h, ramp: 2h, every: 24h}
   install: {at: 1s, who: meters, do: register, gap: 10ms}
-  report:  {at: 15m, who: meters, do: send, uplink: {packets: 1, octets: 200}, every: 15m}
+  report:  {at: 15min, who: meters, do: send, uplink: {packets: 1, octets: 200}, every: 15min}
 ```
 
 ```yaml
 # New settings go to 1% of the devices, then 10%, then all. If the core loses a gNB meanwhile, the rollout stops and everybody goes back.
 timeline:
-  start:    {at: 1s, who: devices, do: register, over: 1m}
-  roll-out: {after: start, wait: 5m, who: devices, do: change_traffic, device: camera, stages: [{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]}
+  start:    {at: 1s, who: devices, do: register, over: 1min}
+  roll-out: {after: start, wait: 5min, who: devices, do: change_traffic, device: camera, stages: [{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]}
   go-back:  {with: roll-out, when: {kind: reported, node: amf, name: GnbLost}, do: undo, step: roll-out, optional: true}
 ```
 
 ```yaml
 # A tenth of an ordinary group is infected and floods the network together. A policy limits the slice, and that was a mistake.
 timeline:
-  start:    {at: 1s, who: cameras, do: register, over: 1m}
-  infected: {at: {from: 5m, to: 10m}, who: {of: cameras, share: "10%"}, do: flood, every: 100ms, times: 500, over: 50ms}
-  limit:    {with: infected, wait: 30s, who: pcf, do: change_policy, slice: "2", uplink: 1kbps, for: 5m, fault: true}
+  start:    {at: 1s, who: cameras, do: register, over: 1min}
+  infected: {at: {from: 5min, to: 10min}, who: {of: cameras, share: "10%"}, do: flood, every: 100ms, times: 500, over: 50ms}
+  limit:    {with: infected, wait: 30s, who: pcf, do: change_policy, slice: "2", uplink: 1kbps, for: 5min, fault: true}
 ```
 
 ```yaml
 # Each phone stays between 30 and 60 minutes after its own arrival. Slice 2 is away while most of them are there.
 timeline:
   arrive: {at: 0s, who: visitors, do: register, over: 1h}
-  leave:  {each_after: arrive, wait: 30m, do: deregister, over: 30m}
-  outage: {at: 40m, for: 5m, who: nssf, do: withdraw_slice, slice: "2"}
+  leave:  {each_after: arrive, wait: 30min, do: deregister, over: 30min}
+  outage: {at: 40min, for: 5min, who: nssf, do: withdraw_slice, slice: "2"}
 ```
 
 ## Consequences

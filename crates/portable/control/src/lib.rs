@@ -49,6 +49,8 @@ pub struct Limits {
     pub gnbs: u32,
     /// Faults in one run. Each looks at every message, or keeps a copy of the node that it restarts.
     pub faults: u32,
+    /// What the steps of one run tell its phones, one by one. Few lines can mean very many.
+    pub phone_steps: u32,
     /// Points on the way of a phone. Each phone keeps all of its way.
     pub points: u32,
     /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
@@ -72,6 +74,7 @@ impl Default for Limits {
             phones: 10_000,
             gnbs: 200,
             faults: 50,
+            phone_steps: 200_000,
             points: 1000,
             listed_gnbs: 5000,
             turns: 10_000,
@@ -291,6 +294,7 @@ impl Control {
             phones,
             gnbs,
             faults,
+            phone_steps,
             points,
             listed_gnbs,
             turns,
@@ -308,6 +312,7 @@ impl Control {
                 phones,
                 gnbs,
                 faults,
+                phone_steps,
                 points,
                 listed_gnbs,
                 turns,

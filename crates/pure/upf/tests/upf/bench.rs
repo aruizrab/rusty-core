@@ -15,7 +15,7 @@ use rusty_core_codec::pfcp::{
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time};
 use rusty_core_types::Teid;
-use rusty_core_upf::{Config, Event, Gnbs, Message as Packet, Timer, Upf};
+use rusty_core_upf::{Config, DataNetwork, Event, Gnbs, Message as Packet, Timer, Upf};
 
 pub(crate) const UPF: NodeId = NodeId::new(2, 0);
 pub(crate) const SMF: NodeId = NodeId::new(1, 0);
@@ -42,6 +42,8 @@ pub(crate) struct Bench {
     pub(crate) events: Vec<Event>,
     /// The timers that it set with the last input.
     pub(crate) timers: Vec<Timer>,
+    /// What it sent to other UPFs with its last answer to an SMF.
+    pub(crate) questions: Vec<(NodeId, Packet)>,
     /// Whether it saves and reads the UPF after each input. That takes long if much waits.
     pub(crate) saves: bool,
 }
@@ -60,8 +62,13 @@ impl Bench {
             n3_address: N3,
             smfs: [SMF, OTHER_SMF].into(),
             gnbs: Gnbs::Listed([(GNB_ADDRESS, GNB)].into()),
+            upfs: std::collections::BTreeMap::new(),
             checks_senders: false,
-            data_networks: [(INTERNET, NetworkInstance(b"internet".into()))].into(),
+            data_networks: [(
+                INTERNET,
+                DataNetwork::whole(NetworkInstance(b"internet".into())),
+            )]
+            .into(),
             silence_after_start: SILENCE,
             epoch: Timestamp::from_unix(1_800_000_000),
         };
@@ -74,6 +81,7 @@ impl Bench {
             sequence: 0,
             events: Vec::new(),
             timers: Vec::new(),
+            questions: Vec::new(),
             saves: true,
         };
         assert_eq!(bench.input(Input::Start), []);
@@ -139,6 +147,11 @@ impl Bench {
     pub(crate) fn octets(&mut self, from: NodeId, octets: Vec<u8>) -> Option<Message> {
         let message = Packet::N4(Datagram(octets));
         let sent = self.input(Input::Message { from, message });
+        let (questions, sent) = sent
+            .into_iter()
+            .partition(|(_, sent)| matches!(sent, Packet::N9(_)));
+        self.questions = questions;
+        let sent: Vec<_> = sent;
         let decoded = sent.into_iter().map(|(to, sent)| {
             assert_eq!(to, from);
             let Packet::N4(datagram) = sent else {

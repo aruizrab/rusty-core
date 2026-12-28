@@ -49,7 +49,7 @@ fn forward() -> SessionModificationRequest {
 }
 
 /// What the UPF tells the SMF about a flow.
-fn report(pdr: u16, flow: u8) -> SessionReportRequest {
+pub(crate) fn report(pdr: u16, flow: u8) -> SessionReportRequest {
     SessionReportRequest {
         kind: ReportType::DLDR,
         downlink_data: Some(DownlinkDataReport {

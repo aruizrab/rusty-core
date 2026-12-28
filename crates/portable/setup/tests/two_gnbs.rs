@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use rusty_core_codec::gtpu::{self, Packet};
 use rusty_core_gnb::{self as gnb, Command, Gnb};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
@@ -11,6 +12,9 @@ use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
 use rusty_core_sim::RandomStream;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Phone};
+
+/// The protocol of a ping in an IPv4 packet (RFC 792). Phones also send other packets.
+const ICMP: u8 = 1;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
@@ -127,7 +131,11 @@ impl Observer<AnyNode> for Pings {
                 self.answered.insert(event.node);
             }
             EventKind::Sent { to: UPF, message } => {
-                if let Message::N3(_) = message.without_keys() {
+                if let Message::N3(datagram) = message.without_keys()
+                    && let Ok(packet) = Packet::decode(&datagram.octets)
+                    && let gtpu::Message::Data(packet) = packet.message
+                    && packet.get(9) == Some(&ICMP)
+                {
                     self.came_from.insert(event.node);
                 }
             }
@@ -242,13 +250,14 @@ fn all_agree_on_who_uses_two_gnbs() {
 /// Messages between gNBs get lost, come twice and overtake each other, and a gNB starts anew.
 #[test]
 fn all_agree_after_faults() {
-    let faults = "faults:
-  loss: {at: 5s, for: 30s, do: drop, interface: xn, chance: \"4%\"}
-  copies: {at: 5s, for: 30s, do: duplicate, interface: xn, chance: \"4%\", by: 20ms}
-  slow: {at: 5s, for: 30s, do: delay, interface: xn, chance: \"30%\", by: 15ms}
-  crash: {at: 20s, do: restart, node: middle}
+    let faults = "timeline:
+  loss: {at: 5s, for: 30s, who: {interface: xn}, do: drop, chance: \"4%\"}
+  copies: {at: 5s, for: 30s, who: {interface: xn}, do: duplicate, chance: \"4%\", by: 20ms}
+  slow: {at: 5s, for: 30s, who: {interface: xn}, do: delay, chance: \"30%\", by: 15ms}
+  crash: {at: 20s, who: middle, do: restart}
 ";
-    let yaml = format!("{EXAMPLE}\n{faults}");
+    let yaml = EXAMPLE.replace("timeline:\n", faults);
+    assert_ne!(yaml, EXAMPLE);
     let mut found = Seen::default();
     let pairs: usize = (0..6).map(|seed| run(&yaml, seed, &mut found)).sum();
     assert!(pairs > 10, "{pairs}");

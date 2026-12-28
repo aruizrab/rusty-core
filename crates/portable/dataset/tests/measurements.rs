@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
+const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
+const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
 
@@ -152,6 +154,99 @@ fn a_ping_is_measured() {
     );
 }
 
+/// What the UPFs measure adds up to what the gNBs sent, and each says how much of it was its own.
+#[test]
+fn each_upf_is_measured() {
+    let run = run(SEVERAL_UPFS);
+    for (upf, gnb) in [("edge", "west"), ("central", "east")] {
+        let of_upf = |name: &str| {
+            let rows =
+                (run.measured.iter()).filter(|row| row["node"] == upf && row["name"] == name);
+            let values = rows.map(|row| row["data"]["value"].as_u64().unwrap());
+            (values.clone().count(), values.sum::<u64>())
+        };
+        let packets = run.events.iter().filter(|row| {
+            row["kind"] == "received" && row["node"] == upf && row["interface"] == "n3"
+        });
+        let from_gnb = packets.clone().filter(|row| row["peer"] == gnb).count() as u64;
+        assert_eq!(packets.count() as u64, from_gnb);
+        assert!(from_gnb > 0);
+        assert_eq!(of_upf("GTP.InDataPktN3UPF"), (30, from_gnb), "{upf}");
+        assert!(run.metrics.contains(&format!("{{node=\"{upf}\"}}")));
+    }
+}
+
+/// Only the anchor of a session counts its packets. Each UPF measures the paths that it uses.
+#[test]
+fn packets_between_upfs_are_measured() {
+    let run = run(CHAINED);
+    let of_upf = |upf: &str, name: &str| -> Vec<_> {
+        let rows = run.measured.iter();
+        rows.filter(|row| row["node"] == upf && row["name"] == name)
+            .map(|row| row["data"]["value"].as_u64().unwrap())
+            .collect()
+    };
+    let total = |upf: &str, name: &str| of_upf(upf, name).iter().sum::<u64>();
+    let events = |interface: &str, end: &str| {
+        let rows = run.events.iter().filter(|row| {
+            row["kind"] == "received" && row["interface"] == interface && row[end] == "central"
+        });
+        rows.count() as u64
+    };
+    let packets = events("n6", "peer");
+    assert!(packets > 0);
+    assert_eq!(total("central", "GTP.InDataPktN9PsaUpf"), packets);
+    assert_eq!(
+        total("central", "GTP.OutDataPktN9PsaUpf"),
+        events("n6", "node")
+    );
+    let nothing: [u64; 0] = [];
+    for upf in ["near-east", "near-west", "regional"] {
+        for name in ["InDataPkt", "OutDataPkt", "InDataOct", "OutDataOct"] {
+            assert_eq!(total(upf, &format!("GTP.{name}N9PsaUpf")), 0, "{upf}");
+        }
+        assert_eq!(of_upf(upf, "GTP.RttDelayN9PsaUpfMean"), nothing);
+    }
+    // 10 ms there and 10 ms back.
+    let far = [20_000];
+    assert_eq!(of_upf("central", "GTP.RttDelayN9PsaUpfMean"), far);
+    assert_eq!(of_upf("central", "GTP.RttDelayN9IUpfMean"), nothing);
+    assert_eq!(of_upf("near-east", "GTP.RttDelayN9IUpfMean"), far);
+    assert_eq!(of_upf("regional", "GTP.RttDelayN9IUpfMean"), far);
+    assert_eq!(of_upf("near-west", "GTP.RttDelayN9IUpfMean"), [0]);
+    let line = "\nfivegs_ep_n9_gtp_indatapktn9psaupf_total{node=\"central\"} ";
+    assert!(run.metrics.contains(line));
+
+    // A UPF without a connection to another one has no such rows.
+    let alone = self::run(PING);
+    let of_n9 = |row: &&Value| row["name"].as_str().unwrap().contains("N9");
+    assert_eq!(alone.measured.iter().filter(of_n9).count(), 0);
+}
+
+/// As on N3, a packet of a phone counts even if the UPF drops it. One for a phone does not.
+#[test]
+fn packets_that_a_upf_drops_count_for_the_anchor_only() {
+    let people = "  sensors-start:";
+    let steps = "  slow: {at: 5s, for: 2s, who: {interface: n6, to: central}, do: delay, by: 2s}
+  forgets: {at: 7s, who: near-east, do: restart}
+  forgets-too: {at: 11s, who: central, do: restart}
+  # sensors-start:";
+    let run = run(&changed(CHAINED, people, steps));
+    let count = |upf: &str| -> u64 {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == upf && row["name"] == "GTP.InDataPktN9PsaUpf");
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).sum()
+    };
+    let dropped = |upf: &str| {
+        let rows = run.events.iter();
+        rows.filter(|row| row["node"] == upf && row["name"] == "Dropped")
+            .count()
+    };
+    assert_eq!((dropped("near-east"), count("near-east")), (3, 0));
+    // Two before it restarted, and one after that, because the west has no way to it at 12 s.
+    assert_eq!((dropped("central"), count("central")), (1, 3));
+}
+
 /// The table in Parquet has a part at its end that grows with the run.
 #[test]
 fn the_end_of_the_event_table_counts_too() {
@@ -226,8 +321,8 @@ fn the_scenario_sets_the_interval() {
 
 #[test]
 fn what_happens_when_the_run_stops_is_still_measured() {
-    let faults = "faults:\n  slow: {at: 0s, do: delay, by: 50ms, interface: n3}\n\ncapture:";
-    let yaml = changed(PING, "capture:", faults);
+    let faults = "timeline:\n  slow: {at: 0s, do: delay, by: 50ms, who: {interface: n3}}";
+    let yaml = changed(PING, "timeline:", faults);
     let run = run(&changed(
         &changed(&yaml, "at: 4s", "at: 3950ms"),
         "at: 5s",
@@ -240,8 +335,8 @@ fn what_happens_when_the_run_stops_is_still_measured() {
 
 #[test]
 fn slow_messages_take_time() {
-    let faults = "faults:\n  slow: {at: 0s, do: delay, by: 50ms, interface: n2}\n\ncapture:";
-    let run = run(&changed(PING, "capture:", faults));
+    let faults = "timeline:\n  slow: {at: 0s, do: delay, by: 50ms, who: {interface: n2}}";
+    let run = run(&changed(PING, "timeline:", faults));
     // The AMF sends a challenge and the start of encryption, and gets an answer to both.
     for name in ["RM.RegTimeMean.InitialReg", "RM.RegTimeMax.InitialReg"] {
         assert_eq!(run.values(name), [(2, 200)]);
@@ -254,8 +349,8 @@ fn slow_messages_take_time() {
 
 #[test]
 fn a_refused_session_says_why() {
-    let step = "at: 2s\n    phone: phone-1\n    do: open_session";
-    let twice = format!("{step}\n    dnn: nowhere\n  - {step}");
+    let step = "at: 2s\n    who: phone-1\n    do: open_session";
+    let twice = format!("{step}\n    dnn: nowhere\n  connect-again:\n    {step}");
     let run = run(&changed(PING, step, &twice));
     let failures = run.values("SM.PduSessionCreationFail");
     // There is no value before the first failure.
@@ -272,12 +367,12 @@ fn a_refused_session_says_why() {
 #[test]
 fn a_function_that_restarts_has_nothing_left() {
     // No phone has anything to send or to ask again, so none notices.
-    let calm = changed(FAULTS, "every: 5s", "every: 1h");
-    let (before, faults) = calm.split_once("faults:\n").unwrap();
-    let (faults, after) = faults.split_once("\ncapture:").unwrap();
-    let crash = faults.lines().find(|line| line.starts_with("  crash:"));
+    let calm = changed(FAULTS, "every: 5s", "every: 1h\n      timing: steady");
+    let (before, others) = calm.split_once("  lost-setup:").unwrap();
+    let (others, after) = others.split_once("\ncapture:").unwrap();
+    let crash = others.lines().find(|line| line.starts_with("  crash:"));
     let crash = crash.unwrap();
-    let run = run(&format!("{before}faults:\n{crash}\n\ncapture:{after}"));
+    let run = run(&format!("{before}{crash}\n\ncapture:{after}"));
     let registered = run.values("RM.RegisteredSubNbrMax");
     // It restarts at 30 s, and had them until then.
     let before = registered[29].1;
@@ -305,12 +400,10 @@ fn phones_with_traffic_come_back_after_a_restart() {
 /// both. The first answer is lost here, so the AMF goes on with the session.
 #[test]
 fn a_request_that_arrives_twice_is_answered_twice() {
-    let faults = "faults:
-  double: {at: 0s, do: duplicate, interface: sbi, from: amf, to: smf, count: 1}
-  lost: {at: 2s, do: drop, interface: sbi, from: smf, to: amf, count: 1}
-
-capture:";
-    let run = run(&changed(PING, "capture:", faults));
+    let faults = "timeline:
+  double: {at: 0s, do: duplicate, who: {interface: sbi, from: amf, to: smf}, count: 1}
+  lost: {at: 2s, do: drop, who: {interface: sbi, from: smf, to: amf}, count: 1}";
+    let run = run(&changed(PING, "timeline:", faults));
     let opened = run
         .events
         .iter()
@@ -329,7 +422,7 @@ capture:";
 
 /// A car drives from one gNB to the other and back.
 const CAR: &str = "
-format: 1
+format: 2
 seed: 1
 network: {plmn: 999-70, slices: [\"1\"]}
 radio: {environment: urban_macro}
@@ -342,12 +435,11 @@ groups:
     count: 1
     first_supi: imsi-999700000000001
     gnbs: [west, east]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 1s
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 200km/h}
-timeline: []
-faults:
-  slow: {at: 0s, do: delay, by: 50ms, interface: xn}
+timeline:
+  start: {at: 1s, who: car, do: register}
+  slow: {at: 0s, do: delay, by: 50ms, who: {interface: xn}}
 capture:
   interfaces: [xn]
 stop: {at: 30s}
@@ -381,8 +473,8 @@ fn handovers_are_measured_at_each_gnb() {
     let through_the_core = changed(CAR, "{id: 000001/24,", "{id: 000001/24, xn: [],");
     let through_the_core = changed(
         &through_the_core,
-        "50ms, interface: xn",
-        "50ms, interface: n2",
+        "50ms, who: {interface: xn}",
+        "50ms, who: {interface: n2}",
     );
     // On N2, the new gNB tells the AMF, which tells the old one a second later.
     for (yaml, asks, agrees, arrived, time) in [
@@ -434,8 +526,8 @@ fn a_failed_handover_says_why() {
     // The other gNB never answers.
     let unanswered = run(&changed(
         CAR,
-        "at: 0s, do: delay, by: 50ms",
-        "at: 5s, do: drop, from: east",
+        "at: 0s, do: delay, by: 50ms, who: {interface: xn}",
+        "at: 5s, do: drop, who: {interface: xn, from: east}",
     ));
     let west = unanswered.handovers("west");
     let cause = r#"MM.HoPrepInterFail {"Xn":{"RadioNetwork":"TxnRelocPrepExpiry"}}"#;

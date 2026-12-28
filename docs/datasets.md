@@ -29,8 +29,9 @@ breaks messages.
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
-| `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
-| `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
+| `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and UPFs | If `interfaces` has `n3` |
+| `n4.pcapng` | The messages between the SMF and UPFs (PFCP) | If `interfaces` has `n4` |
+| `n9.pcapng` | The packets of phones in tunnels (GTP-U) from UPF to UPF, and the messages with which these ask whether the other is there | If `interfaces` has `n9` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
 | `keys.json` | The test keys of the phones | If `export_keys` in `capture` is `true` |
@@ -124,16 +125,38 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
+| `step` | A [step](scenarios.md#steps) of the scenario begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow
+sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, or something is
+measured. Follow
 `cause` or `timer` to get them for the other rows.
 
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`data` of a fault has its name in the scenario as `fault`. `name` is what it did:
+If the network has several UPFs, the SMF reports `UpfChosen` for each data session. `upf` in `data` is the number of the
+node, `through` lists the other UPFs that packets [pass](scenarios.md#chains-of-upfs), from the gNB on, and is absent if
+there are none, and `reason` is what left only this one after all the steps above it:
+
+| `reason` of `UpfChosen` | Means |
+|---|---|
+| `OnlyOneInReach` | No other UPF has a way to the gNB of the phone, reaches a server and serves the slice |
+| `OnlyOneWorking` | The SMF cannot use the others, for example because they do not answer |
+| `OnlyOneNotSpare` | The others have `weight: 0` |
+| `Nearest` | It has fewer UPFs on the way to the gNB than the others, or as few and reaches fewer gNBs |
+| `FewestSessions` | It has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name |
+
+`NoUpf` says that there is none, so that the data session is refused: `OutOfReach` or `NotWorking`.
+
+`name` of a `step` is `Began` or `Undone`, and `data` has the name of the step in the scenario as `step`, and whether it is
+a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
+row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+`count`, that row comes at the end of its time, also if it struck all messages before.
+
+`data` of a `fault` row has the name of the step as `fault`. A step with
+[`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:
 
 | `name` | Means |
 |---|---|
@@ -149,10 +172,10 @@ is the number of the node, as in its `started` row.
 |---|---|---|
 | `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0`, and neither has one that cannot be read |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
-| `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
+| `n2`, `n3`, `n4`, `n9`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What the [step](scenarios.md#steps), [outage](scenarios.md#slices-that-go-away) or [change of policy](scenarios.md#policies-that-change) makes it do |
+| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 
@@ -201,14 +224,18 @@ FROM 'runs/first/events.parquet' WHERE node = 'walkers-1' AND name = 'Measured' 
 
 If a scenario has [faults](scenarios.md#faults) or
 [phones that misbehave](scenarios.md#misbehaving-phones), `label` says which events come from
-them. It leads to a row of one of two kinds:
+them. It leads to a row of one of these kinds:
 
-- a `fault` row, with the name of the fault in `data`
+- a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` with
+  `fault: true`, or if a fault is undone
+
+A step with `fault: false` gets no labels.
 
 Labels come from causes alone. The label of a row is, in this order:
 
-1. its `cause`, if that is a `fault` row
+1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
    does it, all while it handles one input
 3. the label of its `cause`
@@ -263,8 +290,11 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionCreationSucc` | §5.3.1.4 | Those that the SMF agreed to create, by `slice` |
 | `SM.PduSessionCreationFail` | §5.3.1.5 | Those that it refused to create, by `cause` |
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
-| `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that the UPF got from gNBs, and their octets with the GTP-U header |
-| `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from the UPF to gNBs |
+| `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that each UPF got from gNBs, and their octets with the GTP-U header |
+| `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from each UPF to gNBs |
+| `GTP.InDataPktN9PsaUpf`, `GTP.InDataOctN9PsaUpf` | §5.4.4.2.1, §5.4.4.2.3 | User packets that each UPF got from other UPFs as the anchor of the data session, and their octets with the GTP-U header |
+| `GTP.OutDataPktN9PsaUpf`, `GTP.OutDataOctN9PsaUpf` | §5.4.4.2.2, §5.4.4.2.4 | The same from each anchor to other UPFs |
+| `GTP.RttDelayN9PsaUpfMean`, `GTP.RttDelayN9IUpfMean` | §5.4.4.1 | Microseconds that a question to another UPF and its answer took, for paths on which this one is the anchor, or not |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |
@@ -280,7 +310,8 @@ What happens at the end of an interval still belongs to it, and not to the next 
 the start of the run belongs to the first. The last interval ends with the run and can be shorter.
 
 A time has no row if nothing was timed in the interval, and a failure has none before the first with
-its cause. The rows of a gNB begin with its first handover. Everything else has a row for each interval,
+its cause. The rows of a gNB begin with its first handover, and only a
+UPF that `upfs` connects to another one has rows about N9. Everything else has a row for each interval,
 also if it is 0.
 
 What differs from TS 28.552, or is easy to misread:
@@ -304,8 +335,10 @@ What differs from TS 28.552, or is easy to misread:
   counts it twice if it came through the AMF. Over Xn, the gNB drops the copy without an answer, and
   it counts once. A request that comes after its own cancellation is dropped there too, and does not
   count at the new gNB.
-- **All user packets on N3 count**, also those that the UPF then drops. One that
+- **All user packets on N3 count**, also those that the UPF then drops, and so do those that it drops on N9. One that
   [stands for many](scenarios.md#traffic) counts as all of them.
+- **Paths between UPFs are not split** by their quality class, slice or other end, and there is no distribution of the
+  delays. Every minute, each UPF asks once for each path in use, so many intervals have no row.
 - **A function that restarts** has nothing registered or open any more. What it counted in the
   interval so far stays.
 

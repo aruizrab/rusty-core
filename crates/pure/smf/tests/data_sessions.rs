@@ -49,7 +49,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{
-    self as smf, AddressRange, Command, DataNetwork, Event, Message, NotForwarded, Smf,
+    self as smf, AddressRange, Anchor, Command, DataNetwork, Event, Message, NotForwarded, Smf,
 };
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
@@ -105,8 +105,13 @@ fn ambr(megabits: u64) -> Ambr {
 /// The local policy of a network with room for two phones.
 fn internet() -> DataNetwork {
     DataNetwork {
-        upf: UPF,
-        addresses: AddressRange::new(FIRST, SECOND).unwrap(),
+        anchors: vec![Anchor {
+            upf: UPF,
+            gnbs: None,
+            weight: 1,
+            addresses: AddressRange::new(FIRST, SECOND).unwrap(),
+        }],
+        choice: smf::UpfChoice::Nearest,
         default_qos: qos(9),
         ambr: ambr(100),
     }
@@ -242,6 +247,8 @@ impl Core {
                     | Event::NothingToRelease { .. }
                     | Event::DataSessionChanged { .. }
                     | Event::DataSessionNotChanged { .. }
+                    | Event::UpfChosen { .. }
+                    | Event::NoUpf { .. }
             )
         });
         events
@@ -261,6 +268,7 @@ impl Core {
             slice: slice.parse().unwrap(),
             dnn: dnn.parse().unwrap(),
             nas,
+            gnb: Some("000001/24".parse().unwrap()),
         };
         let id = self.next();
         let request = nsmf::Message::CreateSmContext(Request { id, operation });
@@ -994,6 +1002,64 @@ fn the_upf_is_asked_to_delete_a_session_until_it_does() {
     assert_eq!(core.network.sessions_of_upf().len(), 1);
 }
 
+/// The phone uses a gNB that no UPF reaches (TS 24.501 §6.4.1.4.1).
+#[test]
+fn a_session_without_a_upf_near_the_phone_is_refused() {
+    let mut config = config();
+    for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
+        network.anchors[0].gnbs = Some(["000002/24".parse().unwrap()].into());
+    }
+    let mut core = Core::with(config);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::PeerNotResponding);
+    let cause = SmCause::InsufficientResources;
+    assert_eq!(read(refusal.nas.as_ref()), reject(cause));
+    let refused = Event::DataSessionRefused {
+        supi: supi(1),
+        session: number(),
+        cause,
+    };
+    assert_eq!(core.reported(), [refused]);
+    assert_eq!(core.network.sessions_of_upf().len(), 0);
+}
+
+/// With more than one UPF, the SMF says which one it takes and why, or why none.
+#[test]
+fn the_smf_says_why_it_chose_a_upf() {
+    let other = NodeId::new(UPF.group(), UPF.index() + 1);
+    for (gnbs, chosen) in [
+        (None, Ok(smf::UpfReason::OnlyOneInReach)),
+        (Some("000002/24"), Err(smf::NoUpf::OutOfReach)),
+    ] {
+        let mut config = config();
+        config.upfs.insert(other);
+        for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
+            network.anchors[0].gnbs = gnbs.map(|gnb| [gnb.parse().unwrap()].into());
+        }
+        let mut core = Core::with(config);
+        core.create(1);
+        core.answer_question(Ok(subscription()));
+        let (supi, session) = (supi(1), number());
+        let expected = match chosen {
+            Ok(reason) => Event::UpfChosen {
+                supi,
+                session,
+                upf: UPF,
+                through: vec![],
+                reason,
+            },
+            Err(reason) => Event::NoUpf {
+                supi,
+                session,
+                reason,
+            },
+        };
+        assert_eq!(core.reported().first(), Some(&expected));
+    }
+}
+
 /// The association takes the session with it, so nothing is left to delete.
 #[test]
 fn a_refused_deletion_is_not_tried_again_while_the_association_ends() {
@@ -1024,14 +1090,51 @@ fn phones_in_one_data_network_cannot_get_the_same_address() {
     let slices = ["1", "2"].map(|slice| slice.parse().unwrap());
     let dnn: Dnn = "Internet".parse().unwrap();
     let mut network = internet();
-    network.upf = NodeId::new(2, 1);
+    network.anchors[0].upf = NodeId::new(2, 1);
     let of_second = config.networks.get_mut(&slices[1]).unwrap();
     of_second.insert(dnn.clone(), network);
     let error = Smf::new(config).unwrap_err();
-    assert_eq!(error, smf::SharedAddresses { dnn, slices });
+    assert_eq!(
+        error,
+        smf::SharedAddresses {
+            dnn: dnn.clone(),
+            slices
+        }
+    );
     assert_eq!(
         error.to_string(),
-        "the slices 1 and 2 have the same addresses in the data network `Internet`"
+        "the slices 1 and 2 have the same addresses in the data network `internet`"
+    );
+
+    // Neither can two UPFs of one slice, also if another range is in between.
+    let range = |first: [u8; 4], last: [u8; 4]| AddressRange::new(first.into(), last.into());
+    let anchors = |ranges: [AddressRange; 3]| {
+        let mut network = internet();
+        network.anchors = (ranges.into_iter().zip(0..))
+            .map(|(addresses, number)| Anchor {
+                upf: NodeId::new(2, number),
+                gnbs: None,
+                weight: 1,
+                addresses,
+            })
+            .collect();
+        let networks = BTreeMap::from([(dnn.clone(), network)]);
+        Smf::new(smf::Config {
+            networks: [(slices[0], networks)].into(),
+            ..smf_config()
+        })
+    };
+    let [low, middle, high] = [
+        range([10, 0, 0, 1], [10, 0, 0, 9]).unwrap(),
+        range([10, 0, 0, 10], [10, 0, 0, 19]).unwrap(),
+        range([10, 0, 0, 20], [10, 0, 0, 29]).unwrap(),
+    ];
+    assert!(anchors([high, low, middle]).is_ok());
+    let wide = range([10, 0, 0, 0], [10, 0, 0, 25]).unwrap();
+    let error = anchors([high, wide, middle]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "two UPFs have the same addresses for the slice 1 in the data network `Internet`"
     );
 }
 

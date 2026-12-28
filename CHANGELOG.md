@@ -8,6 +8,16 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- With several UPFs, `slices` and `weight` of each one and `upf_choice` in the section `network` decide
+  [which one a data session gets](docs/scenarios.md#upfs-and-servers). The SMF reports `UpfChosen` with the reason, or `NoUpf`.
+- Packets can pass [several UPFs](docs/scenarios.md#chains-of-upfs) on their way to a server, if `upfs` of a UPF names those
+  to which it is connected. `interfaces` in `capture` and the `interface` of a fault can be `n9`, and six measurements
+  count and time the packets between UPFs. See [`chained-upfs.yaml`](scenarios/chained-upfs.yaml).
+- The filter `interfaces` of the control API also takes `nnssf` and `npcf`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
 - **Breaking:** a run writes its events only as `events.parquet`, and no longer as `events.jsonl` too, because JSONL
   took most of the space and time of a recording. To get it back, add
   [`tables: [parquet, jsonl]`](docs/datasets.md#events) to `capture` in the scenario, or in the configuration of

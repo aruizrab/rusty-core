@@ -42,9 +42,9 @@ impl Run {
         let scenario = check(yaml, limits)?;
         let playback = Playback::new(yaml).map_err(|error| cannot_start(&error))?;
         let simulation = playback.simulation();
-        let (faults, names) = (simulation.faults.clone(), simulation.names.clone());
+        let (steps, names) = (simulation.steps.clone(), simulation.names.clone());
         Ok(Self {
-            events: Events::new(faults, antennas(&scenario), names, limits.event_octets),
+            events: Events::new(steps, antennas(&scenario), names, limits.event_octets),
             playback,
             scenario: scenario.hash(),
             play: None,
@@ -191,12 +191,13 @@ fn check(yaml: &str, limits: &Limits) -> Result<Scenario, Error> {
         return too_much(format!("the scenario has more than {most} octets"));
     }
     let invalid = |problems| cannot_start(&StartError::Scenario(problems));
-    let size = Scenario::size(yaml).map_err(|problem| invalid(vec![problem]))?;
+    let size = Scenario::size(yaml).map_err(invalid)?;
     let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
     for (what, found, most) in [
         ("phones", size.phones, limits.phones),
         ("gNBs", count(size.gnbs), limits.gnbs),
         ("faults", count(size.faults), limits.faults),
+        ("steps of phones", size.phone_steps, limits.phone_steps),
         ("gNBs in lists", count(size.listed_gnbs), limits.listed_gnbs),
         ("points on a path", count(size.points), limits.points),
         ("turns on the way of a phone", size.turns, limits.turns),

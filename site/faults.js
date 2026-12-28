@@ -1,7 +1,7 @@
-// What a visitor breaks: faults in the scenario, as docs/scenarios.md describes them.
+// What a visitor breaks: steps in the scenario that are faults, as docs/scenarios.md describes them.
 
 /** The names that the scenario has for interfaces. Calls between core functions are all `sbi`. */
-const INTERFACES = { n1: "radio", radio: "radio", n2: "n2", n3: "n3", n4: "n4", n6: "n6", xn: "xn" };
+const INTERFACES = { n1: "radio", radio: "radio", n2: "n2", n3: "n3", n4: "n4", n6: "n6", n9: "n9", xn: "xn" };
 
 /** Whether an event is no message for a fault: what a gNB knows about phones that only listen. */
 const isUnseen = ({ name }) => /^(Listen|StopListening|N2Lost)$/.test(name);
@@ -36,7 +36,7 @@ export function losing(run, { index, time, from, to, on }) {
   const skip = before > 0 ? { skip: before } : {};
   // For one millisecond only, so that it does not wait for another message if a fault before it
   // leads to another run.
-  return { at, for: "1ms", do: "drop", interface: INTERFACES[on] ?? "sbi", from, to, ...skip, count: 1 };
+  return { at, for: "1ms", who: { interface: INTERFACES[on] ?? "sbi", from, to }, do: "drop", ...skip, count: 1 };
 }
 
 /** The fault that restarts a node once everything of the current moment has happened. */
@@ -44,7 +44,7 @@ export function restarting(run, played, node) {
   const isOver = played === 0 || played === run.steps.length;
   // Two seconds after the start, the phone has its data session.
   const time = isOver ? 3e9 : run.steps[played - 1].time;
-  return { at: milliseconds(time) + 1, do: "restart", node };
+  return { at: milliseconds(time) + 1, who: node, do: "restart" };
 }
 
 /** The step that a fault struck, by its place among the faults, or nothing if it met no message. */
@@ -56,12 +56,15 @@ export function struckBy(run, index) {
 
 const nameOfFault = (index) => `fault-${index + 1}`;
 
+/** Text or a number as it is, and what has keys in braces. */
+const asYaml = (value) =>
+  typeof value === "object"
+    ? `{${Object.entries(value).map(([key, value]) => `${key}: ${asYaml(value)}`).join(", ")}}`
+    : value;
+
 /** The scenario with faults, whose text otherwise stays as it is. */
 export function withFaults(scenario, faults) {
   if (faults.length === 0) return scenario;
-  const lines = faults.map((fault, index) => {
-    const keys = Object.entries({ ...fault, at: `${fault.at}ms` }).map(([key, value]) => `${key}: ${value}`);
-    return `  ${nameOfFault(index)}: {${keys.join(", ")}}\n`;
-  });
-  return scenario.replace(/^capture:/m, `faults:\n${lines.join("")}\ncapture:`);
+  const steps = faults.map((fault, index) => `\n  ${nameOfFault(index)}: ${asYaml({ ...fault, at: `${fault.at}ms` })}`);
+  return scenario.replace(/^timeline:/m, `timeline:${steps.join("")}`);
 }

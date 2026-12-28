@@ -264,7 +264,12 @@ pub(crate) fn config() -> Config {
         smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
             .map(|(slice, smf, dnn)| {
                 let default_dnn = dnn.parse().unwrap();
-                (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
+                let choice = SmfChoice {
+                    smf,
+                    default_dnn,
+                    needs_gnb: smf == SMF,
+                };
+                (slice.parse().unwrap(), choice)
             })
             .into(),
     }

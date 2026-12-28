@@ -109,6 +109,9 @@ describe("a playback", () => {
   test("goes one step on and back", () => {
     play.stepOn();
     finish();
+    assert.equal(now(), "A step of the scenario begins");
+    play.stepOn();
+    finish();
     assert.equal(now(), "timeline sends Register to phone-1");
     play.stepOn();
     play.stepBack();
@@ -119,10 +122,7 @@ describe("a playback", () => {
     assert.equal(now(), "phone-1 sends RegistrationRequest to west");
     finish();
     assert.equal(now(), "west sends InitialUeMessage to amf");
-    play.stepBack();
-    play.stepBack();
-    play.stepBack();
-    play.stepBack();
+    for (let back = 0; back < 5; back++) play.stepBack();
     assert.equal(play.row.value, NONE);
   });
 
@@ -135,7 +135,7 @@ describe("a playback", () => {
     play.tick(1000);
     play.pause();
     finish();
-    assert.equal(now(), "timeline sends Register to phone-1");
+    assert.equal(now(), "A step of the scenario begins");
   });
 
   test("runs until something happens", () => {

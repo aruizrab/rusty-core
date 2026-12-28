@@ -1,0 +1,422 @@
+//! Sessions that pass several UPFs, through the whole core, against `scenarios/chained-upfs.yaml`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+
+use rusty_core_codec::pfcp::{self, Body};
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_smf::{self as smf, NoUpf, UpfReason};
+use rusty_core_ue as ue;
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
+
+/// The example without the sensors and the cut, and with these changes.
+fn edited(changes: &[(&str, &str)]) -> String {
+    let mut yaml = String::new();
+    let mut is_left_out = false;
+    for line in EXAMPLE.lines() {
+        let depth = line.len() - line.trim_start().len();
+        is_left_out = is_left_out && depth > 2;
+        let names = ["  sensors", "  cut-off:"];
+        is_left_out |= names.iter().any(|name| line.starts_with(name));
+        if !is_left_out {
+            yaml += line;
+            yaml += "\n";
+        }
+    }
+    for (from, to) in changes {
+        assert!(yaml.contains(from), "the example does not contain {from:?}");
+        yaml = yaml.replace(from, to);
+    }
+    yaml
+}
+
+/// The UPF of a session, those before it, and why. Or why there is none.
+type Choice = Result<Chosen, NoUpf>;
+type Chosen = (String, Vec<String>, UpfReason);
+
+/// What happened, with names instead of nodes.
+#[derive(Default)]
+struct Run {
+    /// Between whom packets went, from the sender to the receiver.
+    n3: BTreeSet<(String, String)>,
+    n9: BTreeSet<(String, String)>,
+    n6: BTreeSet<(String, String)>,
+    choices: Vec<Choice>,
+    /// The phones that got an answer to a ping, with the second, in order.
+    answers: Vec<(String, u64)>,
+    /// The addresses that phones got, with the time in milliseconds, in order.
+    addresses: Vec<(Ipv4Addr, u64)>,
+    /// The UPFs in which the SMF changed a session, with the second.
+    changed: BTreeSet<(String, u64)>,
+    /// How many sessions each UPF has in the end.
+    left: BTreeMap<String, usize>,
+    /// How many data sessions the phones have in the end.
+    open: usize,
+}
+
+struct Watch<'a>(&'a BTreeMap<NodeId, String>, Run);
+
+impl Observer<AnyNode> for Watch<'_> {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let Self(names, run) = self;
+        let node = names[&event.node].clone();
+        let name = |id: &NodeId| names[id].clone();
+        match event.kind {
+            EventKind::Sent { to, message, .. } => {
+                let between = (node, name(&to));
+                match message.without_keys() {
+                    Message::N3(_) => run.n3.insert(between),
+                    Message::N9(_) => run.n9.insert(between),
+                    Message::N6(_) => run.n6.insert(between),
+                    Message::N4(datagram) if is_change(&datagram.0) => {
+                        let second = event.time.as_nanos() / 1_000_000_000;
+                        run.changed.insert((between.1, second))
+                    }
+                    _ => false,
+                };
+            }
+            EventKind::Reported(Event::Smf(smf::Event::UpfChosen {
+                upf,
+                through,
+                reason,
+                ..
+            })) => {
+                let through = through.iter().map(name).collect();
+                run.choices.push(Ok((name(upf), through, *reason)));
+            }
+            EventKind::Reported(Event::Smf(smf::Event::NoUpf { reason, .. })) => {
+                run.choices.push(Err(*reason));
+            }
+            EventKind::Reported(Event::Smf(smf::Event::DataSessionOpened { address, .. })) => {
+                run.addresses
+                    .push((*address, event.time.as_nanos() / 1_000_000));
+            }
+            EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => {
+                run.answers
+                    .push((node, event.time.as_nanos() / 1_000_000_000));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_change(octets: &[u8]) -> bool {
+    let decoded = pfcp::Message::decode(octets).expect("PFCP");
+    matches!(decoded.message.body, Body::SessionModificationRequest(_))
+}
+
+fn run(yaml: &str) -> Run {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut sim = simulation.sim.clone();
+    let mut watch = Watch(&simulation.names, Run::default());
+    sim.run_until(Time::ZERO.after(scenario.stop.at), &mut watch);
+    let mut run = watch.1;
+    for (id, node) in sim.nodes() {
+        match node {
+            AnyNode::Upf(upf) => {
+                let name = simulation.names[&id].clone();
+                run.left.insert(name, upf.sessions().count());
+            }
+            AnyNode::Phone(phone) => run.open += phone.data_sessions().count(),
+            _ => {}
+        }
+    }
+    run
+}
+
+fn both_ways(pairs: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    let there = pairs.iter().map(|(a, b)| (a.to_string(), b.to_string()));
+    let back = pairs.iter().map(|(a, b)| (b.to_string(), a.to_string()));
+    there.chain(back).collect()
+}
+
+fn chosen(upf: &str, through: &[&str], reason: UpfReason) -> Chosen {
+    let through = through.iter().map(ToString::to_string).collect();
+    (upf.to_owned(), through, reason)
+}
+
+fn answers(answers: &[(&str, u64)]) -> Vec<(String, u64)> {
+    let answers = answers.iter();
+    answers
+        .map(|(phone, at)| (phone.to_string(), *at))
+        .collect()
+}
+
+fn left(left: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    let left = left.iter();
+    left.map(|(upf, sessions)| (upf.to_string(), *sessions))
+        .collect()
+}
+
+const PERSON_IN_THE_WEST: &str = "people-1";
+const PERSON_IN_THE_EAST: &str = "people-2";
+
+#[test]
+fn packets_pass_all_upfs_on_the_way_and_back() {
+    let run = run(&edited(&[]));
+    let reason = UpfReason::OnlyOneInReach;
+    let expected = [
+        chosen("central", &["near-west", "regional"], reason),
+        chosen("central", &["near-east"], reason),
+    ];
+    assert_eq!(run.choices, expected.map(Ok));
+    assert_eq!(
+        run.n3,
+        both_ways(&[("west", "near-west"), ("east", "near-east")])
+    );
+    let n9 = [
+        ("near-west", "regional"),
+        ("regional", "central"),
+        ("near-east", "central"),
+    ];
+    assert_eq!(run.n9, both_ways(&n9));
+    assert_eq!(run.n6, both_ways(&[("central", "internet")]));
+    let each = |at| [(PERSON_IN_THE_WEST, at), (PERSON_IN_THE_EAST, at)];
+    let expected = [each(6), each(12), each(16)].concat();
+    let mut found = run.answers.clone();
+    found.sort_by_key(|(_, at)| *at);
+    let mut expected = answers(&expected);
+    for answers in [&mut found, &mut expected] {
+        answers.sort();
+    }
+    assert_eq!(found, expected);
+    let expected = [
+        ("central", 2),
+        ("near-east", 1),
+        ("near-west", 1),
+        ("regional", 1),
+    ];
+    assert_eq!(run.left, left(&expected));
+}
+
+/// Whoever ends it, and whether the phone is connected or not.
+#[test]
+fn a_session_that_ends_leaves_nothing_in_any_upf() {
+    for step in [
+        "who: people, do: close_session",
+        "who: people, do: network_close_session",
+        "who: people, do: switch_off",
+        "who: people, do: network_deregister",
+    ] {
+        let end = format!("  end: {{at: 14s, {step}}}\n  after:");
+        let run = run(&edited(&[("  after:", &end)]));
+        assert_eq!(run.left.len(), 4);
+        assert!(
+            run.left.values().all(|it| *it == 0),
+            "{step}: {:?}",
+            run.left
+        );
+        assert_eq!(run.open, 0);
+    }
+}
+
+/// Each message about the way can be lost once. The way is complete before the phone hears of it.
+#[test]
+fn a_lost_message_only_makes_it_take_longer() {
+    for skip in 0..14 {
+        let skip = match skip {
+            0 => String::new(),
+            some => format!("skip: {some}, "),
+        };
+        let fault = format!(
+            "  lost: {{at: 1400ms, who: {{interface: n4}}, do: drop, {skip}count: 1}}\n  ping:"
+        );
+        let run = run(&edited(&[("  ping:", &fault)]));
+        assert_eq!(run.answers.len(), 6, "without message {skip}");
+        assert_eq!(run.open, 2);
+        assert_eq!(run.left["central"], 2);
+    }
+}
+
+/// Otherwise the first packets could get lost. Whichever UPF is slow, it gets its session first, and
+/// then the tunnel of the next one or of the gNB.
+#[test]
+fn the_phone_waits_until_the_way_is_complete() {
+    for slow in ["central", "regional", "near-west"] {
+        let fault = format!(
+            "timeline:\n  slow: {{at: 1200ms, who: {{interface: n4, from: {slow}}}, do: delay, by: 50ms}}"
+        );
+        let yaml = edited(&[("timeline:", &fault), ("[west, east]", "[west]")]);
+        let opened: Vec<_> = run(&yaml).addresses.iter().map(|(_, at)| *at).collect();
+        assert_eq!(opened, [1600; 2], "{slow}");
+    }
+}
+
+/// The limits of a session belong to its anchor (TS 23.501 §5.7.1.8).
+#[test]
+fn only_the_anchor_hears_of_a_new_policy() {
+    let step = "  slower: {at: 9s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  during:";
+    let run = run(&edited(&[
+        ("  slices: [\"1\"]", "  slices: [\"1\"]\n  pcf: {}"),
+        ("  during:", step),
+    ]));
+    let later = run.changed.iter().filter(|(_, second)| *second >= 9);
+    let later: Vec<_> = later.collect();
+    assert_eq!(later, [&("central".to_owned(), 9)]);
+    assert_eq!(run.answers.len(), 6);
+}
+
+/// The SMF asks the UPF at the data network first, which has it already when another one refuses to
+/// answer.
+#[test]
+fn a_way_that_cannot_be_completed_leaves_nothing_behind() {
+    let fault = "  silent: {at: 1400ms, who: {interface: n4, to: near-west}, do: drop}\n  ping:";
+    let run = run(&edited(&[("  ping:", fault)]));
+    assert_eq!(run.open, 1);
+    let expected = [
+        ("central", 1),
+        ("near-east", 1),
+        ("near-west", 0),
+        ("regional", 0),
+    ];
+    assert_eq!(run.left, left(&expected));
+    let in_the_east = [6, 12, 16].map(|at| (PERSON_IN_THE_EAST, at));
+    assert_eq!(run.answers, answers(&in_the_east));
+}
+
+/// Its sessions end at the other UPFs too, once the SMF notices. Whoever asks anew gets a new one.
+#[test]
+fn a_restart_ends_the_sessions_that_pass_the_upf() {
+    let steps = "  crash: {at: 8s, who: regional, do: restart}
+  again: {at: 90s, who: people-1, do: open_session}
+  later: {at: 95s, who: people, do: ping}
+  after:";
+    let run = run(&edited(&[("  after:", steps), ("at: 20s", "at: 100s")]));
+    let at = |phone: &str| -> Vec<u64> {
+        let of_phone = run.answers.iter().filter(|(name, _)| name == phone);
+        of_phone.map(|(_, at)| *at).collect()
+    };
+    assert_eq!(at(PERSON_IN_THE_EAST), [6, 12, 16, 95]);
+    assert_eq!(at(PERSON_IN_THE_WEST), [6, 95]);
+    let expected = [
+        ("central", 2),
+        ("near-east", 1),
+        ("near-west", 1),
+        ("regional", 1),
+    ];
+    assert_eq!(run.left, left(&expected));
+}
+
+/// The west has a second way, which is longer.
+#[test]
+fn a_session_goes_around_a_upf_that_does_not_work() {
+    let more = "    regional: {gnbs: [], servers: [], upfs: [central]}
+    detour-1: {gnbs: [], servers: [], upfs: [near-west]}
+    detour-2: {gnbs: [], servers: [], upfs: [detour-1, central]}";
+    let regional = "    regional: {gnbs: [], servers: [], upfs: [central]}";
+    let usual = run(&edited(&[(regional, more)]));
+    let reason = UpfReason::OnlyOneInReach;
+    let of_west = chosen("central", &["near-west", "regional"], reason);
+    assert!(usual.choices.contains(&Ok(of_west)));
+
+    let broken = "timeline:\n  broken: {at: 0s, who: {interface: n4, to: regional}, do: drop}";
+    let around = run(&edited(&[(regional, more), ("timeline:", broken)]));
+    let of_west = chosen("central", &["near-west", "detour-1", "detour-2"], reason);
+    assert!(around.choices.contains(&Ok(of_west)));
+    assert_eq!(around.answers.len(), 6);
+
+    let refused = run(&edited(&[("timeline:", broken)]));
+    assert!(refused.choices.contains(&Err(NoUpf::NotWorking)));
+    assert_eq!(refused.open, 1);
+}
+
+/// One that the phone reaches directly is nearer than one behind another UPF, and `weighted` does
+/// not care.
+#[test]
+fn the_shortest_way_wins_unless_all_share() {
+    let more = "    near-east: {gnbs: [east], servers: [internet], upfs: [central]}";
+    let east = "    near-east: {gnbs: [east], servers: [], upfs: [central]}";
+    let nearest = run(&edited(&[(east, more)]));
+    let of_east = chosen("near-east", &[], UpfReason::Nearest);
+    assert!(nearest.choices.contains(&Ok(of_east)));
+
+    let weighted = "  upf_choice: weighted\n  upfs:";
+    let shared = run(&edited(&[
+        (east, more),
+        ("  upfs:", weighted),
+        ("count: 2", "count: 6"),
+        ("[west, east]", "[east, west]"),
+    ]));
+    let of = |upf: &str| {
+        let choices = shared.choices.iter().flatten();
+        choices.filter(|(name, _, _)| name == upf).count()
+    };
+    // Also those in the west, over three others.
+    assert_eq!((of("central"), of("near-east")), (3, 3));
+    let far = ["near-west", "regional", "central"];
+    let far = chosen("near-east", &far, UpfReason::FewestSessions);
+    assert!(shared.choices.contains(&Ok(far)), "{:?}", shared.choices);
+    assert_eq!(shared.answers.len(), 18);
+}
+
+/// The UPF in between does not take the slice of the phones in the west.
+#[test]
+fn every_upf_on_the_way_takes_the_slice() {
+    let regional = "    regional: {gnbs: [], servers: [], upfs: [central]}";
+    let run = run(&edited(&[
+        (r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#),
+        (
+            regional,
+            "    regional: {gnbs: [], servers: [], upfs: [central], slices: [\"2\"]}",
+        ),
+        ("  during:", "  # during:"),
+        ("  after:", "  # after:"),
+        (
+            "ping: {at: 6s, who: people,",
+            "ping: {at: 6s, who: people-2,",
+        ),
+    ]));
+    assert!(run.choices.contains(&Err(NoUpf::OutOfReach)));
+    assert_eq!(run.open, 1);
+}
+
+/// The answer comes when the phone sleeps. The UPF at its gNB keeps it until the phone is back.
+#[test]
+fn the_first_upf_keeps_packets_for_a_phone_that_sleeps() {
+    let slow = "timeline:\n  slow: {at: 0s, who: {interface: n6, to: central}, do: delay, by: 4s}";
+    let area = "tracking_area: \"000001\"";
+    let sleeps = "tracking_area: \"000001\"\n    inactivity_timer: 2s";
+    let changes = [("timeline:", slow), (area, sleeps), ("at: 20s", "at: 30s")];
+    let run = run(&edited(&changes));
+    let each = |at| [(PERSON_IN_THE_WEST, at), (PERSON_IN_THE_EAST, at)];
+    let mut expected = answers(&[each(10), each(16), each(20)].concat());
+    let mut found = run.answers;
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+/// Phones go from gNB to gNB. Behind them, nothing changes.
+#[test]
+fn phones_move_while_their_packets_pass_two_upfs() {
+    let example = include_str!("../../../../scenarios/moving-phones.yaml");
+    let upfs = "slices: [\"1\"]
+  upfs:
+    central: {gnbs: []}
+    near: {servers: [], upfs: [central]}";
+    let chained = run(&example.replacen("slices: [\"1\"]", upfs, 1));
+    let direct = run(example);
+    assert_eq!(chained.answers, direct.answers);
+    assert_eq!(chained.open, direct.open);
+    assert_eq!(chained.left["central"], direct.left["upf"]);
+    let gnbs = chained.n3.iter().filter(|(_, to)| to == "near").count();
+    assert_eq!(gnbs, 3);
+}
+
+/// The address belongs to the UPF at the data network, and is free only once that one gave it up.
+#[test]
+fn a_new_session_gets_another_address() {
+    let steps = "  close: {at: 8s, who: people-1, do: close_session}
+  again: {at: 9s, who: people-1, do: open_session}
+  after:";
+    let run = run(&edited(&[("  after:", steps)]));
+    assert_eq!(run.addresses.len(), 3);
+    let different: BTreeSet<_> = run.addresses.iter().map(|(address, _)| address).collect();
+    assert_eq!(different.len(), 3);
+    assert_eq!(run.answers.len(), 6);
+}

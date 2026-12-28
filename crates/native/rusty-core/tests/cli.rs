@@ -162,7 +162,7 @@ fn refuses_to_run_what_it_cannot_simulate() {
     assert_eq!(output.stdout, b"");
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
-        text.contains("two nodes would be called `phone-1`"),
+        text.contains(":16:9: this gNB and something else are both called phone-1"),
         "{text}"
     );
 }
@@ -201,6 +201,7 @@ fn sends_a_ping_through_the_core() {
     assert_eq!(
         text[start..end],
         *"\
+3.000000000  timeline  step ping begins
 3.000000000  timeline  sends command to ping 198.51.100.1 in data session 1 to phone-1
 3.000000000  phone-1   sends IP packet (84 octets) to gnb-1
 3.000000000  gnb-1     sends tunnel packet (100 octets) to upf
@@ -231,8 +232,8 @@ fn only_honest_phones_have_to_succeed() {
     let (start, _) = example.split_once("  # Whoever stops").unwrap();
     let short = format!("{start}capture: {{interfaces: []}}\nstop: {{at: 24s}}\n");
     // The core refuses this session.
-    let refused = "phone: honest, do: open_session, dnn: elsewhere";
-    let broken = short.replacen("phone: honest, do: open_session", refused, 1);
+    let refused = "who: honest, do: open_session, dnn: elsewhere";
+    let broken = short.replacen("who: honest, do: open_session", refused, 1);
     assert_ne!(broken, short);
     for (name, yaml, success) in [("short", short, true), ("broken", broken, false)] {
         let path = directory.join(format!("misbehaving-{name}.yaml"));
@@ -256,20 +257,17 @@ fn only_honest_phones_have_to_succeed() {
 #[test]
 fn faults_are_shown_by_name() {
     let example = std::fs::read_to_string(PING).unwrap();
-    let faults = "  - {at: 4200ms, phone: phone-1, do: deregister}
-
-faults:
-  copy: {at: 1s, do: duplicate, by: 20ms, interface: n4, from: smf, count: 1}
-  crash: {at: 3500ms, do: restart, node: smf}
-  cut: {at: 4500ms, do: disconnect, node: gnb-1}
-  held: {at: 4s, do: delay, by: 5s, interface: n2}
-  late: {at: 2s, do: delay, by: 10ms, interface: n4, from: upf, count: 1}
-  lost: {at: 3s, do: drop, interface: n6, to: internet}
-  noise: {at: 4s, do: change, interface: n3}
-
-capture:";
+    let faults = "timeline:
+  leave: {at: 4200ms, who: phone-1, do: deregister}
+  copy: {at: 1s, do: duplicate, by: 20ms, who: {interface: n4, from: smf}, count: 1}
+  crash: {at: 3500ms, do: restart, who: smf}
+  cut: {at: 4500ms, do: disconnect, who: gnb-1}
+  held: {at: 4s, do: delay, by: 5s, who: {interface: n2}}
+  late: {at: 2s, do: delay, by: 10ms, who: {interface: n4, from: upf}, count: 1}
+  lost: {at: 3s, do: drop, who: {interface: n6, to: internet}}
+  noise: {at: 4s, do: change, who: {interface: n3}}";
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("faults.yaml");
-    std::fs::write(&path, example.replace("\ncapture:", faults)).unwrap();
+    std::fs::write(&path, example.replace("timeline:", faults)).unwrap();
 
     let output = run(&["sim", path.to_str().unwrap()]);
 
@@ -294,7 +292,7 @@ capture:";
 #[test]
 fn a_phone_without_a_data_session_gets_no_answer() {
     let example = std::fs::read_to_string(PING).unwrap();
-    let session = "  - at: 2s\n    phone: phone-1\n    do: open_session\n";
+    let session = "  connect:\n    at: 2s\n    who: phone-1\n    do: open_session\n";
     let without = example.replace(session, "");
     assert_ne!(without, example);
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-session.yaml");
@@ -343,9 +341,9 @@ fn a_phone_can_leave_in_every_way() {
             ],
         ),
     ] {
-        let leave = format!("  - {{at: 4500ms, phone: phone-1, do: {step}}}\n\ncapture:");
+        let leave = format!("timeline:\n  leave: {{at: 4500ms, who: phone-1, do: {step}}}");
         let path = directory.join(format!("{step}.yaml"));
-        std::fs::write(&path, example.replace("\ncapture:", &leave)).unwrap();
+        std::fs::write(&path, example.replace("timeline:", &leave)).unwrap();
 
         let output = run(&["sim", path.to_str().unwrap()]);
 
@@ -367,9 +365,9 @@ fn a_phone_can_leave_in_every_way() {
 #[test]
 fn the_network_can_end_a_data_session() {
     let example = std::fs::read_to_string(PING).unwrap();
-    let release = "  - {at: 4500ms, phone: phone-1, do: network_close_session}\n\ncapture:";
+    let release = "timeline:\n  end: {at: 4500ms, who: phone-1, do: network_close_session}";
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("network-close.yaml");
-    std::fs::write(&path, example.replace("\ncapture:", release)).unwrap();
+    std::fs::write(&path, example.replace("timeline:", release)).unwrap();
 
     let output = run(&["sim", path.to_str().unwrap()]);
 
@@ -716,8 +714,8 @@ fn a_run_that_fails_does_not_stop_the_others() {
         path
     };
     let broken = write("broken.yaml", &example.replace("gnb: gnb-1", "gnb: gnb-9"));
-    let open =
-        "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session, session_type: ipv6}";
+    let open = "do: register\n  \
+                open: {at: 1500ms, who: phone-1, do: open_session, session_type: ipv6}";
     let wrong = write("wrong.yaml", &example.replace("do: register", open));
 
     let output = run(&["batch", &broken, "missing.yaml", &wrong, REGISTRATION]);
@@ -742,9 +740,9 @@ fn a_run_that_fails_does_not_stop_the_others() {
 #[test]
 fn a_run_with_faults_only_has_to_end() {
     let example = std::fs::read_to_string(REGISTRATION).unwrap();
-    let faults = "faults: {silence: {at: 0s, do: drop, interface: radio}}\n\ncapture:";
+    let faults = "timeline:\n  silence: {at: 0s, do: drop, who: {interface: radio}}";
     let path = directory("batch-faults")("silent.yaml");
-    std::fs::write(&path, example.replace("\ncapture:", faults)).unwrap();
+    std::fs::write(&path, example.replace("timeline:", faults)).unwrap();
 
     let output = run(&["batch", &path]);
 
@@ -825,7 +823,7 @@ fn plays_pauses_saves_and_restores_the_run_of_sim() {
         "cannot save in ",
         "a run cannot go back",
         "there is no command `fly`",
-        "ended at 5.000000000 after 83 steps\n",
+        "ended at 5.000000000 after 86 steps\n",
     ] {
         assert!(answers.contains(answer), "{answer} is not in {answers}");
     }
@@ -865,7 +863,7 @@ fn a_fork_names_its_parent() {
     let mut one = manifest("one");
     let expected = serde_json::json!({
         "snapshot": sha256(&snapshot),
-        "until": {"time_ns": 1_500_000_000, "next_event": 163},
+        "until": {"time_ns": 1_500_000_000, "next_event": 157},
     });
     assert_eq!(one["parent"], expected);
 

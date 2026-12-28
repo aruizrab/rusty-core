@@ -1,6 +1,7 @@
 //! The data sessions of phones, as the AMF and the phones know them (TS 23.502 §4.3).
 //! Each one has a session in a UPF, which this module calls its user plane.
 
+mod chain;
 mod handover;
 mod modification;
 mod open;
@@ -27,7 +28,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
-use rusty_core_types::{Dnn, PduSessionId, Plmn, SmallMap, Snssai, Supi};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -35,6 +36,7 @@ use crate::{
     policy::{Terms, Wish, refusal_by_upf},
     pool::Pool,
 };
+use chain::Chain;
 use handover::Handover;
 use modification::{Notice, Policy};
 use relay::Relay;
@@ -47,7 +49,8 @@ pub(crate) struct DataSessions {
     /// The latest context for each session of a phone. A phone without any has no entry.
     by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
-    pools: BTreeMap<Snssai, BTreeMap<Dnn, Pool>>,
+    /// For each UPF, the addresses that its phones have.
+    pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
     /// Requests to AMFs to call phones for which packets wait.
@@ -67,6 +70,8 @@ struct DataSession {
     /// As the configuration writes it.
     dnn: Dnn,
     plmn: Plmn,
+    /// The gNB that the phone used when it asked, as far as the AMF said that.
+    gnb: Option<GnbId>,
     /// The request of the phone that all this answers.
     transaction: Transaction,
     stage: Stage,
@@ -78,7 +83,10 @@ struct DataSession {
     data_waits: bool,
     /// The last request to call the phone for them that has no answer yet.
     call: Option<RequestId>,
+    /// What it has in the UPF at the gNB.
     user_plane: Option<Seid>,
+    /// The other UPFs, if it passes several.
+    chain: Option<Box<Chain>>,
     /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
     for_gnb: Option<Transfer>,
     /// Whether the UDM was told that this SMF serves the session.
@@ -244,7 +252,8 @@ struct UserPlane {
     context: Option<SmContextRef>,
     slice: Snssai,
     dnn: Dnn,
-    address: Ipv4Addr,
+    /// The address of the phone, if this is the UPF at the data network.
+    address: Option<Ipv4Addr>,
 }
 
 /// What became of a user plane.
@@ -280,8 +289,9 @@ impl DataSessions {
     }
 
     fn give_back(&mut self, slice: Snssai, dnn: &Dnn, address: Ipv4Addr) {
-        let pool = self.pools.get_mut(&slice).and_then(|of| of.get_mut(dnn));
-        if let Some(pool) = pool {
+        let pools = self.pools.get_mut(&slice).and_then(|of| of.get_mut(dnn));
+        // The UPFs have different addresses, so it is in use in one of the pools at most.
+        for pool in pools.into_iter().flat_map(BTreeMap::values_mut) {
             pool.give_back(address);
         }
     }
@@ -557,10 +567,12 @@ impl Smf {
                 address,
                 ..
             } = plane;
-            self.data_sessions.give_back(slice, &dnn, address);
+            if let Some(address) = address {
+                self.data_sessions.give_back(slice, &dnn, address);
+            }
             let session = context.and_then(|id| self.data_sessions.contexts.get_mut(&id));
             if let Some(session) = session {
-                session.user_plane = None;
+                session.user_plane.take_if(|first| *first == seid);
                 session.end_relay(ctx);
             }
         }
@@ -569,8 +581,12 @@ impl Smf {
             return;
         };
         match change {
-            Change::Created(created) => self.user_plane_created(id, created, ctx),
-            Change::Modified => self.user_plane_modified(id, ctx),
+            Change::Created(created) => self.chain_goes_on(id, created, ctx),
+            Change::Modified => {
+                if !self.chain_modified(id, seid, ctx) {
+                    self.user_plane_modified(id, ctx);
+                }
+            }
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
             Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }
@@ -605,22 +621,21 @@ impl Smf {
         }
     }
 
-    /// Has the UPF delete what it has for a session. The address is free again once that is
+    /// Has the UPFs delete what they have for a session. The address is free again once that is
     /// done.
     fn drop_user_plane(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
         session.end_relay(ctx);
-        let Some(seid) = session.user_plane.take() else {
-            return;
-        };
-        if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
-            plane.context = None;
-        }
-        // If the association is ending, the session in the UPF ends with it.
-        if let Err(NotSent::Invalid(error)) = self.delete(seid, ctx) {
-            ctx.emit(|| Event::NotSent(error));
+        for seid in session.take_planes() {
+            if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
+                plane.context = None;
+            }
+            // If the association is ending, the session in the UPF ends with it.
+            if let Err(NotSent::Invalid(error)) = self.delete(seid, ctx) {
+                ctx.emit(|| Event::NotSent(error));
+            }
         }
     }
 

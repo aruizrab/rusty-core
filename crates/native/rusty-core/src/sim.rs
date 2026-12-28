@@ -8,7 +8,7 @@ use std::{
 
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::Scenario;
+use rusty_core_scenario::{NamedStep, Scenario};
 use rusty_core_setup::{AMF, AnyNode, Event, Message, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
@@ -27,7 +27,7 @@ pub(crate) fn run(
     out: impl Write,
     observer: impl Observer<AnyNode>,
 ) -> io::Result<Vec<String>> {
-    let printer = Printer::new(&simulation.names, &simulation.faults, out);
+    let printer = Printer::new(&simulation.names, &simulation.steps, out);
     let mut observers = (printer, observer);
     simulation.sim.run_until(end, &mut observers);
     let Printer {
@@ -65,6 +65,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         answered_pings: expected_answers,
         unpredictable,
         uncounted_pings,
+        uncounted_traffic,
         ..
     } = simulation;
     let mut totals = Totals::default();
@@ -138,7 +139,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
                 let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all {
+                if got != all && got.plus(lost) != all && !uncounted_traffic.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -153,8 +154,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::Pcf(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
-            | AnyNode::DataNetwork(_)
-            | AnyNode::Timeline(_) => {}
+            | AnyNode::DataNetwork(_) => {}
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
@@ -164,7 +164,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
 /// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
 /// happen. That it ends is all that is certain.
 pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
-    !wrong.is_empty() && scenario.faults.is_empty()
+    !wrong.is_empty() && !scenario.has_interference()
 }
 
 /// What there is at the end of a run.
@@ -244,8 +244,8 @@ pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
 /// Prints what happens, one line per event.
 pub(crate) struct Printer<'a, W> {
     names: &'a BTreeMap<NodeId, String>,
-    /// The names of the faults.
-    faults: &'a [String],
+    /// The steps of the scenario.
+    steps: &'a [NamedStep],
     /// Length of the longest name.
     width: usize,
     out: W,
@@ -254,11 +254,11 @@ pub(crate) struct Printer<'a, W> {
 }
 
 impl<'a, W: Write> Printer<'a, W> {
-    /// `faults` has the names of the faults.
-    pub(crate) fn new(names: &'a BTreeMap<NodeId, String>, faults: &'a [String], out: W) -> Self {
+    /// `steps` has those of the scenario.
+    pub(crate) fn new(names: &'a BTreeMap<NodeId, String>, steps: &'a [NamedStep], out: W) -> Self {
         Self {
             names,
-            faults,
+            steps,
             width: names.values().map(String::len).max().unwrap_or(0),
             out,
             result: Ok(()),
@@ -292,7 +292,7 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
         if self.result.is_err() {
             return;
         }
-        if let Some(text) = describe(&event.kind, self.names, self.faults) {
+        if let Some(text) = describe(&event.kind, self.names, self.steps) {
             let (time, name) = (event.time, name(self.names, event.node));
             let width = self.width;
             self.result = writeln!(self.out, "{time}  {name:width$}  {text}");
@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn names_gnbs_that_do_not_find_each_other() {
         let example = include_str!("../../../../scenarios/moving-phones.yaml");
-        let fault = "faults:\n  f: {at: 0s, do: drop, interface: xn, from: west}\ntimeline:";
+        let fault = "timeline:\n  f: {at: 0s, do: drop, who: {interface: xn, from: west}}";
         let scenario = Scenario::parse(&example.replacen("timeline:", fault, 1));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let end = Time::from_nanos(500_000_000);
@@ -396,9 +396,12 @@ mod tests {
             .replace(
                 "    tracking_area:",
                 "    inactivity_timer: 5s\n    tracking_area:",
+            )
+            .replace(
+                "timeline:\n",
+                "timeline:\n  mute: {at: 8s, who: {interface: radio, from: phone-1}, do: drop}\n",
             );
-        let fault = "\nfaults: {mute: {at: 8s, do: drop, interface: radio, from: phone-1}}\n";
-        let scenario = Scenario::parse(&format!("{yaml}{fault}")).unwrap();
+        let scenario = Scenario::parse(&yaml).unwrap();
         for (seconds, registered) in [(590, true), (620, false)] {
             let mut simulation = Simulation::new(&scenario).unwrap();
             let end = Time::ZERO.after(Duration::from_secs(seconds));
@@ -484,7 +487,7 @@ mod tests {
         assert!(text.contains(" packets of traffic sent and "), "{text}");
 
         let mut simulation = Simulation::new(&scenario).unwrap();
-        let mut without = Sim::with_hook(1, Between::default());
+        let mut without = Sim::with_hook(1, simulation.sim.hook().clone());
         for (id, node) in simulation.sim.nodes() {
             if !matches!(node, AnyNode::DataNetwork(_)) {
                 without.insert(id, node.clone(), Time::ZERO).unwrap();
@@ -506,11 +509,10 @@ mod tests {
             "count: 5\n    first_supi: imsi-999700000001001",
             "count: 1\n    first_supi: imsi-999700000001001",
         );
-        let faults = "
-faults:
-  slow: {at: 0s, do: delay, by: 100ms, interface: n6}
-  slower: {at: 0s, do: delay, by: 400ms, interface: radio}";
-        let yaml = format!("{yaml}{faults}");
+        let slow = "timeline:
+  slow: {at: 0s, do: delay, by: 100ms, who: {interface: n6}}
+  slower: {at: 0s, do: delay, by: 400ms, who: {interface: radio}}";
+        let yaml = yaml.replace("timeline:", slow);
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut out = Vec::new();
         let failed = run(
@@ -528,8 +530,8 @@ faults:
     /// The SMF only has IPv4.
     #[test]
     fn a_session_that_does_not_open_is_a_failure() {
-        let open =
-            "do: register\n  - {at: 1500ms, phone: phone-1, do: open_session, session_type: ipv6}";
+        let open = "do: register\n  \
+                    open: {at: 1500ms, who: phone-1, do: open_session, session_type: ipv6}";
         let scenario = Scenario::parse(&EXAMPLE.replace("do: register", open));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let mut out = Vec::new();
