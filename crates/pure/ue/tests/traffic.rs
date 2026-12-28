@@ -51,8 +51,8 @@ fn amount(packets: u64, octets: u64) -> Amount {
 /// What the host sends back.
 fn answer() -> LoadPacket {
     LoadPacket {
-        source: HOST,
-        destination: PHONE_ADDRESS,
+        source: HOST.into(),
+        destination: PHONE_ADDRESS.into(),
         wanted: None,
     }
 }
@@ -89,7 +89,7 @@ impl Bench {
     fn start(&mut self, traffic: Traffic, until: Time) -> Vec<Did> {
         self.tell(Command::StartTraffic {
             session: id(1),
-            to: HOST,
+            to: HOST.into(),
             traffic,
             until,
         })
@@ -136,7 +136,10 @@ fn a_phone_sends_bursts_and_counts_what_comes_back() {
         .map(|packet| {
             assert_eq!((packet.octets.len(), packet.stands_for), (100, None));
             let packet = LoadPacket::decode(&packet.octets).unwrap();
-            assert_eq!((packet.source, packet.destination), (PHONE_ADDRESS, HOST));
+            assert_eq!(
+                (packet.source, packet.destination),
+                (PHONE_ADDRESS.into(), HOST.into())
+            );
             packet.wanted
         })
         .collect();
@@ -200,7 +203,7 @@ fn a_phone_takes_only_what_it_asked_for() {
             1,
             burst(1, 200),
             LoadPacket {
-                source: other,
+                source: other.into(),
                 ..answer()
             },
         ),
@@ -208,7 +211,7 @@ fn a_phone_takes_only_what_it_asked_for() {
             1,
             burst(1, 200),
             LoadPacket {
-                destination: other,
+                destination: other.into(),
                 ..answer()
             },
         ),

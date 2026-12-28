@@ -1,7 +1,7 @@
 //! What goes into and comes out of the state machine.
 
 use alloc::{boxed::Box, vec::Vec};
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, Ipv6Addr};
 
 use rusty_core_codec::{
     nas::sm::SmCause,
@@ -17,6 +17,7 @@ use rusty_core_codec::{
         nudm,
     },
     session::{Ambr, FiveQi, Protected, TrafficProtection},
+    traffic::TunnelDatagram,
 };
 use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Supi};
@@ -47,6 +48,9 @@ pub enum Message {
     Command(Command),
     /// One PFCP message, to or from a UPF.
     N4(Datagram),
+    /// One GTP-U packet with a user packet that the SMF answers itself, or with its answer (TS 29.244
+    /// §5.3).
+    N4u(TunnelDatagram),
     /// An AMF opens, changes or closes a data session, or the SMF says that one is gone.
     Nsmf(nsmf::Message),
     /// The SMF has something for a phone or its gNB.
@@ -67,6 +71,7 @@ impl HideKeys for Message {
                 cause: _,
             }) => self.clone(),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
+            Self::N4u(datagram) => Self::N4u(datagram.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
@@ -222,8 +227,12 @@ pub enum Event {
         supi: Supi,
         /// The session, as the phone numbers it.
         session: PduSessionId,
-        /// The address of the phone in the data network.
-        address: Ipv4Addr,
+        /// The IPv4 address of the phone in the data network, if it has one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        address: Option<Ipv4Addr>,
+        /// The first address of its IPv6 prefix of 64 bits, if it has one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefix: Option<Ipv6Addr>,
     },
     /// The phone, the gNB and the UPF have what the PCF decided about a data session since it was
     /// set up.

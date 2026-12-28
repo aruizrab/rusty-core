@@ -78,6 +78,7 @@ pub(crate) fn smf_config() -> smf::Config {
         udm: UDM,
         pcf: None,
         networks: BTreeMap::new(),
+        prefixes: "2001:db8::".parse().unwrap(),
         epoch: EPOCH,
     }
 }

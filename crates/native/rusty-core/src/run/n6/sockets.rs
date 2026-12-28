@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -134,8 +134,8 @@ impl Sockets {
         let (parties, data) = if let Some(ping) = ping {
             let parties = Parties {
                 kind: Kind::Ping,
-                phone: SocketAddrV4::new(ping.source, ping.identifier),
-                host: SocketAddrV4::new(ping.destination, 0),
+                phone: only_v4(SocketAddr::new(ping.source, ping.identifier))?,
+                host: only_v4(SocketAddr::new(ping.destination, 0))?,
             };
             // The kernel fills in its own identifier, and the checksum.
             let words = packet.first().map_or(0, |octet| octet & 0x0F);
@@ -143,8 +143,8 @@ impl Sockets {
         } else if let Some(datagram) = Datagram::decode(packet) {
             let parties = Parties {
                 kind: Kind::Udp,
-                phone: datagram.source,
-                host: datagram.destination,
+                phone: only_v4(datagram.source)?,
+                host: only_v4(datagram.destination)?,
             };
             (parties, Some(datagram.data))
         } else if Segment::decode(packet).is_some() {
@@ -436,6 +436,14 @@ impl Kind {
     }
 }
 
+/// Phones have no IPv6 here.
+const fn only_v4(address: SocketAddr) -> Result<SocketAddrV4, Unsupported> {
+    match address {
+        SocketAddr::V4(address) => Ok(address),
+        SocketAddr::V6(_) => Err(Unsupported),
+    }
+}
+
 impl Parties {
     /// The packet for the phone with what its host answered. `None` if it is no answer, or too
     /// long for the way to the phone.
@@ -443,8 +451,8 @@ impl Parties {
         let packet = match self.kind {
             Kind::Udp => {
                 let datagram = Datagram {
-                    source: self.host,
-                    destination: self.phone,
+                    source: self.host.into(),
+                    destination: self.phone.into(),
                     data: received,
                 };
                 datagram.encode()
@@ -457,8 +465,8 @@ impl Parties {
                 };
                 let echo = Echo {
                     kind: EchoKind::Reply,
-                    source: *self.host.ip(),
-                    destination: *self.phone.ip(),
+                    source: (*self.host.ip()).into(),
+                    destination: (*self.phone.ip()).into(),
                     identifier: self.phone.port(),
                     sequence: u16::from_be_bytes([*s1, *s2]),
                     data,
@@ -512,8 +520,8 @@ mod tests {
 
     fn packet(phone: SocketAddrV4, host: SocketAddrV4, data: &[u8]) -> Vec<u8> {
         let datagram = Datagram {
-            source: phone,
-            destination: host,
+            source: phone.into(),
+            destination: host.into(),
             data,
         };
         datagram.encode().unwrap()
@@ -583,8 +591,8 @@ mod tests {
         let (sockets, [host]) = sockets();
         let ping = Echo {
             kind: EchoKind::Request,
-            source: *PHONE.ip(),
-            destination: *address(&host).ip(),
+            source: (*PHONE.ip()).into(),
+            destination: (*address(&host).ip()).into(),
             identifier: 1,
             sequence: 1,
             data: b"",
@@ -853,8 +861,8 @@ mod tests {
         let answer = parties.answer(&[0, 0, 1, 2, 0x77, 0x77, 0, 9, b'a', b'b']);
         let expected = Echo {
             kind: EchoKind::Reply,
-            source: *parties.host.ip(),
-            destination: *PHONE.ip(),
+            source: (*parties.host.ip()).into(),
+            destination: (*PHONE.ip()).into(),
             identifier: 4000,
             sequence: 9,
             data: b"ab",

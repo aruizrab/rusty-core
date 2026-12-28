@@ -120,6 +120,9 @@ pub struct Network {
     /// The names of the servers in the data network, besides `internet`, which is always there.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub servers: BTreeSet<Name>,
+    /// What data sessions can carry, sorted. At least one.
+    #[serde(skip_serializing_if = "IpSessionType::are_default")]
+    pub session_types: Vec<IpSessionType>,
     /// How signaling and the packets of phones are protected.
     pub security: Security,
 }
@@ -391,15 +394,23 @@ pub struct Ping {
     /// The server that has to answer: one of [`Network::servers`]. The one called `internet` if
     /// absent.
     pub server: Option<Name>,
+    /// The address of the server that it uses. If absent, the one of IPv6 if the session has that,
+    /// and the one of IPv4 otherwise.
+    pub ip: Option<IpVersion>,
 }
 
-/// Only the number of the session if there is no server, so that files without one keep their hash.
+/// Only the number of the session if there is nothing else, so that files without it keep their hash.
 impl Serialize for Ping {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Self { session, server } = self;
-        match server {
-            None => session.serialize(serializer),
-            Some(server) => (session, server).serialize(serializer),
+        let Self {
+            session,
+            server,
+            ip,
+        } = self;
+        match (server, ip) {
+            (None, None) => session.serialize(serializer),
+            (Some(server), None) => (session, server).serialize(serializer),
+            (server, Some(ip)) => (session, server, ip).serialize(serializer),
         }
     }
 }
@@ -432,6 +443,67 @@ pub enum SessionType {
     Ethernet,
     /// Data that the network does not look into.
     Unstructured,
+}
+
+/// What a data session of this network can carry: one of the kinds of [`SessionType`] with IP packets.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IpSessionType {
+    /// IPv4 packets.
+    #[default]
+    Ipv4,
+    /// IPv6 packets.
+    Ipv6,
+    /// Packets of both.
+    Ipv4v6,
+}
+
+impl IpSessionType {
+    /// What a network offers without being asked.
+    pub(crate) const DEFAULT: [Self; 1] = [Self::Ipv4];
+
+    fn are_default(types: &[Self]) -> bool {
+        types == Self::DEFAULT
+    }
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde passes a reference"
+    )]
+    pub(crate) const fn is_default(&self) -> bool {
+        matches!(self, Self::Ipv4)
+    }
+
+    /// Whether it carries packets of this version.
+    #[must_use]
+    pub const fn has(self, version: IpVersion) -> bool {
+        matches!(
+            (self, version),
+            (Self::Ipv4v6, _) | (Self::Ipv4, IpVersion::Ipv4) | (Self::Ipv6, IpVersion::Ipv6)
+        )
+    }
+}
+
+impl From<IpSessionType> for SessionType {
+    fn from(session_type: IpSessionType) -> Self {
+        match session_type {
+            IpSessionType::Ipv4 => Self::Ipv4,
+            IpSessionType::Ipv6 => Self::Ipv6,
+            IpSessionType::Ipv4v6 => Self::Ipv4v6,
+        }
+    }
+}
+
+/// A version of the Internet Protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IpVersion {
+    /// Addresses with 32 bits.
+    Ipv4,
+    /// Addresses with 128 bits.
+    Ipv6,
 }
 
 /// An interface whose messages can be captured.

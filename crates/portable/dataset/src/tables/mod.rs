@@ -643,12 +643,9 @@ impl Sent {
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
             Message::N3(datagram) => in_tunnel("n3", datagram)?,
             Message::N9(datagram) => in_tunnel("n9", datagram)?,
+            Message::N4u(datagram) => in_tunnel("n4", datagram)?,
             Message::XnU(datagram) => in_tunnel("xn", datagram)?,
-            Message::N4(Datagram(octets)) => {
-                let name =
-                    pfcp::Message::decode(octets).map(|received| received.message.body.name());
-                on_wire("n4", name.ok(), mem::take(octets))
-            }
+            Message::N4(datagram) => on_n4(datagram),
             Message::N6(IpPacket { octets, stands_for }) => {
                 let mut content = on_wire("n6", None, mem::take(octets));
                 content.data = present([("stands_for", json!(stands_for))])?;
@@ -737,6 +734,11 @@ impl Sent {
             },
         })
     }
+}
+
+fn on_n4(Datagram(octets): &mut Datagram) -> Content {
+    let name = pfcp::Message::decode(octets).map(|received| received.message.body.name());
+    on_wire("n4", name.ok(), mem::take(octets))
 }
 
 fn nanoseconds(duration: Duration) -> Value {

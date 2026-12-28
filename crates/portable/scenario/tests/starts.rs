@@ -205,6 +205,25 @@ fn rejects_events_that_cannot_happen() {
 }
 
 #[test]
+fn the_smf_gets_packets_of_phones_only_with_ipv6() {
+    let step = "\ntimeline:\n  a: {when: {kind: received, node: smf, interface: n4, name: Data}, \
+                who: amf, do: restart}\n";
+    let with_step = |example: &str| {
+        let yaml = example.replacen("\ntimeline:\n", step, 1);
+        assert_ne!(yaml, example);
+        Scenario::parse(&yaml)
+    };
+    with_step(include_str!("../../../../scenarios/ipv6.yaml")).expect("sessions with IPv6");
+    let problems = with_step(include_str!("../../../../scenarios/two-groups.yaml"));
+    let problems = problems.expect_err("no IPv6");
+    let message = &problems[0].message;
+    assert!(
+        message.starts_with("nothing here is called Data"),
+        "{message}"
+    );
+}
+
+#[test]
 fn only_connected_upfs_send_packets_to_each_other() {
     let example = include_str!("../../../../scenarios/chained-upfs.yaml");
     let step = "\ntimeline:\n  a: {when: {kind: sent, node: near-east, peer: central, interface: n9, \

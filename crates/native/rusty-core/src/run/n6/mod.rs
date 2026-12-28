@@ -145,8 +145,8 @@ mod tests {
         let gateway = gateway.unwrap();
         let send = |ip, port, protocol| {
             let datagram = Datagram {
-                source: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 4000),
-                destination: SocketAddrV4::new(ip, port),
+                source: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 4000).into(),
+                destination: SocketAddrV4::new(ip, port).into(),
                 data: b"secrets",
             };
             let mut packet = datagram.encode().unwrap();

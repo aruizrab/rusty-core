@@ -58,6 +58,9 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// Phones that get an IPv6 prefix, and ask for it.
+#[path = "data_sessions/ipv6.rs"]
+mod ipv6;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
@@ -137,6 +140,7 @@ fn internet() -> DataNetwork {
             addresses: AddressRange::new(FIRST, SECOND).unwrap(),
         }],
         choice: smf::UpfChoice::Nearest,
+        types: [SessionType::Ipv4].into(),
         default_qos: qos(9),
         ambr: ambr(100),
     }
@@ -793,10 +797,8 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
     assert_eq!(rules.pdrs[&PdrId(2)].detection.network, Some(network));
     assert_eq!(rules.pdrs[&PdrId(1)].detection.flows, [one]);
     let limits = &rules.qers[&QerId(1)];
-    let kilobits = BitRates {
-        uplink: 50_000,
-        downlink: 100_000,
-    };
+    let (uplink, downlink) = (50_000, 100_000);
+    let kilobits = BitRates { uplink, downlink };
     assert_eq!((limits.maximum, limits.qfi), (Some(kilobits), Some(one)));
 
     core.answer_transfer(&transfer, Ok(Transferred::Initiated));
@@ -826,7 +828,8 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
     let opened = Event::DataSessionOpened {
         supi: supi(1),
         session: number(),
-        address: FIRST,
+        address: Some(FIRST),
+        prefix: None,
     };
     assert_eq!(core.reported(), [opened]);
 }
@@ -2851,8 +2854,8 @@ fn a_session_that_the_phone_does_not_have_gets_no_tunnel() {
 fn data_arrives(core: &mut Core) -> Vec<upf::Event> {
     let echo = Echo {
         kind: EchoKind::Request,
-        source: Ipv4Addr::new(203, 0, 113, 1),
-        destination: FIRST,
+        source: Ipv4Addr::new(203, 0, 113, 1).into(),
+        destination: FIRST.into(),
         identifier: 1,
         sequence: 1,
         data: &[],

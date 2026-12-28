@@ -30,6 +30,7 @@ breaks messages.
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
 | `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and UPFs | If `interfaces` has `n3` |
 | `n4.pcapng` | The messages between the SMF and UPFs (PFCP) | If `interfaces` has `n4` |
+| `n4-u.pcapng` | What phones and the SMF say to each other about [IPv6](scenarios.md#ipv6) prefixes, in tunnels (GTP-U) between the SMF and UPFs | If `interfaces` has `n4` and the network offers IPv6 |
 | `n9.pcapng` | The packets of phones in tunnels (GTP-U) from UPF to UPF, and the messages with which these ask whether the other is there | If `interfaces` has `n9` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
@@ -287,7 +288,7 @@ the names of the new `phones`, `groups` and `steps`.
 |---|---|---|
 | `n1` | Phone and gNB, for the AMF | The NAS message in `octets`. One that its header calls encrypted has no `name`, also with `nea0`, and neither has one that cannot be read |
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
-| `n2`, `n3`, `n4`, `n9`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
+| `n2`, `n3`, `n4`, `n9`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U, and on `n4` with [IPv6](scenarios.md#ipv6) too. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
@@ -538,7 +539,7 @@ so some of what it shows is made up:
 - **Packets** have correct checksums, and there is one for each message. On N1 there is no packet
   around the message, only a header that tells Wireshark what it is. On N2 and Xn they are
   SCTP over IPv6, without a handshake or acknowledgements, as if the capture began
-  later. On N3 and N4 and in `xn-u.pcapng` they are UDP over IPv4.
+  later. On N3, N4 and N9 and in `xn-u.pcapng` they are UDP over IPv4, also around packets with IPv6.
 - **Addresses** on N1, N2 and Xn come from the range for documentation. On N3 and N4 and in
   `xn-u.pcapng` they are [those that the nodes use](scenarios.md#run). The file has the name of each.
 - **A comment** such as "stands for 100 packets with 135800 octets" marks a packet on N3 or in

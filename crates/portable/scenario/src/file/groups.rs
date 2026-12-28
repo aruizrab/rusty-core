@@ -17,8 +17,8 @@ use super::{
     present, requested_slices, without_default, word,
 };
 use crate::{
-    Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
-    spanned::Spanned,
+    Authentication, Device, Group, GroupTraffic, IpSessionType, Name, Subscription, Timing,
+    faults::DATA_NETWORK, spanned::Spanned,
 };
 
 /// The most phones that all groups can have together. This is our choice: so many can have
@@ -63,12 +63,17 @@ pub(super) struct GroupFile {
         transform = without_default
     )]
     requested_slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
-    /// How long after it starts to register each phone opens an IPv4 data session, such as
+    /// How long after it starts to register each phone opens a data session, such as
     /// "1s", each time that it registers. More than zero. If it is not registered by then, it
     /// opens the session as soon as it is. If absent, it does not open one.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     pub(super) open_session_after: Option<Spanned<Time>>,
+    /// What each phone wants this data session to carry. With both, its traffic uses IPv6. The
+    /// network refuses what it does not offer in its own `session_types`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "IpSessionType", extend("default" = IpSessionType::default()))]
+    session_type: Option<Spanned<Word<IpSessionType>>>,
     /// What kind of device the phones are, which decides their traffic unless `traffic` does.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Device", transform = without_default)]
@@ -201,7 +206,12 @@ impl GroupFile {
             None => {
                 let device = self.device.as_ref().map(|device| device.referenced);
                 let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
-                for (key, at) in [("device", device), ("traffic", traffic)] {
+                let session_type = self.session_type.as_ref().map(|it| it.referenced);
+                for (key, at) in [
+                    ("device", device),
+                    ("traffic", traffic),
+                    ("session_type", session_type),
+                ] {
                     if let Some(at) = at {
                         let message = format!("`{key}` needs the key `open_session_after`");
                         problems.add(at, message);
@@ -251,6 +261,7 @@ impl GroupFile {
             slice: self.slice.map(|slice| slice.value),
             requested_slices: requested_slices(self.requested_slices),
             open_session_after: self.open_session_after.map(|wait| wait.value.0),
+            session_type: (self.session_type).map_or_default(|found| found.value.0),
             device: self.device.map(|device| device.value.0),
             traffic,
             mobility: (self.mobility).and_then(|mobility| mobility.value.mobility()),

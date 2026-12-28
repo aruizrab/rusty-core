@@ -102,7 +102,7 @@ fn rules_that_it_cannot_apply_are_refused() {
             failed_pdr(1),
         ),
         (
-            |r| r.pdrs[0].detection.source = SourceInterface::CpFunction,
+            |r| r.pdrs[0].detection.source = SourceInterface::N6Lan,
             failed_pdr(1),
         ),
         (
@@ -131,7 +131,7 @@ fn rules_that_it_cannot_apply_are_refused() {
         ),
         // To where it cannot send.
         (
-            |r| r.fars[0].forwarding = Some(forwarding(DestinationInterface::CpFunction)),
+            |r| r.fars[0].forwarding = Some(forwarding(DestinationInterface::LiFunction)),
             failed_far(1),
         ),
         // The UPF chooses the tunnels.
@@ -143,7 +143,7 @@ fn rules_that_it_cannot_apply_are_refused() {
             ),
         ),
         (
-            |r| r.pdn_type = Some(PdnType::Ipv6),
+            |r| r.pdn_type = Some(PdnType::Ethernet),
             (Cause::ServiceNotSupported, None),
         ),
         (

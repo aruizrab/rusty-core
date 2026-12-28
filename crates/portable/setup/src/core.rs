@@ -15,7 +15,7 @@ use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
-use rusty_core_scenario::UserTraffic;
+use rusty_core_scenario::{IpSessionType, UserTraffic};
 use rusty_core_smf::UpfChoice;
 use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
@@ -81,6 +81,8 @@ pub(crate) struct Core<'a> {
     pub(crate) upf_choice: UpfChoice,
     /// How gNBs have to protect the packets of phones.
     pub(crate) user_traffic: UserTraffic,
+    /// What data sessions can carry.
+    pub(crate) session_types: &'a [IpSessionType],
     /// In the data network.
     pub(crate) servers: Vec<Server>,
     /// On N4.
@@ -108,6 +110,7 @@ impl Core<'_> {
             upfs,
             upf_choice,
             user_traffic,
+            session_types,
             servers,
             smf_address,
             epoch,
@@ -140,15 +143,15 @@ impl Core<'_> {
             smf_address,
             &upfs,
             upf_choice,
+            (session_types, user_plane::protection(user_traffic)),
             has_pcf.then_some(PCF),
-            user_plane::protection(user_traffic),
             epoch,
         );
         let hosts = servers.iter().map(|server| {
             let host = DataNetwork::new(data_network::Config {
                 // Each UPF knows itself which servers it reaches.
                 upfs: upfs.iter().map(|upf| upf.node).collect(),
-                host: server.address,
+                hosts: server.addresses(),
             });
             let host = AnyNode::DataNetwork(Box::new(host));
             (server.node, server.name.clone(), host)

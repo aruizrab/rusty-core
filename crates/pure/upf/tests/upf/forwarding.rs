@@ -181,7 +181,7 @@ impl Running {
     }
 
     /// The phone sends a packet in flow 9.
-    fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
+    pub(crate) fn uplink(&mut self, packet: &[u8]) -> Vec<(NodeId, Message)> {
         let tunnel = self.tunnel;
         self.n3(in_tunnel(
             tunnel,
@@ -199,7 +199,7 @@ impl Running {
     }
 
     #[track_caller]
-    fn forwards_uplink(&mut self, packet: &[u8]) {
+    pub(crate) fn forwards_uplink(&mut self, packet: &[u8]) {
         assert_eq!(self.uplink(packet), [on_n6(INTERNET, packet)]);
         assert_eq!(self.bench.events, []);
     }
@@ -213,13 +213,18 @@ impl Running {
     }
 
     #[track_caller]
-    fn drops_uplink(&mut self, packet: &[u8], reason: DropReason) {
+    pub(crate) fn drops_uplink(&mut self, packet: &[u8], reason: DropReason) {
         assert_eq!(self.uplink(packet), []);
         self.dropped(Some(self.id), reason, packet.len());
     }
 
     #[track_caller]
-    fn drops_downlink(&mut self, packet: Vec<u8>, session: Option<Seid>, reason: DropReason) {
+    pub(crate) fn drops_downlink(
+        &mut self,
+        packet: Vec<u8>,
+        session: Option<Seid>,
+        reason: DropReason,
+    ) {
         let length = packet.len();
         assert_eq!(self.downlink(packet), []);
         self.dropped(session, reason, length);
@@ -338,7 +343,7 @@ fn a_phone_cannot_use_the_address_of_another() {
 }
 
 #[test]
-fn what_is_not_ipv4_is_dropped() {
+fn what_is_not_ip_is_dropped() {
     let mut upf = Running::new();
     for packet in [&b"x"[..], &[0x60; 40], &from_phone()[..31]] {
         upf.drops_uplink(packet, DropReason::NotIpv4);
@@ -616,7 +621,7 @@ fn packets_go_to_the_part_of_the_network_where_the_receiver_is() {
             for (address, number) in addresses.into_iter().zip(1..) {
                 let part = DataNetwork {
                     name: NetworkInstance(b"internet".into()),
-                    hosts: Some([address].into()),
+                    hosts: Some([address.into()].into()),
                 };
                 config.data_networks.insert(near(number), part);
             }

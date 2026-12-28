@@ -170,6 +170,10 @@ const IN_TUNNELS: &[&str] = &[
     "SupportedExtensionHeaders",
 ];
 
+/// What a phone and the SMF tell each other about the IPv6 addresses of a data session. The UPF
+/// passes it on.
+pub(crate) const FOR_ROUTER: &[&str] = &["Data"];
+
 /// The NAS messages that are only sent with encryption, so that nobody sees their names (TS 24.501
 /// §4.4.5).
 pub(crate) const ENCRYPTED: &[&str] = &[
@@ -410,6 +414,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "VersionNotSupportedResponse",
         ],
     ),
+    exchange(EventInterface::N4, Kind::Upf, SMF, FOR_ROUTER),
+    exchange(EventInterface::N4, SMF, Kind::Upf, FOR_ROUTER),
     exchange(EventInterface::N6, Kind::Upf, Kind::Server, &[]),
     exchange(EventInterface::N6, Kind::Server, Kind::Upf, &[]),
     exchange(EventInterface::N9, Kind::Upf, Kind::Upf, IN_TUNNELS),
@@ -884,6 +890,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
+            "AddressConfigured",
             "BurstNotSent",
             "BurstSent",
             "CameBack",

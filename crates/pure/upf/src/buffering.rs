@@ -7,7 +7,8 @@ use rusty_core_codec::{
     gtpu::{Downlink, PduSessionContainer},
     pfcp::{
         Body, DownlinkDataReport, DownlinkDataServiceInformation, FarId, PdrId,
-        ReportResponseFlags, ReportType, Seid, SessionReportRequest, delivery::Failure,
+        ReportResponseFlags, ReportType, Seid, SessionReportRequest, SourceInterface,
+        delivery::Failure,
     },
     traffic::{Example, IpPacket},
 };
@@ -179,6 +180,8 @@ impl Upf {
                 ..UserPacket::from(&waiting.packet)
             };
             let pdr = session.rules().pdrs.get(&waiting.pdr);
+            let from_smf =
+                pdr.is_some_and(|pdr| pdr.detection.source == SourceInterface::CpFunction);
             let decision = pdr.ok_or(DropReason::Rule);
             let sent = match decision.and_then(|pdr| session.decide(pdr, Way::Downlink, &packet)) {
                 Ok(Decision::Buffer(..)) => {
@@ -191,6 +194,8 @@ impl Upf {
             let amount = packet.amount();
             self.waiting -= waiting.memory();
             match sent {
+                // What the SMF says to the phone is no traffic, see `Upf::forward`.
+                Ok(()) if from_smf => {}
                 Ok(()) => self.count_forwarded(id, Way::Downlink, amount),
                 Err(reason) => self.drop(Some(id), reason, amount, ctx),
             }

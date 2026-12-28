@@ -71,6 +71,10 @@ impl Smf {
         let (Some(seid), Some(chain)) = (session.user_plane, session.chain.as_deref_mut()) else {
             return self.user_plane_created(id, created, ctx);
         };
+        let Stage::Creating { terms, .. } = &session.stage else {
+            return;
+        };
+        let session_type = terms.session_type;
         let earlier = chain.behind.last().copied();
         let next = chain.missing.pop();
         if let Some(earlier) = earlier {
@@ -86,7 +90,8 @@ impl Smf {
         let Some(next) = next else {
             return self.user_plane_created(id, created, ctx);
         };
-        let rules = rules::uplink_tunnel(created).and_then(rules::between);
+        let rules = rules::uplink_tunnel(created);
+        let rules = rules.and_then(|onward| rules::between(onward, session_type));
         let asked = rules
             .ok_or(NotSent::UnknownSession)
             .and_then(|rules| self.establish(next, rules, ctx));
@@ -103,6 +108,7 @@ impl Smf {
                 slice,
                 dnn,
                 address: None,
+                router: None,
             };
             self.data_sessions.user_planes.insert(new, plane);
         }

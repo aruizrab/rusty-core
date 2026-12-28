@@ -7,10 +7,10 @@ use core::net::{IpAddr, Ipv4Addr};
 use rusty_core_codec::{
     gtpu::{Downlink, Message as TunnelMessage, Packet, PduSessionContainer, Uplink},
     pfcp::{
-        ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
-        OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
+        ApplyAction, CreatePdr, DestinationInterface, Direction, ForwardingParameters, LocalTunnel,
+        NetworkInstance, OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
-    traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
+    traffic::{Amount, Example, IpHeader, IpPacket, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
@@ -19,7 +19,7 @@ use crate::{
     DropReason, Event, Message, Session, Upf,
     buffering::DownlinkData,
     filter::{Filter, Way},
-    rules::given_address,
+    rules::{PhoneKey, has_address},
 };
 
 /// Where a user packet came from.
@@ -29,6 +29,8 @@ pub(crate) enum Origin<'a> {
     Tunnel(Way, Teid, Option<Qfi>),
     /// A data network.
     Network(&'a NetworkInstance),
+    /// The SMF, in this tunnel.
+    Smf(Teid),
 }
 
 /// What the rules want done with a packet.
@@ -36,6 +38,8 @@ pub(crate) struct Orders<'a> {
     forwarding: &'a ForwardingParameters,
     /// What to tell the gNB or the next UPF about the flow.
     container: Option<PduSessionContainer>,
+    /// The SMF, if the packet is for it.
+    smf: Option<NodeId>,
 }
 
 /// What to do with a packet that is not dropped.
@@ -82,16 +86,22 @@ impl Origin<'_> {
     const fn way(&self) -> Way {
         match self {
             Self::Tunnel(way, ..) => *way,
-            Self::Network(_) => Way::Downlink,
+            Self::Network(_) | Self::Smf(_) => Way::Downlink,
         }
     }
 
     /// Whether a detection rule is about a packet from here. Every field has to match, and
     /// of a field with several values one of them (TS 29.244 §5.2.1).
-    fn matches(&self, detection: &Pdi, filters: &[Filter], header: &Ipv4Header) -> bool {
+    fn matches(&self, detection: &Pdi, filters: &[Filter], header: &IpHeader) -> bool {
+        let is = |it, teid| matches!(it, LocalTunnel::Given(tunnel) if tunnel.teid == teid);
         let here = match self {
+            Self::Smf(teid) => {
+                detection.source == SourceInterface::CpFunction
+                    && detection.tunnel.is_some_and(|it| is(it, *teid))
+                    && detection.flows.is_empty()
+            }
             Self::Tunnel(way, teid, flow) => {
-                let is_it = |it| matches!(it, LocalTunnel::Given(tunnel) if tunnel.teid == *teid);
+                let is_it = |it| is(it, *teid);
                 let flows = &detection.flows;
                 let is_from_there = match way {
                     Way::Uplink => {
@@ -120,7 +130,7 @@ impl Origin<'_> {
                 Direction::Source => header.source,
                 Direction::Destination => header.destination,
             };
-            given_address(phone) == Some(address)
+            has_address(phone, address)
         };
         let phones = &detection.phone;
         here && (phones.is_empty() || phones.iter().any(is_phone))
@@ -130,7 +140,7 @@ impl Origin<'_> {
 
 impl Session {
     /// The first detection rule that is about a packet.
-    fn detect(&self, origin: &Origin<'_>, header: &Ipv4Header) -> Option<&CreatePdr> {
+    fn detect(&self, origin: &Origin<'_>, header: &IpHeader) -> Option<&CreatePdr> {
         let mut order = self.order().iter();
         order.find_map(|(id, filters)| {
             let pdr = self.rules().pdrs.get(id)?;
@@ -182,9 +192,12 @@ impl Session {
                 ..Downlink::new(flow)
             })),
         };
+        let is_for_smf = forwarding.destination == DestinationInterface::CpFunction;
         Ok(Decision::Forward(Orders {
             forwarding,
-            container,
+            // The flow means nothing to the SMF.
+            container: container.filter(|_| !is_for_smf),
+            smf: is_for_smf.then(|| self.smf()),
         }))
     }
 }
@@ -417,13 +430,45 @@ impl Upf {
             return;
         };
         let packet = UserPacket::from(packet);
-        let phone = Ipv4Header::decode(packet.octets).map(|header| header.destination);
+        let phone = IpHeader::decode(packet.octets);
+        let phone = phone.map(|header| PhoneKey::from(header.destination));
         let sessions = phone.map(|phone| (phone, Seid(0))..=(phone, Seid(u64::MAX)));
         let sessions = sessions.map(|range| self.phones.range(range));
         // The newest first.
         let sessions = sessions.into_iter().flatten().rev().map(|&(_, id)| id);
         let sessions: Vec<_> = sessions.collect();
         self.forward(&sessions, &Origin::Network(&network), &packet, ctx);
+    }
+
+    /// The SMF has a packet for a phone (TS 29.244 §5.3.1). Only the SMF of the session can send one.
+    pub(crate) fn receive_from_smf(
+        &mut self,
+        smf: NodeId,
+        datagram: &TunnelDatagram,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let packet = Packet::decode(&datagram.octets);
+        let session = |teid| {
+            let id = self.session_of_tunnel(teid)?;
+            let session = self.sessions.get(&id)?;
+            (session.smf() == smf).then_some(id)
+        };
+        if let Ok(Packet {
+            teid,
+            message: TunnelMessage::Data(octets),
+            ..
+        }) = packet
+            && let Some(id) = session(teid)
+        {
+            let packet = UserPacket {
+                octets,
+                stands_for: datagram.stands_for,
+                container: None,
+            };
+            self.forward(&[id], &Origin::Smf(teid), &packet, ctx);
+        } else {
+            ctx.emit(|| Event::Ignored);
+        }
     }
 
     /// Forwards a packet as the first of these sessions that has a rule for it wants.
@@ -438,10 +483,12 @@ impl Upf {
         // A tunnel tells the session also if no rule matches. An address does not, because
         // it can be of another phone in another data network.
         let mut session = match origin {
-            Origin::Tunnel(..) => sessions.first().copied(),
+            Origin::Tunnel(..) | Origin::Smf(_) => sessions.first().copied(),
             Origin::Network(_) => None,
         };
-        let result = match Ipv4Header::decode(packet.octets) {
+        // What the SMF and the phone say to each other is no traffic of the phone.
+        let mut is_traffic = !matches!(origin, Origin::Smf(_));
+        let result = match IpHeader::decode(packet.octets) {
             None => Err(DropReason::NotIpv4),
             Some(header) => {
                 let found = sessions.iter().find_map(|id| {
@@ -453,7 +500,10 @@ impl Upf {
                     Some((&id, found, pdr)) => {
                         session = Some(id);
                         match found.decide(pdr, way, packet) {
-                            Ok(Decision::Forward(orders)) => self.send(&orders, packet, ctx),
+                            Ok(Decision::Forward(orders)) => {
+                                is_traffic = is_traffic && orders.smf.is_none();
+                                self.send(&orders, packet, ctx)
+                            }
                             Ok(Decision::Buffer(data, notifies)) => {
                                 let pdr = pdr.id;
                                 return self.buffer(id, pdr, (data, notifies), packet, ctx);
@@ -466,7 +516,7 @@ impl Upf {
         };
         if let Err(reason) = result {
             self.drop(session, reason, packet.amount(), ctx);
-        } else if let Some(id) = session {
+        } else if let Some(id) = session.filter(|_| is_traffic) {
             self.count_forwarded(id, way, packet.amount());
         }
     }
@@ -492,8 +542,7 @@ impl Upf {
         let stands_for = packet.stands_for;
         let (to, message) =
             if let Some(OuterHeaderCreation(tunnel)) = orders.forwarding.outer_header {
-                let peer = tunnel.addresses.v4();
-                let peer = peer.and_then(|address| self.peer_at(address));
+                let peer = orders.smf.or_else(|| self.peer_at(tunnel.addresses.v4()?));
                 let peer = peer.ok_or(DropReason::NoRoute)?;
                 let in_tunnel = Packet {
                     teid: tunnel.teid,
@@ -507,7 +556,12 @@ impl Upf {
                     marking: orders.forwarding.transport_level_marking,
                     stands_for,
                 };
-                (peer, self.in_tunnel(peer, datagram))
+                let message = if orders.smf.is_some() {
+                    Message::N4u(datagram)
+                } else {
+                    self.in_tunnel(peer, datagram)
+                };
+                (peer, message)
             } else {
                 let octets = packet.octets.to_vec();
                 let network = orders.forwarding.network.as_ref();
@@ -544,7 +598,7 @@ impl Upf {
         let name = name.or(only)?;
         let parts = || networks.iter().filter(|(_, network)| network.name == *name);
         let own = || {
-            let receiver = Ipv4Header::decode(octets)?.destination;
+            let receiver = IpHeader::decode(octets)?.destination;
             parts().find(|(_, part)| {
                 let hosts = part.hosts.as_ref();
                 hosts.is_some_and(|hosts| hosts.contains(&receiver))

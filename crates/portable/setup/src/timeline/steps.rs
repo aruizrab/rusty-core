@@ -1,15 +1,15 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, Group, IpSessionType, IpVersion, MisbehaviorKind, Name, PhoneRate,
+    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
-use rusty_core_ue::{self as ue, Command};
+use rusty_core_ue::{self as ue, Command, Host};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -92,8 +92,10 @@ pub(crate) enum Order {
 pub(super) struct Habit {
     /// After how long it opens its data session.
     pub(super) wait: Duration,
+    /// What it wants the session to carry.
+    session_type: IpSessionType,
     /// The host with which it exchanges traffic.
-    to: Ipv4Addr,
+    to: Host,
     /// What it sends then, and which share of the phones sends every packet.
     traffic: Option<(ue::Traffic, u8)>,
     /// Until when.
@@ -433,7 +435,7 @@ impl Order {
             Action::CloseSession(session) => Command::CloseSession(*session),
             Action::Ping(ping) => Command::Ping {
                 session: ping.session,
-                to: directory.host(ping.server.as_ref())?,
+                to: with_version(directory.host(ping.server.as_ref())?, ping.ip),
             },
             Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
             Action::NetworkCloseSession(session) => {
@@ -514,13 +516,8 @@ fn rounds(left: Duration, every: Duration) -> u32 {
 }
 
 impl Habit {
-    pub(super) fn new(
-        wait: Duration,
-        traffic: Option<&GroupTraffic>,
-        to: Ipv4Addr,
-        until: Duration,
-    ) -> Self {
-        let traffic = traffic.map(|traffic| {
+    pub(super) fn new(group: &Group, wait: Duration, to: Host, until: Duration) -> Self {
+        let traffic = group.traffic.as_ref().map(|traffic| {
             let of_phone = ue::Traffic {
                 every: traffic.every,
                 timing: match traffic.timing {
@@ -535,6 +532,7 @@ impl Habit {
         });
         Self {
             wait,
+            session_type: group.session_type,
             to,
             traffic,
             until: Time::ZERO.after(until),
@@ -548,7 +546,9 @@ impl Habit {
         phone: NodeId,
         now: Time,
     ) -> impl Iterator<Item = Order> {
-        let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
+        let mut open = scenario::OpenSession::new(SESSION_OF_GROUP);
+        open.session_type = self.session_type.into();
+        let open = open_session(&open);
         let traffic = self.traffic.as_ref().filter(|_| now < self.until);
         let traffic = traffic.map(|(traffic, real_percent)| {
             let bits = chance::bits("real packets", seed, &Identity(phone));
@@ -566,6 +566,15 @@ impl Habit {
             .into_iter()
             .flatten()
             .map(Order::Phone)
+    }
+}
+
+/// Only the address of this version, if the host has it.
+fn with_version(host: Host, version: Option<IpVersion>) -> Host {
+    match (host, version) {
+        (Host::Either { ipv4, .. }, Some(IpVersion::Ipv4)) => ipv4.into(),
+        (Host::Either { ipv6, .. }, Some(IpVersion::Ipv6)) => ipv6.into(),
+        (host, _) => host,
     }
 }
 

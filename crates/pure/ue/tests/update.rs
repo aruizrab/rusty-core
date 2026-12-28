@@ -199,7 +199,10 @@ fn tries_again_after_the_connection_failed() {
         assert_eq!(bench.radio(downlink), expected);
         // It can ask for a service in the meantime, which does not replace the update.
         let session = id(1);
-        let did = bench.tell(Command::Ping { session, to: HOST });
+        let did = bench.tell(Command::Ping {
+            session,
+            to: HOST.into(),
+        });
         assert!(matches!(did[..], [Did::Connected(..)]));
         bench.radio(Downlink::Release);
         let did = bench.wait(T3511);
@@ -253,7 +256,10 @@ fn does_what_the_cause_of_a_reject_says() {
     assert_eq!(did[0], rejected(cause));
     assert!(bench.phone().is_registered());
     let session = id(1);
-    let did = bench.tell(Command::Ping { session, to: HOST });
+    let did = bench.tell(Command::Ping {
+        session,
+        to: HOST.into(),
+    });
     assert!(matches!(
         did[..],
         [Did::Reported(Event::PingNotSent { .. })]
@@ -290,7 +296,10 @@ fn a_phone_that_is_refused_everywhere_does_not_update() {
     let of_service: fn(&mut Bench) -> Nas = |bench| {
         bench.radio(Downlink::Release);
         let session = id(1);
-        let did = bench.tell(Command::Ping { session, to: HOST });
+        let did = bench.tell(Command::Ping {
+            session,
+            to: HOST.into(),
+        });
         let [Did::Connected(_, _, octets)] = &did[..] else {
             panic!("unexpected {did:?}");
         };
@@ -357,7 +366,10 @@ fn updates_after_a_service_request_without_an_answer() {
     }
     bench.wait(Duration::from_secs(5));
     let session = id(1);
-    let did = bench.tell(Command::Ping { session, to: HOST });
+    let did = bench.tell(Command::Ping {
+        session,
+        to: HOST.into(),
+    });
     assert!(matches!(did[..], [Did::Said(Nas::ServiceRequest(_))]));
     let did = bench.wait(Duration::from_secs(11));
     assert_eq!(did, [dropped(2, SessionFailure::NoAnswer)]);
@@ -374,7 +386,10 @@ fn updates_after_it_was_refused_in_a_restricted_area() {
     let mut bench = Bench::with_two();
     bench.radio(Downlink::Release);
     let session = id(1);
-    let ping = Command::Ping { session, to: HOST };
+    let ping = Command::Ping {
+        session,
+        to: HOST.into(),
+    };
     let did = bench.tell(ping.clone());
     let [Did::Connected(_, _, octets)] = &did[..] else {
         panic!("unexpected {did:?}");

@@ -101,6 +101,7 @@ fn steps_wait_for_what_the_tables_show() {
     for yaml in [
         include_str!("../../../../scenarios/chained-upfs.yaml"),
         include_str!("../../../../scenarios/faults.yaml"),
+        include_str!("../../../../scenarios/ipv6.yaml"),
         include_str!("../../../../scenarios/misbehaving-phones.yaml"),
         include_str!("../../../../scenarios/moving-phones.yaml"),
         include_str!("../../../../scenarios/one-phone.yaml"),

@@ -523,7 +523,26 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 21] = [
+const WORDS: [(&str, &str, &str, &str); 24] = [
+    (
+        "/$defs/StepFile/properties/ip",
+        "do: deregister",
+        "do: ping\n    ip: WORD",
+        "ipv4",
+    ),
+    (
+        "/$defs/NetworkFile/properties/session_types/items",
+        "  slices:",
+        "  session_types: [WORD]\n  slices:",
+        "ipv6",
+    ),
+    (
+        "/$defs/GroupFile/properties/session_type",
+        "timeline:",
+        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
+             open_session_after: 1ms, session_type: WORD}\ntimeline:",
+        "ipv6",
+    ),
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",

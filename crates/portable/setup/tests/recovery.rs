@@ -316,7 +316,10 @@ fn a_session_gets_its_user_plane_back_after_lost_messages() {
             for at in 20..200 {
                 sim.run_until(second(at), &mut ());
                 let to = Ipv4Addr::new(198, 51, 100, 1);
-                let ping = ue::Command::Ping { session, to };
+                let ping = ue::Command::Ping {
+                    session,
+                    to: to.into(),
+                };
                 sim.send(phone, phone, ping.into(), &mut ());
                 if at >= 190 {
                     sim.run_until(second(at).after(Duration::from_millis(1)), &mut log);

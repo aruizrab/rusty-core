@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
@@ -19,6 +19,7 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, FailedRuleId, delivery::Datagram},
+    router::{Advertisement, Solicitation},
     sbi::{
         Response, namf, nausf,
         neir::{self, EquipmentStatus},
@@ -229,9 +230,10 @@ fn message_name(message: &Message) -> String {
             };
             format!("{name} ({} octets)", octets.len())
         }
-        Message::N3(datagram) | Message::N9(datagram) | Message::XnU(datagram) => {
-            tunnel_packet_name(&datagram.octets)
-        }
+        Message::N3(datagram)
+        | Message::N4u(datagram)
+        | Message::N9(datagram)
+        | Message::XnU(datagram) => tunnel_packet_name(&datagram.octets),
         Message::N6(packet) => packet_name(packet),
         Message::Uplink(uplink) => uplink_name(uplink),
         Message::Downlink(downlink) => downlink_name(downlink),
@@ -502,7 +504,15 @@ fn peer_restarted(names: &BTreeMap<NodeId, String>, peer: NodeId) -> String {
 }
 
 fn packet_name(packet: &IpPacket) -> String {
-    format!("IP packet ({} octets)", packet.octets.len())
+    let octets = &packet.octets;
+    let name = if Solicitation::decode(octets).is_some() {
+        "router solicitation"
+    } else if Advertisement::decode(octets).is_some() {
+        "router advertisement"
+    } else {
+        "IP packet"
+    };
+    format!("{name} ({} octets)", octets.len())
 }
 
 fn tunnel_packet_name(octets: &[u8]) -> String {
@@ -992,14 +1002,36 @@ const fn why_this_upf(reason: smf::UpfReason) -> &'static str {
     }
 }
 
+fn through_upfs(upfs: &[NodeId], names: &BTreeMap<NodeId, String>) -> String {
+    let upfs: Vec<_> = upfs.iter().map(|upf| name(names, *upf)).collect();
+    match &upfs[..] {
+        [] => String::new(),
+        upfs => format!(", through {}", upfs.join(" and ")),
+    }
+}
+
+/// What a phone can use in a data session.
+fn both_addresses(address: Option<Ipv4Addr>, prefix: Option<Ipv6Addr>) -> String {
+    let address = address.map(|address| format!("address {address}"));
+    let prefix = prefix.map(|prefix| format!("prefix {prefix}/64"));
+    let given: Vec<_> = address.into_iter().chain(prefix).collect();
+    given.join(" and ")
+}
+
 /// Leaves out which subscriber it is about.
 #[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         smf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         smf::Event::DataSessionOpened {
-            session, address, ..
-        } => format!("opened session {session} of a phone with address {address}"),
+            session,
+            address,
+            prefix,
+            ..
+        } => {
+            let given = both_addresses(*address, *prefix);
+            format!("opened session {session} of a phone with {given}")
+        }
         smf::Event::DataSessionWaits { session, .. } => {
             format!("lets session {session} of a phone wait for a UPF that restarted")
         }
@@ -1013,13 +1045,8 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             reason,
             ..
         } => {
-            let reason = why_this_upf(*reason);
-            let upf = name(names, *upf);
-            let through: Vec<_> = through.iter().map(|upf| name(names, *upf)).collect();
-            let through = match &through[..] {
-                [] => String::new(),
-                through => format!(", through {}", through.join(" and ")),
-            };
+            let (upf, reason) = (name(names, *upf), why_this_upf(*reason));
+            let through = through_upfs(through, names);
             format!("chose {upf} for session {session} of a phone{through}, because {reason}")
         }
         smf::Event::NoUpf {
@@ -1239,7 +1266,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
-        upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
+        upf::DropReason::NotIpv4 => "it is neither an IPv4 nor an IPv6 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",
         upf::DropReason::BufferFull => "too many packets of the session wait already",
@@ -1287,6 +1314,10 @@ fn opened_session(
         network.unwrap_or_default(),
         address.unwrap_or_default()
     )
+}
+
+fn configured(session: PduSessionId, address: Ipv6Addr) -> String {
+    format!("has address {address} in data session {session}")
 }
 
 fn changed_session(session: PduSessionId, ambr: Ambr, flows: &[FlowDescription]) -> String {
@@ -1694,6 +1725,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             address,
             dnn,
         } => opened_session(*session, *session_type, *address, dnn.as_ref()),
+        ue::Event::AddressConfigured { session, address } => configured(*session, *address),
         ue::Event::SessionChanged {
             session,
             ambr,
@@ -2108,16 +2140,27 @@ timeline:
     fn data_sessions_in_the_core_do_not_name_the_subscriber() {
         let supi = "imsi-999700000000001".parse().unwrap();
         let session = PduSessionId::new(1).unwrap();
-        let address = [10, 45, 0, 2].into();
+        let address = Some([10, 45, 0, 2].into());
+        let prefix = Some("2001:db8:a2d:2::".parse().unwrap());
+        let opened = |address, prefix| smf::Event::DataSessionOpened {
+            supi,
+            session,
+            address,
+            prefix,
+        };
         let cause = SmCause::NetworkFailure;
         for (event, text) in [
             (
-                smf::Event::DataSessionOpened {
-                    supi,
-                    session,
-                    address,
-                },
+                opened(address, None),
                 "opened session 1 of a phone with address 10.45.0.2",
+            ),
+            (
+                opened(None, prefix),
+                "opened session 1 of a phone with prefix 2001:db8:a2d:2::/64",
+            ),
+            (
+                opened(address, prefix),
+                "opened session 1 of a phone with address 10.45.0.2 and prefix 2001:db8:a2d:2::/64",
             ),
             (
                 smf::Event::DataSessionRefused {

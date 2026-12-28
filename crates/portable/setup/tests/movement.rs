@@ -157,7 +157,7 @@ fn a_phone_without_a_connection_takes_its_session_to_another_gnb() {
 
     let ping = ue::Command::Ping {
         session: PduSessionId::new(1).expect("a valid number"),
-        to: Ipv4Addr::new(198, 51, 100, 1),
+        to: Ipv4Addr::new(198, 51, 100, 1).into(),
     };
     sim.send(phone, phone, ping.into(), &mut ());
     let mut answers = Answers::default();
@@ -202,7 +202,7 @@ fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
     let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
     let ping = ue::Command::Ping {
         session: PduSessionId::new(1).expect("a valid number"),
-        to: Ipv4Addr::new(198, 51, 100, 1),
+        to: Ipv4Addr::new(198, 51, 100, 1).into(),
     };
     sim.run_until(at(3), &mut ());
     sim.send(phone, phone, ping.into(), &mut ());
@@ -259,7 +259,7 @@ fn a_sleeping_phone_is_called(example: &str, updates: u32) {
     let at = |seconds| Time::ZERO.after(Duration::from_secs(seconds));
     let ping = ue::Command::Ping {
         session: PduSessionId::new(1).expect("a valid number"),
-        to: Ipv4Addr::new(198, 51, 100, 1),
+        to: Ipv4Addr::new(198, 51, 100, 1).into(),
     };
     // It opens its session after 2 s.
     sim.run_until(at(3), &mut ());
@@ -818,7 +818,7 @@ fn ping_all_the_time(
     for tenth in seconds.start * 10..seconds.end * 10 {
         let ping = ue::Command::Ping {
             session: PduSessionId::new(1).expect("a valid number"),
-            to: Ipv4Addr::new(198, 51, 100, 1),
+            to: Ipv4Addr::new(198, 51, 100, 1).into(),
         };
         sim.send(phone, phone, ping.into(), &mut ());
         let end = Time::ZERO.after(Duration::from_millis(100 * (tenth + 1)));

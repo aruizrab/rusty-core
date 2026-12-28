@@ -2,7 +2,7 @@
 //! `scenarios/several-upfs.yaml`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, sbi::nsmf};
 use rusty_core_data_network as data_network;
@@ -37,7 +37,7 @@ struct Run {
     /// The addresses that phones got, in order.
     addresses: BTreeMap<String, Vec<Ipv4Addr>>,
     /// The hosts that answered pings of phones, in order.
-    answers: Vec<(String, Ipv4Addr)>,
+    answers: Vec<(String, IpAddr)>,
     /// The phones that have an open session in the end.
     open: BTreeSet<String>,
     /// Whether the AMF told the SMF each time at which gNB a phone is.
@@ -114,8 +114,8 @@ fn both_ways(pairs: &[(&str, &str)]) -> BTreeSet<(String, String)> {
     there.chain(back).collect()
 }
 
-const INTERNET: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
-const CACHE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 2);
+const INTERNET: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+const CACHE: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2));
 
 #[test]
 fn phones_use_the_upf_of_their_gnb() {

@@ -7,7 +7,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use rusty_core_codec::{
@@ -80,6 +80,7 @@ fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
             addresses: AddressRange::new(first.into(), last.into()).unwrap(),
         }],
         choice: smf::UpfChoice::Nearest,
+        types: [SessionType::Ipv4].into(),
         default_qos: DefaultQos {
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
@@ -162,6 +163,7 @@ impl Network {
                     (company, addresses_in([10, 46, 0, 2], [10, 46, 0, 9])),
                 ]),
             )]),
+            prefixes: Ipv6Addr::UNSPECIFIED,
             epoch: EPOCH,
         })
         .unwrap();
@@ -200,7 +202,7 @@ impl Network {
         }
         let company = DataNetwork::new(data_network::Config {
             upfs: [UPF].into(),
-            host: HOST_OF_COMPANY,
+            hosts: [HOST_OF_COMPANY.into()].into(),
         });
         let company = AnyNode::DataNetwork(Box::new(company));
         sim.insert(COMPANY, company, Time::ZERO).unwrap();
@@ -350,7 +352,10 @@ impl Network {
         };
         let session = session(number);
 
-        let log = self.command(Command::Ping { session, to });
+        let log = self.command(Command::Ping {
+            session,
+            to: to.into(),
+        });
 
         let mut packets = log.sent.iter().filter_map(|(from, to, message)| {
             matches!(message, Message::N6(_)).then_some((*from, *to))
@@ -359,10 +364,10 @@ impl Network {
         assert_eq!(packets.next(), Some((data_network, UPF)));
         assert_eq!(packets.next(), None);
         let answered = [
-            Event::DataNetwork(data_network::Event::PingAnswered { from }),
+            Event::DataNetwork(data_network::Event::PingAnswered { from: from.into() }),
             Event::Phone(ue::Event::PingAnswered {
                 session,
-                by: to,
+                by: to.into(),
                 after: Duration::ZERO,
             }),
         ];
@@ -381,7 +386,8 @@ fn a_session_carries_packets_until_the_phone_closes_it() {
     let opened = Event::Smf(smf::Event::DataSessionOpened {
         supi: network.supi,
         session: session(1),
-        address,
+        address: Some(address),
+        prefix: None,
     });
     assert!(log.reports.contains(&opened), "{:?}", log.reports);
     assert_eq!(network.sessions_of_phone()[&session(1)], address);
@@ -638,7 +644,7 @@ fn traffic_goes_on_after_the_connection_ended() {
     let until = network.sim.now().after(Duration::from_secs(6));
     network.command(Command::StartTraffic {
         session: session(1),
-        to: HOST_ON_INTERNET,
+        to: HOST_ON_INTERNET.into(),
         traffic: Traffic {
             every: Duration::from_secs(1),
             timing: Timing::Steady,
@@ -669,7 +675,7 @@ fn a_session_goes_on_after_the_connection_ended() {
     network.open(1, None);
     let ping = Command::Ping {
         session: session(1),
-        to: HOST_ON_INTERNET,
+        to: HOST_ON_INTERNET.into(),
     };
     let log = network.command(ping.clone());
     let answer = |(from, _, message): &(NodeId, NodeId, Message)| {
@@ -803,7 +809,7 @@ fn everybody_forgets_a_session_that_the_phone_dropped() {
     // The other session goes on.
     let log = network.command(Command::Ping {
         session: session(2),
-        to: HOST_ON_INTERNET,
+        to: HOST_ON_INTERNET.into(),
     });
     let answered = |event: &Event| matches!(event, Event::Phone(ue::Event::PingAnswered { .. }));
     assert!(log.reports.iter().any(answered), "{:?}", log.reports);

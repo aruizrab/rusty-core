@@ -33,7 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 fn answered(session: u8, after: Duration) -> Did {
     Did::Reported(Event::PingAnswered {
         session: id(session),
-        by: HOST,
+        by: HOST.into(),
         after,
     })
 }
@@ -41,7 +41,7 @@ fn answered(session: u8, after: Duration) -> Did {
 fn not_answered(session: u8) -> Did {
     Did::Reported(Event::PingNotAnswered {
         session: id(session),
-        by: HOST,
+        by: HOST.into(),
     })
 }
 
@@ -70,7 +70,7 @@ impl Bench {
     fn ping(&mut self, session: u8) -> Vec<Did> {
         self.tell(Command::Ping {
             session: id(session),
-            to: HOST,
+            to: HOST.into(),
         })
     }
 
@@ -88,7 +88,10 @@ fn a_ping_leaves_in_the_flow_of_the_session_and_its_answer_counts() {
     assert!(matches!(did[..], [Did::Packet(session, flow, _)]
         if session == id(1) && flow.get() == 5));
     assert_eq!(ping.kind, EchoKind::Request);
-    assert_eq!((ping.source, ping.destination), (PHONE_ADDRESS, HOST));
+    assert_eq!(
+        (ping.source, ping.destination),
+        (PHONE_ADDRESS.into(), HOST.into())
+    );
     assert_eq!(bench.phone().answered_pings(), 0);
 
     let time = Duration::from_millis(20);
@@ -118,11 +121,11 @@ fn a_phone_takes_nothing_but_the_right_answer() {
             ..answer
         },
         Echo {
-            source: other,
+            source: other.into(),
             ..answer
         },
         Echo {
-            destination: other,
+            destination: other.into(),
             ..answer
         },
         Echo {

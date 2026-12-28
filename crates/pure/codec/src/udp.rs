@@ -1,22 +1,21 @@
-//! UDP (IETF RFC 768) in IPv4 packets.
+//! UDP (IETF RFC 768) in IP packets.
 
 use alloc::vec::Vec;
-use core::net::{Ipv4Addr, SocketAddrV4};
+use core::net::SocketAddr;
 
-use crate::traffic::{Ipv4Header, checksum};
+use crate::traffic::{HOPS, IpHeader, covering_sum, start_packet};
 
-/// The number of UDP in an IPv4 header.
+/// The number of UDP in an IP header.
 pub const UDP: u8 = 17;
-const IPV4_HEADER: usize = 20;
 const UDP_HEADER: usize = 8;
 
 /// A whole datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Datagram<'a> {
     /// Who sent it.
-    pub source: SocketAddrV4,
-    /// Whom it is for.
-    pub destination: SocketAddrV4,
+    pub source: SocketAddr,
+    /// Whom it is for. It has the same version of IP as the source.
+    pub destination: SocketAddr,
     /// What it carries.
     pub data: &'a [u8],
 }
@@ -25,92 +24,73 @@ impl<'a> Datagram<'a> {
     /// Reads a packet. `None` if it is anything else, damaged, or only a fragment.
     #[must_use]
     pub fn decode(packet: &'a [u8]) -> Option<Self> {
-        let header = Ipv4Header::decode(packet)?;
-        let words = packet.first()? & 0x0F;
-        let (ip, udp) = packet.split_at_checked(4 * usize::from(words))?;
-        // More fragments follow, or the offset of this one.
-        let fragment = u16::from_be_bytes([*ip.get(6)?, *ip.get(7)?]) & 0x3FFF;
+        let (header, udp) = IpHeader::receive(packet)?;
         let ([_, _, _, _, l1, l2, c1, c2], data) = udp.split_first_chunk::<UDP_HEADER>()?;
-        // A sender can leave the checksum out.
-        let is_unchecked = [*c1, *c2] == [0; 2];
-        let is_whole = fragment == 0
-            && usize::from(u16::from_be_bytes([*l1, *l2])) == udp.len()
-            && checksum(ip) == 0
-            && (is_unchecked || whole_sum(header.source, header.destination, udp) == 0);
+        // A sender can leave the checksum out, but not with IPv6 (IETF RFC 8200 §8.1).
+        let is_unchecked = [*c1, *c2] == [0; 2] && header.source.is_ipv4();
+        let length = u16::from_be_bytes([*l1, *l2]);
+        let addresses = (header.source, header.destination);
+        let is_whole = usize::from(length) == udp.len()
+            && (is_unchecked || covering_sum(addresses, (UDP, length), udp) == 0);
         if header.protocol != UDP || !is_whole {
             return None;
         }
         let (from, to) = header.ports?;
         Some(Self {
-            source: SocketAddrV4::new(header.source, from),
-            destination: SocketAddrV4::new(header.destination, to),
+            source: SocketAddr::new(header.source, from),
+            destination: SocketAddr::new(header.destination, to),
             data,
         })
     }
 
-    /// Writes the packet. `None` if the data is too long for one.
+    /// Writes the packet. `None` if the data is too long for one, or the addresses have different
+    /// versions.
     #[must_use]
     pub fn encode(&self) -> Option<Vec<u8>> {
-        let length = UDP_HEADER + self.data.len();
-        let [l1, l2] = u16::try_from(IPV4_HEADER + length).ok()?.to_be_bytes();
-        let [u1, u2] = u16::try_from(length).ok()?.to_be_bytes();
-        let (source, destination) = (*self.source.ip(), *self.destination.ip());
-        let [s1, s2, s3, s4] = source.octets();
-        let [d1, d2, d3, d4] = destination.octets();
-        // The same fields as in a ping, see `Echo::encode`.
-        let ip = |[c1, c2]: [u8; 2]| {
-            [
-                0x45, 0, l1, l2, 0, 0, 0x40, 0, 64, UDP, c1, c2, s1, s2, s3, s4, d1, d2, d3, d4,
-            ]
-        };
+        let mut packet = self.start(self.data.len())?;
+        packet.extend(self.data);
+        Some(packet)
+    }
+
+    /// Writes the packet without its data. More data than there is in `self` can follow, up to
+    /// `length`, if it is all zeros.
+    pub(crate) fn start(&self, length: usize) -> Option<Vec<u8>> {
+        let length = UDP_HEADER + length;
+        let addresses = (self.source.ip(), self.destination.ip());
+        let mut packet = start_packet(addresses, (UDP, length), HOPS)?;
+        let length = u16::try_from(length).ok()?;
         let [p1, p2] = self.source.port().to_be_bytes();
         let [q1, q2] = self.destination.port().to_be_bytes();
-        let mut packet = Vec::with_capacity(IPV4_HEADER + length);
-        packet.extend(ip(checksum(&ip([0; 2])).to_be_bytes()));
+        let [u1, u2] = length.to_be_bytes();
         // A checksum is computed with zeros in its place.
-        packet.extend([p1, p2, q1, q2, u1, u2, 0, 0]);
-        packet.extend(self.data);
-        let sum = sent_sum(whole_sum(source, destination, packet.get(IPV4_HEADER..)?));
-        let place = packet.get_mut(IPV4_HEADER + 6..IPV4_HEADER + UDP_HEADER)?;
-        place.copy_from_slice(&sum.to_be_bytes());
+        let mut udp = Vec::with_capacity(UDP_HEADER + self.data.len());
+        udp.extend([p1, p2, q1, q2, u1, u2, 0, 0]);
+        udp.extend(self.data);
+        let sum = sent_sum(covering_sum(addresses, (UDP, length), &udp));
+        packet.extend([p1, p2, q1, q2, u1, u2]);
+        packet.extend(sum.to_be_bytes());
         Some(packet)
     }
 }
 
 /// How to send a checksum: 0 would mean that there is none.
-pub(crate) const fn sent_sum(sum: u16) -> u16 {
+const fn sent_sum(sum: u16) -> u16 {
     match sum {
         0 => u16::MAX,
         sum => sum,
     }
 }
 
-/// The checksum of a whole datagram, which is 0 if it contains the right one.
-pub(crate) fn whole_sum(source: Ipv4Addr, destination: Ipv4Addr, udp: &[u8]) -> u16 {
-    let length = u16::try_from(udp.len()).unwrap_or_default();
-    udp_sum(source, destination, length, udp)
-}
-
-/// It covers the addresses, the protocol and the length too.
-pub(crate) fn udp_sum(source: Ipv4Addr, destination: Ipv4Addr, length: u16, udp: &[u8]) -> u16 {
-    let mut covered = Vec::with_capacity(12 + udp.len());
-    covered.extend(source.octets());
-    covered.extend(destination.octets());
-    covered.extend([0, UDP]);
-    covered.extend(length.to_be_bytes());
-    covered.extend(udp);
-    checksum(&covered)
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use super::*;
 
     const DATAGRAM: Datagram<'_> = Datagram {
-        source: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 40_000),
-        destination: SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 1), 53),
+        source: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 40_000),
+        destination: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), 53),
         data: b"abc",
     };
 
@@ -128,6 +108,34 @@ mod tests {
         let mut unchecked = expected;
         unchecked[26..28].fill(0);
         assert_eq!(Datagram::decode(&unchecked), Some(DATAGRAM));
+    }
+
+    #[test]
+    fn a_datagram_can_be_in_ipv6() {
+        let phone = Ipv6Addr::new(0x2001, 0xDB8, 0xA00, 1, 0, 0, 0, 2);
+        let host = Ipv6Addr::new(0x2001, 0xDB8, 0xC633, 0x6401, 0, 0, 0, 1);
+        let datagram = Datagram {
+            source: SocketAddr::new(phone.into(), 40_000),
+            destination: SocketAddr::new(host.into(), 53),
+            ..DATAGRAM
+        };
+        let packet = datagram.encode().unwrap();
+        let mut expected = vec![0x60, 0, 0, 0, 0, 11, 17, 64];
+        expected.extend(phone.octets());
+        expected.extend(host.octets());
+        // The checksum comes from a separate computation in Python.
+        expected.extend([0x9C, 0x40, 0, 53, 0, 11, 0x0F, 0x55, b'a', b'b', b'c']);
+        assert_eq!(packet, expected);
+        assert_eq!(Datagram::decode(&packet), Some(datagram));
+        // Here, it cannot be left out.
+        expected[46..48].fill(0);
+        assert_eq!(Datagram::decode(&expected), None);
+        // There is no packet between the two versions.
+        let mixed = Datagram {
+            source: DATAGRAM.source,
+            ..datagram
+        };
+        assert_eq!(mixed.encode(), None);
     }
 
     /// 0 would say that there is no checksum, so the other way to write 0 is sent.

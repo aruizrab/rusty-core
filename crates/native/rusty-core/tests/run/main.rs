@@ -383,7 +383,7 @@ fn only_one_address_answers(run: &mut Run, phone: &str) {
     let to = |to: [u8; 4]| match ping() {
         Command::Ping { session, .. } => Command::Ping {
             session,
-            to: to.into(),
+            to: Ipv4Addr::from(to).into(),
         },
         other => other,
     };

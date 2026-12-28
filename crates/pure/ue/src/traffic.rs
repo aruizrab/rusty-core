@@ -1,16 +1,18 @@
 //! The test traffic of a phone: bursts of packets to a host, which can send some back.
 
-use core::{net::Ipv4Addr, time::Duration};
+use core::time::Duration;
 
 use rusty_core_codec::{
     load::LoadPacket,
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Time, TimerId};
-use rusty_core_types::{PduSessionId, Qfi};
+use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Event, Message, Phone, SendFailure, Timer, Timing, Traffic, Uplink};
+use crate::{
+    Ctx, Event, Host, Message, Phone, SendFailure, Timer, Timing, Traffic, Uplink, ping::WayOut,
+};
 
 /// How much traffic a phone had since it was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +37,7 @@ pub(crate) struct OwnTraffic {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Plan {
     session: PduSessionId,
-    host: Ipv4Addr,
+    host: Host,
     traffic: Traffic,
     until: Time,
     /// `None` once there are no more bursts.
@@ -47,10 +49,15 @@ impl OwnTraffic {
         self.counts
     }
 
+    /// Whom the phone sends it.
+    pub(crate) fn host(&self) -> Option<Host> {
+        self.plan.as_ref().map(|plan| plan.host)
+    }
+
     pub(crate) fn start(
         &mut self,
         session: PduSessionId,
-        host: Ipv4Addr,
+        host: Host,
         (traffic, until): (Traffic, Time),
         ctx: &mut Ctx<'_>,
     ) {
@@ -111,18 +118,20 @@ impl Phone {
     pub(crate) fn send_burst(
         &mut self,
         session: PduSessionId,
-        (from, flow): (Ipv4Addr, Qfi),
+        WayOut { from, to, flow }: WayOut,
         ctx: &mut Ctx<'_>,
     ) {
-        let Some(Plan { host, traffic, .. }) = self.traffic.plan else {
+        let Some(Plan { traffic, .. }) = self.traffic.plan else {
             return;
         };
+        let uplink = traffic.uplink.fitting(to);
+        let downlink = traffic.downlink.map(|burst| burst.fitting(to));
         let first = LoadPacket {
             source: from,
-            destination: host,
-            wanted: traffic.downlink,
+            destination: to,
+            wanted: downlink,
         };
-        for packet in traffic.uplink.send(first, traffic.real) {
+        for packet in uplink.send(first, traffic.real) {
             let uplink = Uplink::Data {
                 session,
                 flow,
@@ -130,10 +139,10 @@ impl Phone {
             };
             ctx.send(self.gnb, Message::Uplink(uplink));
         }
-        let amount = traffic.uplink.amount();
+        let amount = uplink.amount();
         let counts = &mut self.traffic.counts;
         counts.sent = counts.sent.plus(amount);
-        if let Some(downlink) = traffic.downlink {
+        if let Some(downlink) = downlink {
             counts.wanted = counts.wanted.plus(downlink.amount());
         }
         ctx.emit(|| Event::BurstSent { session, amount });
@@ -146,18 +155,18 @@ impl Phone {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) -> bool {
-        let (Some(plan), Ok((address, _)), Some(load)) = (
-            &self.traffic.plan,
-            self.way_out(session),
-            LoadPacket::decode(&packet.octets),
-        ) else {
+        let (Some(plan), Some(load)) = (&self.traffic.plan, LoadPacket::decode(&packet.octets))
+        else {
+            return false;
+        };
+        let Ok(WayOut { from, to, .. }) = self.way_out(session, plan.host) else {
             return false;
         };
         let amount = packet.amount();
         let counts = &mut self.traffic.counts;
         let received = counts.received.plus(amount);
         let fits = plan.session == session
-            && (load.source, load.destination) == (plan.host, address)
+            && (load.source, load.destination) == (to, from)
             && received.packets <= counts.wanted.packets
             && received.octets <= counts.wanted.octets;
         if fits {

@@ -451,7 +451,7 @@ impl Phone {
         }
         let can_go = match &uplink {
             Uplink::Nas(_) => true,
-            Uplink::Data { session, .. } => self.way_out(*session).is_ok(),
+            Uplink::Data { session, .. } => self.usable_session(*session).is_ok(),
             // Only the old one has a use for the others.
             _ => false,
         };

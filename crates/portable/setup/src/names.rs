@@ -29,7 +29,7 @@ impl Message {
             | Message::DownlinkNotSent(_) => EventInterface::Radio,
             Message::N2(_) | Message::N2Lost => EventInterface::N2,
             Message::N3(_) => EventInterface::N3,
-            Message::N4(_) => EventInterface::N4,
+            Message::N4(_) | Message::N4u(_) => EventInterface::N4,
             Message::N6(_) => EventInterface::N6,
             Message::N9(_) => EventInterface::N9,
             Message::Xn(_) | Message::XnU(_) => EventInterface::Xn,
@@ -58,6 +58,7 @@ impl Message {
             Message::Xn(octets) => Some(xnap::Message::decode(octets).ok()?.message.name()),
             Message::N2Lost => of_variant(self),
             Message::N3(TunnelDatagram { octets, .. })
+            | Message::N4u(TunnelDatagram { octets, .. })
             | Message::N9(TunnelDatagram { octets, .. })
             | Message::XnU(TunnelDatagram { octets, .. }) => {
                 Some(gtpu::Packet::decode(octets).ok()?.message.name())

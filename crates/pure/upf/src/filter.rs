@@ -1,8 +1,8 @@
 //! Packet filters of detection rules (SDF filters, TS 29.244 §8.2.5).
 
-use core::net::Ipv4Addr;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use rusty_core_codec::{pfcp::SdfFilter, traffic::Ipv4Header};
+use rusty_core_codec::{pfcp::SdfFilter, traffic::IpHeader};
 use serde::{Deserialize, Serialize};
 
 /// The way that a packet goes.
@@ -29,14 +29,21 @@ pub(crate) struct Filter {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Endpoint {
     /// An address, and which of its bits count.
-    address: Option<(Ipv4Addr, Ipv4Addr)>,
+    address: Option<Network>,
     /// The lowest and the highest port.
     ports: Option<(u16, u16)>,
 }
 
+/// The first address of a network, and a mask with the bits of an address that count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Network {
+    V4(Ipv4Addr, Ipv4Addr),
+    V6(Ipv6Addr, Ipv6Addr),
+}
+
 impl Filter {
     /// `None` if the filter cannot be read, or needs what the UPF does not have: `IPsec`,
-    /// IPv6, and filters that other rules refer to by their number (TS 29.244
+    /// flow labels, and filters that other rules refer to by their number (TS 29.244
     /// §5.2.1A.3).
     pub(crate) fn new(filter: &SdfFilter) -> Option<Self> {
         let SdfFilter {
@@ -97,7 +104,7 @@ impl Filter {
 
     /// Whether a packet matches. For packets from the phone, source and destination are
     /// swapped (TS 29.244 §5.2.1A.2A).
-    pub(crate) fn matches(&self, header: &Ipv4Header, way: Way) -> bool {
+    pub(crate) fn matches(&self, header: &IpHeader, way: Way) -> bool {
         let (source, destination) = match way {
             Way::Uplink => (&self.phone, &self.remote),
             Way::Downlink => (&self.remote, &self.phone),
@@ -113,21 +120,36 @@ impl Filter {
 }
 
 impl Endpoint {
-    fn matches(&self, address: Ipv4Addr, port: Option<u16>) -> bool {
-        let is_near = |(network, mask)| address & mask == network;
+    fn matches(&self, address: IpAddr, port: Option<u16>) -> bool {
+        let is_near = |network| match (network, address) {
+            (Network::V4(first, mask), IpAddr::V4(address)) => address & mask == first,
+            (Network::V6(first, mask), IpAddr::V6(address)) => address & mask == first,
+            _ => false,
+        };
         let is_between = |(low, high)| port.is_some_and(|port| (low..=high).contains(&port));
         self.address.is_none_or(is_near) && self.ports.is_none_or(is_between)
     }
 }
 
-/// Reads `192.0.2.1` or `192.0.2.0/24`, as the first address and a mask.
-fn read_address(text: &str) -> Option<(Ipv4Addr, Ipv4Addr)> {
-    let (address, length) = text.split_once('/').unwrap_or((text, "32"));
-    let address: Ipv4Addr = address.parse().ok()?;
-    let length: u32 = length.parse().ok()?;
-    let host_bits = 32_u32.checked_sub(length)?;
-    let mask = Ipv4Addr::from(u32::MAX.checked_shl(host_bits).unwrap_or(0));
-    Some((address & mask, mask))
+/// Reads `192.0.2.1`, `192.0.2.0/24` or `2001:db8::/32`.
+fn read_address(text: &str) -> Option<Network> {
+    let (address, length) = match text.split_once('/') {
+        Some((address, length)) => (address, Some(length.parse().ok()?)),
+        None => (text, None),
+    };
+    let host_bits = |all: u32| all.checked_sub(length.unwrap_or(all));
+    Some(match address.parse().ok()? {
+        IpAddr::V4(address) => {
+            let mask = u32::MAX.checked_shl(host_bits(32)?).unwrap_or(0);
+            let mask = Ipv4Addr::from(mask);
+            Network::V4(address & mask, mask)
+        }
+        IpAddr::V6(address) => {
+            let mask = u128::MAX.checked_shl(host_bits(128)?).unwrap_or(0);
+            let mask = Ipv6Addr::from(mask);
+            Network::V6(address & mask, mask)
+        }
+    })
 }
 
 /// Reads `53` or `1024-2047`.
@@ -152,11 +174,11 @@ mod tests {
     };
 
     /// A packet from 192.0.2.7 port 53 to the phone at 10.45.0.2 port 40000.
-    const PACKET: Ipv4Header = Ipv4Header {
+    const PACKET: IpHeader = IpHeader {
         traffic_class: 0xB9,
         protocol: 17,
-        source: Ipv4Addr::new(192, 0, 2, 7),
-        destination: Ipv4Addr::new(10, 45, 0, 2),
+        source: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+        destination: IpAddr::V4(Ipv4Addr::new(10, 45, 0, 2)),
         ports: Some((53, 40_000)),
     };
 
@@ -173,7 +195,7 @@ mod tests {
         assert_eq!(filter.matches(&PACKET, Way::Downlink), expected, "{text}");
         // The answer of the phone matches as well.
         let (from, to) = PACKET.ports.unwrap();
-        let answer = Ipv4Header {
+        let answer = IpHeader {
             source: PACKET.destination,
             destination: PACKET.source,
             ports: Some((to, from)),
@@ -208,9 +230,36 @@ mod tests {
         );
     }
 
+    /// Router Solicitations of a phone, which go to all routers.
+    #[test]
+    fn a_description_can_have_ipv6_addresses() {
+        let packet = IpHeader {
+            traffic_class: 0,
+            protocol: 58,
+            source: "fe80::2".parse().unwrap(),
+            destination: "ff02::2".parse().unwrap(),
+            ports: None,
+        };
+        for (text, expected) in [
+            ("permit out 58 from ff02::2 to any", true),
+            ("permit out 58 from ff02::1 to any", false),
+            ("permit out 58 from ff02::/16 to fe80::/10", true),
+            ("permit out 58 from ff03::/16 to any", false),
+            ("permit out ip from ::/0 to assigned", true),
+            ("permit out ip from any to assigned", true),
+            ("permit out ip from 0.0.0.0/0 to assigned", false),
+        ] {
+            let filter = read(text).unwrap();
+            assert_eq!(filter.matches(&packet, Way::Uplink), expected, "{text}");
+        }
+        // The other version of IP is never in a network.
+        let filter = read("permit out ip from ::/0 to assigned").unwrap();
+        assert!(!filter.matches(&PACKET, Way::Downlink));
+    }
+
     #[test]
     fn ports_only_match_packets_that_have_some() {
-        let packet = Ipv4Header {
+        let packet = IpHeader {
             ports: None,
             ..PACKET
         };
@@ -253,7 +302,8 @@ mod tests {
             "permit out ip from !192.0.2.7 to assigned",
             "permit out ip from 192.0.2.7/33 to assigned",
             "permit out ip from 192.0.2 to assigned",
-            "permit out ip from 2001:db8::1 to assigned",
+            "permit out ip from 2001:db8::1/129 to assigned",
+            "permit out ip from 2001:db8 to assigned",
             "permit out 17 from any 53,54 to assigned",
             "permit out 17 from any 54-53 to assigned",
             "permit out 17 from any 65536 to assigned",

@@ -13,8 +13,8 @@ use serde_saphyr::Location;
 use super::timeline::{ActionWord, StepFile};
 use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
-    Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
-    events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
+    Anchor, EventInterface, EventPattern, IpVersion, Name, SeenKind, Span, Start, When,
+    events::{ENCRYPTED, EXCHANGES, Exchange, FOR_ROUTER, Kind, REPORTS, TIMELINE},
     spanned::Spanned,
     start::in_order,
 };
@@ -583,6 +583,7 @@ impl File {
                     && self.has(other)
                     && (exchange.interface != EventInterface::Xn || self.has_xn())
                     && (exchange.interface != EventInterface::N9 || self.connects_upfs())
+                    && (exchange.names != FOR_ROUTER || self.network.has_ip(IpVersion::Ipv6))
             };
             EXCHANGES
                 .iter()

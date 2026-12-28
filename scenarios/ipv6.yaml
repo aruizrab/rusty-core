@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A network in which data sessions can carry IPv4, IPv6 or both. A phone with IPv6 gets a prefix of its
+# own. It asks for that over its new session, as it would ask a router, and the SMF answers through the
+# UPF.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  session_types: [ipv4v6]
+
+gnbs:
+  gnb-1:
+    id: 000001/24
+    tracking_area: "000001"
+    inactivity_timer: 5s
+
+phones:
+  old:
+    supi: imsi-999700000000001
+    gnb: gnb-1
+  new:
+    supi: imsi-999700000000002
+    gnb: gnb-1
+
+groups:
+  sensors:
+    count: 3
+    first_supi: imsi-999700000001001
+    gnbs: [gnb-1]
+    open_session_after: 500ms
+    session_type: ipv6
+    device: sensor
+
+timeline:
+  old-registers: {at: 1s, who: old, do: register}
+  new-registers: {at: 1s, who: new, do: register}
+  sensors-start: {at: 1s, who: sensors, do: register, over: 3s}
+  old-opens: {at: 2s, who: old, do: open_session, session_type: ipv4}
+  new-opens: {at: 2s, who: new, do: open_session, session_type: ipv4v6}
+  old-pings: {at: 3s, who: old, do: ping}
+  new-pings: {at: 3s, who: new, do: ping} # Over IPv6, because it has that.
+  new-pings-ipv4: {at: 4s, who: new, do: ping, ip: ipv4}
+  after-a-rest: {at: 30s, who: new, do: ping} # Its address stays the same while it sleeps.
+
+capture:
+  interfaces: [n1, n2, n3, n4]
+  export_keys: true
+  decrypted_n1: true
+
+stop:
+  at: 120s

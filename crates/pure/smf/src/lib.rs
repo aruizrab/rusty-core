@@ -19,7 +19,9 @@
 //! ```
 //!
 //! The network has to agree with the subscription and with the [`Config`]. Every session
-//! is IPv4 with SSC mode 1, has one flow, and keeps its address until its end.
+//! has SSC mode 1 and one flow, and keeps its addresses until its end. It is for IPv4, IPv6 or both. A
+//! phone with IPv6 asks for its prefix like any host asks a router, and the SMF answers (TS 23.501
+//! §5.8.2.2.3). The UPF passes both on in a tunnel.
 //!
 //! The phone or the operator can end it at any time (TS 23.502 §4.3.4.2), the operator with
 //! [`Command::ReleaseSession`]. The UPF deletes its part first. Then the phone and the gNB
@@ -145,7 +147,7 @@ mod sessions;
 mod ways;
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, Ipv6Addr};
 
 use rusty_core_codec::{
     pfcp::{
@@ -188,6 +190,9 @@ pub struct Config {
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
+    /// The first half of the prefixes of phones with IPv6, 32 bits. The other half is the IPv4 address
+    /// that belongs to the session, also if the phone does not get that one.
+    pub prefixes: Ipv6Addr,
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
@@ -391,6 +396,7 @@ impl Node for Smf {
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.commanded(command, ctx),
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
+                Message::N4u(datagram) => self.receive_from_phone(from, &datagram, ctx),
                 Message::Nsmf(message) => self.receive_nsmf(from, message, ctx),
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),
                 Message::Npcf(message) => self.receive_npcf(from, message, ctx),

@@ -423,7 +423,7 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
     Some(match message {
         Message::N2(_) => LinkKind::N2,
         Message::N3(_) => LinkKind::N3,
-        Message::N4(_) => LinkKind::N4,
+        Message::N4(_) | Message::N4u(_) => LinkKind::N4,
         Message::N6(_) => LinkKind::N6,
         Message::N9(_) => LinkKind::N9,
         Message::Xn(_) | Message::XnU(_) => LinkKind::Xn,

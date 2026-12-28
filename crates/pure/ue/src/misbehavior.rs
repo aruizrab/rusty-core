@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Deregistered, Event, Message, Misbehavior, Phone, State, Timer, Uplink,
+    ping::flow_of,
     session::{CAPABILITY, Security},
 };
 
@@ -218,7 +219,8 @@ impl Phone {
         };
         // Most of what a core reads is signaling.
         if let Some(session) = session
-            && let Ok((_, flow)) = self.way_out(session)
+            && let Ok(open) = self.usable_session(session)
+            && let Some(flow) = flow_of(&open.qos_rules)
             && ctx.random_below(4) == 0
         {
             let packet = IpPacket {

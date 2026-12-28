@@ -46,7 +46,8 @@
 //! part, because without that part the rule would mean something else. It has no usage
 //! reports, predefined rules, detection of applications or of inactivity, no
 //! addresses for phones to choose from, no rules that buffer packets from phones, no marking of
-//! packets to data networks, no rules for packets that belong to no session, and only IPv4 sessions.
+//! packets to data networks, no rules for packets that belong to no session, and only sessions
+//! with IPv4 or IPv6.
 //!
 //! # What it ignores
 //!
@@ -70,7 +71,10 @@ mod rules;
 mod sessions;
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use core::{net::Ipv4Addr, time::Duration};
+use core::{
+    net::{IpAddr, Ipv4Addr},
+    time::Duration,
+};
 
 use rusty_core_codec::pfcp::{
     self, Body, NetworkInstance, Seid, Timestamp,
@@ -85,6 +89,7 @@ use buffering::DownlinkData;
 use early::Early;
 pub use interface::{DropReason, End, Event, Message, Role, Timer};
 use paths::Path;
+use rules::PhoneKey;
 pub use rules::Rules;
 pub use sessions::{Session, Traffic};
 
@@ -128,7 +133,7 @@ pub struct DataNetwork {
     /// The name that rules use. The parts of one network have the same.
     pub name: NetworkInstance,
     /// The hosts that are there. If absent, all that are in no other part.
-    pub hosts: Option<BTreeSet<Ipv4Addr>>,
+    pub hosts: Option<BTreeSet<IpAddr>>,
 }
 
 impl DataNetwork {
@@ -197,7 +202,7 @@ pub struct Upf {
     /// The session that each tunnel belongs to.
     tunnels: BTreeMap<Teid, Seid>,
     /// The sessions that packets to each address of a phone may belong to.
-    phones: BTreeSet<(Ipv4Addr, Seid)>,
+    phones: BTreeSet<(PhoneKey, Seid)>,
     /// The sessions with a tunnel to each gNB and other UPF.
     served: BTreeSet<(NodeId, Seid)>,
     /// The paths to other UPFs that sessions use, or used in the last minute.
@@ -357,6 +362,7 @@ impl Node for Upf {
                 Message::N3(datagram) | Message::N9(datagram) => {
                     self.receive_from_tunnel(from, &datagram, ctx);
                 }
+                Message::N4u(datagram) => self.receive_from_smf(from, &datagram, ctx),
                 Message::N6(packet) => self.receive_from_network(from, &packet, ctx),
             },
             Input::Timer(timer) => match timer {

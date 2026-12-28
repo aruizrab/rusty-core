@@ -289,17 +289,16 @@ fn opens_a_session_and_uses_what_the_network_gives() {
     let accept = accept();
     assert_eq!(bench.smf(5, 1, accept.clone()), [opened(5, &accept)]);
     assert_eq!(bench.sessions(), [5]);
-    let expected = DataSession {
-        session_type: accept.session_type,
-        ssc_mode: accept.ssc_mode,
-        address: accept.address,
-        dnn: accept.dnn,
-        slice: accept.slice,
-        qos_rules: accept.qos_rules,
-        flows: accept.flows,
-        ambr: accept.ambr,
-    };
-    assert_eq!(bench.session(), &expected);
+    let session = bench.session();
+    assert_eq!(session.session_type, accept.session_type);
+    assert_eq!(session.ssc_mode, accept.ssc_mode);
+    assert_eq!(session.address, accept.address);
+    assert_eq!(session.ipv6_address(), None);
+    assert_eq!(session.dnn, accept.dnn);
+    assert_eq!(session.slice, accept.slice);
+    assert_eq!(session.qos_rules, accept.qos_rules);
+    assert_eq!(session.flows, accept.flows);
+    assert_eq!(session.ambr, accept.ambr);
     assert_eq!(bench.wait(FOREVER), NOTHING);
 }
 
@@ -335,7 +334,10 @@ fn every_type_needs_its_address() {
             }
             let did = bench.smf(1, 1, accept.clone());
             if fitting.contains(&address) {
-                assert_eq!(did, [opened(1, &accept)]);
+                assert_eq!(did[0], opened(1, &accept));
+                // With IPv6, it asks for the prefix.
+                let has_ipv6 = [SessionType::Ipv6, SessionType::Ipv4v6].contains(&session_type);
+                assert_eq!(did.len(), if has_ipv6 { 2 } else { 1 });
             } else {
                 let cause = SmCause::SemanticallyIncorrectMessage;
                 assert_eq!(did, [told(1, 1, cause), unexpected()]);
@@ -883,11 +885,9 @@ fn follows_a_change_of_a_session() {
 
     let did = bench.smf(1, 0, change());
     assert_eq!(did, [changed(second, &[described(1, 7)]), done()]);
-    let expected = DataSession {
-        ambr: second,
-        flows: vec![described(1, 7)],
-        ..before
-    };
+    let mut expected = before;
+    expected.ambr = second;
+    expected.flows = vec![described(1, 7)];
     assert_eq!(bench.session(), &expected);
     // The network did not get the answer. Nothing is new.
     assert_eq!(bench.smf(1, 0, change()), [done()]);

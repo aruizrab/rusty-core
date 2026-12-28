@@ -9,7 +9,7 @@ use rusty_core_codec::{
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
     ngap::{Cause, SetupResponseTransfer},
-    pfcp::{CreatedPdr, Seid, Tunnel},
+    pfcp::{Addresses, CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request, RequestId,
         namf::{self, N1N2MessageTransfer, Transferred},
@@ -339,12 +339,21 @@ impl Smf {
         let pools = pools.entry(dnn.clone()).or_default();
         let pool = pools.entry(upf).or_default();
         let address = pool.take(addresses).ok_or(no_address)?;
+        let plane = UserPlane {
+            context: Some(id),
+            slice,
+            dnn: dnn.clone(),
+            address: Some(address),
+            router: self.router_for(&terms, address),
+        };
+        let addresses = plane.addresses().unwrap_or(Addresses::V4(address));
         // The message can only fail if a rate cannot be written.
-        let accept = rules::accept(&terms, address, slice, dnn.clone());
+        let accept = rules::accept(&terms, addresses, slice, dnn.clone());
         let session = self.data_sessions.contexts.get_mut(&id);
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
-            let rules = rules::user_plane(address, &dnn, terms.ambr);
+            let questions = self.tunnel_for_questions(Seid(self.next_session));
+            let rules = rules::user_plane(addresses, &dnn, &terms, questions);
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -359,12 +368,6 @@ impl Smf {
                 self.data_sessions.give_back(slice, &dnn, address);
                 return Err(refusal);
             }
-        };
-        let plane = UserPlane {
-            context: Some(id),
-            slice,
-            dnn,
-            address: Some(address),
         };
         self.data_sessions.user_planes.insert(seid, plane);
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
@@ -775,12 +778,16 @@ impl Smf {
         self.ask(id, self.config.udm, request, ctx);
         self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         let plane = anchor.and_then(|seid| self.data_sessions.user_planes.get(&seid));
-        if let Some(address) = plane.and_then(|plane| plane.address) {
+        if let Some(addresses) = plane.and_then(UserPlane::addresses) {
             ctx.emit(|| Event::DataSessionOpened {
                 supi,
                 session: number,
-                address,
+                address: addresses.v4(),
+                prefix: addresses.v6(),
             });
+        }
+        if let Some(anchor) = anchor {
+            self.advertise_if_owed(anchor, ctx);
         }
     }
 
