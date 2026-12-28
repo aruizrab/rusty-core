@@ -44,6 +44,9 @@ pub struct Expected {
     pub uncounted_traffic: BTreeSet<NodeId>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
+    /// The steps that the end of the run cut short although they are not optional, and how many
+    /// times somebody would still have done them.
+    pub cut_short: BTreeMap<String, u64>,
     /// In which data session a phone has traffic.
     traffic: BTreeMap<NodeId, PduSessionId>,
     /// The phones that the core refuses.
@@ -58,6 +61,9 @@ pub struct Expected {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Now {
     time: Time,
+    /// Whether nodes have done something since the first order of this moment, so that nobody can
+    /// say here whether they were done with that.
+    is_mixed: bool,
     registering: BTreeSet<NodeId>,
     opened: BTreeSet<(NodeId, PduSessionId)>,
     closed: BTreeSet<(NodeId, PduSessionId)>,
@@ -77,14 +83,16 @@ impl Expected {
         expected
     }
 
-    /// A phone, or the network about it, is told this.
-    pub(crate) fn told(&mut self, time: Time, node: NodeId, order: &Order) {
+    /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
+    /// of something that happened at this very moment.
+    pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
         if time != self.now.time {
             self.now = Now {
                 time,
                 ..Now::default()
             };
         }
+        self.now.is_mixed |= is_reaction;
         let is_registering = self.now.registering.contains(&node);
         match order {
             Order::Phone(Command::Register) => {
@@ -95,6 +103,9 @@ impl Expected {
                 if self.refused.get(node).is_none() {
                     self.registered.insert(node);
                 }
+            }
+            Order::NetworkDeregister if is_registering && self.now.is_mixed => {
+                self.expect_anything(node);
             }
             // The AMF hears of the removal before a registration that starts at the
             // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
@@ -134,6 +145,10 @@ impl Expected {
     }
 
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
+        if self.now.is_mixed && self.now.closed.contains(&session) {
+            self.expect_anything(session.0);
+            return;
+        }
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
         if self.registered.contains(&session.0)
@@ -185,7 +200,9 @@ impl Expected {
 
     /// The phone or the network closes a data session, unless it is only just being opened.
     fn expect_closed(&mut self, session: (NodeId, PduSessionId)) {
-        if !self.now.opened.contains(&session) && self.sessions.remove(&session) {
+        if self.now.is_mixed && self.now.opened.contains(&session) {
+            self.expect_anything(session.0);
+        } else if !self.now.opened.contains(&session) && self.sessions.remove(&session) {
             self.now.closed.insert(session);
         }
     }
@@ -195,6 +212,9 @@ impl Expected {
     fn expect_answer(&mut self, session: (NodeId, PduSessionId)) {
         let (phone, _) = session;
         if self.unpredictable.contains(&phone) {
+            self.uncounted_pings.insert(phone);
+        }
+        if self.now.is_mixed && self.now.opened.contains(&session) {
             self.uncounted_pings.insert(phone);
         }
         // A session that the phone only just asked for is not open yet.
@@ -218,8 +238,8 @@ impl Expected {
             if *answered == 0 {
                 self.answered_pings.remove(&phone);
             }
-            // Only some misbehavior makes the phone lose the answer.
-            if self.unpredictable.contains(&phone) {
+            // Only some misbehavior makes the phone lose the answer. Or it came before that.
+            if self.unpredictable.contains(&phone) || self.now.is_mixed {
                 self.uncounted_pings.insert(phone);
             }
         }

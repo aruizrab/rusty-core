@@ -359,6 +359,9 @@ If it never happens, the step never begins, nor do those that name it. The event
 the reason, the last lines of the output list these steps, and the run fails. With `optional: true`, that is fine, also
 for the steps that wait for this one.
 
+If it happens so late that the run ends before everybody has done the step, in all its stages and `times`, the run fails
+in the same way. The row is then called `CutShort`, and says how many times somebody would still have done it.
+
 ### What phones do
 
 | `do` | The phone |

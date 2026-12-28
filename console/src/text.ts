@@ -81,6 +81,7 @@ export function sentence(run: Run, row: number): string {
       // Its name in the scenario is in its data, which is not in memory.
       if (name === "Began") return "A step of the scenario begins";
       if (name === "NeverBegan") return "A step of the scenario does not begin";
+      if (name === "CutShort") return "The run ends before a step of the scenario is done";
       return name === "Undone" ? "A step of the scenario is undone" : `A step of the scenario: ${name}`;
     default:
       return `${node}: ${run.kinds[run.kind[row] as number]} ${name}`;

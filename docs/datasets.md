@@ -135,11 +135,13 @@ measured. Follow
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`name` of a `step` is `Began`, `Undone` or `NeverBegan`, or `NextRound` or `NextStage` for each later
+`name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
-is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
+[newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the
+same places, because nothing goes back then. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
 
 `data` of `Began`, `NextRound` and `NextStage` also has these, if they apply:
@@ -154,6 +156,9 @@ is over at once, or only at the end of the run, has no row with `Undone`. For a 
 `NeverBegan` comes when a step gives up, or at the end of the run. Its `data` says with `optional` whether that is fine,
 and with `missing` what was missing: an `event`, with how often it had to happen (`nth`) and how often it did (`seen`), a
 `step` that never began, or `time`, because the run ended before the step could begin.
+
+`CutShort` comes at the end of the run, for a step that began because of something in the run and that not everybody has
+done by then. Its `data` has `optional` too, and with `left` how many times somebody would still have done the step.
 
 `data` of a `fault` row has the name of the step as `fault`. A step with
 [`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:

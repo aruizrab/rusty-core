@@ -358,3 +358,110 @@ fn the_newest_change_counts() {
     ];
     assert_eq!(settings(&log), expected);
 }
+
+/// A step that reacts at the moment of its event finds nodes that have done something since then.
+/// That must not make a right run look wrong.
+#[test]
+fn reactions_at_the_same_moment_are_no_mistake() {
+    const REGISTERED: &str = "when: {kind: reported, node: trio-1, name: Registered}";
+    const OPENED: &str = "when: {kind: reported, node: trio-1, name: SessionOpened}";
+    let open = format!("open: {{{REGISTERED}, who: trio-1, do: open_session}}");
+    // What reacts, and whether it is certain what should become of the phone, and of its pings.
+    for (steps, is_certain, is_counted) in [
+        (open.clone(), true, true),
+        (
+            format!("off: {{{REGISTERED}, who: trio-1, do: network_deregister}}"),
+            false,
+            true,
+        ),
+        (
+            format!("{open}\n  ping: {{{OPENED}, who: trio-1, do: ping}}"),
+            true,
+            false,
+        ),
+        (
+            format!("{open}\n  close: {{{OPENED}, who: trio-1, do: close_session}}"),
+            true,
+            true,
+        ),
+        (
+            format!(
+                "open: {{at: 2s, who: trio-1, do: open_session}}\n  close: {{{OPENED}, who: trio-1, do: close_session}}"
+            ),
+            false,
+            true,
+        ),
+        // A moment later, everything is certain.
+        (
+            format!("off: {{{REGISTERED}, wait: 1ms, who: trio-1, do: network_deregister}}"),
+            true,
+            true,
+        ),
+        (
+            format!("{open}\n  ping: {{{OPENED}, wait: 1ms, who: trio-1, do: ping}}"),
+            true,
+            true,
+        ),
+    ] {
+        let mut simulation = simulation(&format!(
+            "\n  go: {{at: 1s, who: trio, do: register}}\n  {steps}\n"
+        ));
+        let end = Time::ZERO.after(simulation_end());
+        simulation.sim.run_until(end, &mut Log::default());
+        let id = simulation.names.iter().find(|(_, name)| *name == "trio-1");
+        let id = *id.unwrap().0;
+        let expected = simulation.expected();
+        assert_eq!(!expected.unpredictable.contains(&id), is_certain, "{steps}");
+        assert_eq!(
+            !expected.uncounted_pings.contains(&id),
+            is_counted,
+            "{steps}"
+        );
+        let Some(AnyNode::Phone(phone)) = simulation.sim.node(id) else {
+            panic!("{id:?} is no phone");
+        };
+        if is_certain {
+            let is_registered = expected.registered.contains(&id);
+            assert_eq!(phone.is_registered(), is_registered, "{steps}");
+            let sessions = expected.sessions.iter().filter(|(phone, _)| *phone == id);
+            assert_eq!(phone.data_sessions().count(), sessions.count(), "{steps}");
+        }
+        if is_counted {
+            let answers = expected.answered_pings.get(&id).copied();
+            assert_eq!(phone.answered_pings(), answers.unwrap_or(0), "{steps}");
+        }
+    }
+}
+
+#[test]
+fn a_step_that_the_run_cuts_short_says_so() {
+    let late = "\n  go: {at: 9s, who: phone-1, do: register}
+  late: {when: {kind: reported, node: phone-1, name: Registered}";
+    for (step, left) in [
+        ("who: trio, do: register", None),
+        // At 9, 9.9 and 10.8 s.
+        ("who: trio, do: register, gap: 900ms", Some((1, false))),
+        (
+            "who: trio, do: register, gap: 900ms, optional: true",
+            Some((1, true)),
+        ),
+        // At 9, 9.4, 9.8, 10.2 and 10.6 s.
+        (
+            "who: smf, do: restart, every: 400ms, times: 5",
+            Some((2, false)),
+        ),
+        ("who: smf, do: restart, every: 400ms", None),
+        // The last ones never have a turn.
+        (
+            "who: trio, do: register, stages: [{count: 1}, {count: 3, wait: 1s}]",
+            Some((2, false)),
+        ),
+    ] {
+        let log = run(&format!("{late}, {step}}}\n"));
+        let said = log.steps.iter().find(|(_, word, ..)| word == "CutShort");
+        let found = said.map(|(at, _, _, more)| (*at, more.clone()));
+        let expected =
+            left.map(|(left, optional)| (10_000.0, json!({ "optional": optional, "left": left })));
+        assert_eq!(found, expected, "{step}");
+    }
+}

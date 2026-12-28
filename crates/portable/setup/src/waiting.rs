@@ -243,6 +243,19 @@ impl Waiting {
         step.is_drawn.then_some(step.wait)
     }
 
+    /// Whether nobody minds if the step does not happen, because it is optional, or one before it.
+    pub(crate) fn is_optional(&self, number: u32) -> bool {
+        let mut next = Some(number);
+        while let Some(step) = next.and_then(|number| self.steps.get(usize::try_from(number).ok()?))
+        {
+            if step.optional {
+                return true;
+            }
+            next = step.named;
+        }
+        false
+    }
+
     /// The event for which the step waited, once it has happened.
     pub(crate) fn event(&self, number: u32) -> Option<EventId> {
         match self.steps.get(usize::try_from(number).ok()?)?.state {

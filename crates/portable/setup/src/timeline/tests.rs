@@ -117,7 +117,9 @@ impl Run {
                 StepEvent::Began { members, .. } => (1, 1, members),
                 StepEvent::NextRound { round, members, .. } => (round, 1, members),
                 StepEvent::NextStage { stage, members, .. } => (1, stage, Some(members)),
-                StepEvent::Undone(_) | StepEvent::NeverBegan { .. } => return None,
+                StepEvent::Undone(_)
+                | StepEvent::NeverBegan { .. }
+                | StepEvent::CutShort { .. } => return None,
             };
             Some((at.as_millis(), round, stage, members))
         });

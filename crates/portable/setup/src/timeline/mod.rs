@@ -92,6 +92,17 @@ pub enum StepEvent {
         /// Why not.
         missing: Missing,
     },
+    /// It began, but the run ends before everybody has done it.
+    CutShort {
+        /// Which step.
+        #[serde(flatten)]
+        step: StepName,
+        /// Whether that is fine, because it is optional, or what it waited for is.
+        optional: bool,
+        /// How many times somebody would still do it. In rounds without an end, only the first
+        /// one counts.
+        left: u64,
+    },
 }
 
 impl StepEvent {
@@ -102,6 +113,7 @@ impl StepEvent {
         | Self::NextRound { step, .. }
         | Self::NextStage { step, .. }
         | Self::NeverBegan { step, .. }
+        | Self::CutShort { step, .. }
         | Self::Undone(step)) = self;
         step
     }
@@ -144,6 +156,11 @@ pub(crate) struct Timeline {
     now: Time,
     /// Whether something happened that waits for the network at the start.
     has_begun: bool,
+    /// When a step last began at the moment of the event for which it waited. Nodes have done
+    /// something since the steps before it at that moment.
+    reacted: Option<Time>,
+    /// How many times somebody would do a step after the end of the run.
+    cut_short: BTreeMap<u32, u64>,
     /// When the AMF restarted last.
     amf_restarted: Option<Time>,
     /// Who has begun the steps that others ask about.
@@ -239,6 +256,8 @@ enum Due {
         tells_amf: bool,
     },
     NeverBegan(Never),
+    /// So many times is something left to do.
+    CutShort(u32, u64),
 }
 
 impl Timeline {
@@ -343,6 +362,7 @@ impl Timeline {
                 Happens::Stops => {
                     let never = self.waiting.end();
                     self.never_begin(never, expected);
+                    self.stop_short(expected);
                 }
                 Happens::Begins(step) => return self.begin(step, nodes, faults),
                 Happens::BeginsForEach(step, members) => {
@@ -378,6 +398,9 @@ impl Timeline {
             self.said(event.id);
         } else {
             let begin = self.waiting.observe(event);
+            if begin.iter().any(|begin| begin.at <= event.time) {
+                self.reacted = Some(event.time);
+            }
             self.expect(begin);
         }
     }
@@ -415,6 +438,28 @@ impl Timeline {
                 expected.missed.insert(name, never.missing.clone());
             }
             self.due.push_back(Due::NeverBegan(never));
+        }
+    }
+
+    /// Says which steps have begun but still go on when the run ends.
+    fn stop_short(&mut self, expected: &mut Expected) {
+        for (number, left) in std::mem::take(&mut self.cut_short) {
+            if !self.waiting.is_optional(number)
+                && let Some(step) = self.step(number)
+            {
+                expected.cut_short.insert(step.name.step.clone(), left);
+            }
+            self.due.push_back(Due::CutShort(number, left));
+        }
+    }
+
+    /// These do the step at these times, and so many more after the end of the run.
+    fn count_cut_short(&mut self, number: u32, times: &[(Time, NodeId)], more: u64) {
+        let late = times.iter().filter(|(at, _)| *at >= self.stop).count();
+        let left = more.saturating_add(count(late));
+        if left > 0 {
+            let all = self.cut_short.entry(number).or_default();
+            *all = all.saturating_add(left);
         }
     }
 
@@ -475,6 +520,14 @@ impl Timeline {
                     step,
                     optional,
                     missing,
+                };
+                say(TIMELINE, event)
+            }
+            Due::CutShort(step, left) => {
+                let event = StepEvent::CutShort {
+                    optional: self.waiting.is_optional(step),
+                    step: self.step(step)?.name.clone(),
+                    left,
                 };
                 say(TIMELINE, event)
             }
@@ -577,6 +630,7 @@ impl Timeline {
         let lasts = step.lasts(round, self.seed);
         let end = lasts.map(|(lasts, _)| now.after(lasts));
         let for_ns = lasts.and_then(|(lasts, is_drawn)| is_drawn.then(|| nanoseconds(lasts)));
+        let rounds = step.repeat.and_then(|(_, rounds)| rounds);
         let next = step.repeat.and_then(|(every, rounds)| {
             let is_last = rounds.is_some_and(|rounds| round >= rounds);
             (!is_last).then_some(every)
@@ -586,6 +640,13 @@ impl Timeline {
         }
         if let Some(end) = end.filter(|end| *end < self.stop) {
             self.add(end, Turn::Undone, self.rank(number), Happens::Ends(number));
+        }
+        if round == 1 || rounds.is_some() {
+            // Otherwise, the next round counts its own.
+            let is_cut = next.is_some_and(|every| now.after(every) >= self.stop);
+            let rounds = rounds.filter(|_| is_cut).unwrap_or(round) - round;
+            let more = count(nodes.len()).saturating_mul(rounds.into());
+            self.count_cut_short(number, &times, more);
         }
         if let Some(every) = next.filter(|every| now.after(*every) < self.stop) {
             let nodes = nodes.later(every);
@@ -630,6 +691,9 @@ impl Timeline {
         let times = own.pace.times(&nodes, now, 1, step.dice(self.seed));
         let name = step.name.clone();
         let next = step.stages.get(place).map(|next| now.after(next.wait));
+        let is_cut = next.is_some_and(|next| next >= self.stop);
+        let more: usize = parts.iter().map(Vec::len).sum();
+        self.count_cut_short(number, &times, if is_cut { count(more) } else { 0 });
         if let Some(next) = next.filter(|next| *next < self.stop) {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
             self.add(next, Turn::Begun, self.rank(number), next_stage);
@@ -803,7 +867,8 @@ impl Timeline {
             let number = self.add(at, Turn::Habits, 0, Happens::Opens(phone, cause));
             self.opening.insert(phone, (number, self.now));
         }
-        expected.told(self.now, phone, order);
+        let is_reaction = self.reacted == Some(self.now);
+        expected.told(self.now, is_reaction, phone, order);
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
     }
@@ -866,6 +931,10 @@ impl Timeline {
                 | Happens::Stops => false,
             })
     }
+}
+
+fn count(things: usize) -> u64 {
+    u64::try_from(things).unwrap_or(u64::MAX)
 }
 
 fn nanoseconds(duration: Duration) -> u64 {

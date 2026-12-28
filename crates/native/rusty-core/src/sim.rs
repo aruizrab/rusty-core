@@ -13,7 +13,7 @@ use rusty_core_setup::{AnyNode, Event, Message, Missing, Simulation, Timer, outs
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
-use crate::describe::{describe, missing};
+use crate::describe::{cut_short, describe, missing};
 
 /// Runs until `end` and writes what happens to `out`, while `observer` watches too. Then does
 /// what [`conclude`] says.
@@ -145,8 +145,10 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Wrong) {
     missed.sort_by_key(|(_, why)| matches!(why, Missing::Step(_)));
     let missed = missed.into_iter();
     let steps = missed.map(|(step, why)| format!("step {step} never began, {}", missing(why)));
+    let short = expected.cut_short.iter();
+    let short = short.map(|(step, left)| format!("step {step} was {}", cut_short(*left)));
     let wrong = Wrong {
-        steps: steps.collect(),
+        steps: short.chain(steps).collect(),
         nodes: failed,
     };
     (totals, wrong)
@@ -155,7 +157,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Wrong) {
 /// What is not as it should be at the end of a run.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wrong {
-    /// The steps that never began, and why.
+    /// The steps that never began or that were cut short, and why.
     steps: Vec<String>,
     /// What is wrong with nodes, as in [`conclude`].
     nodes: Vec<String>,
@@ -407,8 +409,8 @@ mod tests {
   crash: {when: {kind: reported, node: phone-1, name: Registered, nth: 7}, who: amf, do: restart}
   after-that: {after: crash, who: amf, do: restart}";
         let expected = [
-            "step after-that never began, because step crash never began",
             "step crash never began, because Registered happened 1 of 7 times in time",
+            "step after-that never began, because step crash never began",
         ];
         assert_eq!(judged(steps), expected);
         let optional = steps.replace("nth: 7}", "nth: 7}, optional: true");

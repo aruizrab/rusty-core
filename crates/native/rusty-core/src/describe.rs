@@ -449,7 +449,14 @@ fn step_event(event: &StepEvent) -> String {
         StepEvent::NeverBegan { missing: why, .. } => {
             format!("step {step} never begins, {}", missing(why))
         }
+        StepEvent::CutShort { left, .. } => format!("step {step} is {}", cut_short(*left)),
     }
+}
+
+/// What the end of the run did to a step.
+pub(crate) fn cut_short(left: u64) -> String {
+    let times = if left == 1 { "time" } else { "times" };
+    format!("cut short by the end of the run, with {left} {times} left to do it")
 }
 
 /// Why a step never began.
