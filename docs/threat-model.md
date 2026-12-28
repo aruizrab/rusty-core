@@ -59,7 +59,7 @@ risks we accept for that reason.
 
 | Interface | What goes in and out | Described in |
 |---|---|---|
-| Command line | `sim`, `batch`, `play`, `restore`, `fork`, `run`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md), [run.md](run.md) |
+| Command line | `sim`, `batch`, `play`, `restore`, `fork`, `run`, `serve`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md), [run.md](run.md), [control-api.md](control-api.md) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
 | Snapshot file of `play` | One JSON file, which holds a scenario and a place in its run, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
