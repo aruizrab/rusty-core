@@ -14,6 +14,7 @@ export function App() {
         {now.is === "run" && (
           <>
             <Layout />
+            {now.about.place && <span class="live">On a core {now.about.place}</span>}
             <RunFacts about={now.about} />
             <button type="button" onClick={close}>
               Open another
