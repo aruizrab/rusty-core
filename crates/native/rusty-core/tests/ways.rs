@@ -46,7 +46,7 @@ enum Offers {
 }
 
 const ONE_RUN: &str = "it has one run at a time, and shows where that is after each command";
-const NO_CHANGES: &str = "a dataset cannot say yet what was added to a run while it was running";
+const NO_CHANGES: &str = "to come with #931, because it prints only the names from the start";
 const OWN_DIRECTORY: &str = "its commands `record` and `stop` do the same, but its user chooses the \
                              directory, which no caller of the API may";
 const ONLY_SHOWS: &str = "the landing page only shows a run that has ended";
