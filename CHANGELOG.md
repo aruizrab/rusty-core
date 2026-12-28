@@ -23,6 +23,13 @@ says how a new section is made.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
+- The PCF can also limit how much all data sessions of a phone may use together, with
+  [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
+  `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
+  `NoPolicy` of the AMF are new.
+- The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
+  the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
+  said 4 Tbit/s.
 
 ## [0.3.0] - 2026-12-28
 

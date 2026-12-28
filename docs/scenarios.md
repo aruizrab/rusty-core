@@ -238,14 +238,14 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
 | `for` | After how long the change ends | It stays |
 | `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `downlink` | The most that it may receive | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. The changes of one slice may not overlap, but one can start when another
-ends. Without such a step, data sessions may do the same as without a PCF.
+A change of a slice needs at least one of the last three. The changes of one slice may not overlap, but one can start
+when another ends. Without such a step, data sessions may do the same as without a PCF.
 
 - A data session that opens during a change has it from the start.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
@@ -255,6 +255,22 @@ ends. Without such a step, data sessions may do the same as without a PCF.
   of its slice.
 - **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
   alike.
+
+The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
+That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
+
+```yaml
+  slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
+```
+
+`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+has no `slice`, and two of them may not overlap. It counts for all phones, and their gNB learns it: with the first data
+session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
+`PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
+gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
+the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
+phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
+which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
@@ -703,9 +719,9 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers which slices are away. The PCF also remembers the changes and which data sessions are open. Messages that
-  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
-  connection the next time.
+  The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
+  which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
+  phone only learns that its gNB restarted when it uses its connection the next time.
 
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or

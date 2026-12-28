@@ -60,6 +60,9 @@ pub enum What {
     /// The data sessions of a slice may do something else. No two steps are about the same slice
     /// at the same time.
     ChangePolicy(PolicyChange),
+    /// All phones may use something else in all their data sessions together. No two steps do that
+    /// at the same time.
+    ChangePhoneRate(PhoneRate),
 }
 
 /// How a step spreads over those who do it.
@@ -103,6 +106,18 @@ pub struct PolicyChange {
     pub five_qi: Option<FiveQi>,
 }
 
+/// What all data sessions of a phone may use together instead. What is absent stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PhoneRate {
+    /// The most that they may send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<BitRate>,
+    /// The most that they may receive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<BitRate>,
+}
+
 /// What one phone does because of a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -113,6 +128,9 @@ pub struct PhoneStep {
     pub step: u32,
     /// The phone it concerns: a key of [`Scenario::every_phone`].
     pub phone: Name,
+    /// Whether no step says this, because phones of this group do it by themselves some time after
+    /// they register.
+    pub by_itself: bool,
     /// What happens.
     pub action: Action,
 }
@@ -143,7 +161,10 @@ impl Step {
     pub const fn interferes(&self) -> bool {
         match self.what {
             What::Messages(_) | What::Restart(_) | What::Disconnect(_) => true,
-            What::Phones { .. } | What::WithdrawSlice(_) | What::ChangePolicy(_) => false,
+            What::Phones { .. }
+            | What::WithdrawSlice(_)
+            | What::ChangePolicy(_)
+            | What::ChangePhoneRate(_) => false,
         }
     }
 }
@@ -218,8 +239,16 @@ pub(crate) struct StepsByWho<'a> {
 
 impl<'a> StepsByWho<'a> {
     pub(crate) fn new(scenario: &'a Scenario) -> Self {
+        Self::with_numbers(scenario, scenario.timeline.keys().zip(0..))
+    }
+
+    /// `numbers` has every step once, in the order of their names.
+    fn with_numbers(
+        scenario: &'a Scenario,
+        numbers: impl IntoIterator<Item = (&'a Name, u32)>,
+    ) -> Self {
         let mut steps = BTreeMap::<_, Vec<_>>::new();
-        for ((name, step), number) in scenario.timeline.iter().zip(0..) {
+        for (step, (name, number)) in scenario.timeline.values().zip(numbers) {
             if let What::Phones {
                 who,
                 action,
@@ -243,7 +272,7 @@ impl<'a> StepsByWho<'a> {
     }
 
     /// What this phone does and when, in order. Steps at the same time are in the order of their
-    /// names.
+    /// numbers.
     fn of(&self, member: &Member<'_>) -> Vec<(Duration, &ByPhones<'a>)> {
         let group = member.group.and_then(|(name, _)| self.steps.get(name));
         let own = self.steps.get(member.name);
@@ -273,22 +302,51 @@ impl Scenario {
     /// Never for a scenario that comes unchanged from [`Scenario::parse`].
     #[must_use]
     pub fn every_step(&self) -> Vec<PhoneStep> {
-        let by_who = StepsByWho::new(self);
+        self.steps_of(&StepsByWho::new(self), |_| true)
+    }
+
+    /// The same for the phones that these steps name, by themselves or with their group. `numbers`
+    /// has every step of the scenario, and says which one is first at the same time.
+    pub(crate) fn steps_of_named(
+        &self,
+        numbers: &BTreeMap<Name, u32>,
+        steps: &BTreeMap<Name, Step>,
+    ) -> Vec<PhoneStep> {
+        let numbers = numbers.iter().map(|(name, number)| (name, *number));
+        let named = steps.values().filter_map(|step| match &step.what {
+            What::Phones { who, .. } => Some(who),
+            _ => None,
+        });
+        let named: BTreeSet<_> = named.collect();
+        self.steps_of(&StepsByWho::with_numbers(self, numbers), |name| {
+            named.contains(name)
+        })
+    }
+
+    /// `is_named` gets the names of phones, and of groups if it is for all phones in them.
+    fn steps_of(
+        &self,
+        by_who: &StepsByWho<'_>,
+        is_named: impl Fn(&Name) -> bool,
+    ) -> Vec<PhoneStep> {
         let mut steps = Vec::new();
-        for (name, phone) in &self.phones {
+        for (name, phone) in self.phones.iter().filter(|(name, _)| is_named(name)) {
             let member = Member {
                 name,
                 supi: phone.supi,
                 group: None,
                 index: 0,
             };
-            self.add_steps(&by_who, &member, &mut steps);
+            self.add_steps(by_who, &member, &mut steps);
         }
         for (group_name, group) in &self.groups {
+            let is_for_all = is_named(group_name);
             for index in 0..group.count {
                 let name = group_name.of_phone(index);
-                let member = Member::of(group_name, group, index, &name);
-                self.add_steps(&by_who, &member, &mut steps);
+                if is_for_all || is_named(&name) {
+                    let member = Member::of(group_name, group, index, &name);
+                    self.add_steps(by_who, &member, &mut steps);
+                }
             }
         }
         // This keeps the order of phones, and of what one phone does in one step.
@@ -302,11 +360,12 @@ impl Scenario {
         let group = member.group.map(|(_, group)| group);
         let wait = group.and_then(|group| Some((group, group.open_session_after?)));
         for (position, &(at, step)) in steps.iter().enumerate() {
-            let mut add = |at, action| {
+            let mut add = |at, action, by_itself| {
                 all.push(PhoneStep {
                     at,
                     step: step.number,
                     phone: member.name.clone(),
+                    by_itself,
                     action,
                 });
             };
@@ -317,7 +376,7 @@ impl Scenario {
                 }),
                 action => action.clone(),
             };
-            add(at, action);
+            add(at, action, false);
             let Some((group, wait)) = wait.filter(|_| *step.action == Action::Register) else {
                 continue;
             };
@@ -338,6 +397,7 @@ impl Scenario {
                     session_type: SessionType::default(),
                     dnn: None,
                 }),
+                true,
             );
             // What they asked for still arrives then.
             let until = self.stop.at.saturating_sub(LAST_ANSWERS);
@@ -351,7 +411,7 @@ impl Scenario {
                     real: is_real(self.seed, member.supi, traffic.real_percent),
                     until,
                 };
-                add(opens_at, Action::StartTraffic(traffic));
+                add(opens_at, Action::StartTraffic(traffic), true);
             }
         }
     }

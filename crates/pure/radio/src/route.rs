@@ -341,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn only_who_has_not_left_yet_starts_earlier() {
+        let place = |x| Position { x, y: 0 };
+        let mobility = Mobility::Path {
+            places: vec![place(0), place(1_000), place(5_000)],
+            speed: 10_000,
+        };
+        for planned in [START, Time::MAX] {
+            let mut route = Route::new(mobility.clone(), 1, planned);
+            route.start(START);
+            // It is in the middle of its way, and then exactly at a place.
+            for (tenths, x) in [(5, 500), (10, 1_000), (20, 2_000)] {
+                route.position(later(tenths));
+                route.start(later(tenths));
+                assert_eq!(route.position(later(tenths)), place(x), "{tenths}");
+            }
+        }
+    }
+
+    #[test]
     fn a_walk_stays_in_its_area_and_keeps_its_speed() {
         let mut route = walk(1);
         let mut last = route.position(START);

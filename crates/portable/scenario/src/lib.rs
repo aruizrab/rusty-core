@@ -35,7 +35,7 @@ pub use live::{
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
-pub use timeline::{NamedStep, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
+pub use timeline::{NamedStep, PhoneRate, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it

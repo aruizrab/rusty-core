@@ -6,7 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_dataset::Rows;
@@ -510,6 +510,12 @@ fn slices_and_policies_change_live_too() {
             "pcf",
             "PolicyChanged",
         ),
+        (
+            POLICIES,
+            "timeline: {odd: {at: 1ms, for: 200ms, who: pcf, do: change_policy, phone_rate: {uplink: 3Mbps, downlink: 3Mbps}}}",
+            "pcf",
+            "PhonesLimited",
+        ),
     ] {
         let mut playback = start(yaml);
         let mut lines = Lines::new(&playback);
@@ -528,6 +534,23 @@ fn slices_and_policies_change_live_too() {
         let error = playback.change(&piece.replace("odd", "third"), &mut lines);
         assert!(matches!(error, Err(ChangeError::Scenario(_))), "{piece}");
     }
+}
+
+/// It has to know what it sent before, although nobody said then that it would misbehave.
+#[test]
+fn new_phones_can_replay_what_they_sent() {
+    let mut playback = start(EMPTY);
+    let mut lines = Lines::new(&playback);
+    change(&mut playback, PHONE, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let replay = "timeline: {odd: {at: 0s, who: late, do: replay}}";
+    let event = change(&mut playback, replay, &mut lines);
+    play_to(&mut playback, 950, &mut lines);
+    let followed = lines.follow(event);
+    assert!(
+        followed.iter().any(|(node, _)| node == "amf"),
+        "{followed:?}"
+    );
 }
 
 /// The phone is new, so a UDM that restarts from its state at the start would not know it.
@@ -556,23 +579,165 @@ fn a_function_that_restarts_later_knows_the_new_phones() {
     }
 }
 
-/// Also if all that belongs to this moment has happened already.
+/// Its phones open a session by themselves one second after they register, and send every 100 ms.
+fn talkative(steps: &str) -> String {
+    let group = GROUP.split_once("timeline:").unwrap().0;
+    let group = group.replace("count: 5", "count: 2").replace("100ms", "1s");
+    EMPTY.replace(
+        "timeline: {}",
+        &format!("{}timeline: {{{steps}}}", &group[1..]),
+    )
+}
+
+/// What the phones say, and what they are told, with the time of each.
+fn told(lines: &Lines) -> Vec<String> {
+    let rows = lines.json().filter(|row| {
+        let is_told = row["interface"] == "command";
+        let is_said = row["kind"] == "reported" && row["name"] != "Changed";
+        is_told || is_said
+    });
+    let rows = rows.map(|row| {
+        let part = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        format!(
+            "{} {} {} {} {}",
+            row["time_ns"],
+            part("node"),
+            part("peer"),
+            part("name"),
+            row["data"]
+        )
+    });
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort();
+    rows
+}
+
+/// What a phone does by itself after it registers depends on all steps, whoever wrote them when.
+#[test]
+fn steps_that_are_added_count_as_if_they_were_there_before() {
+    let join = "a-join: {at: 1s, who: crowd, do: register}";
+    let again = "b-again: {at: 1500ms, who: crowd-1, do: register}";
+    let step = |what: &str, at: &str| format!("c-new: {{at: {at}, who: crowd-1, do: {what}}}");
+    for (planned, what, now, at) in [
+        // The new step ends a registration of the run, at once or later.
+        (join, "switch_off", 1500, 0),
+        (join, "deregister", 1500, 0),
+        (join, "network_deregister", 1500, 0),
+        (join, "switch_off", 500, 900),
+        (join, "register", 1500, 0),
+        // It comes too late to do so.
+        (join, "switch_off", 1500, 600),
+        // A step of the run ends the new registration.
+        (again, "register", 700, 0),
+        (again, "register", 1200, 0),
+        (again, "register", 1200, 400),
+        // It ends nothing.
+        (join, "ping", 1500, 0),
+    ] {
+        let mut whole = start(&talkative(&format!(
+            "{planned}, {}",
+            step(what, &format!("{}ms", now + at))
+        )));
+        let mut expected = Lines::new(&whole);
+        play_to(&mut whole, 5000, &mut expected);
+        let mut playback = start(&talkative(planned));
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, now, &mut lines);
+        let piece = format!("timeline: {{{}}}", step(what, &format!("{at}ms")));
+        change(&mut playback, &piece, &mut lines);
+        play_to(&mut playback, 5000, &mut lines);
+        assert_eq!(
+            told(&lines),
+            told(&expected),
+            "{planned}: {what} at {now} + {at}"
+        );
+        assert!(told(&lines).len() > 3);
+    }
+}
+
+/// The same for two changes after each other, one of them for the whole group.
+#[test]
+fn a_change_ends_what_an_earlier_one_began() {
+    let mut playback = start(&talkative(""));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 500, &mut lines);
+    let join = "timeline: {z-join: {at: 0s, who: crowd, do: register}}";
+    change(&mut playback, join, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let leave = "timeline: {a-leave: {at: 0s, who: crowd-2, do: deregister}}";
+    change(&mut playback, leave, &mut lines);
+    play_to(&mut playback, 3000, &mut lines);
+    let opens = |phone: &str| {
+        let rows = lines.json();
+        let is_told = |row: &Value| row["interface"] == "command" && row["peer"] == phone;
+        let rows = rows.filter(|row| is_told(row) && row["name"] == "OpenSession");
+        rows.count()
+    };
+    assert_eq!([opens("crowd-1"), opens("crowd-2")], [1, 0]);
+}
+
+/// Nobody follows in which state a phone is that was told something new.
 #[test]
 fn only_phones_that_get_new_steps_may_end_in_any_state() {
     let mut playback = start(PING);
     let mut lines = Lines::new(&playback);
     let expected = |playback: &Playback| {
         let simulation = playback.simulation();
-        let ids = simulation.registered_at_end.iter();
-        ids.map(|id| simulation.names[id].clone())
-            .collect::<Vec<_>>()
+        let names = |ids: &BTreeSet<NodeId>| {
+            let names = ids.iter().map(|id| simulation.names[id].clone());
+            names.collect::<Vec<_>>()
+        };
+        [
+            names(&simulation.registered_at_end),
+            names(&simulation.uncounted_pings),
+            names(&simulation.uncounted_traffic),
+        ]
     };
-    let phone = expected(&playback).pop().unwrap();
+    let at_first = expected(&playback);
+    let phone = "phone-1";
+    assert_eq!(at_first[0], [phone]);
     change(&mut playback, PHONE, &mut lines);
-    assert_eq!(expected(&playback), [&*phone, "late"]);
-    let leave = format!("timeline: {{go: {{at: 0s, who: {phone}, do: deregister}}}}");
-    change(&mut playback, &leave, &mut lines);
-    assert_eq!(expected(&playback), ["late"]);
+    let [registered, pings, traffic] = expected(&playback);
+    assert_eq!(registered, [phone, "late"]);
+    assert_eq!([&pings, &traffic], [&at_first[1], &at_first[2]]);
+    let again = format!("timeline: {{go: {{at: 0s, who: {phone}, do: register}}}}");
+    change(&mut playback, &again, &mut lines);
+    let [registered, pings, traffic] = expected(&playback);
+    assert_eq!(registered, ["late"]);
+    assert_eq!([pings, traffic], [[phone], [phone]]);
+}
+
+/// All phones use the slice, new ones too, and nobody knows when they lose it.
+#[test]
+fn no_phone_has_to_be_there_after_its_slice_went_away() {
+    let mut playback = start(&PING.replace("network:", "network:\n  nssf: {}"));
+    let mut lines = Lines::new(&playback);
+    assert_eq!(playback.simulation().registered_at_end.len(), 1);
+    let outage = "timeline: {away: {at: 4500ms, who: nssf, do: withdraw_slice, slice: \"1\"}}";
+    change(&mut playback, outage, &mut lines);
+    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+    change(&mut playback, PHONE, &mut lines);
+    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+}
+
+/// Only what happens at once has to wait for new phones.
+#[test]
+fn later_steps_begin_before_all_else_of_their_moment() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1500, &mut lines);
+    // The first message of the ping arrives at the moment at which the second step begins.
+    let slow = "timeline: {slow: {at: 0s, who: {interface: n3}, do: delay, by: 5ms}}";
+    change(&mut playback, slow, &mut lines);
+    let step = "timeline: {odd: {at: 1505ms, who: udm, do: restart}}";
+    change(&mut playback, step, &mut lines);
+    play_to(&mut playback, 3100, &mut lines);
+    let moment: Vec<_> = lines
+        .json()
+        .filter(|row| row["time_ns"] == 3_005_000_000_u64)
+        .collect();
+    assert!(moment.len() > 3, "{moment:?}");
+    assert_eq!(moment[0]["data"]["step"], "odd");
 }
 
 #[test]

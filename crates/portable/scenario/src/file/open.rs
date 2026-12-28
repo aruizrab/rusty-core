@@ -1,6 +1,6 @@
 //! What is added to a scenario while it runs.
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
 use super::{File, GroupFile, PhoneFile, Problems, StepFile, Time, present, read, read_scenario};
-use crate::{Name, PhoneStep, Problem, Scenario, What};
+use crate::{Name, PhoneStep, Problem, Scenario};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
@@ -87,6 +87,8 @@ pub struct OpenScenario {
     /// How many lines all texts so far have. Those of the next one count from there, so that it is
     /// known which text a value comes from.
     lines: u64,
+    /// The numbers of all steps. Those that are added later have higher ones.
+    numbers: BTreeMap<Name, u32>,
 }
 
 /// What [`OpenScenario::add`] makes of a piece of a scenario.
@@ -99,28 +101,16 @@ pub struct Added {
 }
 
 impl Added {
-    /// What phones do because of the new steps, in order, also those that the run has already.
-    /// The numbers of the steps are those in [`Added::new`].
+    /// All that phones do which the new steps name, from the start of the run on, in order.
+    ///
+    /// The numbers of the steps are those that they have in the run: the new ones follow those of
+    /// the steps that the run has already, in the order of their names. What the run had planned
+    /// for these phones and is missing here is not to happen any more. That can only be what they do
+    /// [by themselves](PhoneStep::by_itself).
     #[must_use]
     pub fn every_step(&self) -> Vec<PhoneStep> {
-        let who = self
-            .new
-            .timeline
-            .values()
-            .filter_map(|step| match &step.what {
-                What::Phones { who, .. } => Some(who),
-                _ => None,
-            });
-        let mut named = BTreeSet::new();
-        for who in who {
-            named.extend(who.as_phone_of_group().map(|(group, _)| group));
-            named.insert(who.clone());
-        }
-        let mut acting = self.grown.scenario();
-        acting.phones.retain(|name, _| named.contains(name));
-        acting.groups.retain(|name, _| named.contains(name));
-        acting.timeline.clone_from(&self.new.timeline);
-        acting.every_step()
+        let OpenScenario { numbers, .. } = &self.grown;
+        (self.grown.scenario()).steps_of_named(numbers, &self.new.timeline)
     }
 }
 
@@ -137,7 +127,12 @@ impl OpenScenario {
         file.check_order(&mut problems);
         problems.into_result()?;
         let lines = lines(yaml);
-        Ok(Self { file, lines })
+        let numbers = file.timeline.keys().cloned().zip(0..).collect();
+        Ok(Self {
+            file,
+            lines,
+            numbers,
+        })
     }
 
     /// The scenario with everything that was added.
@@ -207,8 +202,15 @@ impl OpenScenario {
         problems.into_result().map_err(shift_all)?;
 
         let lines = known_lines.saturating_add(lines(yaml));
+        let mut numbers = self.numbers.clone();
+        let new_steps = new.timeline.keys().cloned();
+        numbers.extend(new_steps.zip((0..).skip(self.numbers.len())));
         Ok(Added {
-            grown: Self { file, lines },
+            grown: Self {
+                file,
+                lines,
+                numbers,
+            },
             new: new.into_scenario(),
         })
     }
@@ -322,7 +324,8 @@ impl File {
                 problems.add(place, message);
             }
         }
-        for name in self.gnbs.keys().chain(self.phones.keys()) {
+        let names = self.gnbs.keys().chain(self.phones.keys());
+        for name in names.chain(self.groups.keys()) {
             let Some((group, number)) = name.as_phone_of_group() else {
                 continue;
             };

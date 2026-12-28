@@ -66,17 +66,17 @@ timeline:
     let steps: Vec<_> = steps
         .map(|step| (step.at, step.step, step.phone.as_str(), step.action.clone()))
         .collect();
-    // Steps have the numbers of their names, among the new ones.
+    // The example has the first four.
     assert_eq!(
         steps,
         [
-            (after(0), 1, "late", Action::Register),
-            (after(5), 2, "crowd-1", Action::Register),
-            (after(6), 2, "crowd-2", Action::Register),
-            (after(7), 3, "sensors-3", Action::Deregister),
+            (after(0), 5, "late", Action::Register),
+            (after(5), 6, "crowd-1", Action::Register),
+            (after(6), 6, "crowd-2", Action::Register),
+            (after(7), 7, "sensors-3", Action::Deregister),
             (
                 after(7),
-                5,
+                9,
                 "crowd-2",
                 Action::Ping(PduSessionId::new(1).unwrap())
             ),
@@ -118,6 +118,20 @@ fn new_steps_can_be_about_whole_groups() {
     let steps = steps.iter();
     let steps = steps.map(|step| step.at.checked_sub(NOW).unwrap().as_millis());
     assert_eq!(steps.collect::<Vec<_>>(), [1, 3, 5]);
+}
+
+/// Also what the run has planned for that phone, but nothing about others.
+#[test]
+fn all_steps_of_the_phones_that_a_piece_names_are_known() {
+    let planned = "timeline: {z: {at: 1ms, who: sensors, do: register}}";
+    let open = example().add(planned, NOW).unwrap().grown;
+    let piece = "timeline: {a: {at: 2ms, who: sensors-2, do: deregister}}";
+    let steps = open.add(piece, NOW).unwrap().every_step();
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|step| (step.step, step.phone.as_str(), step.by_itself))
+        .collect();
+    assert_eq!(steps, [(4, "sensors-2", false), (5, "sensors-2", false)]);
 }
 
 #[test]
@@ -223,6 +237,13 @@ fn lines_are_those_of_the_piece() {
     assert_eq!(
         problems(&grown, &group("late", "imsi-999700000000400")),
         ["2 the run already has late-1, and a phone of this group is called so too"]
+    );
+    // The same with a group that is called like it.
+    let numbered = group("late-2", "imsi-999700000000500");
+    let grown_too = open.add(&numbered, NOW).unwrap().grown;
+    assert_eq!(
+        problems(&grown_too, &group("late", "imsi-999700000000400")),
+        ["2 the run already has late-2, and a phone of this group is called so too"]
     );
     let small = group("late", "imsi-999700000000400").replace("count: 3", "count: 1");
     assert_eq!(problems(&grown, &small).len(), 1, "it has only late-1");

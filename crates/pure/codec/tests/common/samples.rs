@@ -601,6 +601,28 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             diagnostics: Some(diagnostics()),
         }
         .into(),
+        ngap::UeContextModificationRequest {
+            amf_ue_id,
+            ran_ue_id,
+            ue_ambr: Some(ambr()),
+        }
+        .into(),
+        ngap::UeContextModificationResponse {
+            amf_ue_id,
+            ran_ue_id,
+            location: Some(location()),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        ngap::UeContextModificationFailure {
+            amf_ue_id,
+            ran_ue_id,
+            cause: Some(ngap::Cause::RadioNetwork(
+                ngap::CauseRadioNetwork::RadioResourcesNotAvailable,
+            )),
+            diagnostics: Some(diagnostics()),
+        }
+        .into(),
         ngap::UeContextReleaseRequest {
             amf_ue_id,
             ran_ue_id,
