@@ -11,7 +11,7 @@ use std::time::Duration;
 use rusty_core_dataset::{Dataset, Recorder, VERSION};
 use rusty_core_node::{EventKind, Input, Observer, RunEvent, Time};
 use rusty_core_playback::{
-    Place, Playback, Progress, RestoreError, Restored, Restoring, Snapshot, StartError, Until,
+    Place, Playback, Progress, RestoreError, Restoring, Snapshot, StartError, Until,
 };
 use rusty_core_setup::{AnyNode, Event, Message, Timer};
 
@@ -56,8 +56,12 @@ fn to_the_end(playback: &mut Playback, observer: &mut impl Observer<AnyNode>) {
 /// Restores a snapshot from its file.
 fn restore(snapshot: &Snapshot, observer: &mut impl Observer<AnyNode>) -> Playback {
     let snapshot = Snapshot::from_json(snapshot.to_json().as_bytes()).unwrap();
-    let restoring = Restoring::new(&snapshot).unwrap();
-    restoring.finish(observer).unwrap()
+    let (mut playback, restoring) = Restoring::start(snapshot).unwrap();
+    while !restoring
+        .advance(&mut playback, u64::MAX, observer)
+        .unwrap()
+    {}
+    playback
 }
 
 /// Records a run while `play` plays it.
@@ -116,11 +120,12 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
             original.advance(Until::Steps(at), u64::MAX, &mut ());
             let snapshot = original.snapshot().unwrap();
             assert_eq!(snapshot.place().steps, at);
+            assert_eq!(snapshot.scenario(), yaml);
 
             let snapshot = Snapshot::from_json(snapshot.to_json().as_bytes()).unwrap();
-            let restoring = Restoring::new(&snapshot).unwrap();
-            let dataset = record(&restoring.playback().clone(), |mut recorder| {
-                let mut restored = restoring.finish(&mut recorder).unwrap();
+            let (beginning, _) = Restoring::start(snapshot.clone()).unwrap();
+            let dataset = record(&beginning, |mut recorder| {
+                let mut restored = restore(&snapshot, &mut recorder);
                 assert_eq!(restored.place(), original.place());
                 assert_eq!(restored.snapshot().unwrap(), snapshot);
                 to_the_end(&mut restored, &mut recorder);
@@ -172,19 +177,16 @@ fn a_run_can_be_restored_in_slices() {
     original.advance(Until::Steps(70), u64::MAX, &mut ());
     let snapshot = original.snapshot().unwrap();
 
-    let mut restoring = Restoring::new(&snapshot).unwrap();
+    let (mut restored, restoring) = Restoring::start(snapshot.clone()).unwrap();
     let mut log = Log::default();
     let mut slices = 0;
-    let restored = loop {
+    loop {
         slices += 1;
-        match restoring.advance(30, &mut log).unwrap() {
-            Restored::Done(playback) => break playback,
-            Restored::Unfinished(unfinished) => {
-                assert_eq!(unfinished.playback().place().steps, slices * 30);
-                restoring = unfinished;
-            }
+        if restoring.advance(&mut restored, 30, &mut log).unwrap() {
+            break;
         }
-    };
+        assert_eq!(restored.place().steps, slices * 30);
+    }
 
     assert_eq!(slices, 3);
     assert_eq!(restored.snapshot().unwrap(), snapshot);
@@ -304,16 +306,15 @@ fn a_long_time_in_which_nothing_happens_is_not_one_slice() {
     }
 
     let mut log = Log::default();
-    let mut restoring = Restoring::new(&whole.snapshot().unwrap()).unwrap();
-    let restored = loop {
+    let (mut restored, restoring) = Restoring::start(whole.snapshot().unwrap()).unwrap();
+    loop {
         let seen = log.events.len();
-        let next = restoring.advance(10, &mut log).unwrap();
+        let is_there = restoring.advance(&mut restored, 10, &mut log).unwrap();
         assert!(log.events.len() - seen < 1000, "that is too much at once");
-        match next {
-            Restored::Done(playback) => break playback,
-            Restored::Unfinished(unfinished) => restoring = unfinished,
+        if is_there {
+            break;
         }
-    };
+    }
     assert_eq!(log, expected);
     assert_eq!(restored.place(), whole.place());
 }
@@ -355,10 +356,10 @@ fn says_how_an_advance_ended() {
 
 #[test]
 fn names_what_is_wrong_with_a_scenario() {
-    let error = Playback::new("format: 1\n").err().unwrap();
-    assert!(matches!(error, StartError::Scenario(_)), "{error}");
-    let error = Playback::new(&PING.replace("gnb-1", "amf")).err().unwrap();
-    assert!(matches!(error, StartError::Setup(_)), "{error}");
+    for scenario in ["format: 2\n", &PING.replace("gnb-1", "amf")] {
+        let error = Playback::new(scenario).err().unwrap();
+        assert!(matches!(error, StartError::Scenario(_)), "{error}");
+    }
 }
 
 /// The snapshot of a run that has made some steps, as a file.
@@ -370,9 +371,9 @@ fn file() -> serde_json::Value {
 
 fn error(file: &[u8]) -> RestoreError {
     let restored = Snapshot::from_json(file)
-        .and_then(|snapshot| Restoring::new(&snapshot))
-        .and_then(|restoring| restoring.finish(&mut ()));
-    restored.err().expect("the file is wrong")
+        .and_then(Restoring::start)
+        .and_then(|(mut playback, way)| way.advance(&mut playback, u64::MAX, &mut ()));
+    restored.expect_err("the file is wrong")
 }
 
 #[test]
@@ -448,7 +449,7 @@ fn refuses_a_changed_snapshot() {
     }
 
     let mut changed = original;
-    changed["scenario"] = "format: 1".into();
+    changed["scenario"] = "format: 2".into();
     let refused = error(changed.to_string().as_bytes());
     assert!(matches!(refused, RestoreError::Start(_)), "{refused}");
 }

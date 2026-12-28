@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rusty_core_dataset::Recorder;
 use rusty_core_node::Time;
-use rusty_core_playback::{Pace, Playback, Progress, Restored, Restoring, Snapshot, Speed, Until};
+use rusty_core_playback::{Pace, Playback, Progress, Restoring, Snapshot, Speed, Until};
 
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print,
@@ -57,9 +57,14 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
     let json = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let restoring = Snapshot::from_json(&json).and_then(|snapshot| Restoring::new(&snapshot));
-    let restoring = restoring.map_err(|error| format!("{}: {error}", path.display()))?;
-    session(path, Origin::Snapshot { restoring, is_fork }, directory)
+    let started = Snapshot::from_json(&json).and_then(Restoring::start);
+    let (playback, restoring) = started.map_err(|error| format!("{}: {error}", path.display()))?;
+    let origin = Origin::Snapshot {
+        playback,
+        restoring,
+        is_fork,
+    };
+    session(path, origin, directory)
 }
 
 /// Where a run comes from.
@@ -67,14 +72,17 @@ enum Origin {
     /// It has not started yet.
     Start(Playback),
     /// It has to get to where it was first.
-    Snapshot { restoring: Restoring, is_fork: bool },
+    Snapshot {
+        playback: Playback,
+        restoring: Restoring,
+        is_fork: bool,
+    },
 }
 
 impl Origin {
     const fn playback(&self) -> &Playback {
         match self {
-            Self::Start(playback) => playback,
-            Self::Snapshot { restoring, .. } => restoring.playback(),
+            Self::Start(playback) | Self::Snapshot { playback, .. } => playback,
         }
     }
 
@@ -84,23 +92,28 @@ impl Origin {
         mut recording: Option<&mut Recording<'_>>,
         interrupted: &AtomicBool,
     ) -> Result<Playback, String> {
-        let (mut restoring, is_fork) = match self {
+        let (mut playback, restoring, is_fork) = match self {
             Self::Start(playback) => return Ok(playback),
-            Self::Snapshot { restoring, is_fork } => (restoring, is_fork),
+            Self::Snapshot {
+                playback,
+                restoring,
+                is_fork,
+            } => (playback, restoring, is_fork),
         };
-        let playback = loop {
-            let restored = match &mut recording {
-                Some(recording) => restoring.advance(SLICE, &mut recording.observer()),
-                None => restoring.advance(SLICE, &mut ()),
-            };
-            match restored.map_err(|error| error.to_string())? {
-                Restored::Done(playback) => break playback,
-                Restored::Unfinished(_) if interrupted.load(Ordering::Relaxed) => {
-                    return Err("interrupted before the run was where it was saved".to_owned());
+        loop {
+            let is_there = match &mut recording {
+                Some(recording) => {
+                    restoring.advance(&mut playback, SLICE, &mut recording.observer())
                 }
-                Restored::Unfinished(unfinished) => restoring = unfinished,
+                None => restoring.advance(&mut playback, SLICE, &mut ()),
+            };
+            if is_there.map_err(|error| error.to_string())? {
+                break;
             }
-        };
+            if interrupted.load(Ordering::Relaxed) {
+                return Err("interrupted before the run was where it was saved".to_owned());
+            }
+        }
         if is_fork {
             playback.fork().map_err(|error| error.to_string())
         } else {
@@ -118,7 +131,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         let simulation = playback.simulation();
         (simulation.names.clone(), simulation.addresses.clone())
     };
-    let faults = playback.simulation().faults.clone();
+    let steps = playback.simulation().steps.clone();
     let cannot_record = |error: io::Error| {
         let directory = directory.unwrap_or(path);
         format!("cannot record in {}: {error}", directory.display())
@@ -146,7 +159,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
         playback,
-        printer: Printer::new(&names, &faults, out),
+        printer: Printer::new(&names, &steps, out),
         recording,
         directory,
         input: lines(),
@@ -243,8 +256,9 @@ impl Session<'_> {
                     }
                 }
                 Command::Event(number) => {
-                    if number < self.playback.moment().next_event.as_u64() {
-                        tell(&format!("event {number} has already happened"));
+                    let next = self.playback.moment().next_event.as_u64();
+                    if number < next {
+                        tell(&format!("event {number} does not come: the next is {next}"));
                     } else {
                         self.go(Until::Event(number))?;
                         if self.playback.moment().next_event.as_u64() <= number

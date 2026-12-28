@@ -1,0 +1,77 @@
+//! Values that only some steps have.
+
+use rusty_core_codec::session::{BitRate, FiveQi};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// Tracking area code: six hexadecimal digits.
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "only describes the text of a code in the schema")]
+pub(super) struct TacText(#[schemars(regex(pattern = r"^[0-9A-Fa-f]{6}$"))] String);
+
+/// How much may be sent: a whole number from 1 to 65535 and one of the units kbps, Mbps, Gbps
+/// and Tbps. At most 4Tbps.
+///
+/// Any such rate fits the message to the phone, but 65537kbps does not (TS 24.501 §9.11.4.14).
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "String")]
+#[schemars(!try_from)]
+pub(super) struct Rate(
+    #[schemars(
+        with = "String",
+        regex(pattern = r"^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$")
+    )]
+    pub(super) BitRate,
+);
+
+impl TryFrom<String> for Rate {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, unit) = text.split_at(digits);
+        let unit = match unit {
+            "kbps" => Some(1_000),
+            "Mbps" => Some(1_000_000),
+            "Gbps" => Some(1_000_000_000),
+            "Tbps" => Some(1_000_000_000_000),
+            _ => None,
+        };
+        let is_plain = !number.is_empty() && !number.starts_with('0');
+        let Some(unit) = unit.filter(|_| is_plain) else {
+            return Err(format!(
+                "invalid rate {text:?}, expected a whole number above zero and a unit (kbps, Mbps, Gbps, Tbps), such as 10Mbps"
+            ));
+        };
+        let number = number
+            .parse::<u16>()
+            .map_err(|_| format!("the number in {text:?} is above 65535, so use a larger unit"))?;
+        BitRate::new(u64::from(number) * unit)
+            .map(Self)
+            .ok_or_else(|| format!("rate {text:?} is above 4Tbps"))
+    }
+}
+
+/// One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(try_from = "u8")]
+#[schemars(!try_from)]
+pub(super) struct FiveQiNumber(
+    #[schemars(with = "u8", extend("enum" = NOT_GUARANTEED))] pub(super) FiveQi,
+);
+
+/// The 5QIs of resource type Non-GBR in TS 23.501 table 5.7.4-1.
+const NOT_GUARANTEED: [u8; 10] = [5, 6, 7, 8, 9, 10, 69, 70, 79, 80];
+
+impl TryFrom<u8> for FiveQiNumber {
+    type Error = String;
+
+    fn try_from(number: u8) -> Result<Self, String> {
+        let known = NOT_GUARANTEED.contains(&number).then_some(number);
+        let known = known.and_then(FiveQi::new).map(Self);
+        known.ok_or_else(|| {
+            let known = NOT_GUARANTEED.map(|number| number.to_string()).join(", ");
+            format!("no 5QI {number} without a guaranteed rate, expected one of {known}")
+        })
+    }
+}

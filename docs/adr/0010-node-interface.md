@@ -46,7 +46,8 @@ costly to change later.
 
 ## Consequences
 
-- A node learns nothing about the result of a send, as on a real network.
+- A node learns nothing about the result of a send, as on a real network. [Limits](0022-limits-and-congestion.md#consequences)
+  add three exceptions, all inside one device.
 - Nodes that answer each other at once, or set timers without a delay, can keep
   virtual time still forever. Callers can limit the number of steps.
 - A new node leaves the random numbers of others alone, but its messages can

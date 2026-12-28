@@ -27,7 +27,8 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_scenario::NamedStep;
+use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -36,11 +37,12 @@ use rusty_core_upf as upf;
 
 use crate::sim::name;
 
-/// One line, or `None` if the event says nothing that another one does not.
+/// One line, or `None` if the event says nothing that another one does not. [`is_described`] has to
+/// know which these are.
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
-    faults: &[String],
+    steps: &[NamedStep],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -63,20 +65,44 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
+        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
+            format!("step {step} begins")
+        }
+        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
+            format!("step {step} is undone")
+        }
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
-            let fault = number.and_then(|number| faults.get(number));
-            let fault = fault.map_or("without a name", String::as_str);
-            format!("fault {fault}: {}", fault_effect(effect, names))
+            let step = number.and_then(|number| steps.get(number));
+            let kind = if step.is_none_or(|step| step.fault) {
+                "fault"
+            } else {
+                "step"
+            };
+            let name = step.map_or("without a name", |step| &step.name);
+            format!("{kind} {name}: {}", fault_effect(effect, names))
         }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
             return None;
         }
     })
+}
+
+/// Whether [`describe`] has something to say about an event. It is much faster, and has to name the
+/// same events.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn is_described(kind: &EventKind<'_, Message, Timer, Event>) -> bool {
+    !matches!(
+        kind,
+        EventKind::Input(_)
+            | EventKind::TimerSet { .. }
+            | EventKind::TimerCancelled { .. }
+            | EventKind::Reported(Event::Measured(_) | Event::Phone(ue::Event::Measured { .. }))
+    )
 }
 
 /// Right after the message that it is about has been shown.
@@ -547,6 +573,7 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Deregistered { departure, .. } => match departure {
             amf::Departure::Wanted => "let a phone leave".to_owned(),
             amf::Departure::SwitchedOff => "learned that a phone is switched off".to_owned(),
+            amf::Departure::Silent => "gave up a phone that was silent for too long".to_owned(),
             amf::Departure::Removed(cause) => {
                 format!("removed a phone from the network: {cause:?}")
             }
@@ -719,12 +746,13 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session, reason, ..
         } => {
             let reason = match reason {
-                smf::NotForwarded::Busy => "could not be asked for a tunnel",
-                smf::NotForwarded::TooSlow => "was too slow to make a tunnel",
-                smf::NotForwarded::Refused => "refused to make a tunnel",
+                smf::NotForwarded::Busy => "the UPF could not be asked for a tunnel",
+                smf::NotForwarded::TooSlow => "the UPF was too slow to make a tunnel",
+                smf::NotForwarded::Refused => "the UPF refused to make a tunnel",
+                smf::NotForwarded::Unusable => "the address for them cannot be used",
             };
             format!(
-                "moves session {session} of a phone without the packets on their way, because the UPF {reason}"
+                "moves session {session} of a phone without the packets on their way, because {reason}"
             )
         }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
@@ -1182,10 +1210,40 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 #[cfg(test)]
 mod tests {
     use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_node::{Observer, RunEvent, Time};
+    use rusty_core_scenario::Scenario;
+    use rusty_core_setup::{AnyNode, Simulation};
     use rusty_core_types::Qfi;
     use rusty_core_ue::{Event, SessionEnd, SessionFailure};
 
     use super::*;
+
+    /// How many events have a description, and how many do not.
+    #[derive(Default)]
+    struct Described([u32; 2]);
+
+    impl Observer<AnyNode> for Described {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, crate::describe::Event>) {
+            let text = describe(&event.kind, &BTreeMap::new(), &[]);
+            let is_described = is_described(&event.kind);
+            assert_eq!(is_described, text.is_some(), "{text:?}");
+            self.0[usize::from(is_described)] += 1;
+        }
+    }
+
+    #[test]
+    fn it_is_known_without_a_description_whether_there_is_one() {
+        let mut described = Described::default();
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scenarios");
+        for file in std::fs::read_dir(directory).unwrap() {
+            let yaml = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let scenario = Scenario::parse(&yaml).unwrap();
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::from_nanos(20_000_000_000);
+            simulation.sim.run_until(end, &mut described);
+        }
+        assert!(described.0.iter().all(|&count| count > 100));
+    }
 
     /// No scenario leads to some of these.
     #[test]

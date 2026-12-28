@@ -9,7 +9,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
+use rusty_core_setup::{AMF, AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue as ue;
 
@@ -188,8 +188,9 @@ impl Observer<AnyNode> for Calls {
 /// The phone does not notice that its gNB starts again, and still listens there.
 #[test]
 fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
-    let faults = "faults:\n  crash: {at: 5s, do: restart, node: west}\n";
-    let scenario = Scenario::parse(&format!("{EXAMPLE}\n{faults}")).expect("a valid scenario");
+    let crash = "timeline:\n  crash: {at: 5s, do: restart, who: west}";
+    let scenario =
+        Scenario::parse(&EXAMPLE.replacen("timeline:", crash, 1)).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let node = |name: &str| {
         let mut names = simulation.names.iter();
@@ -225,8 +226,27 @@ fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
 /// session, and the core finds it where it is now when a packet for it arrives.
 #[test]
 fn a_sleeping_phone_is_called_where_it_is_now() {
-    let area = "    tracking_area: \"000001\"\n";
-    let sleepy = EXAMPLE.replace(area, &format!("{area}    inactivity_timer: 5s\n"));
+    a_sleeping_phone_is_called(EXAMPLE, 0);
+}
+
+/// TS 24.501 §5.5.1.3.2 a: it tells the core that it came to another area, because only the gNBs of
+/// one area call it.
+#[test]
+fn a_sleeping_phone_is_called_in_another_tracking_area() {
+    let (others, east) = EXAMPLE.split_once("  east:").expect("a gNB in the east");
+    let east = east.replacen("000001", "000002", 1);
+    a_sleeping_phone_is_called(&format!("{others}  east:{east}"), 1);
+}
+
+/// It connects this often to update its registration.
+fn a_sleeping_phone_is_called(example: &str, updates: u32) {
+    let mut sleepy = String::new();
+    for line in example.lines() {
+        sleepy.extend([line, "\n"]);
+        if line.starts_with("    tracking_area:") {
+            sleepy.push_str("    inactivity_timer: 5s\n");
+        }
+    }
     let scenario = Scenario::parse(&sleepy).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let node = |name: &str| {
@@ -256,9 +276,8 @@ fn a_sleeping_phone_is_called_where_it_is_now() {
 
     sim.run_until(at(9), &mut log);
     assert_eq!(log.quiet, 1);
-    // It is let go only once, because it is not connected any more.
     sim.run_until(at(70), &mut log);
-    assert_eq!((log.quiet, log.received), (1, 1));
+    assert_eq!((log.quiet, log.received), (1 + updates, 1));
     assert_eq!(log.called, []);
 
     sim.send(INTERNET, UPF, packet, &mut ());
@@ -381,14 +400,13 @@ fn a_phone_keeps_its_session_from_gnb_to_gnb() {
 /// that are not connected through the UPF (TS 23.502 §4.9.1.3.3).
 #[test]
 fn packets_follow_the_phones() {
-    let delays = "
-  far: {at: 0s, do: delay, by: 30ms, interface: n6}
-  slow: {at: 0s, do: delay, by: 20ms, interface: radio}
-  slower: {at: 0s, do: delay, by: 5ms, interface: xn}
-timeline:";
+    let delays = "timeline:
+  far: {at: 0s, do: delay, by: 30ms, who: {interface: n6}}
+  slow: {at: 0s, do: delay, by: 20ms, who: {interface: radio}}
+  slower: {at: 0s, do: delay, by: 5ms, who: {interface: xn}}";
     let traffic = "traffic: {every: 40ms, timing: steady, \
                    uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}";
-    let busy = EXAMPLE.replacen("timeline:", &format!("faults:{delays}"), 1);
+    let busy = EXAMPLE.replacen("timeline:", delays, 1);
     let busy = busy.replace("device: smartphone", traffic);
     let unconnected = busy.replace("    tracking_area", "    xn: []\n    tracking_area");
     for (yaml, is_connected) in [(busy, true), (unconnected, false)] {
@@ -419,7 +437,7 @@ fn a_lost_message_to_the_upf_does_not_stop_a_handover() {
     for to in ["upf", "smf"] {
         let yaml = format!(
             r#"
-format: 1
+format: 2
 seed: 1
 network: {{plmn: 999-70, slices: ["1"]}}
 radio: {{environment: rural_macro}}
@@ -432,13 +450,12 @@ groups:
     count: 1
     first_supi: imsi-999700000000001
     gnbs: [west, east]
-    arrival: {{start: 1s, pattern: together}}
     open_session_after: 1s
     traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
     mobility: {{model: path, points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}], speed: 300km/h}}
-faults:
-  lost: {{at: 4s, do: drop, interface: n4, to: {to}, count: 1}}
-timeline: []
+timeline:
+  start: {{at: 1s, who: bus, do: register}}
+  lost: {{at: 4s, do: drop, who: {{interface: n4, to: {to}}}, count: 1}}
 capture: {{interfaces: []}}
 stop: {{at: 20s}}
 "#
@@ -474,7 +491,7 @@ fn a_phone_survives_what_is_lost_between_gnbs() {
             "xn"
         };
         let fault = format!(
-            "faults:\n  loss: {{at: 20s, do: drop, interface: {interface}, from: {from}, to: {to}, count: {count}}}\ntimeline:"
+            "timeline:\n  loss: {{at: 20s, do: drop, who: {{interface: {interface}, from: {from}, to: {to}}}, count: {count}}}"
         );
         let scenario = EXAMPLE.replacen("timeline:", &fault, 1);
         let scenario = Scenario::parse(&scenario).expect("a valid scenario");
@@ -496,7 +513,7 @@ fn a_phone_survives_what_is_lost_between_gnbs() {
 #[test]
 fn a_session_can_move_before_it_is_open() {
     let yaml = r#"
-format: 1
+format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"]}
 radio: {environment: urban_macro}
@@ -509,12 +526,11 @@ groups:
     count: 1
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 10080ms
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 500, y: 30}], speed: 30m/s}
-faults:
-  slow: {at: 10s, for: 3s, do: delay, by: 100ms, interface: n2, from: west}
-timeline: []
+timeline:
+  start: {at: 1s, who: bus, do: register}
+  slow: {at: 10s, for: 3s, do: delay, by: 100ms, who: {interface: n2, from: west}}
 capture: {interfaces: []}
 stop: {at: 60s}
 "#;
@@ -534,7 +550,7 @@ stop: {at: 60s}
 fn a_phone_comes_back_after_a_lost_handover() {
     for (from, to) in [("west", "bus-1"), ("bus-1", "middle"), ("middle", "bus-1")] {
         let fault = format!(
-            "faults:\n  loss: {{at: 5s, do: drop, interface: radio, from: {from}, to: {to}, count: 1}}\ntimeline:"
+            "timeline:\n  loss: {{at: 5s, do: drop, who: {{interface: radio, from: {from}, to: {to}}}, count: 1}}"
         );
         let scenario = EXAMPLE.replacen("timeline:", &fault, 1);
         let scenario = Scenario::parse(&scenario).expect("a valid scenario");
@@ -637,13 +653,12 @@ fn gnbs_that_share_moving_phones_are_connected() {
     // Whatever gets lost, they find each other.
     for (from, to) in [(west, middle), (middle, west)] {
         let loss = format!(
-            "faults:\n  loss: {{at: 0s, do: drop, interface: xn, from: {from}, to: {to}, count: 2}}\ntimeline:"
+            "timeline:\n  loss: {{at: 0s, do: drop, who: {{interface: xn, from: {from}, to: {to}}}, count: 2}}"
         );
         assert_eq!(with("timeline:", &loss), all);
     }
     for node in [west, middle, east, "amf"] {
-        let restart =
-            format!("faults:\n  restart: {{at: 5s, do: restart, node: {node}}}\ntimeline:");
+        let restart = format!("timeline:\n  restart: {{at: 5s, do: restart, who: {node}}}");
         assert_eq!(with("timeline:", &restart), all);
         let (simulation, links) = links(&EXAMPLE.replacen("timeline:", &restart, 1));
         let again = if node == "amf" { 0 } else { 4 };
@@ -657,5 +672,71 @@ fn gnbs_that_share_moving_phones_are_connected() {
             let mut others = others.map(|(other, _)| other).filter(|other| *other != id);
             assert!(others.all(|other| gnb.has_xn_with(other)), "{node}");
         }
+    }
+}
+
+/// The gNB in the middle is in an area without the only slice of the phone.
+const WITHOUT_SLICE: &str = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1", "3"]
+  nssf: {}
+radio: {environment: urban_macro}
+gnbs:
+  west:   {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  middle: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, inactivity_timer: 5s}
+  east:   {id: 000003/24, tracking_area: "000003", position: {x: 2000, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, middle, east]
+    slice: "3"
+    open_session_after: 1s
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 2000, y: 30}], speed: 20m/s}
+timeline:
+  arrive: {at: 1s, who: bus, do: register}
+  no-slice: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
+capture: {interfaces: []}
+stop: {at: 4000s}
+"#;
+
+/// The network refuses it there, and it registers again in the next area. Whether it asks for the
+/// slice decides how it is refused.
+#[test]
+fn a_sleeping_phone_survives_an_area_without_its_slice() {
+    let asks = WITHOUT_SLICE.replace(
+        "slice: \"3\"\n    o",
+        "slice: \"3\"\n    requested_slices: [\"3\"]\n    o",
+    );
+    assert_ne!(asks, WITHOUT_SLICE);
+    for yaml in [WITHOUT_SLICE, &asks] {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let phone = node(&simulation, "bus-1");
+        let mut refusals = 0;
+        let mut silent_for = 0;
+        for seconds in 2..4000 {
+            let at = Time::ZERO.after(Duration::from_secs(seconds));
+            simulation.sim.run_until(at, &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone) else {
+                panic!("the phone is gone");
+            };
+            let Some(AnyNode::Amf(amf)) = simulation.sim.node(AMF) else {
+                panic!("the AMF is gone");
+            };
+            if amf.is_registered(phone.supi()) {
+                silent_for = 0;
+            } else {
+                refusals += u32::from(silent_for == 0);
+                silent_for += 1;
+            }
+            // It measures often, and is in another area soon.
+            assert!(silent_for < 60, "at {seconds} s");
+        }
+        assert!(refusals > 0);
     }
 }

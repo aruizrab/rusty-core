@@ -69,7 +69,7 @@ function matcher(run: Run, { phone, groups, procedure, routine }: Filter): (row:
   const names = (list: string[]) => new Set(list.map((name) => run.names.indexOf(name)).filter((at) => at !== NONE));
   const quietMessages = names(["HeartbeatRequest", "HeartbeatResponse"]);
   // These start by themselves over and over. Other timers wait for an answer that did not come.
-  const quietTimers = names(["Heartbeat", "Measurement", "StepDue", "Burst", "Misbehave"]);
+  const quietTimers = names(["Heartbeat", "Measurement", "Burst", "Misbehave"]);
   const quietReports = names(["Measured"]);
   const signalReport = run.names.indexOf("HearsBetter");
   const groupNumbers = run.interfaces.map(groupOf);
@@ -102,6 +102,8 @@ function matcher(run: Run, { phone, groups, procedure, routine }: Filter): (row:
         return "Timers";
       case kinds.fault:
         return "Faults";
+      case kinds.step:
+        return "Commands";
       case kinds.sent:
       case kinds.received:
       case kinds.lost:
@@ -283,6 +285,7 @@ export function groupsIn(run: Run, phone: number | undefined): Group[] {
     else other.add(run.kind[row] as number);
   }
   const found = new Set<Group>([...on].map((number) => groupOf(run.interfaces[number])));
+  if (other.has(kinds.step)) found.add("Commands");
   if (other.has(kinds.reported)) found.add("Reports");
   if (other.has(kinds.timer_expired) || other.has(kinds.timer_set)) found.add("Timers");
   if (other.has(kinds.fault)) found.add("Faults");
