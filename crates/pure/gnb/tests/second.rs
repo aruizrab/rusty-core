@@ -359,12 +359,6 @@ fn a_command_that_makes_no_sense_changes_nothing() {
     let mut bench = shared(&[5]);
     let done = add(&mut bench, OTHER_GNB, &[6]);
     assert_eq!(done, [not_added(OTHER_GNB, not_allowed)]);
-    // Only the operator can say so.
-    let command = Command::ReleaseSecond { phone: PHONE };
-    assert_eq!(
-        bench.send(PHONE, Message::Command(command)),
-        [unexpected(PHONE)]
-    );
 }
 
 const THERE_IS_NONE: NodeId = NodeId::new(1, 9);

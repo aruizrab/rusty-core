@@ -191,6 +191,7 @@ impl Phone {
             if let Some(timer) = moving.timer.take() {
                 ctx.cancel_timer(timer);
             }
+            moving.movement.route.start(ctx.now());
             self.measure(Radio::Free, ctx);
         }
     }

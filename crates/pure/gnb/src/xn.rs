@@ -150,6 +150,12 @@ impl Gnb {
         self.links.is_up(gnb)
     }
 
+    /// Whether phones can go from this gNB to the other one.
+    #[must_use]
+    pub fn has_neighbor(&self, gnb: NodeId) -> bool {
+        self.config.neighbors.contains_key(&gnb)
+    }
+
     /// The gNBs to which this one should be connected over Xn, but is not.
     pub fn missing_xn(&self) -> impl Iterator<Item = NodeId> {
         let neighbors = self.config.neighbors.iter();
@@ -172,6 +178,14 @@ impl Gnb {
             } else {
                 self.ask_later(gnb, PRECEDENCE, ctx);
             }
+        }
+    }
+
+    pub(crate) fn add_neighbor(&mut self, gnb: NodeId, neighbor: Neighbor, ctx: &mut Ctx<'_>) {
+        self.config.neighbors.entry(gnb).or_insert(neighbor);
+        // Otherwise it asks once the AMF has accepted it.
+        if self.is_ready() {
+            self.set_up_xn(ctx);
         }
     }
 

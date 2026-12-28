@@ -453,9 +453,13 @@ impl Node for Gnb {
     type Event = Event;
 
     /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
-    /// cell it does not have to know them.
+    /// cell it does not have to know them. Neighbors that an operator added belong to its
+    /// configuration.
     fn restart_after(&mut self, before: &Self) {
         self.listeners.clone_from(&before.listeners);
+        for (gnb, neighbor) in &before.config.neighbors {
+            self.config.neighbors.entry(*gnb).or_insert(*neighbor);
+        }
     }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
@@ -477,6 +481,7 @@ impl Node for Gnb {
             Input::Timer(Timer::Guest(id)) => self.guest_expired(id, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
+                Message::Command(command) => self.obey(command, ctx),
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
                 Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {
@@ -491,14 +496,12 @@ impl Node for Gnb {
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
                 }
-                Message::Command(command) if from == ctx.node() => self.obey(command, ctx),
                 Message::N2(_)
                 | Message::N2Lost
                 | Message::N3(_)
                 | Message::Xn(_)
                 | Message::XnU(_)
                 | Message::Uplink(_)
-                | Message::Command(_)
                 | Message::Downlink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }

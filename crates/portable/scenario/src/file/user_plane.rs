@@ -20,7 +20,7 @@ pub(super) const MAX_UPFS: usize = 256;
 pub(super) const MAX_SERVERS: usize = 253;
 
 /// A UPF, and what it reaches.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Upf")]
 pub(super) struct UpfFile {
@@ -41,7 +41,7 @@ pub(super) struct UpfFile {
 }
 
 /// A server in the data network, besides `internet`. Which UPFs reach it is up to them.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Server")]
 pub(super) struct ServerFile {}
@@ -80,7 +80,7 @@ impl UpfSet {
 }
 
 /// Which UPFs reach each gNB, or each server.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ReachedBy {
     /// Those without a list, which reach all.
     all: UpfSet,
@@ -109,6 +109,7 @@ impl ReachedBy {
 
 /// What the UPFs of a file reach. It is worked out once, because looking through their lists for each
 /// step would take minutes in a long file, and `serve` answers nobody meanwhile.
+#[derive(Clone)]
 pub(super) struct Reach {
     numbers: BTreeMap<Name, usize>,
     gnbs: ReachedBy,
@@ -245,7 +246,7 @@ impl File {
             let each = names.value.iter();
             problems.repeats(
                 each.map(|other| (other.referenced, &other.value)).collect(),
-                |other, line| format!("{other} is already on line {line}"),
+                |other, line| format!("{other} is already {line}"),
             );
         }
         let each = |names: &'_ Option<Names>| -> Vec<(Location, Name)> {

@@ -324,9 +324,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck scripts/*.sh deploy/core-in-vm/{init,start}
+      - run: shellcheck install.sh scripts/*.sh deploy/core-in-vm/{init,start}
       - run: scripts/tests.sh
       - run: scripts/release-tests.sh
+      - run: scripts/install-tests.sh dash "busybox sh" bash
       - run: |
           sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # Ubuntu would refuse it to all but root.

@@ -25,7 +25,10 @@ use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
-use crate::{measurements::Measured, timeline::StepEvent};
+use crate::{
+    measurements::Measured,
+    timeline::{Change, StepEvent},
+};
 
 /// Any node of a run.
 ///
@@ -164,7 +167,11 @@ impl HideKeys for Message {
                 | pcf::Command::EndLimit,
             )
             | Self::GnbCommand(
-                gnb::Command::AddSecond { .. }
+                gnb::Command::AddNeighbor {
+                    gnb: _,
+                    neighbor: _,
+                }
+                | gnb::Command::AddSecond { .. }
                 | gnb::Command::MoveSessions { .. }
                 | gnb::Command::ReleaseSecond { .. }
                 | gnb::Command::ReplaceSecond { .. },
@@ -249,6 +256,8 @@ pub enum Event {
     },
     /// What the timeline says about a step.
     Step(StepEvent),
+    /// Somebody added this to the run while it goes on. The timeline says so.
+    Changed(Change),
     /// What was measured of the node in an interval that ends now.
     Measured(Measured),
 }
@@ -564,8 +573,8 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::Xn(octets) => Some(gnb::Message::Xn(octets)),
         Message::XnU(datagram) => Some(gnb::Message::XnU(datagram)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
-        Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
         Message::GnbCommand(command) => Some(gnb::Message::Command(command)),
+        Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
         Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
@@ -835,6 +844,7 @@ impl From<IpPacket> for Message {
 impl From<gnb::Message> for Message {
     fn from(message: gnb::Message) -> Self {
         match message {
+            gnb::Message::Command(command) => Self::GnbCommand(command),
             gnb::Message::N2(octets) => Self::N2(octets),
             gnb::Message::N2Lost => Self::N2Lost,
             gnb::Message::N3(datagram) => Self::N3(datagram),
@@ -842,7 +852,6 @@ impl From<gnb::Message> for Message {
             gnb::Message::XnU(datagram) => Self::XnU(datagram),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),
-            gnb::Message::Command(command) => Self::GnbCommand(command),
         }
     }
 }

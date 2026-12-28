@@ -51,6 +51,13 @@ service ControlService {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:step" body: "*"};
   }
 
+  // Adds phones and steps, such as faults, to a run, also while it plays. That is an event, and
+  // whatever follows from it goes back to it by its causes. It is recorded: SaveRun saves it too,
+  // and RestoreRun does it again at the same place, which gives the same events.
+  rpc ChangeRun(ChangeRunRequest) returns (ChangeRunResponse) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:change" body: "*"};
+  }
+
   // Makes another run that is in the same place and has the same past. It is paused, and what
   // happens in one changes nothing in the other.
   rpc ForkRun(ForkRunRequest) returns (Run) {
@@ -116,6 +123,8 @@ enum Capability {
   CAPABILITY_FORK = 3;
   // SaveRun and RestoreRun.
   CAPABILITY_SAVE = 4;
+  // ChangeRun.
+  CAPABILITY_CHANGE = 5;
 }
 
 // What the core refuses to go beyond, so that no caller can use up the machine.
@@ -124,7 +133,7 @@ message Limits {
   uint32 runs = 1;
   // Phones in one run.
   uint32 phones = 2;
-  // The length of a scenario file.
+  // The length of a scenario file, with everything that is added to its run.
   uint64 scenario_octets = 3;
   // How much memory the events of one run may take, roughly. It can be up to twice as
   // much. The oldest are dropped first.
@@ -144,6 +153,8 @@ message Limits {
   uint32 turns = 10;
   // What the steps of one run tell its phones, one by one.
   uint32 phone_steps = 11;
+  // How often something can be added to one run.
+  uint32 changes = 12;
 }
 
 message CreateRunRequest {
@@ -163,7 +174,7 @@ message Run {
   uint64 end_ns = 4;
   // How many events there were so far. This is also the newest cursor.
   uint64 events = 5;
-  // The hash of the scenario, as in the manifest of a dataset.
+  // The hash of the scenario, as in the manifest of a dataset. What was added later is not in it.
   string scenario_sha256 = 6;
   uint64 seed = 7;
   uint32 gnbs = 8;
@@ -181,6 +192,8 @@ message Run {
   // The run that this one is a fork of. It may be deleted. Empty if this is no fork, and
   // also if this run was restored, because a saved run knows no names.
   string parent = 15;
+  // How often something was added to it. If it is not 0, the scenario alone gives another run.
+  uint32 changes = 16;
 }
 
 enum RunState {
@@ -236,6 +249,23 @@ message StepRequest {
     // such event. It is the `id` of an event, not a cursor.
     uint64 event = 4;
   }
+}
+
+message ChangeRunRequest {
+  string run = 1;
+  // A piece of a scenario file as in docs/scenarios.md, in YAML or JSON, with at least one of the
+  // sections `phones`, `groups`, `timeline` and `copies`. The last one is only for changes:
+  // `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. New phones do
+  // nothing until a step tells them to. All times count from now. Steps can be about every phone
+  // and group of the run.
+  string change = 2;
+}
+
+message ChangeRunResponse {
+  // The run right after that.
+  Run run = 1;
+  // The number of the event that stands for the change.
+  uint64 event = 2;
 }
 
 message ForkRunRequest {

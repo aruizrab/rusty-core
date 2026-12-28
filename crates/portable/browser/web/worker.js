@@ -22,7 +22,7 @@ again.port1.onmessage = play;
 
 const actions = {
   call({ id, method, request }) {
-    const answer = core.call(method, request);
+    const answer = core.call(method, request, performance.now());
     reply(id, { answer }, [answer.buffer]);
     // It may have started a run, or changed how fast one plays.
     look();

@@ -56,6 +56,25 @@ control() { # file with the output of the server, name of the server
   echo "$2 answers over REST and gRPC"
 }
 
+# People see the readme and the install script of main, so this takes those next to this script,
+# for this release.
+mkdir "$work/home" "$work/try"
+cp README.md "$work/try.md"
+steps=$(block try.md "Try it" 1)
+[[ $steps == "curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh"$'\n'* ]] ||
+  { echo "error: README.md does not begin with the install script" >&2; exit 1; }
+echo "$steps"
+steps="sh '$PWD/install.sh' --version $tag --verify"$'\n'${steps#*$'\n'}
+(
+  export HOME=$work/home SHELL=/bin/bash
+  (cd "$work/try" && bash -euo pipefail -c "$steps") | tee "$work/tried" | grep -v '^[0-9]'
+  bash -ic 'rusty-core --version' # In a new terminal.
+  sh install.sh --uninstall
+  [[ -z $(find "$HOME/.local" ! -type d -path '*rusty-core*') ]]
+)
+end=$(grep --fixed-strings '  end: ' README.md)
+grep --quiet --line-regexp --fixed-strings "$end" "$work/tried" || { echo "error: README.md shows another end: $end" >&2; exit 1; }
+
 name=rusty-core-$tag-$arch-unknown-linux-musl
 for file in "$name.tar.gz" SHA256SUMS; do
   curl --fail --silent --show-error --location --retry 3 --output "$work/$file" \
