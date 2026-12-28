@@ -11,6 +11,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rusty_core_node::Time;
 use rusty_core_server::Token;
@@ -21,6 +22,10 @@ use crate::{cannot_write_output, print, read, warn_if_others_can_read};
 
 /// Where `serve` listens without a configuration.
 const DEFAULT: &str = "http://127.0.0.1:5117";
+
+/// A line that comes sooner does not end a stream, because it can be there already when somebody
+/// enters several at once.
+const STREAM: Duration = Duration::from_secs(1);
 
 const USAGE: &str = "\
 Usage: rusty-core call [<option>...] [<call> [<field>=<value>...]]
@@ -318,7 +323,7 @@ struct Session {
 }
 
 impl Session {
-    /// Makes one call, which `is_alone` if standard input has no others. Ends early if `is_over`.
+    /// Makes one call, which `is_alone` if standard input has no others. A stream ends if `is_over`.
     fn make(
         &self,
         entered: &Entered,
@@ -363,7 +368,7 @@ impl Session {
             // Nobody wants the empty file, and it would be in the way of the next attempt.
             drop(std::fs::remove_file(path));
         }
-        done.map_err(|error| error.to_string())?;
+        done.map_err(|error| harmless(&error.to_string(), true))?;
         problem.map_or(Ok(()), Err)
     }
 
@@ -378,7 +383,8 @@ impl Session {
 
     fn format(&self, call: &Call, answer: &Value) -> String {
         if self.is_json {
-            return format!("{answer}\n");
+            // JSON has the same escapes, but needs them only for some of these letters.
+            return harmless(&answer.to_string(), false) + "\n";
         }
         let Shown::Fields(fields) = call.show(answer) else {
             return String::new();
@@ -427,10 +433,20 @@ impl Session {
                     Some(_) => {
                         // Set once there is a line that ends a stream.
                         let waiting = Cell::new(None);
+                        let since = Instant::now();
+                        let is_cut = Cell::new(false);
                         let done = self.make(&entered, false, || {
-                            is_terminal && is_there(&lines, &waiting)
+                            is_cut.set(
+                                is_terminal
+                                    && since.elapsed() >= STREAM
+                                    && is_there(&lines, &waiting),
+                            );
+                            is_cut.get()
                         });
                         next = waiting.take();
+                        if is_cut.get() {
+                            say("the stream ended here, because of the next line")?;
+                        }
                         done
                     }
                 },
@@ -579,6 +595,19 @@ fn rows(fields: Vec<(String, Shown)>) -> Vec<String> {
     lines
 }
 
+/// A text of a core in which nothing steers the terminal. Of all control characters, it can only
+/// keep the ends of lines.
+fn harmless(text: &str, has_lines: bool) -> String {
+    let letters = text.chars().map(|letter| {
+        if letter.is_control() && !(has_lines && letter == '\n') {
+            format!("\\u{:04x}", u32::from(letter))
+        } else {
+            letter.to_string()
+        }
+    });
+    letters.collect()
+}
+
 /// A value on one line.
 fn plain(value: &Shown) -> String {
     match value {
@@ -620,6 +649,18 @@ fn write_error(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_from_a_core_steers_the_terminal() {
+        let text = "\u{1b}]0;x\u{7}\n\u{7f}\u{9b}2Jäöü";
+        let shown = "\\u001b]0;x\\u0007\n\\u007f\\u009b2Jäöü";
+        assert_eq!(harmless(text, true), shown);
+        assert_eq!(harmless(text, false), shown.replace('\n', "\\u000a"));
+        // For JSON, it stays the same text.
+        let json = harmless(&Value::from(text).to_string(), false);
+        assert!(!json.contains(char::is_control), "{json}");
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), text);
+    }
 
     #[test]
     fn long_texts_get_lines_of_80_letters() {

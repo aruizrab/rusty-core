@@ -25,7 +25,7 @@ use rusty_core_setup::AnyNode;
 
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print,
-    record::{Readers, Recording},
+    record::{Options, Recording},
     sim::{Printer, conclude},
 };
 
@@ -130,7 +130,7 @@ impl Core {
     fn arrive(
         &mut self,
         is_fork: bool,
-        recording: Option<&mut Recording<'_>>,
+        recording: Option<&mut Recording>,
         interrupted: &AtomicBool,
     ) -> Result<(), String> {
         let mut recorder = recording.map(Recording::observer);
@@ -180,8 +180,8 @@ fn session(
         format!("cannot record in {}: {error}", directory.display())
     };
     let start = |directory| {
-        let new = |create| Recorder::new(&scenario, &yaml, &names, &addresses, create);
-        Recording::start(directory, Readers::Usual, new)
+        let new = |create| Recorder::new(&scenario, &yaml, names.clone(), addresses, create);
+        Recording::start(directory, &Options::simulation(1), new)
     };
     // Before there is a directory, which has to go if somebody interrupts.
     let interrupted = interrupts()?;
@@ -226,11 +226,13 @@ fn session(
     let (Some(directory), Some(mut recording)) = (directory, recording.take()) else {
         return result;
     };
-    if let Some(parent) = playback.parent() {
-        recording.recorder().forked_from(parent.clone());
-    }
-    if !playback.has_ended() {
-        recording.recorder().stopped_at(playback.moment());
+    if let Some(recorder) = recording.recorder() {
+        if let Some(parent) = playback.parent() {
+            recorder.forked_from(parent.clone());
+        }
+        if !playback.has_ended() {
+            recorder.stopped_at(playback.moment());
+        }
     }
     // A run that did not end as it should is worth keeping too.
     let checksum = recording.finish().map_err(cannot_record)?;
@@ -258,7 +260,7 @@ enum Command {
 struct Session<'a> {
     core: Core,
     printer: Printer<'a, BufWriter<StdoutLock<'static>>>,
-    recording: Option<Recording<'a>>,
+    recording: Option<Recording>,
     /// Where it is recorded.
     directory: Option<&'a Path>,
     input: Receiver<String>,
@@ -407,7 +409,10 @@ impl Session<'_> {
             None => work(&mut self.core, &mut self.printer),
         };
         self.printer.flush().map_err(cannot_write_output)?;
-        let problem = self.recording.as_ref().and_then(Recording::problem);
+        if let Some(recording) = &mut self.recording {
+            recording.flush();
+        }
+        let problem = self.recording.as_mut().and_then(Recording::problem);
         problem.map_or(Ok(done), |error| Err(format!("cannot record: {error}")))
     }
 

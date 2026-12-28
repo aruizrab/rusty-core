@@ -41,6 +41,10 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// time in a run to pass, so then something is wrong.
 const ANSWER: Duration = Duration::from_secs(60);
 
+/// The most that is read of one answer, or of one line of a stream. A core uses less memory for
+/// all of them together.
+const MOST: usize = 128 << 20;
+
 /// How often a stream looks whether somebody wants it to end.
 const LOOK: Duration = Duration::from_millis(50);
 
@@ -297,7 +301,8 @@ impl Client {
     }
 
     /// Makes a call with these fields, and gives each answer to `each` until that breaks off. For
-    /// a call that is no stream, there is one. While it waits, it ends as soon as `is_over`.
+    /// a call that is no stream, there is one. A stream ends as soon as `is_over`. Any other call
+    /// goes on, or nobody would know whether the core has done it.
     ///
     /// # Errors
     ///
@@ -311,6 +316,7 @@ impl Client {
     ) -> Result<(), Failure> {
         let request = self.request(call, fields)?;
         self.runtime.block_on(async {
+            let is_over = || call.is_stream() && is_over();
             let asked = self.ask(request);
             let Some(response) = unless(&is_over, asked).await else {
                 return Ok(());
@@ -475,16 +481,34 @@ async fn unless<T>(is_over: &impl Fn() -> bool, work: impl Future<Output = T>) -
 struct Answer {
     is_success: bool,
     body: Incoming,
-    /// What has come of the next line.
+    /// What has come of the answer, or of the next line of a stream.
     rest: Vec<u8>,
 }
 
 impl Answer {
     async fn whole(&mut self) -> Result<Value, Failure> {
-        let whole = timeout(ANSWER, (&mut self.body).collect()).await;
-        let whole = whole.map_err(|_| Failure::Connection(late()))?;
-        let whole = whole.map_err(broken)?;
-        parse(&whole.to_bytes())
+        let whole = timeout(ANSWER, async {
+            while self.more().await? {}
+            Ok(())
+        });
+        whole
+            .await
+            .unwrap_or_else(|_| Err(Failure::Connection(late())))?;
+        parse(&self.rest)
+    }
+
+    /// Reads some more, and returns whether there was any.
+    async fn more(&mut self) -> Result<bool, Failure> {
+        let Some(frame) = self.body.frame().await else {
+            return Ok(false);
+        };
+        if let Ok(data) = frame.map_err(broken)?.into_data() {
+            if self.rest.len() + data.len() > MOST {
+                return Err(Failure::Answer("it is too long".to_owned()));
+            }
+            self.rest.extend_from_slice(&data);
+        }
+        Ok(true)
     }
 
     /// The next line, or nothing if there is none.
@@ -498,14 +522,12 @@ impl Answer {
                 return parse(&line).map(Some);
             }
             new = self.rest.len();
-            match self.body.frame().await {
-                Some(frame) => {
-                    if let Ok(data) = frame.map_err(broken)?.into_data() {
-                        self.rest.extend_from_slice(&data);
-                    }
-                }
-                None if self.rest.is_empty() => return Ok(None),
-                None => return Err(Failure::Answer("it ends in the middle".to_owned())),
+            if !self.more().await? {
+                return if self.rest.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(Failure::Answer("it ends in the middle".to_owned()))
+                };
             }
         }
     }

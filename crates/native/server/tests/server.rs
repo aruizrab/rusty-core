@@ -730,22 +730,75 @@ fn the_client_trusts_only_the_certificates_that_it_got() {
     ask(format!("http://{}/", open.address), None).unwrap();
 }
 
-#[test]
-fn the_client_notices_a_stream_that_ends_in_the_middle_of_a_line() {
+/// Something else than a core, which answers one call with `text`, again and again if it is
+/// `endless`. Returns its address.
+fn pretend(text: &'static str, endless: bool) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
         let (mut connection, _) = listener.accept().unwrap();
         let mut head = BufReader::new(connection.try_clone().unwrap()).lines();
         while !head.next().unwrap().unwrap().is_empty() {}
-        let body = "{\"result\": {\"cursor\": \"1\"}}\n{\"result";
-        let length = body.len();
-        write!(
-            connection,
-            "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}"
-        )
-        .unwrap();
+        write!(connection, "HTTP/1.1 200 OK\r\n").unwrap();
+        if endless {
+            write!(connection, "\r\n").unwrap();
+            // Until the client has enough.
+            while connection.write_all(text.as_bytes()).is_ok() {}
+        } else {
+            let length = text.len();
+            write!(connection, "Content-Length: {length}\r\n\r\n{text}").unwrap();
+        }
     });
+    (address, server)
+}
+
+#[test]
+fn only_a_stream_ends_early() {
+    for (name, expected) in [("GetRun", 1), ("StreamEvents", 0)] {
+        let (address, server) = pretend("{\"result\": {}}\n", false);
+        let token = Token::new(TOKEN.to_owned()).unwrap();
+        let client = Client::new(&address, token, None).unwrap();
+        let calls = calls();
+        let call = calls.iter().find(|call| call.name() == name).unwrap();
+        let run = ("run".to_owned(), "run-1".to_owned());
+        let mut answers = 0;
+        let each = |_| {
+            answers += 1;
+            ControlFlow::Continue(())
+        };
+        client.call(call, &[run], || true, each).unwrap();
+        assert_eq!(answers, expected, "{name}");
+        // It waits forever if nobody asks for the stream.
+        drop(server);
+    }
+}
+
+#[test]
+fn the_client_does_not_read_without_end() {
+    const SPACES: &str = match std::str::from_utf8(&[b' '; 1 << 20]) {
+        Ok(spaces) => spaces,
+        Err(_) => panic!(),
+    };
+    for name in ["ListRuns", "StreamEvents"] {
+        let (address, server) = pretend(SPACES, true);
+        let token = Token::new(TOKEN.to_owned()).unwrap();
+        let client = Client::new(&address, token, None).unwrap();
+        let calls = calls();
+        let call = calls.iter().find(|call| call.name() == name).unwrap();
+        let run = ("run".to_owned(), "run-1".to_owned());
+        let fields = if call.is_stream() { vec![run] } else { vec![] };
+        let failure = client.call(call, &fields, || false, |_| ControlFlow::Continue(()));
+        drop(client);
+        server.join().unwrap();
+        let failure = failure.unwrap_err().to_string();
+        assert!(failure.ends_with("it is too long"), "{name}: {failure}");
+    }
+}
+
+#[test]
+fn the_client_notices_a_stream_that_ends_in_the_middle_of_a_line() {
+    let body = "{\"result\": {\"cursor\": \"1\"}}\n{\"result";
+    let (address, server) = pretend(body, false);
     let token = Token::new(TOKEN.to_owned()).unwrap();
     let client = Client::new(&address, token, None).unwrap();
     let calls = calls();

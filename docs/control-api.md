@@ -142,7 +142,8 @@ rusty-core call save-run run=run-1 --to run.json                # The same file 
 - If a call fails, the reason is on standard error, and the exit code is 1. It is 2 if the options name no such call or field, or
   if a field is missing or there twice.
 
-Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream. From a file or another program, it
+Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream that has run for a
+second. Any other call is finished before the next line, so several lines can be pasted at once. From a file or another program, it
 stops at the first call that fails, and says in which line it is:
 
 ```sh
