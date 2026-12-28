@@ -211,7 +211,8 @@ impl Simulation {
             node.copied().ok_or(SetupError::UnknownName)
         };
         let faults = Faults::new(scenario, first, find)?;
-        Ok((Timeline::new(scenario, first, fresh, find)?, faults))
+        let now = self.sim.now();
+        Ok((Timeline::new(scenario, first, fresh, find, now)?, faults))
     }
 
     /// Makes every phone remember what it sent last, so that it can replay that if somebody

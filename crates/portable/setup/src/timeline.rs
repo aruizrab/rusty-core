@@ -111,6 +111,7 @@ pub(crate) struct Command {
 /// Collects what happens when.
 struct Plan<'a> {
     scenario: &'a Scenario,
+    now: Time,
     moments: Vec<Moment>,
 }
 
@@ -121,13 +122,14 @@ enum Turn {
     /// What comes back, because it can go away again then.
     Undone,
     /// What is wrong with links from the start, which also strikes what nodes send as they start.
+    /// The same for what is added to a run and strikes from now on.
     LinksAtStart,
     Begun,
 }
 
 impl Timeline {
     /// Prepares the steps of a scenario, whose first one has the number `first`. In `sim`, every
-    /// core function and gNB is as it starts. Only [`Timeline::ready`] puts them in order.
+    /// core function and gNB is as it starts. The run is at `now`. Only [`Timeline::ready`] puts them in order.
     ///
     /// # Errors
     ///
@@ -137,9 +139,11 @@ impl Timeline {
         first: u32,
         sim: &Sim<AnyNode, Between>,
         find: impl Fn(&Name) -> Result<NodeId, SetupError>,
+        now: Time,
     ) -> Result<Self, SetupError> {
         let mut plan = Plan {
             scenario,
+            now,
             moments: Vec::new(),
         };
         for (step, number) in scenario.timeline.values().zip(first..) {
@@ -291,7 +295,7 @@ impl Plan<'_> {
     ) -> Result<(), SetupError> {
         let at = Time::ZERO.after(step.at);
         let turn = match step.what {
-            What::Messages(_) if at == Time::ZERO => Turn::LinksAtStart,
+            What::Messages(_) if at == self.now => Turn::LinksAtStart,
             _ => Turn::Begun,
         };
         let mut happens = |happens| {

@@ -495,6 +495,11 @@ impl Problems {
         });
     }
 
+    /// Whether this is about something that is added to a run.
+    const fn has_known(&self) -> bool {
+        self.known_lines > 0
+    }
+
     /// Whether this is in what the run has already.
     fn is_known(&self, at: Location) -> bool {
         at.line() <= self.known_lines

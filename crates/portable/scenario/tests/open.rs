@@ -268,6 +268,27 @@ fn a_taken_name_is_the_only_problem() {
     assert_eq!(no_map, ["1 expected mapping start"]);
 }
 
+/// A policy starts while one of the run is still there, and the run has that one on its last line.
+#[test]
+fn what_the_run_has_is_only_wrong_because_of_the_piece() {
+    let policy = |name: &str, at: &str| {
+        format!(
+            "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}}}}"
+        )
+    };
+    let yaml = EXAMPLE.replace("network:", "network:\n  pcf: {}");
+    let open = OpenScenario::parse(&yaml).unwrap();
+    let grown = open.add(&policy("b", "5ms"), NOW).unwrap().grown;
+    let found = problems(&grown, &policy("a", "0ms"));
+    assert_eq!(found.len(), 1);
+    assert!(found[0].starts_with("1 "), "{found:?}");
+    // It cannot get such a function either.
+    assert_eq!(
+        problems(&example(), &policy("a", "0ms")),
+        ["1 the network of the run has no pcf, and that cannot change"]
+    );
+}
+
 #[test]
 fn what_was_added_stays() {
     let open = example();

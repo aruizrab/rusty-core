@@ -761,6 +761,9 @@ impl File {
                     (For::Function(function), _) if function != name.as_str() => {
                         format!("only `{function}` can do this")
                     }
+                    (For::Function(_) | For::Links, _) if problems.has_known() => {
+                        format!("the network of the run has no {name}, and that cannot change")
+                    }
                     (For::Function(_) | For::Links, _) => {
                         format!("the network has no {name}, so add `{name}: {{}}` to `network`")
                     }

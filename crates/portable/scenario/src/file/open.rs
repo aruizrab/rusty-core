@@ -174,10 +174,7 @@ impl OpenScenario {
         let mut text = "\n".repeat(usize::try_from(known_lines).unwrap_or(usize::MAX));
         text.push_str(yaml);
         let mut piece: PieceFile = read(&text).map_err(|problem| vec![shift(problem)])?;
-        let mut problems = Problems {
-            known_lines,
-            ..Problems::default()
-        };
+        let mut problems = Problems::default();
         self.file.fill_copies(&mut piece, &mut problems);
         piece.move_to(now);
 

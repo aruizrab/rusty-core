@@ -310,6 +310,31 @@ fn new_phones_can_go_from_one_gnb_to_another() {
     check_repeats(&yaml, [&group, restart, LEAVE, &more]);
 }
 
+/// Somebody can add it between two messages of the same moment.
+#[test]
+fn a_fault_begins_before_it_strikes() {
+    let yaml = PING.replace("at: 1s", "at: 0s");
+    let mut has_struck = false;
+    for steps in 0..60 {
+        let mut playback = start(&yaml);
+        let mut lines = Lines::new(&playback);
+        playback.advance(Until::Steps(steps), u64::MAX, &mut lines);
+        let piece = "timeline: {odd: {at: 0s, for: 1ns, who: {interface: n2}, do: drop}}";
+        change(&mut playback, piece, &mut lines);
+        let soon = playback.place().time.after(Duration::from_millis(10));
+        playback.advance(Until::Time(soon), u64::MAX, &mut lines);
+        let place = |name: &str| lines.json().position(|row| row["name"] == name);
+        let began = lines
+            .json()
+            .position(|row| row["name"] == "Began" && row["data"]["step"] == "odd");
+        let struck = place("Dropped");
+        assert!(began.is_some());
+        assert!(struck.is_none_or(|struck| Some(struck) > began), "{steps}");
+        has_struck |= struck.is_some();
+    }
+    assert!(has_struck);
+}
+
 /// Its phones wait at the beginning of their way until somebody tells them to register.
 #[test]
 fn a_phone_leaves_when_it_registers() {
