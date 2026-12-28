@@ -33,7 +33,7 @@ pub use live::{
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
-pub use timeline::{NamedStep, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
+pub use timeline::{NamedStep, PhoneRate, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it
@@ -331,6 +331,8 @@ pub enum MisbehaviorKind {
     Malformed,
     /// It sends messages protected with keys that the core does not have.
     WrongKeys,
+    /// It says that it comes from another gNB, to take over the connection of a phone that does.
+    TakeOver,
 }
 
 /// The data session that a phone asks for.

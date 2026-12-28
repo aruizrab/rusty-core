@@ -161,6 +161,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),
         nssf: None,
+        pcf: None,
         smfs: [].into(),
     });
     let mut sim = Sim::with_hook(1, Between::default());
@@ -705,7 +706,7 @@ fn knows_what_a_phone_that_misbehaved_at_the_same_time_does_with_a_data_session(
         "network_deregister",
     ];
     let mut outcomes = [0; 2];
-    for how in ["replay", "flood", "malformed", "wrong_keys"] {
+    for how in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
         for order in orders(&STEPS, 3) {
             let first = ["at: 1500ms, do: open_session".to_owned()].into_iter();
             let steps = [how, "register"].into_iter().chain(order);
