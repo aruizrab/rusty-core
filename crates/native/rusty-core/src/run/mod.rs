@@ -3,11 +3,8 @@
 //! One thread runs all functions (ADR 15). Others only read the sockets.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,17 +14,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusty_core_codec::traffic::{IpPacket, TunnelDatagram};
 use rusty_core_dataset::{CurrentMetrics, Recorder};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, Problem, SctpChoice};
+use rusty_core_scenario::{Access, Configuration, KeyFile, LiveCapture, SctpChoice};
 use rusty_core_sctp::Config;
 use rusty_core_setup::{
     AMF, AnyNode, Between, Event, INTERNET, LiveCore, Message, Timer, UPF, outside_address,
 };
 use rusty_core_sim::{Outbound, Sim};
 use rusty_core_smf as smf;
-use rusty_core_transport::{Choice, Report, Settings, Transport};
+use rusty_core_transport::{Choice, Settings, Transport};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use crate::record::{Readers, Recording};
+use crate::{explain, read, warn, warn_if_others_can_read};
 use randomness::System;
 
 mod brevity;
@@ -65,13 +63,7 @@ pub(crate) fn run(
     let parsed = Configuration::parse(&yaml).map_err(|found| explain(configuration, &found))?;
     let secrets = read(keys)?;
     let secrets = KeyFile::parse(&secrets, &parsed).map_err(|found| explain(keys, &found))?;
-    if others_can_read(keys) {
-        warn(format_args!(
-            "other users of this machine can read {0}, which holds keys. \
-             To solve it, run chmod 600 {0}",
-            keys.display()
-        ));
-    }
+    warn_if_others_can_read(keys, "keys");
     warn_about_others(&parsed, configuration);
     if let Some(directory) = directory {
         warn(format_args!(
@@ -309,6 +301,7 @@ fn serve(
             complaints.lost_on_n6 += content.lost_on_n6;
             complaints.on_n3.take(&mut content.strangers);
             complaints.on_n2.take(&mut connections.strangers);
+            complaints.unproven.take(&mut connections.unproven);
             for (interface, text) in complaints.report(started.elapsed()) {
                 observers.printer.note(interface, &text, sim.now());
             }
@@ -316,11 +309,7 @@ fn serve(
                 observers.printer.note("n6", &text, sim.now());
             }
             for report in content.n2 {
-                let news = match report {
-                    Report::Status(status) => vec![News::Note(status.to_string())],
-                    Report::Event(event) => connections.handle(event),
-                };
-                tell(sim, news, observers);
+                tell(sim, connections.take(report), observers);
             }
             for (from, octets) in content.n3 {
                 tunnels.received(from, &octets);
@@ -478,17 +467,6 @@ fn sctp_config() -> Config {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// What is wrong with a file, one problem per line.
-fn explain(path: &Path, problems: &[Problem]) -> String {
-    let file = path.display();
-    let lines: Vec<_> = problems.iter().map(|it| format!("{file}:{it}")).collect();
-    lines.join("\n")
-}
-
 /// What a recording reveals about phones.
 const fn personal_data(capture: &LiveCapture) -> &'static str {
     match (capture.real_identities, capture.user_packets) {
@@ -550,21 +528,11 @@ fn is_local(configuration: &Configuration) -> bool {
     configuration.n3_address.is_loopback() && n2.iter().all(IpAddr::is_loopback)
 }
 
-fn others_can_read(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0)
-}
-
-fn warn(text: fmt::Arguments<'_>) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the core matters more than a warning that nobody can read"
-    )]
-    let _ = writeln!(io::stderr(), "warning: {text}");
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::net::Ipv4Addr;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::process;
 
     const KEYS: &str = "format: 1\nsubscribers: [{supi: imsi-999700000000001, \

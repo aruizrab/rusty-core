@@ -7,14 +7,14 @@ use std::io;
 use prost::Message as _;
 use rusty_core_dataset::{INTERFACES, KINDS, Row, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent};
-use rusty_core_setup::{AnyNode, Event, Message, Timer};
+use rusty_core_setup::{Antenna, AnyNode, Event, Message, Timer};
 
 use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};
 
 /// The most events that one answer looks at, so that a filter that fits nothing does not keep
 /// others waiting.
-const MAX_SEEN: usize = 4096;
+pub(crate) const MAX_SEEN: usize = 4096;
 /// An answer is complete once its events have this many octets. Clients of gRPC refuse messages
 /// of more than 4 MiB unless told otherwise, and no event is nearly as long.
 const MAX_OCTETS: usize = 256 << 10;
@@ -38,11 +38,12 @@ pub(crate) struct Events {
 impl Events {
     pub(crate) const fn new(
         faults: Vec<String>,
+        antennas: BTreeMap<NodeId, Antenna>,
         names: BTreeMap<NodeId, String>,
         max_octets: usize,
     ) -> Self {
         Self {
-            rows: Rows::new(faults),
+            rows: Rows::new(faults, antennas),
             names,
             kept: VecDeque::new(),
             dropped: 0,

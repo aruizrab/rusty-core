@@ -116,7 +116,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 
 | `kind` | Means | `cause` |
 |---|---|---|
-| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones | None, or the `fault` that made it start again |
+| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again |
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived | Its `sent` row, or the last `fault` that struck it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
@@ -126,7 +126,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
-Apart from the number of a node that starts, `octets` and `data` are only where a message is
+Apart from what a node says when it starts, `octets` and `data` are only where a message is
 sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow
 `cause` or `timer` to get them for the other rows.
 
@@ -151,8 +151,8 @@ is the number of the node, as in its `started` row.
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
-| `namf`, `nausf`, `nnssf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone, the AMF, an SMF or the NSSF | What the [step](scenarios.md#steps) or [outage](scenarios.md#slices) makes it do |
+| `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What the [step](scenarios.md#steps), [outage](scenarios.md#slices-that-go-away) or [change of policy](scenarios.md#policies-that-change) makes it do |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 
@@ -176,6 +176,17 @@ registers on. `data` has:
 | `gnb` | The number of its gNB, as in the `started` row of that node, whether it has a connection or not |
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
 | `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
+
+If the scenario has the section [`radio`](scenarios.md#movement), `data` in the `started` row of each gNB has its `antenna`:
+
+| Field | Says |
+|---|---|
+| `position` | Where it is, as above |
+| `height` | Its height above the ground, in meters |
+| `coverage` | Up to which `distance` on the ground, in centimeters, the average `rsrp` is at least -70 dBm, -80 dBm and so on down to -120 dBm. Levels that it does not reach anywhere are left out |
+
+The average is that of the [radio model](scenarios.md#movement), over all obstacles that there could be. What a phone receives in the run
+depends on the obstacles of its seed.
 
 These numbers have signs. For example, this shows the way of a phone with
 [DuckDB](https://duckdb.org):

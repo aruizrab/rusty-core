@@ -21,7 +21,7 @@ everything that happens, and to do it again. Rusty Core is built for that. It is
 base stations (gNBs), for research, for testing, and for data to train AI and machine learning models on.
 
 - **A whole network in one program.** One command starts the core, the gNBs and the phones. There is no kernel
-  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 15 MB.
+  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 25 MB.
 - **Runs become datasets.** Get [every message and event](docs/datasets.md) as Parquet, captures for Wireshark, and
   measurements. Inject faults or phones that misbehave, and the data [labels what followed](docs/datasets.md#labels).
 - **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
@@ -33,8 +33,8 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 - **Real protocols.** NAS, NGAP, XnAP, PFCP and GTP-U messages are encoded as 3GPP specifies. The radio itself and the
   calls between core functions are not encoded yet. [UERANSIM and PacketRusher](docs/run.md), two simulators that others
   wrote, connect to the core in tests of every change.
-- **Next: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
-  a person. This is [planned](docs/goals.md#ai-agents-operate-the-core), and not there yet.
+- **Planned: AI agents at the controls.** An agent will inspect and operate the core through MCP, with the same actions as
+  a person. This is a [later goal](docs/goals.md#ai-agents-operate-the-core), and not there yet.
 
 > [!WARNING]
 > **Not for production.** Rusty Core is pre-alpha and made for labs. Do not give it real subscribers. File formats
@@ -44,10 +44,10 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 
 | On `main` | Planned, not there yet |
 |---|---|
-| AMF, SMF, UPF, AUSF, UDM and NSSF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
+| AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
 | IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
-| Phones that move, with handovers over Xn and N2 | [Policies that change during a run](docs/goals.md#slices-and-policies-change-during-a-run) |
+| Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/143) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
 The [roadmap](ROADMAP.md) has the rest.
@@ -101,7 +101,7 @@ branch `main` made it. It does not notice an older release under a new name, but
 `--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM).
 `sha256sum --check --ignore-missing SHA256SUMS` finds a broken download, but does not show who made it.
 
-There is also a [container image](docs/container.md), which is signed in the same way.
+Releases after v0.2.0 also have a [container image](docs/container.md#verify), signed in the same way.
 
 ## Documentation
 
@@ -112,6 +112,7 @@ The [documentation](docs/README.md) is in this repository, so each release has t
 | Try it | [Quick start](docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
+| Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
 | See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |
 

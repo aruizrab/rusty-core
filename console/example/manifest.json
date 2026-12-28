@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "version": "0.2.0+54d8f5bbac76",
-  "commit": "54d8f5bbac763da9e21a1295b90adf71c4c5c5c8",
+  "version": "0.2.0+6c290d1c3356",
+  "commit": "6c290d1c3356238d47ce8987be571c8d95a44cfa",
   "scenario": "ebcf9f85e33e224cfa7f6ad41b5df817e5ae95568179e3eb6e19ec8edaeb3763",
   "seed": 7,
   "tables": {
@@ -10,12 +10,12 @@
   },
   "files": {
     "events.jsonl": {
-      "octets": 578158,
-      "sha256": "199e3fdd0bd7ba591b8b21c4f531b9b7a85f2dc7e20bbbf1eeeb9ecc6c8e8eb9"
+      "octets": 584104,
+      "sha256": "82319fb336d3d7a71e5f5c22702c8b999d254f9a8b666d2511ee3728c87f37eb"
     },
     "events.parquet": {
-      "octets": 36407,
-      "sha256": "27a2f191f3cfd483aff62467d1d5d0ea742a7e8d3c05215dc6bbc547253fed04"
+      "octets": 36191,
+      "sha256": "550065134b6c9daf53e8718a089509a4d1c56d2d74f32fff732b292631c4f0cc"
     },
     "metrics.txt": {
       "octets": 76388,
