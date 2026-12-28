@@ -184,7 +184,7 @@ impl Simulation {
     /// # Errors
     ///
     /// If something new cannot be simulated. Then nothing has changed. This is impossible for
-    /// most of what [`OpenScenario::add`](scenario::OpenScenario::add) accepts.
+    /// most of what [`OpenScenario::add`](rusty_core_scenario::OpenScenario::add) accepts.
     pub fn change(
         &mut self,
         added: &Added,
