@@ -1,0 +1,31 @@
+name: Issue labels
+
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled, closed]
+
+permissions: {}
+
+# Only the latest run matters, because each one reads the issue as it is then.
+# Tracking has a group of its own, where no run may replace another.
+concurrency:
+  group: issue-labels-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the labels of an issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-issue-labels.sh "$ISSUE"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}

@@ -65,6 +65,30 @@ expect "a milestone is updated if it exists and created if not" "1 -X PATCH repo
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
 
+labelled() { # state, labels, comment of the workflow if there is one: what the check does
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    if [[ $* == *'-X '* ]]; then
+      if [[ $* == *DELETE* ]]; then echo delete; else grep -o '^- .*' <<<"${*: -1}" | tr -d '`' | cut -d' ' -f2- | paste -sd ';'; fi >&3
+    elif [[ $2 == --paginate ]]; then
+      echo "$comment"
+    else
+      jq -nc --arg state "$state" --arg labels "$labels" '{$state, labels: [$labels | split(" ")[] | {name: .}]}'
+    fi
+  }
+  export -f gh
+  state=$1 labels=$2 comment=${3:-} GH_REPO=a/b bash -c 'export state labels comment; scripts/check-issue-labels.sh 1' 3>&1
+  unset -f gh
+}
+expect "an issue in triage may lack labels" "" "$(labelled open status:triage)"
+expect "a complete issue gets no comment" "" "$(labelled open 'status:ready type:bug priority:low area:amf area:smf')"
+expect "what is missing is named" "exactly one type: label;exactly one priority: label;at least one area: label" \
+  "$(labelled open status:ready)"
+expect "two priorities are one too many" "exactly one priority: label" \
+  "$(labelled open 'status:blocked type:bug priority:low priority:high area:amf')"
+expect "the comment goes when nothing is missing" delete "$(labelled open 'status:ready type:bug priority:low area:amf' 7)"
+expect "a closed issue is left alone" "" "$(labelled closed status:ready)"
+
 # scripts/prepare-release.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
 version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)

@@ -7,7 +7,11 @@ process: fix it on the spot.
 ## Issues
 
 Every change starts from an issue, except Dependabot updates. Search for an
-existing one first. An issue has:
+existing one first. Report a security problem [privately](../SECURITY.md), never in an issue.
+
+An issue says what the fields of the matching [form](../.github/ISSUE_TEMPLATE) ask for, with acceptance criteria
+that somebody can check without having seen your conversation, and the clause of the specification where it follows
+one. It also has:
 
 | | Labels | Rule |
 |---|---|---|
@@ -90,6 +94,9 @@ mechanical parts:
 - a pull request copies the type, area, priority and milestone of its issue.
 
 It cannot do this for pull requests from forks, so a maintainer does.
+
+When an issue past triage lacks a type, a priority or an area, or has two types or priorities, [another
+workflow](../.github/workflows/issue-labels.yml) says so in a comment there, and removes it once that is put right.
 
 ## Comments
 
