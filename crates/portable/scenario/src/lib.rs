@@ -11,7 +11,6 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
-use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
@@ -23,16 +22,18 @@ mod groups;
 mod live;
 mod radio;
 mod server;
+mod timeline;
 mod traffic;
 
-pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
-pub use groups::{Arrival, ArrivalPattern, Group};
+pub use faults::{FaultInterface, MessageEffect, MessageFault};
+pub use groups::Group;
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
+pub use timeline::{NamedStep, PhoneRate, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 
 /// A validated experiment. Together with the version of the program, it
@@ -62,12 +63,9 @@ pub struct Scenario {
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
-    /// What happens to the listed phones, in order. Steps at the same time keep this
-    /// order. [`Scenario::every_step`] also has those of the groups.
-    pub timeline: Vec<Step>,
-    /// What goes wrong on purpose, by name.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub faults: BTreeMap<Name, Fault>,
+    /// Everything that happens, by the name of the step. [`Scenario::every_step`] says what that is
+    /// for each phone.
+    pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
     /// When the run ends.
@@ -97,69 +95,15 @@ pub struct Network {
     pub security: Security,
 }
 
-/// The network slice selection function (NSSF).
+/// The network slice selection function (NSSF). Steps make slices go away.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
-pub struct Nssf {
-    /// When slices are not there, sorted. No two take the same slice away in the same place at
-    /// the same time.
-    pub outages: Vec<Outage>,
-}
+pub struct Nssf {}
 
-/// A time during which a slice is not there.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[non_exhaustive]
-pub struct Outage {
-    /// When it goes away, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub from: Duration,
-    /// When it comes back. Never if absent.
-    #[serde(
-        serialize_with = "as_nanos_if_there",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub until: Option<Duration>,
-    /// The slice, one of [`Network::slices`].
-    pub slice: Snssai,
-    /// The tracking areas where it goes away. Everywhere if absent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tracking_areas: Option<BTreeSet<Tac>>,
-}
-
-/// The policy control function (PCF).
+/// The policy control function (PCF). Steps make it decide something else.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
-pub struct Pcf {
-    /// When it decides something else for a slice, sorted. No two are about the same slice at the
-    /// same time.
-    pub changes: Vec<PolicyChange>,
-}
-
-/// A time during which the data sessions of a slice may do something else.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[non_exhaustive]
-pub struct PolicyChange {
-    /// When it starts, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub from: Duration,
-    /// When it ends. Never if absent.
-    #[serde(
-        serialize_with = "as_nanos_if_there",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub until: Option<Duration>,
-    /// The slice, one of [`Network::slices`].
-    pub slice: Snssai,
-    /// The most that a data session may send, if that is different.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uplink: Option<BitRate>,
-    /// The most that it may receive, if that is different.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub downlink: Option<BitRate>,
-    /// How its traffic is treated, if that is different.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub five_qi: Option<FiveQi>,
-}
+pub struct Pcf {}
 
 /// A simulated base station with one cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -208,20 +152,6 @@ pub struct Phone {
     /// phone has it.
     #[serde(skip)]
     pub movement: Option<Box<Movement>>,
-}
-
-/// One entry of the timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
-pub struct Step {
-    /// Virtual time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub at: Duration,
-    /// The phone it concerns: a key of [`Scenario::every_phone`].
-    pub phone: Name,
-    /// What happens.
-    #[serde(rename = "do")]
-    pub action: Action,
 }
 
 /// When the run ends.
@@ -381,8 +311,9 @@ pub enum Action {
 pub struct Misbehavior {
     /// What it does.
     pub how: MisbehaviorKind,
-    /// How many messages it sends.
-    pub count: u32,
+    /// How many messages it sends. Until the end of the run if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
     /// The time between two messages.
     #[serde(serialize_with = "as_nanos")]
     pub every: Duration,
@@ -457,8 +388,10 @@ pub struct Size {
     pub phones: u64,
     /// The gNBs.
     pub gnbs: usize,
-    /// The faults.
+    /// The steps that strike messages, or that restart or disconnect a node.
     pub faults: usize,
+    /// What phones are told to do, one by one.
+    pub phone_steps: u64,
     /// All entries in the lists of gNBs that groups and gNBs have.
     pub listed_gnbs: usize,
     /// The most points that a phone passes on its way.
@@ -488,7 +421,7 @@ fn is_only_parquet(tables: &[TableFormat]) -> bool {
     tables == TableFormat::DEFAULT
 }
 
-/// Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.
+/// Name of a gNB, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
@@ -577,8 +510,8 @@ impl Scenario {
     ///
     /// # Errors
     ///
-    /// Returns the first syntax or type error.
-    pub fn size(yaml: &str) -> Result<Size, Problem> {
+    /// Returns the first syntax or type error, or what is different in an older format.
+    pub fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
         file::size(yaml)
     }
 

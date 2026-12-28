@@ -235,10 +235,8 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
-        if let (Some(ambr), Some(context)) =
-            (request.ue_ambr, self.handovers.contexts.get_mut(&ran_ue_id))
-        {
-            context.ambr = Some(ambr);
+        if let Some(limit) = request.ue_ambr {
+            self.connections.set_limit(ran_ue_id, limit);
         }
         // The phone gets this one also if no session can be set up.
         if let (Some(phone), Some(nas)) = (connection.phone, request.nas) {

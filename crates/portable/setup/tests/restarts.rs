@@ -26,7 +26,7 @@ fn scenario(phones: &[&str], timeline: &str, faults: &str, stop: u32) -> Scenari
     });
     let phones: String = phones.collect();
     let yaml = format!(
-        "format: 1
+        "format: 2
 seed: 1
 network: {{plmn: 999-70, slices: [\"1\"], nssf: {{}}, pcf: {{}}}}
 gnbs:
@@ -36,7 +36,6 @@ phones:
 {phones}
 timeline:
 {timeline}
-faults:
 {faults}
 capture: {{interfaces: []}}
 stop: {{at: {stop}s}}
@@ -48,7 +47,7 @@ stop: {{at: {stop}s}}
 /// Steps of a phone, at these milliseconds.
 fn steps(phone: &str, steps: &[(u32, &str)]) -> Vec<(u32, String)> {
     let line = |(at, action): &(u32, &str)| {
-        let step = format!("  - {{at: {at}ms, phone: {phone}, do: {action}}}\n");
+        let step = format!("  {phone}-{at}: {{at: {at}ms, who: {phone}, do: {action}}}\n");
         (*at, step)
     };
     steps.iter().map(line).collect()
@@ -121,7 +120,7 @@ impl Run {
     }
 
     /// The AMF, the UPF and the PCF have the same sessions as the SMF, and each session its own
-    /// address. Returns them.
+    /// address. The PCF has as many phones as the AMF. Returns the sessions.
     #[track_caller]
     fn core_agrees(&self, context: &str) -> Sessions {
         let at_smf = self.at_smf();
@@ -141,6 +140,10 @@ impl Run {
             panic!("no PCF");
         };
         assert_eq!(pcf.sessions(), sessions.len(), "{context}");
+        let AnyNode::Amf(amf) = self.node("amf") else {
+            panic!("no AMF");
+        };
+        assert_eq!(pcf.phones(), amf.registered_phones(), "{context}");
         sessions
     }
 
@@ -216,7 +219,7 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
     let timeline = in_order(timeline);
     for function in FUNCTIONS {
         for at in [5000, 10_000, 10_500] {
-            let fault = format!("  crash: {{at: {at}ms, do: restart, node: {function}}}\n");
+            let fault = format!("  crash: {{at: {at}ms, who: {function}, do: restart}}\n");
             let context = format!("{function} at {at} ms");
             let mut run = Run::new(&phones, &timeline, &fault, 220);
             run.until(220_000);
@@ -245,7 +248,7 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
 /// from every other one.
 fn busy_scenario(seed: u64, xn: &str, faults: &str) -> Scenario {
     let yaml = format!(
-        "format: 1
+        "format: 2
 seed: {seed}
 network: {{plmn: 999-70, slices: [\"1\"], nssf: {{}}, pcf: {{}}}}
 radio: {{environment: urban_macro}}
@@ -259,7 +262,6 @@ groups:
     count: 10
     first_supi: imsi-999700000000001
     gnbs: [west, east]
-    arrival: {{start: 1s, pattern: random, within: 5s}}
     open_session_after: 1s
     traffic: {{every: 3s, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}
     mobility:
@@ -267,11 +269,11 @@ groups:
       points: [{{x: 0, y: 30}}, {{x: 300, y: 30}}]
       speed: 200km/h
 timeline:
-  - {{at: 100s, phone: last, do: register}}
-  - {{at: 102s, phone: last, do: open_session}}
-  - {{at: 120s, phone: last, do: open_session}}
-  - {{at: 121s, phone: last, do: ping}}
-faults:
+  arrive: {{at: 1s, who: runners, do: register, over: 5s}}
+  join: {{at: 100s, who: last, do: register}}
+  connect: {{at: 102s, who: last, do: open_session}}
+  connect-again: {{at: 120s, who: last, do: open_session}}
+  ping: {{at: 121s, who: last, do: ping}}
 {faults}
 capture: {{interfaces: []}}
 stop: {{at: 125s}}
@@ -320,7 +322,7 @@ fn a_restart_while_phones_move_and_send_leaves_nothing_behind() {
     for xn in XN {
         for (seed, function) in (1..=2).flat_map(|seed| STATEFUL.map(|name| (seed, name))) {
             let at = 20_000 + seed * 137;
-            let fault = format!("  crash: {{at: {at}ms, do: restart, node: {function}}}\n");
+            let fault = format!("  crash: {{at: {at}ms, who: {function}, do: restart}}\n");
             let left = stays_consistent(seed, xn, &fault);
             // Phones of a group do not open their sessions again.
             assert_eq!(left, 1, "{function}");
@@ -336,8 +338,8 @@ fn several_restarts_leave_nothing_behind() {
             for gap in [0, 1, 700, 9000] {
                 let (at, then) = (20_000, 20_000 + gap);
                 let faults = format!(
-                    "  first: {{at: {at}ms, do: restart, node: {first}}}
-  second: {{at: {then}ms, do: restart, node: {second}}}\n"
+                    "  first: {{at: {at}ms, who: {first}, do: restart}}
+  second: {{at: {then}ms, who: {second}, do: restart}}\n"
                 );
                 stays_consistent(1, "", &faults);
             }
@@ -352,8 +354,8 @@ fn late_messages_of_a_former_life_bring_nothing_back() {
     for (seed, function) in (1..=2).flat_map(|seed| STATEFUL.map(|name| (seed, name))) {
         for by in ["900ms", "3s", "8s"] {
             let faults = format!(
-                "  crash: {{at: 6s, do: restart, node: {function}}}
-  slow: {{at: 3s, for: 4s, do: delay, by: {by}, interface: sbi, chance: \"50%\"}}\n"
+                "  crash: {{at: 6s, who: {function}, do: restart}}
+  slow: {{at: 3s, for: 4s, who: {{interface: sbi}}, do: delay, by: {by}, chance: \"50%\"}}\n"
             );
             stays_consistent(seed, "", &faults);
         }
@@ -365,8 +367,8 @@ fn late_messages_of_a_former_life_bring_nothing_back() {
 fn late_messages_to_the_upf_bring_no_session_back() {
     for (seed, by) in (1..=2).flat_map(|seed| ["900ms", "3s", "8s"].map(|by| (seed, by))) {
         let faults = format!(
-            "  crash: {{at: 6s, do: restart, node: smf}}
-  slow: {{at: 3s, for: 3s, do: delay, by: {by}, interface: n4, to: upf}}\n"
+            "  crash: {{at: 6s, who: smf, do: restart}}
+  slow: {{at: 3s, for: 3s, who: {{interface: n4, to: upf}}, do: delay, by: {by}}}\n"
         );
         stays_consistent(seed, "", &faults);
     }

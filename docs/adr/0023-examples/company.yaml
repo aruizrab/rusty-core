@@ -1,0 +1,86 @@
+# Format 2 with the contracts planned in docs/adr/0023-contracts.md. No version reads this file yet.
+#
+# Employees make calls in a slice of the company, and other people around them have contracts of two kinds. Those with
+# `basic` are in the middle of their month. By mistake, a policy slows a tenth of those people down. Later the charging function fails for a while.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1", "2"]
+  pcf: {}
+  nsacf: {slices: {"2": {phones: 50}}}
+  chf: {portion: 5MB, when_silent: {retry: 3, every: 5s, then: go_on}}
+
+gnbs:
+  office:
+    id: 000001/24
+    tracking_area: "000001"
+
+profiles:
+  employee:
+    contract: staff
+    requested_slices: ["2"]
+    open_session_after: 1s
+    behaviors:
+      rest: {lasts: 30min}
+      call: {lasts: 4min, traffic: {voice: {every: 20ms, uplink: {packets: 1, octets: 72}, downlink: {packets: 1, octets: 72}}}}
+    habits:
+      always: {spend: {rest: "90%", call: "10%"}}
+  resident:
+    open_session_after: 1s
+    traffic: {pages: {every: {each_time: {average: 1min}}, uplink: {size: 2kB}, downlink: {size: 2MB}}}
+
+contracts:
+  staff:
+    slices: ["2"]
+    session_rate: {uplink: 50Mbps, downlink: 200Mbps}
+    flows:
+      call:
+        streams: [voice]
+        five_qi: 1
+        guaranteed: {uplink: 32kbps, downlink: 32kbps}
+        highest: {uplink: 64kbps, downlink: 64kbps}
+        admission_priority: 5
+  basic:
+    slices: ["1"]
+    session_rate: {uplink: 10Mbps, downlink: 50Mbps}
+    data:
+      included: {one_of: {1GB: "70%", 5GB: "30%"}}
+      used_before: {from: 0GB, to: 1GB}
+      renews_every: 720h
+      first_renewal: random
+      then: {slow_down: {session_rate: {uplink: 128kbps, downlink: 1Mbps}}}
+  prepaid:
+    slices: ["1"]
+    data: {included: 50MB, then: {pay: {price: 0.02, per: 1MB, balance: {from: 0, to: 10}, spending_limit: {at: 1, slow_down: {session_rate: {uplink: 1Mbps, downlink: 5Mbps}}}}}}
+
+phones: {}
+
+groups:
+  staff:
+    count: 40
+    first_supi: imsi-999700000001001
+    gnbs: [office]
+    profile: employee
+  people:
+    count: 400
+    first_supi: imsi-999700000002001
+    gnbs: [office]
+    real_packets: "5%"
+    profile: resident
+    contract: {basic: "75%", prepaid: "25%"}
+
+timeline:
+  start:   {at: 1s, who: [staff, people], do: register, over: 1min}
+  mistake: {at: 20min, for: 10min, who: pcf, do: change_policy, phones: {of: people, share: "10%"}, session_rate: {downlink: 64kbps}, fault: true}
+  outage:  {at: 40min, for: 5min, who: chf, do: fail}
+
+expect:
+  staff-talks: {who: staff, is: in_session}
+
+capture:
+  interfaces: [n2, n4]
+
+stop:
+  at: 90min

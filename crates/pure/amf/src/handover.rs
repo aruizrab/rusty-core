@@ -26,7 +26,11 @@ use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{PduSessionId, Supi, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Event, Timer, n2::send_ngap, phones::Connection};
+use crate::{
+    Amf, Event, Timer,
+    n2::send_ngap,
+    phones::{Connection, ToldLimit},
+};
 
 /// How long the SMFs may take each time, before the phone moves without the sessions of those that
 /// did not answer (TS 23.502 §4.9.1.3.2, step 8). Our choice: short, because a gNB does not wait
@@ -48,7 +52,7 @@ pub(crate) const NOT_NOW: Cause = Cause::RadioNetwork(CauseRadioNetwork::HoTarge
 
 const UNSPECIFIED: Cause = Cause::RadioNetwork(CauseRadioNetwork::Unspecified);
 
-/// The subscription does not say how much a phone may send, but the new gNB has to be told. This
+/// The subscription need not say how much a phone may send, but the new gNB has to be told. This
 /// is the most that a message can say (TS 38.413 §9.3.1.4).
 const NO_LIMIT: BitRate = BitRate::MAX;
 
@@ -72,6 +76,8 @@ pub(crate) struct Handover {
     ignored: Option<CriticalityDiagnostics>,
     /// The sessions that do not move, and what the old gNB is told about them.
     staying: Vec<SessionItem>,
+    /// The most that all sessions of the phone may use together, as the new gNB knows it.
+    limit: Option<Ambr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +203,7 @@ impl Amf {
             moving: Vec::new(),
             ignored,
             staying: Vec::new(),
+            limit: None,
         };
         for SessionItem { session, transfer } in request.sessions {
             // The gNB should not name one twice.
@@ -316,6 +323,7 @@ impl Amf {
         let handover = self.phones.handover(id);
         let target = handover.map(|handover| (handover.gnb, handover.new_id));
         let profile = self.phones.profile(id);
+        let limit = self.limit_of(id);
         let (Some((security_context, has_new_key)), Some((gnb, new_id)), Some(profile)) =
             (key, target, profile)
         else {
@@ -325,10 +333,10 @@ impl Amf {
             amf_ue_id: new_id,
             handover_type: HandoverType::Within5g,
             cause: Some(cause),
-            ue_ambr: Ambr {
+            ue_ambr: limit.unwrap_or(Ambr {
                 downlink: NO_LIMIT,
                 uplink: NO_LIMIT,
-            },
+            }),
             security_capabilities: (&profile.capability).into(),
             security_context,
             has_new_key,
@@ -338,6 +346,9 @@ impl Amf {
             container,
             guami: self.config.guami,
         };
+        if let Some(handover) = self.phones.handover(id) {
+            handover.limit = limit;
+        }
         send_ngap(gnb, &request.into(), ctx)
     }
 
@@ -514,6 +525,9 @@ impl Amf {
         }
         self.release_later(id, ctx);
         self.follow_slice_change(new_id, ctx);
+        if let Some(told) = self.phones.told_limit(new_id) {
+            *told = ToldLimit::new(handover.limit);
+        }
         self.resume_deliveries(new_id, ctx);
     }
 
@@ -660,6 +674,7 @@ impl Amf {
         self.deliver_held(held, ctx);
         self.release_lost_sessions(id, ctx);
         self.update_slices(id, ctx);
+        self.update_limit(id, ctx);
         self.renew_keys_if_needed(id, ctx);
     }
 

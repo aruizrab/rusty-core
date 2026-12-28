@@ -158,7 +158,13 @@ impl Smf {
             npcf::Message::DeleteSmPolicyResponse(_) => {}
             npcf::Message::CreateSmPolicy(_)
             | npcf::Message::UpdateNotifyResponse(_)
-            | npcf::Message::DeleteSmPolicy(_) => ctx.emit(|| Event::Ignored),
+            | npcf::Message::DeleteSmPolicy(_)
+            | npcf::Message::CreateAmPolicy(_)
+            | npcf::Message::CreateAmPolicyResponse(_)
+            | npcf::Message::UpdateAmPolicy(_)
+            | npcf::Message::UpdateAmPolicyResponse(_)
+            | npcf::Message::DeleteAmPolicy(_)
+            | npcf::Message::DeleteAmPolicyResponse(_) => ctx.emit(|| Event::Ignored),
         }
     }
 

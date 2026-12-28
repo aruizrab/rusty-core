@@ -105,6 +105,7 @@ impl Core<'_> {
             ausf: AUSF,
             udm: UDM,
             nssf: has_nssf.then_some(NSSF),
+            pcf: has_pcf.then_some(PCF),
             smfs: user_plane::smf_choices(slices, SMF),
             limits,
         })?;

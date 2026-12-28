@@ -294,6 +294,7 @@ impl Core {
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+            ue_ambr: None,
             data_networks: SmallMap::new(),
         };
         let key = HomeNetworkKey {

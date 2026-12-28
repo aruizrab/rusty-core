@@ -120,7 +120,7 @@ async function playToTheEnd(core, run) {
 
 /** They record both event tables, because lines of JSON make a dataset large. */
 function people(count) {
-  return `format: 1
+  return `format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"]}
 gnbs:
@@ -132,11 +132,11 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     slice: "1"
-    arrival: {start: 1s, pattern: random, within: 30s}
     open_session_after: 500ms
     device: smartphone
 capture: {interfaces: [n1, n2, n3, n4], tables: [parquet, jsonl]}
-timeline: []
+timeline:
+  arrive: {at: 1s, who: people, do: register, over: 30s}
 stop: {at: 60s}
 `;
 }

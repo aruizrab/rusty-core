@@ -19,9 +19,10 @@ use rusty_core_codec::{
     sbi::{
         Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
-        nnssf,
+        nnssf, npcf,
         nudm::{self, AccessData, SubscribedSlices},
     },
+    session::Ambr,
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -41,6 +42,7 @@ pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 /// Serves slice 3. Nobody serves slice 2.
 pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
 pub(crate) const NSSF: NodeId = NodeId::new(6, 0);
+pub(crate) const PCF: NodeId = NodeId::new(7, 0);
 
 /// The number that the gNB gives the first phone.
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
@@ -50,6 +52,8 @@ pub(crate) const CHALLENGE: Challenge = Challenge {
 };
 pub(crate) const RES_STAR: [u8; 16] = [3; 16];
 pub(crate) const K_SEAF: [u8; 32] = [4; 32];
+/// What an authentication gives after [`genuine_again`].
+pub(crate) const NEW_K_SEAF: [u8; 32] = [5; 32];
 pub(crate) const CONTEXT: AuthCtxId = AuthCtxId(9);
 pub(crate) const UNKNOWN_TYPE: [u8; 4] = [0x7E, 0, 0xFF, 0];
 
@@ -157,6 +161,7 @@ pub(crate) struct Log {
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
     pub nssf: Vec<nnssf::Message>,
+    pub pcf: Vec<npcf::Message>,
     pub reported: Vec<Event>,
     /// The reports that are only there to be counted.
     pub counted: Vec<Event>,
@@ -170,6 +175,7 @@ impl Observer<Amf> for Log {
                 Sent::Nausf(message) => self.ausf.push(message.clone()),
                 Sent::Nudm(message) => self.udm.push(message.clone()),
                 Sent::Nnssf(message) => self.nssf.push(message.clone()),
+                Sent::Npcf(message) => self.pcf.push(message.clone()),
                 message @ (Sent::Command(_) | Sent::N2Lost) => {
                     panic!("the AMF sent {message:?}")
                 }
@@ -231,6 +237,7 @@ impl Log {
         assert_eq!(self.smf, []);
         assert_eq!(self.other_smf, []);
         assert_eq!(self.nssf, []);
+        assert_eq!(self.pcf, []);
     }
 }
 
@@ -262,6 +269,7 @@ pub(crate) fn config() -> Config {
         ausf: AUSF,
         udm: UDM,
         nssf: None,
+        pcf: None,
         smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
             .map(|(slice, smf, dnn)| {
                 let default_dnn = dnn.parse().unwrap();
@@ -293,6 +301,13 @@ impl Network {
             ciphering,
             limits,
             nssf,
+            ..config()
+        })
+    }
+
+    pub(crate) fn with_pcf() -> Self {
+        Self::with_config(Config {
+            pcf: Some(PCF),
             ..config()
         })
     }
@@ -432,9 +447,14 @@ impl Network {
 
     /// The phone may use slice 1 without asking, and 2 to 4 if it asks.
     pub(crate) fn answer_access_data(&mut self, asked: &Log) -> Log {
+        self.answer_with_limit(asked, None)
+    }
+
+    /// All its sessions together may use so much.
+    pub(crate) fn answer_with_limit(&mut self, asked: &Log, ue_ambr: Option<Ambr>) -> Log {
         let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["2", "3", "4"]));
         let slices = subscribed.unwrap();
-        self.answer_access_data_with(asked, Ok(AccessData { slices }))
+        self.answer_access_data_with(asked, Ok(AccessData { slices, ue_ambr }))
     }
 
     pub(crate) fn answer_access_data_with(
@@ -515,18 +535,40 @@ impl Network {
 }
 
 pub(crate) fn genuine() -> Confirmation {
+    success(K_SEAF)
+}
+
+/// Like [`genuine`], but with another key, as each authentication gives in a real network.
+pub(crate) fn genuine_again() -> Confirmation {
+    success(NEW_K_SEAF)
+}
+
+fn success(k_seaf: [u8; 32]) -> Confirmation {
     Confirmation::Success {
-        k_seaf: KSeaf::from_bytes(K_SEAF),
+        k_seaf: KSeaf::from_bytes(k_seaf),
         supi: Some(supi()),
     }
 }
 
 pub(crate) fn k_amf() -> KAmf {
-    KAmf::derive(&KSeaf::from_bytes(K_SEAF), "999700000000001", &[0, 0]).unwrap()
+    derived(K_SEAF)
+}
+
+/// The key after [`genuine_again`].
+pub(crate) fn new_k_amf() -> KAmf {
+    derived(NEW_K_SEAF)
+}
+
+fn derived(k_seaf: [u8; 32]) -> KAmf {
+    KAmf::derive(&KSeaf::from_bytes(k_seaf), "999700000000001", &[0, 0]).unwrap()
 }
 
 pub(crate) fn phone(ciphering: NasAlgorithm) -> SecurityContext {
-    SecurityContext::new(Side::Phone, &k_amf(), ciphering)
+    phone_with(&k_amf(), ciphering)
+}
+
+pub(crate) fn phone_with(k_amf: &KAmf, ciphering: NasAlgorithm) -> SecurityContext {
+    SecurityContext::new(Side::Phone, k_amf, ciphering)
 }
 
 pub(crate) fn open_accept(phone: &mut SecurityContext, log: &Log) -> nas::RegistrationAccept {

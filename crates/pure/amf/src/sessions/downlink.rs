@@ -429,8 +429,7 @@ impl Amf {
                         slice: *slice,
                         transfer: transfer.clone(),
                     }],
-                    // The subscription does not say how much a phone may send.
-                    ue_ambr: None,
+                    ue_ambr: self.limit_for_session(id),
                 };
                 (Task::SetUp, request.into())
             }

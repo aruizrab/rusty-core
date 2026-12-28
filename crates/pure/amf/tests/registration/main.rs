@@ -17,6 +17,7 @@ mod limits;
 mod network;
 mod paging;
 mod path_switch;
+mod policy;
 mod reachability;
 mod recovery;
 mod reset;
@@ -518,7 +519,10 @@ fn a_slice_that_the_amf_does_not_have_is_not_in_the_network() {
     let asked = network.uplink(phone.protect(&complete.into()).unwrap());
     let asked = network.answer_registration(&asked, Ok(()));
     let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["7"])).unwrap();
-    let data = AccessData { slices: subscribed };
+    let data = AccessData {
+        slices: subscribed,
+        ue_ambr: None,
+    };
     let log = network.answer_access_data_with(&asked, Ok(data));
     let refused = RefusedSlice {
         slice: "7".parse().unwrap(),

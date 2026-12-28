@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_codec::nas::sm::FlowDescription;
-use rusty_core_codec::session::Ambr;
+use rusty_core_codec::session::{Ambr, BitRate};
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
@@ -33,17 +34,23 @@ struct Log {
     /// How often the SMF changed a session, or could not.
     changed: usize,
     not_changed: usize,
-    /// The messages between the SMF and the PCF.
+    /// The messages from and to the PCF.
     npcf: usize,
+    /// What the gNBs learned about each phone, in megabits up and down.
+    limits: Vec<(u64, u64)>,
 }
 
 fn terms(ambr: Ambr, flows: &[FlowDescription]) -> Terms {
-    const MEGABIT: u64 = 1_000_000;
     let [flow] = flows else {
         panic!("unexpected {flows:?}");
     };
-    let (uplink, downlink) = (ambr.uplink.get(), ambr.downlink.get());
-    (uplink / MEGABIT, downlink / MEGABIT, flow.five_qi.get())
+    let (uplink, downlink) = megabits(ambr);
+    (uplink, downlink, flow.five_qi.get())
+}
+
+const fn megabits(ambr: Ambr) -> (u64, u64) {
+    const MEGABIT: u64 = 1_000_000;
+    (ambr.uplink.get() / MEGABIT, ambr.downlink.get() / MEGABIT)
 }
 
 impl Observer<AnyNode> for Log {
@@ -60,6 +67,9 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Smf(smf::Event::DataSessionNotChanged { .. })) => {
                 self.not_changed += 1;
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneLimited { limit, .. })) => {
+                self.limits.push(megabits(*limit));
             }
             EventKind::Sent { message, .. } if matches!(message.with_keys(), Message::Npcf(_)) => {
                 self.npcf += 1;
@@ -102,6 +112,21 @@ impl Run {
         sessions.collect()
     }
 
+    /// What the gNBs know that each phone may use in all its sessions, in megabits up and down.
+    fn limits_of_phones(&self) -> Vec<(u64, u64)> {
+        let sim = &self.simulation.sim;
+        let nodes = || self.simulation.names.keys().copied();
+        let gnbs = nodes().filter_map(|node| match sim.node(node) {
+            Some(AnyNode::Gnb(gnb)) => Some(gnb),
+            _ => None,
+        });
+        let limits = gnbs.flat_map(|gnb| nodes().filter_map(|phone| gnb.limit(phone)));
+        let mega = |rate: BitRate| rate.get() / 1_000_000;
+        limits
+            .map(|limit| (mega(limit.uplink), mega(limit.downlink)))
+            .collect()
+    }
+
     fn changes_of(&self, name: &str) -> &[Terms] {
         let names = &self.simulation.names;
         let (node, _) = names.iter().find(|(_, other)| *other == name).unwrap();
@@ -109,11 +134,16 @@ impl Run {
     }
 }
 
-/// The example with these changes.
-fn with(changes: &str) -> String {
-    let (before, rest) = EXAMPLE.split_once("      - {slice: \"2\"").unwrap();
+/// The example with these steps instead of its own change.
+fn with(steps: &str) -> String {
+    let (before, rest) = EXAMPLE.split_once("  limit: ").unwrap();
     let (_, after) = rest.split_once('\n').unwrap();
-    format!("{before}{changes}\n{after}")
+    format!("{before}{steps}\n{after}")
+}
+
+/// The example with this step too.
+fn and(step: &str) -> String {
+    EXAMPLE.replacen("timeline:", &format!("timeline:\n  {step}"), 1)
 }
 
 /// TS 23.502 §4.3.3.2. The sessions of slice 2 change from 3.5 to 7.5 seconds.
@@ -148,8 +178,8 @@ fn open_sessions_follow_the_policy() {
 #[test]
 fn a_change_can_follow_another_at_once() {
     let mut run = Run::new(&with(
-        "      - {slice: \"2\", from: 6s, until: 7s, uplink: 2Mbps}\n      \
-         - {slice: \"2\", from: 7s, uplink: 3Mbps}",
+        "  b: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: 2, uplink: 2Mbps}\n  \
+         a: {at: 7s, who: pcf, do: change_policy, slice: 2, uplink: 3Mbps}",
     ));
     run.until(10);
     assert_eq!(run.changes_of("tablets-1"), [(2, 100, 9), (3, 100, 9)]);
@@ -164,8 +194,9 @@ fn the_lowest_and_highest_rates_reach_the_phone() {
         ("65535Mbps", 65_535_000),
         ("4Tbps", 4_000_000_000),
     ] {
-        let change =
-            format!("      - {{slice: \"2\", from: 6s, uplink: {rate}, downlink: {rate}}}");
+        let change = format!(
+            "  a: {{at: 6s, who: pcf, do: change_policy, slice: 2, uplink: {rate}, downlink: {rate}}}"
+        );
         let mut run = Run::new(&with(&change));
         run.until(10);
         let limits = run.limits();
@@ -178,9 +209,8 @@ fn the_lowest_and_highest_rates_reach_the_phone() {
 /// of the PCF is on its way for longer than the change.
 #[test]
 fn a_change_can_overtake_the_answer_to_a_new_session() {
-    let late =
-        "\nfaults: {late: {at: 0s, for: 3490ms, do: delay, by: 1s, interface: sbi, from: pcf}}\n";
-    let mut run = Run::new(&format!("{EXAMPLE}{late}"));
+    let late = "late: {at: 0s, for: 3490ms, do: delay, by: 1s, who: {interface: sbi, from: pcf}}";
+    let mut run = Run::new(&and(late));
     run.until(7);
     let low = run.limits().into_iter().filter(|it| *it == (1_000, 5_000));
     assert_eq!(low.count(), 5);
@@ -192,17 +222,20 @@ fn a_change_can_overtake_the_answer_to_a_new_session() {
 /// the PCF is asked about the first.
 #[test]
 fn a_late_request_does_not_replace_a_newer_session() {
-    let example = EXAMPLE.replacen("{slice: \"2\"", "{slice: \"1\"", 1);
+    let example = EXAMPLE.replacen(
+        "change_policy, slice: \"2\"",
+        "change_policy, slice: \"1\"",
+        1,
+    );
     let (before, after) = example.split_once("phones: {}").unwrap();
     let after = after.replacen(
-        "timeline: []",
+        "timeline:",
         "timeline:
-  - {at: 1s, phone: p1, do: register}
-  - {at: 1100ms, phone: p1, do: open_session}
-  - {at: 1300ms, phone: p1, do: register}
-  - {at: 1400ms, phone: p1, do: open_session}
-faults:
-  late: {at: 1050ms, do: delay, by: 400ms, interface: sbi, from: smf, to: pcf, count: 1}",
+  p1: {at: 1s, who: p1, do: register}
+  p2: {at: 1100ms, who: p1, do: open_session}
+  p3: {at: 1300ms, who: p1, do: register}
+  p4: {at: 1400ms, who: p1, do: open_session}
+  late: {at: 1050ms, do: delay, by: 400ms, who: {interface: sbi, from: smf, to: pcf}, count: 1}",
         1,
     );
     let phone = "phones: {p1: {supi: imsi-999700000000201, gnb: gnb-1}}";
@@ -213,8 +246,8 @@ faults:
 
 #[test]
 fn a_pcf_that_restarts_forgets_nothing() {
-    let restart = "\nfaults: {again: {at: 5s, do: restart, node: pcf}}\n";
-    let mut run = Run::new(&format!("{EXAMPLE}{restart}"));
+    let restart = "again: {at: 5s, do: restart, who: pcf}";
+    let mut run = Run::new(&and(restart));
     run.until(10);
     assert_eq!(run.changes_of("tablets-1"), [DURING, BEFORE]);
     assert_eq!((run.log.changed, run.log.not_changed), (7, 0));
@@ -222,15 +255,42 @@ fn a_pcf_that_restarts_forgets_nothing() {
 
 #[test]
 fn a_pcf_without_changes_decides_like_the_subscription() {
-    let with_pcf = EXAMPLE.split_once("  pcf:\n").unwrap();
-    let (_, after) = with_pcf.1.split_once("\ngnbs:").unwrap();
+    let without_change = with("");
     let runs = ["  pcf: {}\n", ""].map(|pcf| {
-        let mut run = Run::new(&format!("{}{pcf}\ngnbs:{after}", with_pcf.0));
+        let mut run = Run::new(&without_change.replace("  pcf: {}\n", pcf));
         run.until(10);
         assert_eq!((run.log.changed, run.log.not_changed), (0, 0));
         run
     });
-    // A question and an answer for each session.
-    assert_eq!(runs.each_ref().map(|run| run.log.npcf), [14, 0]);
+    // A question and an answer for each phone and each session.
+    assert_eq!(runs.each_ref().map(|run| run.log.npcf), [28, 0]);
     assert_eq!(runs[0].limits(), runs[1].limits());
+    // The gNBs know what a phone may do in all also without a PCF (TS 38.413 §8.2.1.2).
+    for run in &runs {
+        let limits = run.limits_of_phones();
+        assert_eq!(limits.len(), 7);
+        assert!(limits.iter().all(|it| *it == (1000, 1000)), "{limits:?}");
+    }
+}
+
+/// TS 23.502 §4.16.2.2. The first phone has its session before the limit, and the last registers
+/// after it.
+#[test]
+fn registered_phones_follow_their_limit() {
+    let mut run = Run::new(&with(
+        "  b: {at: 3500ms, for: 2500ms, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps}}\n  \
+         a: {at: 6s, for: 3s, who: pcf, do: change_policy, phone_rate: {downlink: 30Mbps}}",
+    ));
+    run.until(5);
+    let slow = |run: &Run, limit| run.log.limits.iter().filter(|it| **it == limit).count();
+    // Two groups with two phones each that have a session by then.
+    assert_eq!(run.log.limits, [(20, 1000); 4]);
+    run.until(8);
+    assert_eq!(slow(&run, (1000, 30)), 7);
+    assert_eq!(run.log.limits.len(), 11);
+    run.until(10);
+    // One after the other, without anything in between.
+    assert_eq!(slow(&run, (1000, 1000)), 7);
+    assert_eq!(run.log.limits.len(), 18);
+    assert_eq!((run.log.changed, run.log.not_changed), (0, 0));
 }

@@ -363,6 +363,7 @@ impl Udm {
         let subscriber = subscriber.ok_or(Error::UserNotFound)?;
         Ok(AccessData {
             slices: subscriber.slices.clone(),
+            ue_ambr: subscriber.ue_ambr,
         })
     }
 

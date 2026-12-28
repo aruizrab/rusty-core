@@ -404,6 +404,8 @@ mod modification {
         ngap::{
             ModifyRequestTransfer, ModifyResponseTransfer, PduSessionResourceModifyRequest,
             PduSessionResourceModifyResponse, QosFlow, SessionToModify,
+            UeContextModificationFailure, UeContextModificationRequest,
+            UeContextModificationResponse,
         },
         session::{Ambr, BitRate},
     };
@@ -606,6 +608,73 @@ mod modification {
         let unknown = PduSessionResourceModifyRequest {
             ran_ue_id: RanUeNgapId(9),
             ..modify(vec![change(5, None, &[])])
+        };
+        let did = bench.amf(unknown);
+        assert!(
+            matches!(did[0], Did::ToAmf(ngap::Message::ErrorIndication(_))),
+            "{did:?}"
+        );
+    }
+
+    fn limit(ue_ambr: Option<Ambr>) -> UeContextModificationRequest {
+        UeContextModificationRequest {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            ue_ambr,
+        }
+    }
+
+    /// TS 38.413 §8.2.1.2 and §8.3.4.2.
+    #[test]
+    fn learns_how_much_a_phone_may_use() {
+        let mut bench = Bench::with_phone(7);
+        let limit_of = |bench: &Bench| bench.gnb().limit(PHONE);
+        bench.amf(set_up(vec![good(5)]));
+        assert_eq!(limit_of(&bench), None);
+        let request = PduSessionResourceSetupRequest {
+            ue_ambr: Some(rates(5000)),
+            ..set_up(vec![good(6)])
+        };
+        bench.amf(request);
+        assert_eq!(limit_of(&bench), Some(rates(5000)));
+        // This says nothing new.
+        bench.amf(set_up(vec![good(7)]));
+        assert_eq!(limit_of(&bench), Some(rates(5000)));
+
+        let response = UeContextModificationResponse {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            location: None,
+            diagnostics: None,
+        };
+        let done = || Did::ToAmf(response.clone().into());
+        let limited = Event::PhoneLimited {
+            phone: PHONE,
+            limit: rates(6000),
+        };
+        let did = bench.amf(limit(Some(rates(6000))));
+        assert_eq!(did, [Did::Reported(limited), done()]);
+        assert_eq!(limit_of(&bench), Some(rates(6000)));
+        assert_eq!(bench.amf(limit(None)), [done()]);
+        assert_eq!(limit_of(&bench), Some(rates(6000)));
+        assert_eq!(bench.gnb().limit(OTHER_PHONE), None);
+    }
+
+    #[test]
+    fn does_not_limit_a_phone_that_is_gone() {
+        let mut bench = with_sessions(&[5]);
+        bench.phone(PHONE, Uplink::Release);
+        let failure = UeContextModificationFailure {
+            amf_ue_id: amf_id(7),
+            ran_ue_id: RanUeNgapId(0),
+            cause: Some(LOST),
+            diagnostics: None,
+        };
+        let did = bench.amf(limit(Some(rates(5000))));
+        assert_eq!(did, [Did::ToAmf(failure.into())]);
+        let unknown = UeContextModificationRequest {
+            ran_ue_id: RanUeNgapId(9),
+            ..limit(None)
         };
         let did = bench.amf(unknown);
         assert!(

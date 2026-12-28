@@ -44,6 +44,7 @@ fn ngap(start: [u8; 3], elements: &[(u16, u8, &str)]) -> Vec<u8> {
 const DOWNLINK: [u8; 3] = [0, 4, 0x40];
 const SETUP: [u8; 3] = [0, 21, 0];
 const CONTEXT: [u8; 3] = [0, 14, 0];
+const CHANGE: [u8; 3] = [0, 40, 0];
 const REQUIRED: [u8; 3] = [0, 12, 0];
 const REQUEST: [u8; 3] = [0, 13, 0];
 
@@ -124,6 +125,12 @@ fn missing_element() {
         error.answer(),
         Some(Message::InitialContextSetupFailure(_))
     ));
+    let error = Message::decode(&ngap(CHANGE, &[AMF_ID, RAN_ID, (999, 0, "00")])).unwrap_err();
+    let Some(Message::UeContextModificationFailure(answer)) = error.answer() else {
+        panic!("{error:?}");
+    };
+    assert_eq!(answer.cause, Some(REJECT));
+    assert_eq!(answer.diagnostics.unwrap().elements, error.elements());
     let error = Message::decode(&ngap(REQUIRED, &[AMF_ID, RAN_ID])).unwrap_err();
     let Some(Message::HandoverPreparationFailure(answer)) = error.answer() else {
         panic!("{error:?}");
