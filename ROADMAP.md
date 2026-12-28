@@ -33,7 +33,7 @@ brought what. There are no dates, because there is no track record yet to base t
 it. The [milestones on GitHub](https://github.com/aruizrab/rusty-core/milestones) show how far each one is.
 
 **They are not a queue.** The list is in the order in which we prefer to work, so when two issues are equally ready,
-take the one of the earlier milestone. But several can be worked on at once, and an issue waits only for the issues that
+take the one of the earlier milestone, after [urgent work](docs/tracking.md#priority). But several can be worked on at once, and an issue waits only for the issues that
 it names as blocking, never for a milestone.
 
 Every requirement of a milestone has at least one issue. Those of later milestones are outlines, which are refined or
@@ -44,9 +44,9 @@ they can all misread the specification in the same way and still agree with each
 that messages are well formed, not that the behavior is right. Datasets from a core that has never
 talked to anyone else would be hard to trust.
 
-**Without a milestone:** issues that anyone can take at any time and that nothing waits for, such as
+**Without a milestone:** issues that no milestone needs and that anyone can take at any time, such as
 [real radio hardware and phones](https://github.com/aruizrab/rusty-core/issues/289), which needs equipment and perhaps a
-license to transmit.
+license to transmit. [Gaps that no milestone needs](docs/tracking.md#what-belongs-to-a-goal) are there too.
 
 ## When 1.0 comes
 
