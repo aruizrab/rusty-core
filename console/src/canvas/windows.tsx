@@ -5,7 +5,7 @@ import { messageOf } from "../run/load.ts";
 import { NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, nameOf, seconds, sentence } from "../text.ts";
-import { countUntil, inside, messagesBetween, type Open } from "./between.ts";
+import { countUntil, inside, messagesBetween, type Open, sharesWith } from "./between.ts";
 import { Sign } from "./sign.tsx";
 import { lineHeight } from "./touch.ts";
 
@@ -76,8 +76,8 @@ function MessageWindow(
   const isOnly = useSignal(true);
   const all = useMemo(() => messagesBetween(run, window), [run, window.key]);
   const ofPhone = useMemo(() => all.filter((row) => run.phone[row] === phone), [run, all, phone]);
-  // The end can be the phone itself, and then there is nothing to choose.
-  const hasChoice = phone !== undefined && ofPhone.length > 0 && ofPhone.length < all.length;
+  // It does not depend on what there is, because more can come and must not change the rule of an open window.
+  const hasChoice = phone !== undefined && sharesWith(run, window, phone);
   const rows = hasChoice && isOnly.value ? ofPhone : all;
 
   /** The message that was chosen here, and how far the list went then. It stays that long, to go on in it. */
@@ -158,7 +158,16 @@ function MessageWindow(
           </button>
         </span>
       </header>
-      <List run={run} rows={rows} shown={shown} seen={seen} current={current} title={title} onChoose={choose} />
+      <List
+        run={run}
+        rows={rows}
+        shown={shown}
+        seen={seen}
+        current={current}
+        title={title}
+        of={hasChoice && isOnly.value ? run.nodes[phone] : undefined}
+        onChoose={choose}
+      />
       <footer>
         <span>
           {shown === rows.length
@@ -190,9 +199,11 @@ function List(props: {
   seen: number;
   current: number;
   title: string;
+  /** The phone of which it has the messages, if others can have some too. */
+  of?: string | undefined;
   onChoose: (row: number) => void;
 }) {
-  const { run, rows, shown, seen, current, title, onChoose } = props;
+  const { run, rows, shown, seen, current, title, of, onChoose } = props;
   const [lineHigh] = useState(() => lineHeight(28));
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
@@ -265,7 +276,7 @@ function List(props: {
         follows.current = place + lineHigh > scrollTop && place < scrollTop + clientHeight;
       }}
     >
-      {lines === 0 && <p>None until now.</p>}
+      {lines === 0 && <p>None{of && ` of ${of}`} until now.</p>}
       <div style={{ height: `${lines * lineHigh}px` }}>
         <div style={{ transform: `translateY(${first * lineHigh}px)` }}>
           {Array.from({ length: Math.max(last - first, 0) }, (_, nth) => {

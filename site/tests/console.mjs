@@ -62,6 +62,9 @@ async function visit() {
     page.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
     const opened = () => page.querySelector(".window");
     await until("a line does not open its messages", () => opened()?.querySelector(".row"));
+    if (!opened().querySelector("footer input")?.checked && !/phone-1/.test(opened().ariaLabel)) {
+      failures.push("a window does not say that it only has the messages of one phone");
+    }
     // Its list follows what happens now, but not while somebody reads above it.
     const list = () => opened().querySelector(".rows");
     await until("the messages of a line do not start at the newest", () => list().scrollTop > 0);

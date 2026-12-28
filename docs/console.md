@@ -53,9 +53,9 @@ the two all the room.
   goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something
   now have the dashed line.
 - **Choose a line** to open a window with the messages that went over it until now. It goes on with the playback. With a phone that you
-  follow, it starts with the messages of that phone only. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
+  follow, it starts with the messages of that phone only, and *Only* and its name at the bottom shows those of all. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
   window keeps the later ones in gray. Up to eight windows can be open, and one more closes the oldest. If you scroll up in one, it stays there until
-  you scroll back to the end. On a phone, a window takes the upper half of the screen.
+  you scroll back to the end. On a phone, a window takes half of the screen.
 - **Save a window** with the button next to its name, to open its messages in [Wireshark](https://www.wireshark.org). What core functions ask
   each other is not encoded, so there is nothing to save. The addresses in the file are made up, because the table has none, but each has the name
   of its node. For whole interfaces as they would look on a network, ask the run for a [capture](datasets.md#capture).

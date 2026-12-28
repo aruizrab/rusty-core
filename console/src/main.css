@@ -936,6 +936,23 @@ dialog::backdrop {
   }
 }
 
+/* A phone that is held sideways is too low for the network and the list, so both scroll next to the phones. */
+@media (min-width: 701px) and (max-height: 500px) {
+  .middle.both {
+    overflow-y: auto;
+  }
+
+  .middle.both .canvas {
+    flex: none;
+    height: 200px;
+  }
+
+  .middle.both .messages {
+    flex: none;
+    height: 60dvh;
+  }
+}
+
 /* What a finger can hit, as docs/style asks. */
 @media (pointer: coarse) {
   button,

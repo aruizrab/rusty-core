@@ -39,6 +39,12 @@ export function countUntil(rows: Int32Array, row: number): number {
   return low;
 }
 
+/** If a phone can have messages there next to those of others: between gNBs and functions, and at a group with it. */
+export function sharesWith(run: Run, { a, b }: Between, phone: number): boolean {
+  const phones = [a, b].find((end) => [...end].some((node) => run.roles[node] === "phone"));
+  return !phones || (phones.size > 1 && phones.has(phone));
+}
+
 /** A name for the line between two marks that stays when they get other numbers. */
 export function keyOf(a: Pick<Mark, "key">, b: Pick<Mark, "key">): string {
   return [a.key, b.key].sort().join(" | ");

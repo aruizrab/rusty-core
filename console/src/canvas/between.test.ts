@@ -11,6 +11,7 @@ import {
   namesOf,
   type Open,
   opened,
+  sharesWith,
 } from "./between.ts";
 import type { Mark } from "./network.ts";
 
@@ -62,6 +63,14 @@ describe("the messages of a line", () => {
 
   test("have what arrives from a node outside, which never says that it sent something", () => {
     assert.deepEqual([...messagesBetween(run, ends(["gnb"], ["outside"]))], [8]);
+  });
+
+  test("can be limited to a phone where others have some too, also before there are any", () => {
+    const [one, two] = [node("one"), node("two")];
+    assert.ok(sharesWith(run, ends(["gnb"], ["amf"]), one));
+    assert.ok(sharesWith(run, ends(["one", "two"], ["gnb"]), one));
+    assert.ok(!sharesWith(run, ends(["one"], ["gnb"]), one));
+    assert.ok(!sharesWith(run, ends(["one"], ["gnb"]), two));
   });
 
   test("are counted up to a row, and with it", () => {
