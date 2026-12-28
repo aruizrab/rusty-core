@@ -105,6 +105,11 @@ pub(crate) struct Limits {
     delayed: BTreeMap<(Time, EventId), Carried<Message>>,
     /// What goes back because a phone left, and since when.
     left: VecDeque<(Time, Carried<Message>)>,
+    /// The gNB and the phone if a connection to this gNB still waits.
+    connecting: BTreeSet<(NodeId, NodeId)>,
+    /// The gNBs that have just told a phone that it has no connection, and since when. What the phone sends next
+    /// comes after that.
+    let_go: Vec<(Time, NodeId, NodeId)>,
     /// The last signal that each phone measured, in dB.
     signals: BTreeMap<NodeId, i8>,
     full_after: Duration,
@@ -185,6 +190,28 @@ impl Limits {
         }
     }
 
+    /// A phone gets this message. If it has no connection any more, what waits from it is not sent.
+    pub(crate) fn received(&mut self, now: Time, gnb: NodeId, phone: NodeId, message: &Message) {
+        let ends = matches!(
+            message,
+            Message::Downlink(Downlink::Release | Downlink::NoConnection)
+        );
+        // An answer to what the phone sent before it began to connect again does not end that.
+        if ends && !self.connecting.contains(&(gnb, phone)) {
+            let up = self.cells.get(&gnb).and_then(|cell| cell.up.as_ref());
+            if up.is_some_and(|up| up.cell.has(phone)) {
+                self.let_go.push((now, gnb, phone));
+            }
+        }
+    }
+
+    /// Takes back what waits from phones that have just lost their connection.
+    fn take_back_from(&mut self, now: Time, reports: &mut Reports<'_, Event>) {
+        for (_, gnb, phone) in std::mem::take(&mut self.let_go) {
+            self.take_back(now, (gnb, phone, Direction::Up), reports);
+        }
+    }
+
     pub(crate) fn leave(
         &mut self,
         now: Time,
@@ -192,6 +219,7 @@ impl Limits {
         carried: Carried<Message>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<(Time, Carried<Message>)> {
+        self.take_back_from(now, reports);
         if at <= now {
             self.phone_leaves(now, &carried, reports);
         } else if !self.cells.is_empty() && cells_left(&carried).is_some() {
@@ -212,6 +240,9 @@ impl Limits {
             self.delayed.insert((at, carried.cause), carried);
             return None;
         }
+        if let Message::Uplink(Uplink::Connect { .. }) = carried.message {
+            self.connecting.insert((gnb, phone));
+        }
         let signal = signal(&self.signals, phone, direction);
         let queue = state.queue;
         let side = state.side(direction)?;
@@ -230,7 +261,9 @@ impl Limits {
         let wake = self.wakes.first().map(|&(time, ..)| time);
         let delayed = self.delayed.first_key_value().map(|(&(time, _), _)| time);
         let left = self.left.front().map(|&(since, _)| since);
-        wake.into_iter().chain(delayed).chain(left).min()
+        let let_go = self.let_go.first().map(|&(since, ..)| since);
+        let first = wake.into_iter().chain(delayed);
+        first.chain(left).chain(let_go).min()
     }
 
     pub(crate) fn release(
@@ -238,6 +271,7 @@ impl Limits {
         now: Time,
         reports: &mut Reports<'_, Event>,
     ) -> Option<Released<Message>> {
+        self.take_back_from(now, reports);
         if let Some((since, carried)) = self.left.pop_front() {
             return Some(Released::Left(since, carried));
         }
@@ -261,6 +295,9 @@ impl Limits {
             && let Some(state) = self.cells.get_mut(&gnb)
         {
             state.last_sent.insert(carried.to, now);
+        }
+        if let Message::Uplink(Uplink::Connect { .. }) = carried.message {
+            self.connecting.remove(&(carried.to, carried.from));
         }
         // Neither comes in parts.
         if let Message::Downlink(Downlink::HandOver { .. } | Downlink::Release) = carried.message {
@@ -332,6 +369,9 @@ impl Limits {
         let Some(side) = state.side(direction) else {
             return;
         };
+        if direction == Direction::Up {
+            self.connecting.remove(&(gnb, phone));
+        }
         let signals = &self.signals;
         let signal_of = |phone| signal(signals, phone, direction);
         for Removed { before, item } in side.cell.remove(now, phone, signal_of) {

@@ -38,6 +38,8 @@ struct Radio {
     gone: Amount,
     /// Packets that a gNB could give to nobody.
     lost: u64,
+    /// How often a gNB told a phone that it has no connection.
+    no_connection: u32,
     /// The time from sending to arrival, the longest for signaling and for packets.
     longest: [Duration; 2],
     waited: Duration,
@@ -78,8 +80,10 @@ impl Observer<AnyNode> for Radio {
         self.events.push(format!("{event:?}"));
         match &event.kind {
             EventKind::Sent { message, .. } => {
-                if let Message::XnU(_) = message.with_keys() {
-                    self.forwarded += 1;
+                match message.with_keys() {
+                    Message::XnU(_) => self.forwarded += 1,
+                    Message::Downlink(Downlink::NoConnection) => self.no_connection += 1,
+                    _ => {}
                 }
                 if let Some(amount) = packets(message.with_keys()) {
                     self.sent = self.sent.plus(amount);
@@ -409,6 +413,60 @@ fn phones_wait_until_a_full_cell_has_room() {
     assert!(crowd.refused > 5, "{}", crowd.refused);
     assert!(crowd.free > 0 && crowd.free.abs_diff(crowd.full) <= 1);
     assert_registered(&simulation);
+}
+
+#[test]
+fn a_gnb_that_restarts_takes_no_more_phones_than_before() {
+    const MOST: u32 = 10;
+    let yaml = EXAMPLE
+        .replace(
+            "    tracking_area: \"000001\"\n",
+            "    tracking_area: \"000001\"\n    inactivity_timer: 1s\n",
+        )
+        .replace(
+            "timeline:",
+            "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}",
+        );
+    let limits = CellLimits {
+        phones: Some(MOST),
+        ..CellLimits::default()
+    };
+    let mut simulation = of_scenario(&yaml, Some(limits));
+    simulation
+        .sim
+        .run_until(Time::from_nanos(15_000_000_000), &mut Crowd::default());
+    let mut crowd = Crowd::default();
+    simulation.sim.run_until(END, &mut crowd);
+    assert_eq!(crowd.most, usize::try_from(MOST).unwrap());
+    assert!(crowd.refused > 5 && crowd.full > 0, "{}", crowd.refused);
+}
+
+/// The network lets the cameras go while their pictures wait.
+#[test]
+fn what_waits_from_a_phone_that_is_let_go_is_not_sent() {
+    let yaml = EXAMPLE.replace(
+        "timeline:",
+        "timeline:\n  go: {at: 15s, who: cameras, do: deregister}",
+    );
+    for downlink in [None, megabits(20)] {
+        let limits = CellLimits {
+            downlink,
+            uplink: megabits(1),
+            delay: Duration::from_millis(4),
+            queue: Some(2_000_000),
+            phones: None,
+        };
+        let mut simulation = of_scenario(&yaml, Some(limits));
+        let mut radio = Radio::default();
+        simulation.sim.run_until(END, &mut radio);
+        assert!(radio.returned.packets > 1000, "{:?}", radio.returned);
+        // Only what the cell sent before the phones knew it finds no connection.
+        assert!(radio.no_connection < 10, "{}", radio.no_connection);
+        let under_way = radio.under_way.values().map(|(_, amount)| *amount);
+        let rest = under_way.fold(Amount::default(), Amount::plus);
+        let all = radio.received.plus(radio.dropped).plus(rest);
+        assert_eq!(radio.sent, all, "nothing gets lost without a word");
+    }
 }
 
 /// What the gNB sent is not at the phone yet, so the phone is not quiet.

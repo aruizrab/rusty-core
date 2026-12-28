@@ -1,6 +1,6 @@
 //! What stands between the nodes of a run.
 
-use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
+use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
 use rusty_core_sim::{Action, Carried, Hook, Interference, Released, Report, Reports, Sending};
 use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,10 @@ impl Hook<AnyNode> for Between {
             EventKind::Reported(Event::Step(_)) => self.timeline.said(event.id),
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
                 self.limits.heard(event.node, *sinr);
+            }
+            EventKind::Input(Input::Message { from, message }) => {
+                let message = message.with_keys();
+                (self.limits).received(event.time, *from, event.node, message);
             }
             _ => {}
         }

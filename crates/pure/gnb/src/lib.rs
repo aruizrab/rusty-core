@@ -438,6 +438,8 @@ impl Node for Gnb {
     /// cell it does not have to know them.
     fn restart_after(&mut self, before: &Self) {
         self.listeners.clone_from(&before.listeners);
+        // A limit can be set after the state for a restart was made.
+        self.config.most_phones = before.config.most_phones;
         // It says so when it starts.
         self.is_full = before.is_full;
     }

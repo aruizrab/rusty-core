@@ -660,6 +660,36 @@ fn a_message_that_missed_the_phone_before_the_handover_waits_for_its_end() {
     assert!(log.reported.contains(&Event::NotRepeated(network.id)));
 }
 
+/// The phone is lost before it moves.
+#[test]
+fn a_message_that_missed_a_phone_which_is_lost_is_not_repeated() {
+    let (mut network, _) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    network.n2(told).assert_silent();
+    let log = network.n2(UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        sessions: None,
+        cause: Some(Cause::RadioNetwork(
+            CauseRadioNetwork::RadioConnectionWithUeLost,
+        )),
+    });
+    let mut reported = log.reported;
+    let complete = UeContextReleaseComplete {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        location: None,
+        sessions: None,
+        diagnostics: None,
+    };
+    reported.extend(network.n2(complete).reported);
+    let expected = [
+        Event::NotRepeated(network.id),
+        Event::PhoneReleased(network.id),
+    ];
+    assert_eq!(reported, expected);
+}
+
 /// Otherwise a gNB could have a phone handle an old message of an SMF for as long as it likes.
 #[test]
 fn a_gnb_can_have_a_message_sent_again_only_once() {

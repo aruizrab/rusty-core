@@ -379,6 +379,9 @@ impl Amf {
         let held = self.phones.take_held(id);
         let supi = self.phones.supi(id);
         self.suspend_sessions(id, ctx);
+        for _ in self.phones.take_not_delivered(id) {
+            ctx.emit(|| Event::NotRepeated(id));
+        }
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
