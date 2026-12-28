@@ -161,8 +161,9 @@ Python or `jq`.
 - **Time is virtual.** Messages take no time unless a fault delays them, so a duration of 0 is right and not a bug.
 - **A label misses some effects.** A dropped message has no followers. To find all effects, run the same scenario and seed without
   the fault and compare. See "Labels" in `references/docs/datasets.md`.
-- **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The last line
-  of `sim` and the reports of phones say what the phones think. The measurement `RM.RegisteredSubNbrMax` says what the AMF knows. Say which one you mean.
+- **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The reports
+  of phones say what the phones think, and the measurement `RM.RegisteredSubNbrMax` what the AMF knows. The last line of `sim` counts a
+  phone only if both agree. Say which one you mean.
 - One message has several rows: `sent`, `received`, and `fault` if one struck it. Count only one `kind`.
 - Names of events can change with each version, so look at which ones there are before you filter by one.
 - Measurements such as registered phones over time are rows with `kind = 'measured'`, named as in 3GPP TS 28.552.
