@@ -5,10 +5,13 @@
 //! slices to stay responsive. [`Pace`] says how far that is if the run should keep up with a
 //! clock. None of this changes what happens in the run.
 //!
+//! [`Playback::change`] adds steps, phones and faults while the run stands still. That does change
+//! what happens, so it is recorded with its [`Place`].
+//!
 //! # Saving
 //!
 //! A [`Snapshot`] is a place in a run, and not the state of its nodes. [`Restoring`] runs the
-//! scenario again up to that place, and then compares the state with a hash. So a snapshot from a
+//! scenario again up to that place, with what was added on the way, and then compares the state with a hash. So a snapshot from a
 //! stranger can do no more than a scenario from a stranger, and whoever watches from the start can
 //! record a restored run completely. `docs/adr/0017-snapshots.md` has the reasons.
 //!
@@ -22,5 +25,5 @@ mod playback;
 mod snapshot;
 
 pub use pace::{Pace, Speed};
-pub use playback::{Place, Playback, Progress, StartError, Until};
+pub use playback::{ChangeError, Place, Playback, Progress, Recorded, StartError, Until};
 pub use snapshot::{RestoreError, Restoring, SaveError, Snapshot};

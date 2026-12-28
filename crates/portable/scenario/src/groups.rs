@@ -151,6 +151,27 @@ impl Scenario {
         phones
     }
 
+    /// How many phones it has, with those of the groups. This takes no time, however many there
+    /// are.
+    #[must_use]
+    pub fn phone_count(&self) -> u64 {
+        let in_groups = self.groups.values().map(|group| u64::from(group.count));
+        self.phones.len() as u64 + in_groups.sum::<u64>()
+    }
+
+    /// The identity of the phone with this name, also if it is in a group, and what the core knows
+    /// about it.
+    #[must_use]
+    pub fn subscriber(&self, phone: &Name) -> Option<(Supi, Subscription)> {
+        if let Some(phone) = self.phones.get(phone) {
+            return Some((phone.supi, phone.subscription));
+        }
+        let (group, number) = phone.as_phone_of_group()?;
+        let group = self.groups.get(&group)?;
+        let index = number.checked_sub(1).filter(|index| *index < group.count)?;
+        Some((group.supi(index), group.subscription))
+    }
+
     /// When the phones stop sending traffic, so that what they asked for still arrives.
     fn traffic_end(&self) -> Duration {
         self.stop.at.saturating_sub(LAST_ANSWERS)

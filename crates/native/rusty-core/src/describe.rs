@@ -27,7 +27,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_setup::{Change, Event, Message, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -148,31 +148,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
-        Message::Nausf(message) => match message {
-            nausf::Message::Authenticate(_) => "authentication request",
-            nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-                "authentication challenge"
-            }
-            nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-                "authentication error"
-            }
-            nausf::Message::Confirm(_) => "authentication confirmation request",
-            nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => {
-                "authentication result"
-            }
-            nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-                "authentication confirmation error"
-            }
-            nausf::Message::ContinueEap(_) => "EAP response",
-            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-                Ok(nausf::EapStep::Request(_)) => "EAP request",
-                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                    "authentication result"
-                }
-                Err(_) => "authentication error",
-            },
-        }
-        .to_owned(),
+        Message::Nausf(message) => nausf_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -216,6 +192,10 @@ fn message_name(message: &Message) -> String {
                 places(areas.as_ref())
             )
         }
+        Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
+            format!("command to let phones go to gNB {} too", neighbor.id)
+        }
+        Message::Change(change) => change_name(change),
     }
 }
 
@@ -301,6 +281,45 @@ fn places(areas: Option<&BTreeSet<Tac>>) -> String {
 fn list(things: impl IntoIterator<Item = impl fmt::Display>) -> String {
     let things: Vec<_> = things.into_iter().map(|it| it.to_string()).collect();
     things.join(", ")
+}
+
+const fn nausf_name(message: &nausf::Message) -> &'static str {
+    match message {
+        nausf::Message::Authenticate(_) => "authentication request",
+        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
+            "authentication challenge"
+        }
+        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
+            "authentication error"
+        }
+        nausf::Message::Confirm(_) => "authentication confirmation request",
+        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
+        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
+            "authentication confirmation error"
+        }
+        nausf::Message::ContinueEap(_) => "EAP response",
+        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+            Ok(nausf::EapStep::Request(_)) => "EAP request",
+            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                "authentication result"
+            }
+            Err(_) => "authentication error",
+        },
+    }
+}
+
+fn change_name(change: &Change) -> String {
+    let named = |what: &str, names: &[String]| {
+        (!names.is_empty()).then(|| format!("{what} {}", names.join(", ")))
+    };
+    let parts = [
+        named("phones", &change.phones),
+        named("groups", &change.groups),
+        named("faults", &change.faults),
+        Some(format!("steps: {}", change.step_count())),
+    ];
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    format!("addition to the scenario: {}", parts.join("; "))
 }
 
 fn uplink_name(uplink: &gnb::Uplink) -> String {
@@ -1206,6 +1225,17 @@ mod tests {
 
     use super::*;
 
+    /// The names of the messages that were sent.
+    struct Said(Vec<String>);
+
+    impl Observer<AnyNode> for Said {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, rusty_core_setup::Event>) {
+            if let EventKind::Sent { message, .. } = &event.kind {
+                self.0.push(message_name(&message.without_keys()));
+            }
+        }
+    }
+
     /// How many events have a description, and how many do not.
     #[derive(Default)]
     struct Described([u32; 2]);
@@ -1217,6 +1247,23 @@ mod tests {
             assert_eq!(is_described, text.is_some(), "{text:?}");
             self.0[usize::from(is_described)] += 1;
         }
+    }
+
+    #[test]
+    fn tells_what_somebody_adds_to_a_run() {
+        let yaml = include_str!("../../../../scenarios/one-ping.yaml");
+        let mut playback = rusty_core_playback::Playback::new(yaml).unwrap();
+        let added = "
+phones:
+  late: {supi: imsi-999700000000901, gnb: gnb-1}
+  later: {supi: imsi-999700000000902, gnb: gnb-1}
+timeline: [{at: 0s, phone: late, do: register}]
+faults: {cut: {at: 1s, do: disconnect, node: gnb-1}}
+";
+        let mut said = Said(Vec::new());
+        playback.change(added, &mut said).unwrap();
+        let text = "addition to the scenario: phones late, later; faults cut; steps: 1";
+        assert!(said.0.iter().any(|name| name == text), "{:?}", said.0);
     }
 
     #[test]

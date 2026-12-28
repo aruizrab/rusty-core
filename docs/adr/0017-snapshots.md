@@ -27,9 +27,10 @@ metrics, and it has a half-written Parquet file. A dataset that starts in the mi
   the same bytes covers nothing else. Two builds can have the same one if they were made without Git, or from
   source that somebody changed. Then only the hash tells them apart, and only by what happened before the snapshot.
 - **A fork in memory copies the state.** It takes no replay, and no file is involved.
-- **Actions belong in the snapshot.** Once somebody can change a run while it is paused, the snapshot also has
-  to list what was done and where. Replaying that is what the control API
-  ([#52](https://github.com/aruizrab/rusty-core/issues/52)) needs anyway.
+- **What was added to a run belongs in the snapshot.** Phones, faults and steps can be
+  [added](../control-api.md#calls) while it runs. The snapshot lists the text of each addition and the place where the run was, and
+  restoring adds it there again. The commands `restore` and `fork` refuse such a file: a recorder learns at the start
+  which nodes there are, and a dataset holds one scenario.
 
 ## Consequences
 

@@ -1,12 +1,19 @@
 //! Injects the faults of a scenario.
 
-use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    time::Duration,
+};
 
 use rusty_core_codec::damage::damage;
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_scenario::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name};
 use rusty_core_sim::{Action, Hook, Incident, Interference, RandomStream, Sending, Sim, Tampering};
+use rusty_core_types::Supi;
+use rusty_core_udm::Subscriber;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -17,8 +24,8 @@ const FIRST_GROUP: u32 = 1 << 31;
 
 /// Makes the faults of a scenario happen. It is saved with the run.
 ///
-/// The number of a fault is its place among the names of all faults in alphabetical order. If
-/// several strike one message, they do so in this order.
+/// The number of a fault is its place among the names of all faults in alphabetical order. Those
+/// that are added later come after them. If several strike one message, they do so in this order.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Faults {
     on_messages: Vec<OnMessages>,
@@ -62,6 +69,8 @@ enum Effect {
 #[derive(Clone, Serialize, Deserialize)]
 struct OnNode {
     number: u32,
+    /// What added the fault, if somebody did while the run went on.
+    cause: Option<EventId>,
     at: Time,
     node: NodeId,
     event: NodeEvent,
@@ -81,7 +90,8 @@ enum NodeEvent {
 }
 
 impl Faults {
-    /// Prepares the faults for a run in which every node is as it starts.
+    /// Prepares the faults for a run in which every node is as it starts. Their numbers go on
+    /// after the first `known` ones.
     ///
     /// # Errors
     ///
@@ -92,6 +102,7 @@ impl Faults {
         sim: &Sim<AnyNode, Between>,
         names: &BTreeMap<NodeId, String>,
         amf: NodeId,
+        known: u32,
     ) -> Result<Self, SetupError> {
         let nodes: BTreeMap<&str, NodeId> = if faults.is_empty() {
             BTreeMap::new()
@@ -105,17 +116,12 @@ impl Faults {
             let node = nodes.get(name.as_str());
             node.copied().ok_or(SetupError::UnknownName)
         };
-        // Also for associations that other faults cut at the same time.
-        let cut = |at| {
-            let restarts = |fault: &Fault| {
-                fault.at == at
-                    && matches!(&fault.kind, FaultKind::Restart(node) if find(node) == Ok(amf))
-            };
-            let tells_amf = !faults.values().any(restarts);
-            NodeEvent::Disconnect { amf, tells_amf }
+        let cut = || NodeEvent::Disconnect {
+            amf,
+            tells_amf: true,
         };
         let mut all = Self::default();
-        for ((name, fault), number) in faults.iter().zip(0..) {
+        for ((name, fault), number) in faults.iter().zip(known..) {
             let at = Time::ZERO.after(fault.at);
             match &fault.kind {
                 FaultKind::Messages(fault) => {
@@ -134,15 +140,17 @@ impl Faults {
                         for (gnb, _) in sim.nodes().filter(|(_, node)| is_gnb(node)) {
                             all.on_nodes.push(OnNode {
                                 number,
+                                cause: None,
                                 at,
                                 node: gnb,
-                                event: cut(fault.at),
+                                event: cut(),
                             });
                         }
                     }
                     let event = NodeEvent::Restart(Box::new(state));
                     all.on_nodes.push(OnNode {
                         number,
+                        cause: None,
                         at,
                         node,
                         event,
@@ -150,16 +158,56 @@ impl Faults {
                 }
                 FaultKind::Disconnect(gnb) => all.on_nodes.push(OnNode {
                     number,
+                    cause: None,
                     at,
                     node: find(gnb)?,
-                    event: cut(fault.at),
+                    event: cut(),
                 }),
             }
         }
         // Those at the same time keep their order.
         all.on_nodes.reverse();
-        all.on_nodes.sort_by_key(|event| Reverse(event.at));
+        all.sort();
         Ok(all)
+    }
+
+    /// Adds faults while the run goes on, because of an event. Those that it has already come
+    /// first.
+    pub(crate) fn add(&mut self, new: Self, cause: EventId) {
+        self.on_messages.extend(new.on_messages);
+        let cause = Some(cause);
+        let new = new.on_nodes.into_iter();
+        let new = new.map(|event| OnNode { cause, ..event }).collect();
+        let known = mem::replace(&mut self.on_nodes, new);
+        self.on_nodes.extend(known);
+        self.sort();
+    }
+
+    /// Lets a UDM know them that is still to restart.
+    pub(crate) fn add_subscribers(&mut self, subscribers: &BTreeMap<Supi, Subscriber>) {
+        for event in &mut self.on_nodes {
+            if let NodeEvent::Restart(state) = &mut event.event
+                && let AnyNode::Udm(udm) = &mut **state
+            {
+                udm.add_subscribers(subscribers.clone());
+            }
+        }
+    }
+
+    fn sort(&mut self) {
+        self.on_nodes.sort_by_key(|event| Reverse(event.at));
+        // An AMF that restarts does not hear of the associations that are cut at that time,
+        // also not of those that other faults cut.
+        let restarts = self.on_nodes.iter().filter_map(|event| {
+            matches!(&event.event, NodeEvent::Restart(state) if matches!(**state, AnyNode::Amf(_)))
+                .then_some(event.at)
+        });
+        let restarts: BTreeSet<_> = restarts.collect();
+        for event in &mut self.on_nodes {
+            if let NodeEvent::Disconnect { tells_amf, .. } = &mut event.event {
+                *tells_amf = !restarts.contains(&event.at);
+            }
+        }
     }
 }
 
@@ -275,6 +323,7 @@ impl Hook<AnyNode> for Faults {
     fn act(&mut self, _: Time) -> Option<Action<AnyNode>> {
         let OnNode {
             number,
+            cause,
             node,
             event,
             ..
@@ -289,6 +338,7 @@ impl Hook<AnyNode> for Faults {
         };
         Some(Action {
             fault: number,
+            cause,
             node,
             event,
         })
@@ -317,7 +367,9 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => {
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_)
+        | Message::Change(_) => {
             return None;
         }
     })
@@ -362,6 +414,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_)
+        | Message::Change(_) => None,
     }
 }

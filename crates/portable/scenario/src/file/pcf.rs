@@ -12,7 +12,7 @@ use super::{File, Problems, SliceText, Time, present, without_default};
 use crate::{Pcf, PolicyChange};
 
 /// The function that tells the core what data sessions may do.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Pcf")]
 pub(super) struct PcfFile {
@@ -23,7 +23,7 @@ pub(super) struct PcfFile {
 
 /// A time during which the data sessions of a slice may do more or less, or are treated in
 /// another way. It has at least one of `uplink`, `downlink` and `five_qi`.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "PolicyChange")]
 struct PolicyChangeFile {

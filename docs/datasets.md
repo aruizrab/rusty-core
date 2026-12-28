@@ -116,14 +116,14 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 
 | `kind` | Means | `cause` |
 |---|---|---|
-| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again |
+| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again. For a phone that was [added later](control-api.md#calls), the `Change` |
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived | Its `sent` row, or the last `fault` that struck it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
 | `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling |
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
-| `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
+| `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. If it struck a node, none, or the `Change` that added the fault |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -153,6 +153,8 @@ is the number of the node, as in its `started` row.
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What the [step](scenarios.md#steps), [outage](scenarios.md#slices-that-go-away) or [change of policy](scenarios.md#policies-that-change) makes it do |
+| `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
+| `command`, named `Change` | The timeline and itself | What was [added to a live run](control-api.md#calls): the names of new `phones`, `groups` and `faults`, and the number of `steps` |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 

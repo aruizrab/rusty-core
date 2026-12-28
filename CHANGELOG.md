@@ -46,9 +46,9 @@ Everything that is new or different:
   stopped. `fork` does so as a new run, whose dataset names its parent. See
   [Playing](docs/playing.md).
 - The new command `serve` offers runs to other programs over gRPC and REST: they start a scenario,
-  play, pause and step through it, save, restore and fork it, and read its state and events while
-  it runs. It listens on this machine only, unless it has a TLS certificate, and every call needs
-  a token. See
+  play, pause and step through it, save, restore and fork it, add phones and faults to it, and
+  read its state and events while it runs. It listens on this machine only, unless it has a TLS
+  certificate, and every call needs a token. See
   [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge of 5G-AKA in

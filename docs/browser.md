@@ -82,7 +82,7 @@ WebAssembly or the storage of the browser is full, so be careful with scenarios 
 
 ## How large a run can be
 
-Measured on 27 December 2026 in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
+Measured on 28 December 2026, and the recording without JSONL a day earlier, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
 and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
@@ -93,10 +93,10 @@ and use it like smartphones for up to a minute:
 | Slowest answer to another call meanwhile | 0.06 s | 0.3 s |
 | Longest time in which the page could do nothing | 0.02 s | 0.15 s |
 | Recording the same run, 0.6 GB | 11 s | None |
-| The same with [JSONL](datasets.md#events) too, about 4 GB | 34 s | 120 s |
-| 60 seconds of 10,000 phones, as fast as possible | 59 s | None |
+| The same with [JSONL](datasets.md#events) too, about 4 GB | 31 s | 120 s |
+| 60 seconds of 10,000 phones, as fast as possible | 48 to 61 s | None |
 
-So 10,000 phones, the most that the control API accepts, are just about possible in real time. Recorded for 60 seconds,
+So 10,000 phones, the most that the control API accepts, are only just possible in real time, depending on the machine. Recorded for 60 seconds,
 so many busy phones give 3 GB, and 19 GB with JSONL too, for which 2,000 are a practical limit. WebAssembly can use 4 GB of memory. Files of a dataset leave it while they
 grow, and the browser keeps them, on the disk if they are large.
 

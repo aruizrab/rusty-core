@@ -15,9 +15,25 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
 use serde::{Deserialize, Serialize};
 
+use crate::Neighbor;
+
+/// What an operator tells the gNB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// Phones can go to this gNB too from now on. It changes nothing if the gNB knows it already.
+    AddNeighbor {
+        /// Who gets its messages.
+        gnb: NodeId,
+        /// What it is like.
+        neighbor: Neighbor,
+    },
+}
+
 /// What a gNB receives and sends.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
+    /// To the gNB, from whoever operates it.
+    Command(Command),
     /// The octets of one NGAP message, to or from the AMF.
     N2(Vec<u8>),
     /// From whoever carries N2, in the name of the AMF: the association with it is lost.
@@ -39,6 +55,8 @@ pub enum Message {
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
+            // It carries no key.
+            Self::Command(command @ Command::AddNeighbor { .. }) => Self::Command(*command),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
@@ -54,6 +72,7 @@ impl HideKeys for Message {
 impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Command(command) => command.fmt(f),
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
             Self::N3(datagram) | Self::XnU(datagram) => datagram.fmt(f),

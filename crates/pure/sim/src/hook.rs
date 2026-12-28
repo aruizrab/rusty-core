@@ -105,6 +105,8 @@ pub enum Tampering<M> {
 pub struct Action<N: Node> {
     /// The number of the fault, for whoever watches.
     pub fault: u32,
+    /// The event that led to it, if there is one.
+    pub cause: Option<EventId>,
     /// The node.
     pub node: NodeId,
     /// What happens to it.

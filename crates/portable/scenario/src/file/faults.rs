@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Something that goes wrong on purpose.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FaultFile {
     /// Virtual time at which it happens, or from which on it strikes messages.
@@ -198,6 +198,14 @@ impl FaultFile {
                 problems.add(at, message);
             }
         }
+    }
+
+    pub(super) const fn place(&self) -> Location {
+        self.at.referenced
+    }
+
+    pub(super) const fn at_mut(&mut self) -> &mut Spanned<Time> {
+        &mut self.at
     }
 
     /// `None` if a key is missing, which has been reported then.

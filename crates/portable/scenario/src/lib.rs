@@ -2,6 +2,7 @@
 //!
 //! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
 //! reference is known to resolve. `docs/scenarios.md` describes the format.
+//! An [`OpenScenario`] can grow while it runs.
 //! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to, and
 //! [`ServerConfiguration`] is for the server of the control API.
 
@@ -26,6 +27,7 @@ mod server;
 mod traffic;
 
 pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
+pub use file::{Added, OpenScenario};
 pub use groups::{Arrival, ArrivalPattern, Group};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,

@@ -139,6 +139,11 @@ impl Udm {
         }
     }
 
+    /// Adds subscribers, or replaces what is stored about them.
+    pub fn add_subscribers(&mut self, subscribers: BTreeMap<Supi, Subscriber>) {
+        self.subscribers.extend(subscribers);
+    }
+
     /// What is stored about a phone.
     #[must_use]
     pub fn subscriber(&self, supi: Supi) -> Option<&Subscriber> {

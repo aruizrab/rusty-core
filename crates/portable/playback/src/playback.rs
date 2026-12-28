@@ -1,8 +1,8 @@
 use std::fmt;
 
 use rusty_core_dataset::{Moment, Parent};
-use rusty_core_node::{EventKind, Input, Observer, RunEvent, Time};
-use rusty_core_scenario::{Problem, Scenario};
+use rusty_core_node::{EventId, EventKind, Input, Observer, RunEvent, Time};
+use rusty_core_scenario::{OpenScenario, Problem, Scenario};
 use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
 use rusty_core_sim::Hook as _;
 use serde::{Deserialize, Serialize};
@@ -13,11 +13,26 @@ use crate::SaveError;
 #[derive(Clone)]
 pub struct Playback {
     yaml: String,
+    /// The scenario as it was at the start.
     scenario: Scenario,
+    /// The same with what was added.
+    open: OpenScenario,
     simulation: Simulation,
     steps: u64,
     settled: bool,
     parent: Option<Parent>,
+    actions: Vec<Recorded>,
+}
+
+/// Something that somebody did to a run. The same scenario with the same actions is always the
+/// same run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recorded {
+    /// Where the run was.
+    pub place: Place,
+    /// What was added, as it was written.
+    pub added: String,
 }
 
 /// Where a run is. The same scenario is always in the same state there.
@@ -72,16 +87,42 @@ pub enum StartError {
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Scenario(problems) => {
-                let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
-                f.write_str(&lines.join("\n"))
-            }
+            Self::Scenario(problems) => show(problems, f),
             Self::Setup(error) => error.fmt(f),
         }
     }
 }
 
 impl std::error::Error for StartError {}
+
+/// Why something cannot be added to a run. The run is as before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeError {
+    /// The scenario has ended.
+    Ended,
+    /// The text is not a valid piece of a scenario, or does not fit to this one.
+    Scenario(Vec<Problem>),
+    /// It is valid, but cannot run.
+    Setup(SetupError),
+}
+
+impl fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ended => f.write_str("the run has ended"),
+            Self::Scenario(problems) => show(problems, f),
+            Self::Setup(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ChangeError {}
+
+/// One in each line.
+fn show(problems: &[Problem], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
+    f.write_str(&lines.join("\n"))
+}
 
 impl Playback {
     /// Sets up the run of a scenario. Nothing has happened yet.
@@ -90,15 +131,20 @@ impl Playback {
     ///
     /// If the text is not a scenario that can run.
     pub fn new(yaml: &str) -> Result<Self, StartError> {
-        let scenario = Scenario::parse(yaml).map_err(StartError::Scenario)?;
-        let simulation = Simulation::new(&scenario).map_err(StartError::Setup)?;
+        let open = OpenScenario::parse(yaml).map_err(StartError::Scenario)?;
+        let scenario = open.scenario();
+        let mut simulation = Simulation::new(&scenario).map_err(StartError::Setup)?;
+        // Nobody knows yet which phones somebody will tell to misbehave.
+        simulation.remember();
         Ok(Self {
             yaml: yaml.to_owned(),
             scenario,
+            open,
             simulation,
             steps: 0,
             settled: false,
             parent: None,
+            actions: Vec::new(),
         })
     }
 
@@ -136,13 +182,49 @@ impl Playback {
         }
     }
 
+    /// Adds a piece of a scenario to the run, with some of the sections `phones`, `groups`,
+    /// `timeline` and `faults`. Its times count from now. This is an event, which the answer names
+    /// and which causes all that follows from it.
+    ///
+    /// It is recorded, so that a [`Snapshot`](crate::Snapshot) can repeat it.
+    ///
+    /// # Errors
+    ///
+    /// If the text does not fit. Then nothing has changed.
+    pub fn change(
+        &mut self,
+        yaml: &str,
+        observer: &mut (impl Observer<AnyNode> + ?Sized),
+    ) -> Result<EventId, ChangeError> {
+        if self.has_ended() {
+            return Err(ChangeError::Ended);
+        }
+        let place = self.place();
+        let now = place.time.since(Time::ZERO);
+        let added = (self.open.add(yaml, now)).map_err(ChangeError::Scenario)?;
+        let event = (self.simulation.change(&added, observer)).map_err(ChangeError::Setup)?;
+        self.open = added.grown;
+        self.settled = false;
+        self.actions.push(Recorded {
+            place,
+            added: yaml.to_owned(),
+        });
+        Ok(event)
+    }
+
+    /// Everything that was added, in order.
+    #[must_use]
+    pub fn actions(&self) -> &[Recorded] {
+        &self.actions
+    }
+
     /// The text of the scenario.
     #[must_use]
     pub fn yaml(&self) -> &str {
         &self.yaml
     }
 
-    /// The scenario.
+    /// The scenario as it was at the start.
     #[must_use]
     pub const fn scenario(&self) -> &Scenario {
         &self.scenario

@@ -12,7 +12,7 @@ use super::{File, Problems, SliceText, Time, present, without_default};
 use crate::{Nssf, Outage};
 
 /// The function that tells the core which slices a phone gets.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Nssf")]
 pub(super) struct NssfFile {
@@ -22,7 +22,7 @@ pub(super) struct NssfFile {
 }
 
 /// A time during which a slice is not there.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Outage")]
 struct OutageFile {
@@ -176,7 +176,7 @@ impl File {
         let each = areas.value.iter();
         problems.repeats(
             each.map(|area| (area.referenced, area.value)).collect(),
-            |area, line| format!("tracking area {area} is already on line {line}"),
+            |area, place| format!("tracking area {area} is already {place}"),
         );
     }
 }

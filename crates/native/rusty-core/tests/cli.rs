@@ -912,12 +912,26 @@ fn refuses_what_is_not_a_snapshot() {
     assert_eq!((code, printed.as_str()), (Some(1), ""));
     assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
 
-    // Only its replay shows that this one was edited. Then there is no recording either.
     let path = directory("edited");
     let saved = path("saved.json");
     enter(&format!("to 1.5\nsave {saved}\n"), &["play", PING]);
     let snapshot = std::fs::read_to_string(&saved).unwrap();
     let edited = path("edited.json");
+
+    // The control API saves such a run, which this could not record as it was.
+    let place = r#"{"steps": 0, "time": 0, "settled": false}"#;
+    let action = format!(r#""actions": [{{"place": {place}, "added": ""}}]"#);
+    let other = snapshot.replace(r#""actions": []"#, &action);
+    assert_ne!(other, snapshot);
+    std::fs::write(&edited, other).unwrap();
+    for command in ["restore", "fork"] {
+        let (code, _, answers) = enter("end\n", &[command, &edited, &path("recorded")]);
+        assert_eq!(code, Some(1));
+        assert!(answers.contains("only `serve` can restore"), "{answers}");
+        assert!(!std::path::Path::new(&path("recorded")).exists());
+    }
+
+    // Only its replay shows that this one was edited. Then there is no recording either.
     let other = snapshot.replace("export_keys: true", "export_keys: false");
     assert_ne!(other, snapshot);
     std::fs::write(&edited, other).unwrap();

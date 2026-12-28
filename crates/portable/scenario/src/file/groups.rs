@@ -25,7 +25,7 @@ const MAX_PHONES: u32 = 500_000;
 
 /// Phones that have the same configuration. They are called like the group, followed by a
 /// hyphen and their number from 1.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GroupFile {
     /// How many phones the group has. All groups together have at most 500000.
@@ -93,7 +93,7 @@ pub(super) struct GroupFile {
 
 /// Bursts of packets that a phone sends to a host in the data network, and what it gets
 /// back.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TrafficFile {
     /// Time from one burst of a phone to its next, and before its first. An average if
@@ -113,7 +113,7 @@ struct TrafficFile {
 }
 
 /// Packets that are sent at once.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BurstFile {
     /// How many packets.
@@ -130,7 +130,7 @@ impl BurstFile {
     }
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ArrivalFile {
     /// Virtual time from which the phones register.
@@ -212,6 +212,19 @@ impl GroupFile {
             .and_then(|spread| spread.checked_add(self.arrival.start.value.0))
             .and_then(|last| last.checked_add(wait))
             .is_some_and(|last| last < stop)
+    }
+
+    pub(super) fn count(&self) -> u64 {
+        self.count.value.into()
+    }
+
+    /// Where something in the file is about the whole group.
+    pub(super) const fn place(&self) -> Location {
+        self.count.referenced
+    }
+
+    pub(super) const fn start_mut(&mut self) -> &mut Spanned<Time> {
+        &mut self.arrival.start
     }
 
     fn last_supi(&self) -> Option<Supi> {
@@ -415,7 +428,7 @@ impl File {
         let gnbs = group.gnbs.value.iter();
         problems.repeats(
             gnbs.map(|gnb| (gnb.referenced, &gnb.value)).collect(),
-            |gnb, line| format!("{gnb} is already on line {line}"),
+            |gnb, place| format!("{gnb} is already {place}"),
         );
 
         if let Some(slice) = &group.slice {
@@ -487,9 +500,7 @@ impl File {
                     } else {
                         (before, &range)
                     };
-                found
-                    .entry(place(group))
-                    .or_insert((group.at, other.at.line()));
+                found.entry(place(group)).or_insert((group.at, other.at));
             }
             if furthest
                 .as_ref()
@@ -498,9 +509,18 @@ impl File {
                 furthest = Some(range);
             }
         }
-        for (at, line) in found.into_values() {
-            let message = format!("this group and line {line} would share a SUPI");
-            problems.add(at, message);
+        for (at, other) in found.into_values() {
+            if problems.is_known(at) {
+                let message = "a group of the run has this SUPI already".to_owned();
+                problems.add(other, message);
+            } else if problems.is_known(other) {
+                let message = "the run already has a phone with a SUPI of this group".to_owned();
+                problems.add(at, message);
+            } else {
+                let line = problems.line(other);
+                let message = format!("this group and line {line} would share a SUPI");
+                problems.add(at, message);
+            }
         }
     }
 }

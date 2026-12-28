@@ -21,7 +21,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_setup::{Antenna, Event, Measured, Message, Part, Timer};
+use rusty_core_setup::{Antenna, Change, Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -124,6 +124,11 @@ impl Rows {
             labels: Labels::new(),
             under_way: BTreeMap::new(),
         }
+    }
+
+    /// Names of faults that were added to the run, whose numbers come after those of the others.
+    pub fn add_faults(&mut self, names: impl IntoIterator<Item = String>) {
+        self.faults.extend(names);
     }
 
     /// The row of the next event. `names` says what to call the nodes.
@@ -466,6 +471,8 @@ impl Sent {
             Message::SmfCommand(command) => in_words("command", tagged(&command)?),
             Message::NssfCommand(command) => in_words("command", tagged(&command)?),
             Message::PcfCommand(command) => in_words("command", tagged(&command)?),
+            Message::GnbCommand(command) => in_words("command", tagged(&command)?),
+            Message::Change(change) => in_words("command", change_content(&change)?),
             Message::Uplink(uplink) => match uplink {
                 Uplink::Connect { cause, s_tmsi, nas } => {
                     let mut content = on_n1(nas.0);
@@ -531,6 +538,21 @@ fn present<const N: usize>(fields: [(&str, Value); N]) -> io::Result<Option<Stri
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(&fields)?))
+}
+
+/// What is new in the run, by name. Its steps are events of their own later.
+fn change_content(change: &Change) -> io::Result<Content> {
+    let named = |names: &[String]| (!names.is_empty()).then(|| json!(names));
+    Ok(Content {
+        name: Some("Change".into()),
+        data: present([
+            ("phones", json!(named(&change.phones))),
+            ("groups", json!(named(&change.groups))),
+            ("faults", json!(named(&change.faults))),
+            ("steps", json!(change.step_count())),
+        ])?,
+        ..Content::default()
+    })
 }
 
 /// A NAS message. Its name is unknown if it is encrypted, or marked as such.

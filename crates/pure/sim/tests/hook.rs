@@ -109,7 +109,12 @@ impl Hook<Memory> for Script {
             (event, 200)
         };
         let node = B;
-        Some(Action { fault, node, event })
+        Some(Action {
+            fault,
+            cause: None,
+            node,
+            event,
+        })
     }
 }
 
