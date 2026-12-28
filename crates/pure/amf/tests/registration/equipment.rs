@@ -1,6 +1,8 @@
 //! The AMF checks the device of a phone with the equipment identity register, between a
 //! scripted phone and register.
 
+use std::time::Duration;
+
 use rusty_core_amf::{Event, Failure, Message as Sent};
 use rusty_core_codec::{
     nas::{
@@ -98,7 +100,9 @@ fn refuses_a_phone_whose_device_is_prohibited() {
 fn a_phone_goes_on_if_the_register_does_not_answer() {
     let (mut network, mut phone, _) = asked();
     let question = name_device(&mut network, &mut phone);
-    let log = network.wait(PHONE_TIMEOUT * 2);
+    // It is asked again, and then given up on after 10 seconds.
+    let log = network.wait(Duration::from_secs(10));
+    assert_eq!(log.eir.len(), 4);
     let phone_id = network.id;
     let skipped = Event::DeviceNotChecked {
         phone: phone_id,
@@ -197,4 +201,14 @@ fn refuses_a_device_identity_in_place_of_the_subscription() {
         assert_eq!(log.failure(), Failure::Rejected(cause));
         assert_eq!(log.eir, []);
     }
+}
+
+#[test]
+fn a_question_to_the_register_that_is_lost_is_asked_again() {
+    let (mut network, mut phone, _) = asked();
+    let first = name_device(&mut network, &mut phone);
+    let again = network.wait(Duration::from_secs(2));
+    assert_eq!(again.eir, first.eir);
+    let log = answer(&mut network, &again, EquipmentStatus::Permitted);
+    finishes(&mut network, &mut phone, &log);
 }

@@ -14,8 +14,8 @@ use rusty_core_node::Ctx;
 use rusty_core_types::Imeisv;
 
 use crate::{
-    Amf, Event, Message,
-    phones::{Request, Step},
+    Amf, Event,
+    phones::{Asked, Request, Step},
 };
 
 impl Amf {
@@ -66,12 +66,12 @@ impl Amf {
             pei,
         };
         self.enter(id, step, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation: CheckEquipmentIdentity { pei, supi },
+        let operation = CheckEquipmentIdentity { pei, supi };
+        let question = |id| {
+            let request = sbi::Request { id, operation };
+            Asked::Neir(neir::Message::CheckEquipmentIdentity(request))
         };
-        let message = neir::Message::CheckEquipmentIdentity(question);
-        ctx.send(eir, Message::Neir(message));
+        self.ask(id, eir, question, ctx);
     }
 
     pub(crate) fn receive_neir(&mut self, message: neir::Message, ctx: &mut Ctx<'_, Self>) {

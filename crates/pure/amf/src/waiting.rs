@@ -23,7 +23,7 @@ pub(crate) const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.4.4.6 a, §5.5.1.2.8 c and
 /// §5.5.2.3.5 a). For what it tells a gNB or asks another function, this is our choice.
 pub(crate) const LAST_EXPIRY: u8 = 5;
-/// How long the AUSF, the UDM or the NSSF may take before they are asked again (TS 29.500 §5.2.8).
+/// How long the AUSF, the UDM, the NSSF or the 5G-EIR may take before they are asked again (TS 29.500 §5.2.8).
 /// Our choice: until the last expiry, that is longer than the AUSF waits for the UDM, and shorter
 /// than a phone waits for the AMF (T3510).
 const FUNCTION_TIMEOUT: Duration = Duration::from_secs(2);

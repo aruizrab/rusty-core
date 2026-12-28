@@ -22,7 +22,7 @@
 //! If there is an equipment identity register ([`Config::eir`]), the AMF asks the phone for the
 //! IMEISV of its device after the security mode control, and asks the register before it tells
 //! the UDM (TS 23.502 §4.2.2.2.2, steps 11 and 12). It refuses a device that is not permitted
-//! with cause #6, and lets the phone in if the register does not answer.
+//! with cause #6, and lets the phone in if the register does not answer, also after it was asked again.
 //!
 //! If there is an NSSF ([`Config::nssf`]), the AMF asks it which of these slices the phone gets,
 //! before it accepts the phone (TS 29.531 §5.2.2.2.2). It tells the NSSF which slices its gNBs
@@ -152,7 +152,8 @@
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
 //! while. Until a phone confirms its new temporary identity, it is also known by the old
-//! one (TS 24.501 §5.5.1.2.8).
+//! one (TS 24.501 §5.5.1.2.8). It also asks the AUSF, the UDM, the NSSF and the register again
+//! if a question about a phone gets no answer (TS 29.500 §5.2.8).
 //!
 //! If a phone says that the sequence number of its challenge does not fit, the UDM
 //! corrects the number and the phone gets a new challenge (TS 33.501 §6.1.3.3.2).

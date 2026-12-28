@@ -14,7 +14,7 @@ use rusty_core_codec::{
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
         nausf::{self, AuthCtxId, Authentication},
-        nnssf, nudm,
+        neir, nnssf, nudm,
     },
     session::Ambr,
 };
@@ -241,6 +241,7 @@ pub(crate) struct Question {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Asked {
     Nausf(nausf::Message),
+    Neir(neir::Message),
     Nnssf(nnssf::Message),
     Nudm(nudm::Message),
 }
@@ -249,6 +250,7 @@ impl From<Asked> for Message {
     fn from(asked: Asked) -> Self {
         match asked {
             Asked::Nausf(message) => Self::Nausf(message),
+            Asked::Neir(message) => Self::Neir(message),
             Asked::Nnssf(message) => Self::Nnssf(message),
             Asked::Nudm(message) => Self::Nudm(message),
         }
