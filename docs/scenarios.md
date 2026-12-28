@@ -370,6 +370,8 @@ another one. This is what happens to phones:
   a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
   default slice while 2 is away, and loses that again when 2 is back.
+- If the core gets no answer from such a phone, it asks five times in 30 seconds, and then again when the phone next sends
+  something. The gNB learns the new slices together with the phone.
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
@@ -379,6 +381,9 @@ another one. This is what happens to phones:
   there again, and without, it [keeps away](#quiet-phones).
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
+
+The NSSF does not repeat what it tells the AMF. If that is lost, because of a fault for example, the AMF learns of the
+change with the next one, or when a gNB comes or goes.
 
 A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
 If this slice goes away at any time, a run does not fail because the phone is not registered, has no data session,
