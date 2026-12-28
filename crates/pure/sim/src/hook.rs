@@ -31,8 +31,8 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     }
 
     /// It is time to act. [`Hook::next_time`] must move on with each call, or the run stands
-    /// still.
-    fn act(&mut self, now: Time) -> Option<Action<N>>;
+    /// still. What it does can depend on the state of the nodes.
+    fn act(&mut self, now: Time, nodes: &dyn Nodes<N>) -> Option<Action<N>>;
 
     /// Whether it wants to see every event. This answer must never change, because nodes only
     /// report to somebody who listens.
@@ -58,6 +58,12 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     fn report(&mut self) -> Vec<Report<N::Event>> {
         Vec::new()
     }
+}
+
+/// The nodes of a simulation, for those who only look at them.
+pub trait Nodes<N> {
+    /// The state of a node, if there is one with this number.
+    fn node(&self, id: NodeId) -> Option<&N>;
 }
 
 /// What a hook says about a node.
@@ -167,7 +173,7 @@ impl<N: Node> Hook<N> for () {
         None
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<N>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<N>) -> Option<Action<N>> {
         None
     }
 }

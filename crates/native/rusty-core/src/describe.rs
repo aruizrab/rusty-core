@@ -65,12 +65,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
-        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
-            format!("step {step} begins")
-        }
-        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
-            format!("step {step} is undone")
-        }
+        EventKind::Reported(Event::Step(event)) => step_event(event),
         EventKind::Reported(Event::Changed(change)) => change_name(change),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
@@ -464,6 +459,33 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
         ue::Misbehavior::Malformed => "send malformed messages",
         ue::Misbehavior::WrongKeys => "use wrong keys",
         ue::Misbehavior::TakeOver => "take over connections of others",
+    }
+}
+
+fn step_event(event: &StepEvent) -> String {
+    let members = |members: Option<usize>| match members {
+        None => String::new(),
+        Some(members) => format!(" for {members}"),
+    };
+    let StepName { step, .. } = event.step();
+    match event {
+        StepEvent::Began { members: count, .. } => {
+            format!("step {step} begins{}", members(*count))
+        }
+        StepEvent::NextRound {
+            round,
+            members: count,
+            ..
+        } => format!("round {round} of step {step} begins{}", members(*count)),
+        StepEvent::NextStage {
+            stage,
+            members: count,
+            ..
+        } => format!(
+            "stage {stage} of step {step} begins{}",
+            members(Some(*count))
+        ),
+        StepEvent::Undone(_) => format!("step {step} is undone"),
     }
 }
 

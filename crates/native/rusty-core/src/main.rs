@@ -56,10 +56,11 @@ Usage:
   rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
                                        it in a new directory
   rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
-                   [--record <directory>] <file>...
+                   [--part <index>/<count>] [--record <directory>] <file>...
                                        Run many scenarios side by side, each with
                                        every seed, and record each in a directory
-                                       of its own
+                                       of its own. With --part, do only one of
+                                       several parts, counted from 0
 ",
     usage_of_run!(),
     "  rusty-core play <file> [<directory>] Run a scenario step by step or in real time,

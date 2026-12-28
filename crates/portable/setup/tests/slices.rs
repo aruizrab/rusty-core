@@ -90,7 +90,8 @@ fn run(yaml: &str) -> (Log, BTreeMap<String, NodeId>, [usize; 2]) {
     simulation.sim.run_until(end, &mut log);
     let names = simulation.names.iter();
     let names = names.map(|(node, name)| (name.clone(), *node)).collect();
-    let expected = [&simulation.registered_at_end, &simulation.unpredictable];
+    let expected = simulation.expected();
+    let expected = [&expected.registered, &expected.unpredictable];
     (log, names, expected.map(BTreeSet::len))
 }
 

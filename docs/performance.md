@@ -148,6 +148,9 @@ So four processors do three and a half times the work of one, and the memory gro
 here by about 35 MiB for each recorded one. With the allocator of [a release](#per-phone), the 24 runs took 2.9 s on four processors. With
 that of musl they took 15.5 s, more than on one.
 
+Since then, `batch` also waits until each recording is on the disk, so that it survives a power failure. That adds
+0.1 to 1.6 s to the 12 recorded runs on four processors, as the disk allows.
+
 Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz. To
 repeat it:
 

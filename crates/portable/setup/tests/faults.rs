@@ -512,9 +512,11 @@ fn a_fault_does_not_change_with_others() {
 /// dropped before are in the second list.
 fn struck_by_z(others: &str) -> [BTreeSet<u32>; 2] {
     let ours = "  z: {at: 0s, do: change, who: {interface: n3}, chance: \"40%\", count: 200}\n";
-    let simulation = Simulation::new(&scenario(1, &format!("{ours}{others}"))).unwrap();
+    let mut simulation = Simulation::new(&scenario(1, &format!("{ours}{others}"))).unwrap();
     let ends = ["upf", "gnb-1"].map(|name| id(&simulation, name));
     let z = simulation.steps.iter().position(|step| step.name == "z");
+    // The steps begin at once.
+    simulation.sim.run_until(Time::ZERO, &mut ());
     let mut faults = simulation.sim.hook().clone();
     let mut places = [BTreeSet::new(), BTreeSet::new()];
     for place in 0..1000 {
