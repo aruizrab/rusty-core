@@ -215,7 +215,7 @@ function describe(fault, index) {
 
 // ---- The desk next to the network ----
 
-const INTERFACES = { n1: "N1", radio: "radio", n2: "N2", n3: "N3", n4: "N4", n6: "N6", xn: "Xn" };
+const INTERFACES = { n1: "N1", radio: "radio", n2: "N2", n3: "N3", n4: "N4", n6: "N6", n9: "N9", xn: "Xn" };
 const nameOf = (on) => INTERFACES[on] ?? on[0].toUpperCase() + on.slice(1);
 
 /** What is on the screen now: where, and what happens. */

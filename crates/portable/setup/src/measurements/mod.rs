@@ -5,6 +5,7 @@
 
 mod count;
 mod handovers;
+mod n9;
 
 use std::{collections::BTreeMap, mem, time::Duration};
 
@@ -32,6 +33,7 @@ use crate::{
 };
 use count::{Counter, Gauge, Now, Times};
 use handovers::Handovers;
+use n9::Paths;
 
 /// The value of one measurement for one interval. The time of the event is the end of the interval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -40,7 +42,7 @@ pub struct Measured {
     pub what: Measurement,
     /// Which part of it this is, if it is split.
     pub part: Part,
-    /// How many, or how many milliseconds.
+    /// How many, or how many milliseconds or microseconds.
     pub value: u64,
     /// The length of the interval in nanoseconds.
     pub interval_ns: u64,
@@ -99,6 +101,20 @@ pub enum Measurement {
     OctetsIn,
     /// Octets of the packets that it sent (TS 28.552 §5.4.1.4).
     OctetsOut,
+    /// User packets that the UPF at the data network got on N9 (TS 28.552 §5.4.4.2.1).
+    N9PacketsIn,
+    /// User packets that it sent on N9 (TS 28.552 §5.4.4.2.2).
+    N9PacketsOut,
+    /// Octets of the packets that it got (TS 28.552 §5.4.4.2.3).
+    N9OctetsIn,
+    /// Octets of the packets that it sent (TS 28.552 §5.4.4.2.4).
+    N9OctetsOut,
+    /// How many microseconds it takes from there to the next UPF and back, as the mean
+    /// (TS 28.552 §5.4.4.1.1).
+    AnchorDelayMean,
+    /// The same from a UPF nearer to the phones to the next one on the way to the data network
+    /// (TS 28.552 §5.4.4.1.3).
+    IntermediateDelayMean,
     /// Handovers that a gNB asked another one for (TS 28.552 §5.1.1.6.1.1).
     PreparationRequests,
     /// Those that the other gNB agreed to (TS 28.552 §5.1.1.6.1.2).
@@ -146,6 +162,12 @@ impl Measurement {
             Self::PacketsOut => "GTP.OutDataPktN3UPF",
             Self::OctetsIn => "GTP.InDataOctN3UPF",
             Self::OctetsOut => "GTP.OutDataOctN3UPF",
+            Self::N9PacketsIn => "GTP.InDataPktN9PsaUpf",
+            Self::N9PacketsOut => "GTP.OutDataPktN9PsaUpf",
+            Self::N9OctetsIn => "GTP.InDataOctN9PsaUpf",
+            Self::N9OctetsOut => "GTP.OutDataOctN9PsaUpf",
+            Self::AnchorDelayMean => "GTP.RttDelayN9PsaUpfMean",
+            Self::IntermediateDelayMean => "GTP.RttDelayN9IUpfMean",
             Self::PreparationRequests => "MM.HoPrepInterReq",
             Self::Preparations => "MM.HoPrepInterSucc",
             Self::PreparationFailures => "MM.HoPrepInterFail",
@@ -173,6 +195,10 @@ impl Measurement {
             | Self::PacketsOut
             | Self::OctetsIn
             | Self::OctetsOut
+            | Self::N9PacketsIn
+            | Self::N9PacketsOut
+            | Self::N9OctetsIn
+            | Self::N9OctetsOut
             | Self::PreparationRequests
             | Self::Preparations
             | Self::PreparationFailures
@@ -190,6 +216,8 @@ impl Measurement {
             | Self::SessionsMax
             | Self::SessionTimeMean
             | Self::SessionTimeMax
+            | Self::AnchorDelayMean
+            | Self::IntermediateDelayMean
             | Self::ExecutionTimeMean
             | Self::ExecutionTimeMax => false,
         }
@@ -204,6 +232,8 @@ pub(crate) struct Measurements {
     smf: Sessions,
     /// For each UPF.
     upfs: BTreeMap<NodeId, Traffic>,
+    /// For each UPF that is connected to others.
+    paths: BTreeMap<NodeId, Paths>,
     gnbs: Handovers,
 }
 
@@ -234,6 +264,7 @@ impl Measurements {
     pub(crate) fn new(
         slices: &[Snssai],
         upfs: impl Iterator<Item = NodeId>,
+        connected: impl Iterator<Item = NodeId>,
         every: Duration,
         stop: Option<Duration>,
     ) -> Self {
@@ -250,6 +281,7 @@ impl Measurements {
                 ..Sessions::default()
             },
             upfs: upfs.map(|upf| (upf, Traffic::default())).collect(),
+            paths: connected.map(|upf| (upf, Paths::default())).collect(),
             ..Self::default()
         }
     }
@@ -287,6 +319,9 @@ impl Measurements {
         for (upf, traffic) in &mut self.upfs {
             traffic.close(&mut |what, part, value| add(*upf, what, part, value));
         }
+        for (upf, paths) in &mut self.paths {
+            paths.close(&mut |what, part, value| add(*upf, what, part, value));
+        }
         self.gnbs.close(&mut add);
         reports
     }
@@ -297,6 +332,17 @@ impl Measurements {
             time: event.time.as_nanos(),
             event: event.id,
         };
+        if let Some(paths) = self.paths.get_mut(&event.node) {
+            match &event.kind {
+                EventKind::Input(Input::Message { message, .. }) => {
+                    paths.got(message.without_keys(), now);
+                }
+                EventKind::Input(_) => paths.got_nothing(),
+                EventKind::Sent { message, .. } => paths.sent(&message.without_keys(), now),
+                EventKind::Reported(Event::Upf(report)) => paths.reported(report, now),
+                _ => {}
+            }
+        }
         match (&event.kind, event.node) {
             (EventKind::Reported(Event::Amf(report)), _) => self.amf.reported(report, now),
             (EventKind::Reported(Event::Smf(report)), _) => self.smf.reported(report, now),
@@ -624,17 +670,18 @@ impl Volume {
         self.packets.add(amount.packets, now);
         self.octets.add(amount.octets.saturating_add(headers), now);
     }
+
+    fn close(&mut self, [packets, octets]: [Measurement; 2], add: Add<'_>) {
+        add(packets, Part::Whole, self.packets.close());
+        add(octets, Part::Whole, self.octets.close());
+    }
 }
 
 impl Traffic {
     fn close(&mut self, add: Add<'_>) {
-        let Self { received, sent } = self;
-        for (volume, packets, octets) in [
-            (received, Measurement::PacketsIn, Measurement::OctetsIn),
-            (sent, Measurement::PacketsOut, Measurement::OctetsOut),
-        ] {
-            add(packets, Part::Whole, volume.packets.close());
-            add(octets, Part::Whole, volume.octets.close());
-        }
+        let (packets, octets) = (Measurement::PacketsIn, Measurement::OctetsIn);
+        self.received.close([packets, octets], add);
+        let (packets, octets) = (Measurement::PacketsOut, Measurement::OctetsOut);
+        self.sent.close([packets, octets], add);
     }
 }

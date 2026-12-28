@@ -217,6 +217,7 @@ fn family(what: Measurement) -> String {
         Some(("RM", _)) => "amffunction",
         Some(("SM", _)) => "smffunction",
         Some(("MM", _)) => "nrcellcu",
+        _ if what.name().contains("N9") => "ep_n9",
         _ => "ep_n3",
     };
     let name = what.name().to_lowercase().replace('.', "_");

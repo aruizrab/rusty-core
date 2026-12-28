@@ -407,6 +407,8 @@ pub enum Interface {
     N3,
     /// Between the SMF and a UPF.
     N4,
+    /// Between two UPFs.
+    N9,
     /// Between two gNBs.
     Xn,
 }

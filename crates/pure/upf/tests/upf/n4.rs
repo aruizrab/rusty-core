@@ -170,29 +170,38 @@ fn from_network(request: &mut SessionEstablishmentRequest, phones: &[Direction])
 #[test]
 fn rules_for_impossible_ways_are_refused() {
     let cases: &[(Alter, Why)] = &[
-        // A packet filter that it cannot apply, and a tunnel from another UPF.
+        // A packet filter that it cannot apply.
         (
             |r| r.pdrs[0].detection.filters = vec![filter("permit out udp from any to assigned")],
             failed_pdr(1),
         ),
-        (
-            |r| r.pdrs[0].detection.source = SourceInterface::Core,
-            failed_pdr(1),
-        ),
-        // To the phone without a tunnel, and to the data network in one.
+        // From another UPF back to one or to the data network, and with the header of the tunnel.
         (
             |r| {
-                r.fars[0].action = ApplyAction::FORW;
-                r.fars[0].forwarding = Some(forwarding(DestinationInterface::Access));
-            },
-            failed_far(1),
-        ),
-        (
-            |r| {
+                r.pdrs[0].detection.source = SourceInterface::Core;
                 r.fars[0].action = ApplyAction::FORW;
                 r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Core), |f| {
                     f.outer_header = Some(to_gnb(9));
                 }));
+            },
+            failed_pdr(1),
+        ),
+        (
+            |r| {
+                r.pdrs[0].detection.source = SourceInterface::Core;
+                r.pdrs[0].outer_header_removal = None;
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(with(forwarding(DestinationInterface::Access), |f| {
+                    f.outer_header = Some(to_gnb(9));
+                }));
+            },
+            failed_pdr(1),
+        ),
+        // To the phone without a tunnel.
+        (
+            |r| {
+                r.fars[0].action = ApplyAction::FORW;
+                r.fars[0].forwarding = Some(forwarding(DestinationInterface::Access));
             },
             failed_far(1),
         ),

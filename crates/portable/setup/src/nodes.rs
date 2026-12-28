@@ -83,6 +83,8 @@ pub enum Message {
     N4(Datagram),
     /// The octets of one GTP-U packet, between a gNB and a UPF.
     N3(TunnelDatagram),
+    /// The octets of one GTP-U packet, between two UPFs.
+    N9(TunnelDatagram),
     /// The octets of one `XnAP` message, between two gNBs.
     Xn(Vec<u8>),
     /// The octets of one GTP-U packet, between two gNBs of which a phone went from one to the other.
@@ -117,6 +119,7 @@ impl HideKeys for Message {
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
+            Self::N9(datagram) => Self::N9(datagram.without_keys()),
             Self::XnU(datagram) => Self::XnU(datagram.without_keys()),
             Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::N6(packet) => Self::N6(packet.without_keys()),
@@ -174,7 +177,7 @@ impl std::fmt::Debug for Message {
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
             Self::N4(datagram) => datagram.fmt(f),
-            Self::N3(datagram) | Self::XnU(datagram) => datagram.fmt(f),
+            Self::N3(datagram) | Self::N9(datagram) | Self::XnU(datagram) => datagram.fmt(f),
             Self::Xn(octets) => write!(f, "Xn({} octets)", octets.len()),
             Self::N6(packet) => packet.fmt(f),
             Self::Uplink(uplink) => uplink.fmt(f),
@@ -348,6 +351,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::XnU(_)
         | Message::N4(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -372,6 +376,7 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::Nsmf(_)
         | Message::N4(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -397,6 +402,7 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::Nsmf(_)
         | Message::N4(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -423,6 +429,7 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::N4(_)
         | Message::N3(_)
         | Message::XnU(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -449,6 +456,7 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::N4(_)
         | Message::N3(_)
         | Message::XnU(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -474,6 +482,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::Nausf(_)
         | Message::Nnssf(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
@@ -488,6 +497,7 @@ fn to_upf(message: Message) -> Option<upf::Message> {
     match message {
         Message::N4(datagram) => Some(upf::Message::N4(datagram)),
         Message::N3(datagram) => Some(upf::Message::N3(datagram)),
+        Message::N9(datagram) => Some(upf::Message::N9(datagram)),
         Message::N6(packet) => Some(upf::Message::N6(packet)),
         Message::N2(_)
         | Message::N2Lost
@@ -523,6 +533,7 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::Nudm(_)
         | Message::N4(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::Uplink(_)
         | Message::Downlink(_)
         | Message::Command(_)
@@ -549,6 +560,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Command(_)
         | Message::AmfCommand(_)
@@ -574,6 +586,7 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::Nudm(_)
         | Message::N4(_)
         | Message::N3(_)
+        | Message::N9(_)
         | Message::N6(_)
         | Message::Uplink(_)
         | Message::AmfCommand(_)
@@ -768,6 +781,7 @@ impl From<upf::Message> for Message {
         match message {
             upf::Message::N4(datagram) => Self::N4(datagram),
             upf::Message::N3(datagram) => Self::N3(datagram),
+            upf::Message::N9(datagram) => Self::N9(datagram),
             upf::Message::N6(packet) => Self::N6(packet),
         }
     }

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
+const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
 const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
@@ -173,6 +174,77 @@ fn each_upf_is_measured() {
         assert_eq!(of_upf("GTP.InDataPktN3UPF"), (30, from_gnb), "{upf}");
         assert!(run.metrics.contains(&format!("{{node=\"{upf}\"}}")));
     }
+}
+
+/// Only the anchor of a session counts its packets. Each UPF measures the paths that it uses.
+#[test]
+fn packets_between_upfs_are_measured() {
+    let run = run(CHAINED);
+    let of_upf = |upf: &str, name: &str| -> Vec<_> {
+        let rows = run.measured.iter();
+        rows.filter(|row| row["node"] == upf && row["name"] == name)
+            .map(|row| row["data"]["value"].as_u64().unwrap())
+            .collect()
+    };
+    let total = |upf: &str, name: &str| of_upf(upf, name).iter().sum::<u64>();
+    let events = |interface: &str, end: &str| {
+        let rows = run.events.iter().filter(|row| {
+            row["kind"] == "received" && row["interface"] == interface && row[end] == "central"
+        });
+        rows.count() as u64
+    };
+    let packets = events("n6", "peer");
+    assert!(packets > 0);
+    assert_eq!(total("central", "GTP.InDataPktN9PsaUpf"), packets);
+    assert_eq!(
+        total("central", "GTP.OutDataPktN9PsaUpf"),
+        events("n6", "node")
+    );
+    let nothing: [u64; 0] = [];
+    for upf in ["near-east", "near-west", "regional"] {
+        for name in ["InDataPkt", "OutDataPkt", "InDataOct", "OutDataOct"] {
+            assert_eq!(total(upf, &format!("GTP.{name}N9PsaUpf")), 0, "{upf}");
+        }
+        assert_eq!(of_upf(upf, "GTP.RttDelayN9PsaUpfMean"), nothing);
+    }
+    // 10 ms there and 10 ms back.
+    let far = [20_000];
+    assert_eq!(of_upf("central", "GTP.RttDelayN9PsaUpfMean"), far);
+    assert_eq!(of_upf("central", "GTP.RttDelayN9IUpfMean"), nothing);
+    assert_eq!(of_upf("near-east", "GTP.RttDelayN9IUpfMean"), far);
+    assert_eq!(of_upf("regional", "GTP.RttDelayN9IUpfMean"), far);
+    assert_eq!(of_upf("near-west", "GTP.RttDelayN9IUpfMean"), [0]);
+    let line = "\nfivegs_ep_n9_gtp_indatapktn9psaupf_total{node=\"central\"} ";
+    assert!(run.metrics.contains(line));
+
+    // A UPF without a connection to another one has no such rows.
+    let alone = self::run(PING);
+    let of_n9 = |row: &&Value| row["name"].as_str().unwrap().contains("N9");
+    assert_eq!(alone.measured.iter().filter(of_n9).count(), 0);
+}
+
+/// As on N3, a packet of a phone counts even if the UPF drops it. One for a phone does not.
+#[test]
+fn packets_that_a_upf_drops_count_for_the_anchor_only() {
+    let people = "  sensors-start:";
+    let steps = "  slow: {at: 5s, for: 2s, who: {interface: n6, to: central}, do: delay, by: 2s}
+  forgets: {at: 7s, who: near-east, do: restart}
+  forgets-too: {at: 11s, who: central, do: restart}
+  # sensors-start:";
+    let run = run(&changed(CHAINED, people, steps));
+    let count = |upf: &str| -> u64 {
+        let rows = run.measured.iter();
+        let rows = rows.filter(|row| row["node"] == upf && row["name"] == "GTP.InDataPktN9PsaUpf");
+        rows.map(|row| row["data"]["value"].as_u64().unwrap()).sum()
+    };
+    let dropped = |upf: &str| {
+        let rows = run.events.iter();
+        rows.filter(|row| row["node"] == upf && row["name"] == "Dropped")
+            .count()
+    };
+    assert_eq!((dropped("near-east"), count("near-east")), (3, 0));
+    // Two before it restarted, and one after that, because the west has no way to it at 12 s.
+    assert_eq!((dropped("central"), count("central")), (1, 3));
 }
 
 /// The table in Parquet has a part at its end that grows with the run.

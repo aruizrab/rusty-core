@@ -1,8 +1,8 @@
 //! User plane function (UPF).
 //!
 //! [`Upf`] is the state machine. Over N4 (TS 29.244), SMFs tell it with rules what to do
-//! with the packets of each session. Between gNBs (N3) and data networks (N6) it forwards
-//! the packets.
+//! with the packets of each session. Between gNBs (N3), other UPFs (N9) and data networks (N6) it
+//! forwards the packets.
 //!
 //! # How a packet is forwarded
 //!
@@ -11,6 +11,10 @@
 //! session, the first detection rule that matches decides (TS 29.244 §5.2.1). A packet
 //! that no rule matches is dropped, for example one with a forged sender, as long as the
 //! SMF put the address of the phone in the rule.
+//!
+//! Several UPFs can be on the way of a session. For the one at the data network, its anchor, another
+//! UPF is the same as a gNB. Those in between have two tunnels for the session, one for each
+//! direction, and pass on what the packets say about their flow.
 //!
 //! Different sessions must not have rules for the same packets (TS 29.244 §5.2.1), which
 //! is up to the SMF. If they do, the newest session gets the packets.
@@ -41,15 +45,14 @@
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
 //! part, because without that part the rule would mean something else. It has no usage
 //! reports, predefined rules, detection of applications or of inactivity, no
-//! addresses for phones to choose from, no tunnels to other UPFs (N9), no rules that buffer
-//! packets from phones, no marking of packets to data networks, no rules for packets that
-//! belong to no session, and only IPv4 sessions.
+//! addresses for phones to choose from, no rules that buffer packets from phones, no marking of
+//! packets to data networks, no rules for packets that belong to no session, and only IPv4 sessions.
 //!
 //! # What it ignores
 //!
 //! - The bit rates of rules for quality of service. Nothing limits traffic yet (#168).
-//! - The network instance of packets from phones, because all gNBs are in one network.
-//! - That a gNB lost a tunnel. It reports an event, but does not tell the SMF
+//! - The network instance of packets in tunnels, because all gNBs and UPFs are in one network.
+//! - That a gNB or another UPF lost a tunnel. It reports an event, but does not tell the SMF
 //!   (#169).
 
 #![no_std]
@@ -62,6 +65,7 @@ mod early;
 mod filter;
 mod forwarding;
 mod interface;
+mod paths;
 mod rules;
 mod sessions;
 
@@ -79,7 +83,8 @@ use serde::{Deserialize, Serialize};
 use association::Association;
 use buffering::DownlinkData;
 use early::Early;
-pub use interface::{DropReason, End, Event, Message, Timer};
+pub use interface::{DropReason, End, Event, Message, Role, Timer};
+use paths::Path;
 pub use rules::Rules;
 pub use sessions::{Session, Traffic};
 
@@ -90,13 +95,15 @@ pub struct Config {
     pub name: pfcp::NodeId,
     /// Its address on N4.
     pub n4_address: Ipv4Addr,
-    /// Its address on N3, where tunnels from gNBs end.
+    /// Its address on N3, where tunnels from gNBs end, and on N9.
     pub n3_address: Ipv4Addr,
     /// The SMFs to work with. The UPF refuses an association with any other, so that
     /// strangers can neither control it nor fill its memory.
     pub smfs: BTreeSet<NodeId>,
     /// The gNBs that it can send to.
     pub gnbs: Gnbs,
+    /// The other UPFs that it can send to, by their address on N9. None has the address of a gNB.
+    pub upfs: BTreeMap<Ipv4Addr, NodeId>,
     /// Whether to drop what does not come from the gNB to which the packets for that phone go.
     /// This keeps strangers out, and only a gNB with a session is told that a tunnel does not
     /// exist, so that others cannot find out which ones do. What a phone sends before the UPF knows
@@ -191,8 +198,10 @@ pub struct Upf {
     tunnels: BTreeMap<Teid, Seid>,
     /// The sessions that packets to each address of a phone may belong to.
     phones: BTreeSet<(Ipv4Addr, Seid)>,
-    /// The sessions with a tunnel to each gNB.
+    /// The sessions with a tunnel to each gNB and other UPF.
     served: BTreeSet<(NodeId, Seid)>,
+    /// The paths to other UPFs that sessions use, or used in the last minute.
+    paths: BTreeMap<NodeId, Path>,
     next_session: u64,
     /// How many octets of memory the packets take that wait for phones.
     waiting: u64,
@@ -215,6 +224,7 @@ impl Upf {
             tunnels: BTreeMap::new(),
             phones: BTreeSet::new(),
             served: BTreeSet::new(),
+            paths: BTreeMap::new(),
             next_session: 0,
             waiting: 0,
             early: BTreeMap::new(),
@@ -342,7 +352,9 @@ impl Node for Upf {
             Input::Start => self.start(ctx),
             Input::Message { from, message } => match message {
                 Message::N4(datagram) => self.receive(from, datagram, ctx),
-                Message::N3(datagram) => self.receive_from_gnb(from, &datagram, ctx),
+                Message::N3(datagram) | Message::N9(datagram) => {
+                    self.receive_from_tunnel(from, &datagram, ctx);
+                }
                 Message::N6(packet) => self.receive_from_network(from, &packet, ctx),
             },
             Input::Timer(timer) => match timer {
@@ -353,6 +365,7 @@ impl Node for Upf {
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),
                 Timer::Early(session) => self.give_up_early(session, ctx),
+                Timer::Path(upf) => self.measure_path(upf, ctx),
             },
         }
     }

@@ -289,7 +289,7 @@ fn counts<const N: usize>(counts: [(&str, usize); N]) -> BTreeMap<String, usize>
 fn the_dataset_says_why_a_upf_was_chosen() {
     let expected = counts([
         (r#"Ok(("edge", Nearest))"#, 10),
-        (r#"Ok(("central", OnlyOneInReach))"#, 5),
+        (r#"Ok(("central", Nearest))"#, 5),
     ]);
     assert_eq!(counted(&run(&edited(&[]))), expected);
 }
@@ -334,6 +334,31 @@ fn a_session_gets_a_upf_of_its_slice() {
             .flatten()
             .all(|it| addresses.insert(*it))
     );
+}
+
+/// More UPFs than there are ranges of the usual size below the addresses of gNBs.
+#[test]
+fn many_upfs_share_the_addresses() {
+    let names = (0..17).map(|number| format!("    u{number}: {{servers: [internet]}}\n"));
+    let upfs = "  upf_choice: weighted\n  upfs:\n    edge: {servers: [cache]}\n".to_owned()
+        + &names.collect::<String>();
+    let start = EXAMPLE.find("  upfs:\n").expect("UPFs");
+    let end = EXAMPLE.find("  servers:\n").expect("servers");
+    let yaml = edited(&[
+        (&EXAMPLE[start..end], &upfs),
+        ("count: 10", "count: 30"),
+        (", server: cache}", "}"),
+        ("    server: cache\n", ""),
+    ]);
+    let run = run(&yaml);
+    assert_eq!(run.open.len(), 35);
+    let mut addresses = BTreeSet::new();
+    for address in run.addresses.values().flatten() {
+        assert!(addresses.insert(*address));
+        assert!(*address < Ipv4Addr::new(10, 128, 0, 0), "{address}");
+    }
+    let last = addresses.last().expect("a phone has an address");
+    assert!(*last > Ipv4Addr::new(10, 64, 0, 0), "{last}");
 }
 
 /// The west has a UPF, but not for the slice of the sensors.

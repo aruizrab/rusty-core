@@ -53,6 +53,7 @@ const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
 const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
+const N9: &str = "n9.pcapng";
 const XN: &str = "xn.pcapng";
 const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
@@ -85,6 +86,7 @@ pub struct Recorder<'a, W: Write + Send, F> {
     n2: Option<SctpCapture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
+    n9: Option<UdpCapture<Hashing<W>>>,
     xn: Option<SctpCapture<Hashing<W>>>,
     xn_u: Option<UdpCapture<Hashing<W>>>,
     /// Only if something needs the keys.
@@ -107,7 +109,7 @@ pub struct Dataset<W> {
 
 impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     /// Starts a dataset. `yaml` is the text that `scenario` was parsed from, and
-    /// `names` says what to call the nodes. `addresses` has those on N3 and N4
+    /// `names` says what to call the nodes. `addresses` has those on N3, N4 and N9
     /// of nodes that are not outside.
     ///
     /// # Errors
@@ -199,6 +201,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
             n2: None,
             n3: None,
             n4: None,
+            n9: None,
             xn: None,
             xn_u: None,
             authentications: None,
@@ -222,6 +225,10 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
                 Interface::N4 => {
                     let file = Hashing::new((self.create)(N4)?);
                     self.n4 = Some(UdpCapture::new(file, "n4", PFCP_PORT)?);
+                }
+                Interface::N9 => {
+                    let file = Hashing::new((self.create)(N9)?);
+                    self.n9 = Some(UdpCapture::new(file, "n9", GTP_U_PORT)?);
                 }
                 Interface::Xn => {
                     let file = Hashing::new((self.create)(XN)?);
@@ -295,6 +302,9 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         }
         if let Some(n4) = self.n4.take() {
             self.complete(N4, n4.into_inner())?;
+        }
+        if let Some(n9) = self.n9.take() {
+            self.complete(N9, n9.into_inner())?;
         }
         if let Some(xn) = self.xn.take() {
             self.complete(XN, xn.into_inner())?;
@@ -415,6 +425,11 @@ impl<W: Write + Send, F> Recorder<'_, W, F> {
             Message::N4(datagram) => {
                 if let Some(n4) = &mut self.n4 {
                     n4.sent(when, nodes, datagram.into(), self.addresses, name)?;
+                }
+            }
+            Message::N9(datagram) => {
+                if let Some(n9) = &mut self.n9 {
+                    n9.sent(when, nodes, datagram.into(), self.addresses, name)?;
                 }
             }
             _ => {}

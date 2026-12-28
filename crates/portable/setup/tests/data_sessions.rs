@@ -151,6 +151,7 @@ impl Network {
             name: pfcp::NodeId::Name("smf.example".into()),
             address: original.addresses[&SMF],
             upfs: [UPF].into(),
+            waypoints: BTreeMap::new(),
             udm,
             pcf: None,
             networks: BTreeMap::from([(
@@ -170,6 +171,7 @@ impl Network {
             n3_address: original.addresses[&UPF],
             smfs: [SMF].into(),
             gnbs: Gnbs::Listed([(original.addresses[&gnb], gnb)].into()),
+            upfs: BTreeMap::new(),
             checks_senders: false,
             data_networks: BTreeMap::from([
                 (INTERNET, whole(b"internet")),

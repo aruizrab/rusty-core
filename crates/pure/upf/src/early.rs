@@ -8,13 +8,18 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_codec::{pfcp::Seid, traffic::IpPacket};
+use rusty_core_codec::{
+    gtpu::{PduSessionContainer, Uplink},
+    pfcp::Seid,
+    traffic::IpPacket,
+};
 use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     DropReason, Event, Timer, Upf,
+    filter::Way,
     forwarding::{Origin, UserPacket},
 };
 
@@ -96,8 +101,13 @@ impl Upf {
             ctx.cancel_timer(early.timer);
         }
         for early in known {
-            let origin = Origin::Tunnel(early.tunnel, early.flow);
-            self.forward(&[id], &origin, &UserPacket::from(&early.packet), ctx);
+            let origin = Origin::Tunnel(Way::Uplink, early.tunnel, early.flow);
+            let container = early.flow.map(Uplink::new);
+            let packet = UserPacket {
+                container: container.map(PduSessionContainer::Uplink),
+                ..UserPacket::from(&early.packet)
+            };
+            self.forward(&[id], &origin, &packet, ctx);
         }
     }
 

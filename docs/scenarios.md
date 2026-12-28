@@ -163,7 +163,8 @@ once. The schema cannot express these rules, so use `validate` to be sure.
 
 User plane functions (UPFs) forward the packets of phones between gNBs and the data network. A network has one called
 `upf`, unless the section `network` lists others. It can also have servers besides `internet`, for example one near some
-gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml).
+gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml), and
+[`chained-upfs.yaml`](../scenarios/chained-upfs.yaml), where packets pass more than one.
 
 ```yaml
 network:
@@ -181,29 +182,32 @@ network:
 |---|---|---|
 | `gnbs` | The gNBs that it reaches (N3) | All |
 | `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
-| `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
+| `upfs` | Other UPFs to which it is connected (N9), so that packets can pass both. It is enough if one of the two says so | None |
 | `slices` | The slices whose data sessions it takes | All |
 | `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
-- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach the gNB of the
-  phone and a server, serve the slice, and work. It takes the nearest one, which is the one that reaches the fewest gNBs.
+- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach a server, serve the
+  slice, work, and have a way to the gNB of the phone, over N3 or [through other UPFs](#chains-of-upfs). It takes the
+  nearest one, which is the one with the fewest other UPFs on the way, and among those the one that reaches the fewest gNBs.
   Equally near ones share the data sessions by `weight`: each time, the one with the fewest open ones of the slice for its
   weight gets the next, and the first name if that is equal. So with the same weights, they take turns.
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.
 - **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
 - **If no UPF is left, the core refuses the data session.** That also happens in a slice that no UPF near the phone serves,
-  which `validate` does not report if the slice has a UPF elsewhere.
+  which `validate` does not report if the slice has a UPF elsewhere. It refuses a UPF from which no way leads to a
+  server.
 - **The events say what was chosen and why.** In a scenario with more than one UPF, the SMF reports `UpfChosen` with a
   `reason`, such as `Nearest` or `OnlyOneWorking`, or `NoUpf`. [Events](datasets.md#events) lists them.
 - **The core does not know which server a phone is going to use**, so give a UPF near the phones all that they need.
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
   `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
-  if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
+  if no UPF of the server has a way to the gNB, but if the core chooses another UPF than you expect, it drops the
   packets with the reason `NoRoute`.
-- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
+- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. In a chain, only the
+  first one counts, which gets the packets from the gNB, even if another one reaches the new gNB. The phone stays at its gNB
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
@@ -212,13 +216,26 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
   as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
   sessions are refused.
-- **The core does not send packets from one UPF to another yet**
-  ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
-  a gNB that would need it to get to a server.
 
 Phones at different UPFs have addresses from different ranges. [Steps](#steps), captures, tables and
 [measurements](datasets.md#measurements) have the name or the address of each UPF. A UPF that loses its state only takes the
 data sessions of its own phones along.
+
+### Chains of UPFs
+
+With `upfs`, a data session can pass several UPFs (TS 23.501 §4.2.7): from the one that reaches the gNB, through others,
+to the one that the core chose at the servers, its anchor. Packets go between them in tunnels over N9.
+
+- **The core takes the way with the fewest UPFs.** If there are several, it takes the one that begins at the UPF that
+  reaches the fewest gNBs. All UPFs on it have to serve the slice and work. `weight` only counts for the anchor.
+- **The way stays the same** as long as the data session is open, also if the phone moves or a shorter one gets free.
+- **If one of the UPFs loses its state**, the data sessions that pass it end once the core notices, and all others go on.
+- **Each has its own job.** The one at the gNB keeps the packets of a phone without a connection. The address of
+  the phone belongs to the anchor.
+- **UPFs ask each other whether they are there**, when the first data session uses a path and then every minute while one
+  does. That is how [measurements](datasets.md#measurements) say how long N9 takes, and the UPF reports `PathMeasured` in
+  the events. If no answer comes, nothing follows from it.
+- **[Faults](#faults) strike N9** with `interface: n9`. With `delay`, a path can be as long as the real one would be.
 
 ## Slices
 
@@ -708,7 +725,7 @@ AMF restarts, all its N2 associations are lost too, which only the gNBs learn. F
 
 | Key of `who` | Says | If absent |
 |---|---|---|
-| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
+| `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6`, `n9` or `xn`, or between the core functions (`sbi`) | Required |
 | `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function, such as a UPF, or a server, such as `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 

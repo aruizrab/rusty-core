@@ -57,8 +57,7 @@ pub struct Upf {
     /// UPF with 0 is a spare, which only gets some if no other can.
     #[serde(skip_serializing_if = "is_one")]
     pub weight: u16,
-    /// The other UPFs to which it is connected over N9, which are connected to it too. The core
-    /// does not use these connections yet.
+    /// The other UPFs to which it is connected over N9, which are connected to it too.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub upfs: BTreeSet<Name>,
 }

@@ -1,6 +1,7 @@
 //! The file as written, with the position of every value that a later check
 //! can complain about.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ mod values;
 use groups::GroupFile;
 use radio::{PositionFile, RadioFile};
 use timeline::{ActionWord, StepFile};
-use user_plane::{MAX_SERVERS, MAX_UPFS, ServerFile, ServerFiles, UpfFile, UpfFiles};
+use user_plane::{MAX_SERVERS, MAX_UPFS, Parts, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
 pub(crate) const FORMAT: u32 = 2;
 /// The most slices that the subscription of one phone can have. This is our
@@ -114,8 +115,8 @@ struct NetworkFile {
         transform = without_default
     )]
     upfs: Option<UpfFiles>,
-    /// What decides which UPF a data session gets, among those that work, reach the gNB of the phone
-    /// and serve the slice. Needs the key `upfs`.
+    /// What decides which UPF a data session gets, among those that work, have a way to the gNB of
+    /// the phone and serve the slice. Needs the key `upfs`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "UpfChoice", extend("default" = "nearest"))]
     upf_choice: Option<Spanned<Word<UpfChoice>>>,
@@ -124,6 +125,9 @@ struct NetworkFile {
     #[serde(default)]
     #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
+    /// Worked out once, because every check of a server needs it.
+    #[serde(skip)]
+    parts: OnceCell<Parts>,
     /// How signaling is protected.
     #[serde(default)]
     security: Security,

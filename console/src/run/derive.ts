@@ -43,6 +43,7 @@ const BEGINS: Record<string, Procedure> = {
   "command StartTraffic": "Traffic",
   "radio Data": "Traffic",
   "n3 Data": "Traffic",
+  "n9 Data": "Traffic",
   "n2 NgSetupRequest": "gNB setup",
   "xn XnSetupRequest": "gNB setup",
   "n4 AssociationSetupRequest": "N4 association",
@@ -89,7 +90,7 @@ function marksOf(on: string): [node: number, peer: number] {
   if (on === "n1" || on === "radio") return [ON_RADIO, ON_RADIO];
   if (on === "command") return [COMMANDS, OBEYS];
   if (on === "xn") return [IS_GNB, IS_GNB];
-  if (on === "n3" || on === "n4") return [IN_NETWORK | FORWARDS, IN_NETWORK | FORWARDS];
+  if (on === "n3" || on === "n4" || on === "n9") return [IN_NETWORK | FORWARDS, IN_NETWORK | FORWARDS];
   if (on === "n6") return [IN_NETWORK | ON_N6, IN_NETWORK | ON_N6];
   return [IN_NETWORK, IN_NETWORK];
 }

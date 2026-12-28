@@ -1,6 +1,6 @@
 // The pictures of the other parts of the page: the discs, the tape of all messages, and the 100,000 dots.
 
-const COLORS = { n1: "--n1", radio: "--n1", n2: "--n2", n3: "--n3", n6: "--n3", n4: "--n4", xn: "--edge" };
+const COLORS = { n1: "--n1", radio: "--n1", n2: "--n2", n3: "--n3", n6: "--n3", n9: "--n3", n4: "--n4", xn: "--edge" };
 const colorOf = (on) => `var(${COLORS[on] ?? "--sbi"})`;
 const hex = (octets) => Array.from(octets, (octet) => octet.toString(16).padStart(2, "0"));
 

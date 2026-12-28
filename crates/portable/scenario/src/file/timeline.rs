@@ -313,6 +313,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
         FaultInterface::Xn => &[Gnb],
         FaultInterface::N4 => &[Other("smf"), Upf],
         FaultInterface::N6 => &[Upf, Server],
+        FaultInterface::N9 => &[Upf],
         FaultInterface::Sbi => &[
             Other("amf"),
             Other("ausf"),
@@ -817,21 +818,25 @@ impl File {
                 problems.add(name.referenced, message);
             }
         }
-        // On Xn, both are gNBs.
-        let is_one_gnb =
+        // On Xn, both are gNBs, and on N9 both are UPFs.
+        let are_alike = matches!(interface, FaultInterface::Xn | FaultInterface::N9);
+        let is_one_node =
             matches!((&link.from, &link.to), (Some(from), Some(to)) if from.value == to.value);
         if let [(_, from), (at, to)] = found[..]
             && from == to
-            && (interface != FaultInterface::Xn || is_one_gnb)
+            && (!are_alike || is_one_node)
         {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);
         }
-        // Which gNBs and servers a UPF reaches is up to the file.
+        // What a UPF reaches is up to the file.
         if let (Some(from), Some(to)) = (&link.from, &link.to)
             && let [(_, one), (at, other)] = found[..]
-            && matches!(interface, FaultInterface::N3 | FaultInterface::N6)
-            && one != other
+            && matches!(
+                interface,
+                FaultInterface::N3 | FaultInterface::N6 | FaultInterface::N9
+            )
+            && (one != other || interface == FaultInterface::N9 && !is_one_node)
         {
             let (upf, end) = if one == Kind::Upf {
                 (from, to)

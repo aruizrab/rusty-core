@@ -42,6 +42,8 @@ pub(crate) struct Bench {
     pub(crate) events: Vec<Event>,
     /// The timers that it set with the last input.
     pub(crate) timers: Vec<Timer>,
+    /// What it sent to other UPFs with its last answer to an SMF.
+    pub(crate) questions: Vec<(NodeId, Packet)>,
     /// Whether it saves and reads the UPF after each input. That takes long if much waits.
     pub(crate) saves: bool,
 }
@@ -60,6 +62,7 @@ impl Bench {
             n3_address: N3,
             smfs: [SMF, OTHER_SMF].into(),
             gnbs: Gnbs::Listed([(GNB_ADDRESS, GNB)].into()),
+            upfs: std::collections::BTreeMap::new(),
             checks_senders: false,
             data_networks: [(
                 INTERNET,
@@ -78,6 +81,7 @@ impl Bench {
             sequence: 0,
             events: Vec::new(),
             timers: Vec::new(),
+            questions: Vec::new(),
             saves: true,
         };
         assert_eq!(bench.input(Input::Start), []);
@@ -143,6 +147,11 @@ impl Bench {
     pub(crate) fn octets(&mut self, from: NodeId, octets: Vec<u8>) -> Option<Message> {
         let message = Packet::N4(Datagram(octets));
         let sent = self.input(Input::Message { from, message });
+        let (questions, sent) = sent
+            .into_iter()
+            .partition(|(_, sent)| matches!(sent, Packet::N9(_)));
+        self.questions = questions;
+        let sent: Vec<_> = sent;
         let decoded = sent.into_iter().map(|(to, sent)| {
             assert_eq!(to, from);
             let Packet::N4(datagram) = sent else {

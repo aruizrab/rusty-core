@@ -213,12 +213,16 @@ impl Simulation {
             let node = nodes.get(name.as_str());
             node.copied().ok_or(SetupError::UnknownName)
         };
+        let upfs = scenario.network.upfs.iter();
+        let connected = upfs.filter(|(_, upf)| !upf.upfs.is_empty());
+        let connected: Result<Vec<_>, _> = connected.map(|(name, _)| find(name)).collect();
         Ok(Between {
             timeline: Timeline::new(scenario, commands, &self.sim, find)?,
             faults: Faults::new(scenario, find)?,
             measurements: Measurements::new(
                 &scenario.network.slices,
                 (self.names.keys().copied()).filter(|node| node.group() == UPF.group()),
+                connected?.into_iter(),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),

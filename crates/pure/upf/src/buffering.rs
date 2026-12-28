@@ -4,6 +4,7 @@
 use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use rusty_core_codec::{
+    gtpu::{Downlink, PduSessionContainer},
     pfcp::{
         Body, DownlinkDataReport, DownlinkDataServiceInformation, FarId, PdrId,
         ReportResponseFlags, ReportType, Seid, SessionReportRequest, delivery::Failure,
@@ -43,6 +44,8 @@ pub(crate) struct Buffer {
 struct Waiting {
     /// The detection rule that it matched. It is not looked for again (TS 29.244 §5.2.4.2).
     pdr: PdrId,
+    /// The flow that another UPF named.
+    flow: Option<Qfi>,
     packet: IpPacket,
 }
 
@@ -83,11 +86,12 @@ impl Upf {
         } else if memory > MAX_IN_TOTAL {
             self.drop(Some(id), DropReason::AllBuffersFull, amount, ctx);
         } else {
+            let flow = packet.flow(Way::Downlink);
             let packet = IpPacket {
                 octets: packet.octets.to_vec(),
                 stands_for: packet.stands_for,
             };
-            buffer.waiting.push(Waiting { pdr, packet });
+            buffer.waiting.push(Waiting { pdr, flow, packet });
             self.waiting = memory;
             ctx.emit(|| Event::Buffered {
                 session: id,
@@ -168,10 +172,14 @@ impl Upf {
             let Some(session) = self.sessions.get(&id) else {
                 return;
             };
-            let packet = UserPacket::from(&waiting.packet);
+            let container = waiting.flow.map(Downlink::new);
+            let packet = UserPacket {
+                container: container.map(PduSessionContainer::Downlink),
+                ..UserPacket::from(&waiting.packet)
+            };
             let pdr = session.rules().pdrs.get(&waiting.pdr);
             let decision = pdr.ok_or(DropReason::Rule);
-            let sent = match decision.and_then(|pdr| session.decide(pdr, Way::Downlink)) {
+            let sent = match decision.and_then(|pdr| session.decide(pdr, Way::Downlink, &packet)) {
                 Ok(Decision::Buffer(..)) => {
                     still_waiting.push(waiting);
                     continue;
