@@ -41,7 +41,8 @@ try {
   let last = 0;
   socket.onmessage = ({ data }) => {
     const { id, method, params, result, error } = JSON.parse(data);
-    if (id) answers.get(id)(error ? Promise.reject(new Error(error.message)) : result);
+    const answer = answers.get(id);
+    if (typeof answer === "function") answer(error ? Promise.reject(new Error(error.message)) : result);
     if (method === "Runtime.exceptionThrown") failures.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
     if (method === "Log.entryAdded" && params.entry.level === "error") failures.push(`${params.entry.text} ${params.entry.url ?? ""}`);
   };
