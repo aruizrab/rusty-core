@@ -13,6 +13,9 @@ says how a new section is made.
   datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
 - `play`, `restore` and `fork` have the new commands `record` and `stop`, which [start and end a recording](docs/playing.md#record-a-part)
   at any moment. [Such a dataset](docs/datasets.md#a-part-of-a-run) lists what there was when it started.
+- Runs of the [control API](docs/control-api.md#calls) can be recorded, from their start or from any moment on, with the new calls
+  `StartRecording` and `StopRecording`. The [configuration](docs/control-api.md#configuration) of `serve` says where, and how much
+  that may take.
 - A run to which somebody added phones or faults through the control API can be recorded: save it, then use `restore` or
   `fork`, or `Core.record` in a browser. [The dataset](docs/datasets.md#runs-that-somebody-changed) has everything that was added.
 - `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.

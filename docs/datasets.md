@@ -95,7 +95,7 @@ rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 
 ### A part of a run
 
-With [`play`](playing.md), a recording can start and end at any moment while the run goes on. From its start to its end it has
+With [`play`](playing.md#record-a-part) and the [control API](control-api.md#calls), a recording can start and end at any moment while the run goes on. From its start to its end it has
 the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
 missing, so:
 

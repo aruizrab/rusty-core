@@ -1,7 +1,7 @@
 # The control API
 
 `rusty-core serve` offers simulated runs to programs: scripts, agents and, later, the web console. They create runs,
-let them play and pause, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
+let them play and pause, record them, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
 **It can still change with every release.** What it will do in the end is in the
 [goals](goals.md#a-live-core-runs-in-the-browser).
@@ -54,6 +54,8 @@ comment for each call and field.
 | `ForkRun` | `POST /v1alpha1/runs/{run}:fork` | Makes a copy of a run in the same place, which goes its own way |
 | `SaveRun` | `GET /v1alpha1/runs/{run}/snapshot` | Returns the content of a file from which the run can go on later |
 | `RestoreRun` | `POST /v1alpha1/runs:restore` | Makes a run from such a file |
+| `StartRecording` | `POST /v1alpha1/runs/{run}:startRecording` | Records a run from now on, as a [dataset](datasets.md) on the machine of the core |
+| `StopRecording` | `POST /v1alpha1/runs/{run}:stopRecording` | Completes the recording. The run goes on |
 | `ListNodes` | `GET /v1alpha1/runs/{run}/nodes` | Shows the state of its functions, gNBs and phones, page by page |
 | `StreamEvents` | `GET /v1alpha1/runs/{run}/events` | Streams what happens, from the start or from a cursor on |
 
@@ -108,6 +110,26 @@ call --json @saved.json "$api/runs:restore"
 `rusty-core restore run.json runs/one` can go on with it, too, and records the run from its start, with
 [what was added](datasets.md#runs-that-somebody-changed). The `parent` of a fork is the name of the run that it comes from.
 A file knows no names, so in the file of a fork, `parent` has the hash of a snapshot of that run.
+
+**Recording.** If the [configuration](#configuration) says where recordings go, a run can be recorded from its start, with
+`record` in `CreateRun`, or from any moment on, also while it plays:
+
+```sh
+rusty-core call create-run scenario=@scenarios/traffic.yaml record=true    # Or from somewhere in the middle:
+rusty-core call start-recording run=run-1
+rusty-core call stop-recording run=run-1
+```
+
+- A recording has the same files as one of [`sim`](datasets.md), also of what was [added to the run](datasets.md#runs-that-somebody-changed). One that starts
+  later [says what there was](datasets.md#a-part-of-a-run) then.
+- `recording` in the state of a run has its `name`, which is that of its directory: `recording-1`, `recording-2` and so on. No call
+  can choose or read a file. The one who started the core has them, and is the only one who can delete them.
+- It ends with `StopRecording` or when the run does. If the run is deleted or the core ends before that, the recording is completed
+  too, but is [not valid](datasets.md#is-the-dataset-valid), because the run was cut off. So stop it first.
+- At a limit, it is completed there, its state is `RECORDING_STATE_FULL`, and the run goes on.
+- If something goes wrong, for example with the disk, its state is `RECORDING_STATE_FAILED`, `problem` says why, and the run goes on.
+- A run waits if the disk is slower than it. Other runs and calls do not wait for that.
+- A fork is not recorded with its parent. A restored run with `record` in `RestoreRun` is recorded with everything from its start.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
 has a `cursor`. If the connection breaks, go on with `after=<cursor>`. A reader that is too slow misses events, and
@@ -200,7 +222,16 @@ token_file: token          # A file with the token. By default, there is a new t
 tls:                       # Needed for every address that other machines can reach.
   certificate: cert.pem    # The certificate, and those between it and one that clients trust.
   key: key.pem             # Its private key, without a password.
+recordings:                # Without this, nobody can record.
+  directory: runs          # Each recording gets a directory in this one, which is made if it is missing.
+  size_limit_mib: 1024     # A recording ends when its files have this size. This is the default.
+  total_limit_mib: 10240   # How much all that is in the directory may take. This is the default.
+  keep_free_mib: 1024      # How much of the disk stays free. This is the default. On Windows, nobody checks it.
 ```
+
+A recording can get larger than its limit by what waits to be written, usually less than 20 MiB. One that goes on
+counts for the total with the most that it may take, so the next one may get less, or is refused once less than 1 MiB is
+left. The core never deletes a recording. If it is killed, those that went on stay without a `manifest.json`.
 
 Files are found from the directory of the configuration. Both kinds of files with secrets should be readable only for you:
 
@@ -216,6 +247,7 @@ Files are found from the directory of the configuration. Both kinds of files wit
 - It refuses to listen where other machines could reach it without TLS, because they could read the token on its way. It speaks TLS 1.3.
 - A website could try to reach the core through your browser. So requests are refused if they come from a page of
   another origin, or ask for a name that is not in `names`. If you see `403`, use the address or add the name.
+- It can fill the directory for recordings up to its limits, and then nobody can record until you delete some.
 - No answer has a key of a phone. But the test keys of a simulation follow from its seed, which `GetRun` shows and
   a saved run contains. So never use
   them for anything else.
