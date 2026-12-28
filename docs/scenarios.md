@@ -376,6 +376,9 @@ another one. This is what happens to phones:
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
+The NSSF does not repeat what it tells the AMF. If that is lost, because of a fault for example, the AMF learns of the
+change with the next one, or when a gNB comes or goes.
+
 A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
 If this slice goes away at any time, a run does not fail because the phone is not registered, has no data session,
 or gets no answer to a ping. [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before,
