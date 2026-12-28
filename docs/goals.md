@@ -289,6 +289,18 @@ A scenario says which share of a group can do it. The radio model decides when a
 
 4G together with 5G (EN-DC) comes after "Phones move between 5G and 4G".
 
+### Any agent can use Rusty Core through a skill
+
+**Achieved when:** An agent in at least two different programs, which knows nothing but the skill, installs Rusty Core, writes a scenario, runs it and answers a question about the dataset, without MCP.
+
+A skill in the open Agent Skills format teaches an agent of the user's choice, such as Claude Code, Codex, Gemini CLI or Kiro, what Rusty Core is and how to use it from the command line. It also helps where MCP isn't available or allowed.
+
+The skill holds the whole documentation for users and for the command line, so that an agent can search it without a network. It is in the repository. People copy it into the folder for skills of their program, or install it with a command.
+
+- The skill, with the documentation inside: [#797](https://github.com/aruizrab/rusty-core/issues/797)
+- Every command explains itself with `--help`: [#798](https://github.com/aruizrab/rusty-core/issues/798)
+- It grows with the commands for a live core: [#786](https://github.com/aruizrab/rusty-core/issues/786)
+
 ### AI agents operate the core
 
 **Achieved when:** An LLM agent finds and repairs an injected fault over MCP, and the dataset shows every action that it took.

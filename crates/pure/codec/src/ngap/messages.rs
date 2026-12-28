@@ -166,6 +166,41 @@ messages! {
         19 Ignore Optional diagnostics: CriticalityDiagnostics,
     }
 
+    /// The AMF changes what the gNB has for a phone (TS 38.413 §9.2.2.7).
+    UeContextModificationRequest = 40 Initiating Reject {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The most that all sessions of the phone may use together, for flows
+        /// without a guaranteed rate.
+        110 Ignore Optional ue_ambr: Ambr,
+    }
+
+    /// The gNB has changed it (TS 38.413 §9.2.2.8).
+    UeContextModificationResponse = 40 SuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Where the phone is.
+        121 Ignore Optional location: UserLocation,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
+    /// The gNB has not changed it (TS 38.413 §9.2.2.9).
+    UeContextModificationFailure = 40 UnsuccessfulOutcome Reject {
+        /// The number that the AMF gave the phone.
+        10 Ignore Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Ignore Required ran_ue_id: RanUeNgapId,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+        /// What the gNB did not understand in the request.
+        19 Ignore Optional diagnostics: CriticalityDiagnostics,
+    }
+
     /// The gNB lost a phone, or wants to let it go (TS 38.413 §9.2.2.4). The AMF
     /// answers with a [`UeContextReleaseCommand`].
     UeContextReleaseRequest = 42 Initiating Ignore {
@@ -577,6 +612,9 @@ impl Message {
             | Self::InitialContextSetupRequest(_)
             | Self::InitialContextSetupResponse(_)
             | Self::InitialContextSetupFailure(_)
+            | Self::UeContextModificationRequest(_)
+            | Self::UeContextModificationResponse(_)
+            | Self::UeContextModificationFailure(_)
             | Self::UeContextReleaseRequest(_)
             | Self::UeContextReleaseCommand(_)
             | Self::UeContextReleaseComplete(_)

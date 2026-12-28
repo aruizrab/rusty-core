@@ -937,6 +937,32 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(
+            UEContextModificationRequest,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UEAggregateMaximumBitRate(UEAggregateMaximumBitRate {
+                ue_aggregate_maximum_bit_rate_dl: downlink,
+                ue_aggregate_maximum_bit_rate_ul: uplink,
+                ie_extensions: None,
+            }),
+        ),
+        build_ngap!(
+            UEContextModificationResponse,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            UserLocationInformation(location()),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            UEContextModificationFailure,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::radio_resources_not_available
+            )),
+            CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
             UEContextReleaseRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),

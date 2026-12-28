@@ -17,6 +17,13 @@ says how a new section is made.
   undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
+- The PCF can also limit how much all data sessions of a phone may use together, with
+  [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
+  `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
+  `NoPolicy` of the AMF are new.
+- The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
+  the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
+  said 4 Tbit/s.
 - If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
   Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
   `Unreadable`.

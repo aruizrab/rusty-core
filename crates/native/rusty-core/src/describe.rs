@@ -226,6 +226,12 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::Revert { slice }) => {
             format!("command to end the change for slice {slice}")
         }
+        Message::PcfCommand(pcf::Command::LimitPhones(limit)) => {
+            format!("command to limit each phone: {}", limit_of_phones(limit))
+        }
+        Message::PcfCommand(pcf::Command::EndLimit) => {
+            "command to end the limit for phones".to_owned()
+        }
         Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
             format!(
                 "command to take slice {slice} away {}",
@@ -320,7 +326,27 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
         npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
         npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
+        npcf::Message::CreateAmPolicy(_) => "phone policy request",
+        npcf::Message::CreateAmPolicyResponse(Response { result: Ok(_), .. }) => {
+            "phone policy response"
+        }
+        npcf::Message::CreateAmPolicyResponse(Response { result: Err(_), .. }) => {
+            "phone policy error"
+        }
+        npcf::Message::UpdateAmPolicy(_) => "notice that a phone policy changed",
+        npcf::Message::UpdateAmPolicyResponse(_) => "answer to the notice about a phone policy",
+        npcf::Message::DeleteAmPolicy(_) => "phone policy deletion request",
+        npcf::Message::DeleteAmPolicyResponse(_) => "phone policy deletion response",
     }
+}
+
+/// How much all data sessions of a phone may use together.
+fn limit_of_phones(limit: &pcf::Limit) -> String {
+    policy(&pcf::Change {
+        uplink: limit.uplink,
+        downlink: limit.downlink,
+        five_qi: None,
+    })
 }
 
 /// What a policy changes.
@@ -471,6 +497,17 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 phone.get(),
                 all_slices(allowed)
             )
+        }
+        amf::Event::LimitChanged(phone) => format!("changed the limit of phone {}", phone.get()),
+        amf::Event::LimitNotChanged { phone, cause } => {
+            format!(
+                "could not change the limit of phone {}: {}",
+                phone.get(),
+                reason(*cause)
+            )
+        }
+        amf::Event::NoPolicy { error, .. } => {
+            format!("got no policy for a phone: {error:?}")
         }
         amf::Event::SlicesNotConfirmed(phone) => {
             format!(
@@ -694,6 +731,17 @@ fn pcf_event(event: &pcf::Event) -> String {
         pcf::Event::ChangeRefused { session, error, .. } => {
             format!("could not change the policy of session {session} of a phone: {error:?}")
         }
+        pcf::Event::PhonesLimited { limit, phones } => format!(
+            "limited each phone to {}, which changes it for {phones} registered phones",
+            limit_of_phones(limit)
+        ),
+        pcf::Event::LimitEnded { phones } => {
+            format!("ended the limit for phones, which changes it for {phones} registered phones")
+        }
+        pcf::Event::LimitRefused { error, .. } => {
+            format!("could not change the limit of a phone: {error:?}")
+        }
+        pcf::Event::AmfRefused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
         _ => format!("{event:?}"),
@@ -941,7 +989,8 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
-        gnb::Event::SessionSetUp { .. }
+        gnb::Event::PhoneLimited { .. }
+        | gnb::Event::SessionSetUp { .. }
         | gnb::Event::SessionNotSetUp { .. }
         | gnb::Event::SessionModified { .. }
         | gnb::Event::SessionNotModified { .. }
@@ -1009,6 +1058,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
 fn radio_session_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     let name = |id: &NodeId| name(names, *id);
     match event {
+        gnb::Event::PhoneLimited { phone, limit } => format!(
+            "limits all data sessions of {} together to {} up, {} down",
+            name(phone),
+            rate(limit.uplink),
+            rate(limit.downlink)
+        ),
         gnb::Event::SessionSetUp { phone, session } => {
             format!("set up data session {session} of {}", name(phone))
         }

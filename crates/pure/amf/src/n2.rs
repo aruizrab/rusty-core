@@ -5,8 +5,8 @@ use rusty_core_codec::ngap::{
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
     PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
-    UeNgapIds, UplinkNasTransport,
+    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
+    UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
 
@@ -66,6 +66,12 @@ impl Amf {
                     self.context_not_set_up(failure.amf_ue_id, failure.cause, ctx);
                 }
             }
+            ngap::Message::UeContextModificationResponse(response) => {
+                self.limit_changed(from, &response, ctx);
+            }
+            ngap::Message::UeContextModificationFailure(failure) => {
+                self.limit_not_changed(from, &failure, ctx);
+            }
             ngap::Message::UeContextReleaseRequest(request) => {
                 let id = request.amf_ue_id;
                 if self.identify(from, id, request.ran_ue_id, ctx) {
@@ -120,9 +126,8 @@ impl Amf {
                 }
             }
             ngap::Message::HandoverCancel(cancel) => {
-                let id = cancel.amf_ue_id;
-                if self.identify(from, id, cancel.ran_ue_id, ctx) {
-                    self.handover_cancelled(id, in_answer(ignored), ctx);
+                if self.identify(from, cancel.amf_ue_id, cancel.ran_ue_id, ctx) {
+                    self.handover_cancelled(cancel.amf_ue_id, in_answer(ignored), ctx);
                 }
             }
             ngap::Message::PathSwitchRequest(request) if self.gnbs.contains_key(&from) => {
@@ -391,6 +396,13 @@ fn failure_of(message: &ngap::Message) -> Option<ngap::Message> {
     let (cause, diagnostics) = (Some(WRONG_STATE), None);
     let failure = match message {
         ngap::Message::InitialContextSetupRequest(request) => InitialContextSetupFailure {
+            amf_ue_id: request.amf_ue_id,
+            ran_ue_id: request.ran_ue_id,
+            cause,
+            diagnostics,
+        }
+        .into(),
+        ngap::Message::UeContextModificationRequest(request) => UeContextModificationFailure {
             amf_ue_id: request.amf_ue_id,
             ran_ue_id: request.ran_ue_id,
             cause,

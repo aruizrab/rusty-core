@@ -4,10 +4,7 @@
 //! The radio is not encrypted, so the gNB uses the keys for nothing else, and the phone does not
 //! check them. They are what a real gNB would have.
 
-use rusty_core_codec::{
-    ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities},
-    session::Ambr,
-};
+use rusty_core_codec::ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities};
 use rusty_core_crypto::{
     TargetCell,
     key::{KGnb, NextHop, exposed},
@@ -23,8 +20,6 @@ pub(crate) struct Context {
     pub(crate) guami: Guami,
     /// The algorithms that the phone supports.
     pub(crate) capabilities: UeSecurityCapabilities,
-    /// The most that all its sessions may use together, if the AMF said so.
-    pub(crate) ambr: Option<Ambr>,
     #[serde(with = "exposed")]
     key: KGnb,
     /// Which key of the AMF that one comes from.
@@ -45,14 +40,12 @@ impl Context {
     pub(crate) fn new(
         guami: Guami,
         capabilities: UeSecurityCapabilities,
-        ambr: Option<Ambr>,
         key: &ngap::KGnb,
         chaining_count: ChainingCount,
     ) -> Self {
         Self {
             guami,
             capabilities,
-            ambr,
             key: KGnb::from_bytes(*key.as_bytes()),
             chaining_count,
             next: None,

@@ -1,16 +1,19 @@
-//! What the SMF asks the policy control function about a data session, and what that tells the
-//! SMF when the policy changes: `Npcf_SMPolicyControl` (TS 29.512).
+//! What the policy control function (PCF) is asked, and what it tells when the policy changes: by the
+//! SMF about a data session, with `Npcf_SMPolicyControl` (TS 29.512), and by the AMF about a phone,
+//! with `Npcf_AMPolicyControl` (TS 29.507).
+
+use alloc::vec::Vec;
 
 use core::time::Duration;
 
 use rusty_core_node::HideKeys;
-use rusty_core_types::{Dnn, PduSessionId, Plmn, Snssai, Supi};
+use rusty_core_types::{Dnn, Guami, PduSessionId, Plmn, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{Operation, Request, Response, ResponseTo, nsmf::SmContextRef, nudm::DefaultQos};
 use crate::session::{Ambr, SessionType};
 
-/// A message of this service, in either direction.
+/// A message of these services, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     /// Asks what a new session may do.
@@ -25,6 +28,18 @@ pub enum Message {
     DeleteSmPolicy(Request<DeleteSmPolicy>),
     /// Answers [`Message::DeleteSmPolicy`].
     DeleteSmPolicyResponse(ResponseTo<DeleteSmPolicy>),
+    /// Asks what a phone may do.
+    CreateAmPolicy(Request<CreateAmPolicy>),
+    /// Answers [`Message::CreateAmPolicy`].
+    CreateAmPolicyResponse(ResponseTo<CreateAmPolicy>),
+    /// Tells the AMF that this changed.
+    UpdateAmPolicy(Request<UpdateAmPolicy>),
+    /// Answers [`Message::UpdateAmPolicy`].
+    UpdateAmPolicyResponse(ResponseTo<UpdateAmPolicy>),
+    /// Says that the phone is gone.
+    DeleteAmPolicy(Request<DeleteAmPolicy>),
+    /// Answers [`Message::DeleteAmPolicy`].
+    DeleteAmPolicyResponse(ResponseTo<DeleteAmPolicy>),
 }
 
 impl HideKeys for Message {
@@ -74,6 +89,47 @@ impl HideKeys for Message {
                 operation: DeleteSmPolicy { policy: _ },
             })
             | Self::DeleteSmPolicyResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::CreateAmPolicy(Request {
+                id: _,
+                operation:
+                    CreateAmPolicy {
+                        supi: _,
+                        plmn: _,
+                        guami: _,
+                        allowed_slices: _,
+                        ue_ambr: _,
+                        originated: _,
+                    },
+            })
+            | Self::CreateAmPolicyResponse(Response {
+                id: _,
+                result:
+                    Ok(AmPolicy {
+                        reference: _,
+                        ue_ambr: _,
+                    })
+                    | Err(_),
+            })
+            | Self::UpdateAmPolicy(Request {
+                id: _,
+                operation:
+                    UpdateAmPolicy {
+                        policy: _,
+                        ue_ambr: _,
+                    },
+            })
+            | Self::UpdateAmPolicyResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
+            | Self::DeleteAmPolicy(Request {
+                id: _,
+                operation: DeleteAmPolicy { policy: _ },
+            })
+            | Self::DeleteAmPolicyResponse(Response {
                 id: _,
                 result: Ok(()) | Err(_),
             }) => self.clone(),
@@ -145,7 +201,7 @@ pub struct SmPolicy {
 /// Says what a session may do from now on: `POST {notificationUri}/update` with
 /// `SmPolicyNotification` (TS 29.512 §4.2.3.2).
 ///
-/// A PCF counts its notices up in [`Request::id`], so that an SMF can tell which one is newer if
+/// A PCF counts all its notices up in [`Request::id`], so that an SMF or AMF can tell which one is newer if
 /// they arrive in another order. The specification has nothing for that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateNotify {
@@ -173,6 +229,96 @@ pub struct DeleteSmPolicy {
 impl Operation for DeleteSmPolicy {
     type Output = ();
     type Error = Error;
+}
+
+/// Names what the PCF knows about one phone, the `{polAssoId}` in its URI (TS 29.507 §5.3.3.2). The
+/// PCF chooses it, and to the AMF it means nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AmPolicyRef {
+    /// The phone.
+    pub supi: Supi,
+    /// Tells it from earlier registrations of the phone.
+    pub number: u64,
+}
+
+/// Asks what a phone may do that registers: `POST /policies` with `PolicyAssociationRequest`
+/// (TS 29.507 §4.2.2.1 and §5.6.2.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAmPolicy {
+    /// The phone.
+    pub supi: Supi,
+    /// `servingPlmn`: the network where the phone is.
+    pub plmn: Plmn,
+    /// The AMF.
+    pub guami: Guami,
+    /// `allowedSnssais`: the slices that the phone gets.
+    pub allowed_slices: Vec<Snssai>,
+    /// `ueAmbr`: the most that all its sessions may use together, after its subscription.
+    pub ue_ambr: Option<Ambr>,
+    /// When it asked, counted from the start of the run, as in a [`CreateSmPolicy`]. The
+    /// specification has this only there.
+    pub originated: Duration,
+}
+
+impl Operation for CreateAmPolicy {
+    type Output = AmPolicy;
+    type Error = AmError;
+}
+
+/// The answer to a [`CreateAmPolicy`] (TS 29.507 §5.6.2.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmPolicy {
+    /// Its name from now on.
+    pub reference: AmPolicyRef,
+    /// `ueAmbr`: what counts instead of the subscription. It is only there if the AMF named what the
+    /// subscription says.
+    pub ue_ambr: Option<Ambr>,
+}
+
+/// Says what a phone may do from now on: `POST {notificationUri}/update` with `PolicyUpdate`
+/// (TS 29.507 §4.2.4.2 and §5.6.2.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateAmPolicy {
+    /// `resourceUri`: what this is about.
+    pub policy: AmPolicyRef,
+    /// `ueAmbr`: the most that all its sessions may use together.
+    pub ue_ambr: Option<Ambr>,
+}
+
+impl Operation for UpdateAmPolicy {
+    /// The AMF does this now, or once the phone is connected.
+    type Output = ();
+    type Error = AmError;
+}
+
+/// Says that a phone is not registered any more: `DELETE /policies/{polAssoId}` (TS 29.507
+/// §4.2.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteAmPolicy {
+    /// What the PCF can forget.
+    pub policy: AmPolicyRef,
+}
+
+impl Operation for DeleteAmPolicy {
+    type Output = ();
+    type Error = AmError;
+}
+
+/// Why the PCF or, for an [`UpdateAmPolicy`], the AMF refuses, from TS 29.507 §5.7.3 and TS 29.500
+/// §5.2.7.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AmError {
+    /// `USER_UNKNOWN`: the PCF does not know the phone.
+    UserUnknown,
+    /// `ERROR_REQUEST_PARAMETERS`: the PCF cannot decide with what it was told.
+    ErrorRequestParameters,
+    /// `POLICY_ASSOCIATION_NOT_FOUND`: the PCF knows no such phone, or not any more.
+    PolicyAssociationNotFound,
+    /// The PCF knows a newer request about the phone. The specification has this error only for
+    /// sessions, as [`Error::LateOverlappingRequest`].
+    LateOverlappingRequest,
+    /// `RESOURCE_CONTEXT_NOT_FOUND`: the AMF does not.
+    ResourceContextNotFound,
 }
 
 /// Why the PCF or, for an [`UpdateNotify`], the SMF refuses, from TS 29.512 §5.7.3 and TS 29.500

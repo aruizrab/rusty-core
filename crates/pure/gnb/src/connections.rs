@@ -2,7 +2,10 @@
 
 use alloc::{collections::BTreeMap, vec::Vec};
 
-use rusty_core_codec::ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId};
+use rusty_core_codec::{
+    ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId},
+    session::Ambr,
+};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
@@ -19,6 +22,8 @@ pub(crate) struct Connection {
     pub(crate) amf_id: Option<AmfUeNgapId>,
     /// Since when it is here.
     pub(crate) since: Time,
+    /// The most that all its data sessions may use together, if the AMF or another gNB said so.
+    pub(crate) limit: Option<Ambr>,
 }
 
 /// What the gNB needs to ask the AMF again to let a phone go that is gone.
@@ -67,6 +72,7 @@ impl Connections {
             ran_id,
             amf_id: None,
             since: now,
+            limit: None,
         });
         ran_id
     }
@@ -85,13 +91,27 @@ impl Connections {
     /// one for it already, which no other phone here may have.
     ///
     /// Call [`Self::wait_for`] or [`Self::remove`] next.
-    pub(crate) fn expect(&mut self, ran_id: RanUeNgapId, amf_id: AmfUeNgapId, now: Time) {
+    pub(crate) fn expect(
+        &mut self,
+        ran_id: RanUeNgapId,
+        amf_id: AmfUeNgapId,
+        limit: Ambr,
+        now: Time,
+    ) {
         self.insert(Connection {
             phone: None,
             ran_id,
             amf_id: Some(amf_id),
             since: now,
+            limit: Some(limit),
         });
+    }
+
+    /// The AMF says how much the sessions of a phone may use together.
+    pub(crate) fn set_limit(&mut self, ran_id: RanUeNgapId, limit: Ambr) {
+        if let Some(connection) = self.by_ran_id.get_mut(&ran_id) {
+            connection.limit = Some(limit);
+        }
     }
 
     /// Waits for a phone that is still at another gNB, like for the end of one that is gone.
@@ -122,6 +142,7 @@ impl Connections {
             ran_id,
             amf_id,
             since: _,
+            limit: _,
         } = connection;
         self.by_ran_id.insert(ran_id, connection);
         if let Some(phone) = phone {

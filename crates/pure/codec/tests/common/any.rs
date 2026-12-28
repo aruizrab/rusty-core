@@ -593,6 +593,41 @@ fn session_change() -> impl Strategy<Value = ngap::Message> {
     ]
 }
 
+fn context_changes() -> impl Strategy<Value = ngap::Message> {
+    prop_oneof![
+        (ue_ids(), of(ngap_ambr())).prop_map(|((amf_ue_id, ran_ue_id), ue_ambr)| {
+            ngap::UeContextModificationRequest {
+                amf_ue_id,
+                ran_ue_id,
+                ue_ambr,
+            }
+            .into()
+        }),
+        (ue_ids(), of(location()), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), location, diagnostics)| {
+                ngap::UeContextModificationResponse {
+                    amf_ue_id,
+                    ran_ue_id,
+                    location,
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), cause(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), cause, diagnostics)| {
+                ngap::UeContextModificationFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    cause: Some(cause),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+    ]
+}
+
 fn session_message() -> impl Strategy<Value = ngap::Message> {
     let nas = || nas_octets().prop_map(ngap::NasPdu);
     let to_set_up = (
@@ -861,6 +896,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
                 .into()
             }
         ),
+        context_changes(),
         (ue_ids(), of(vec(session(), 1..=256)), cause()).prop_map(
             |((amf_ue_id, ran_ue_id), sessions, cause)| {
                 let listed = |ids: Vec<_>| ids.into_iter().map(ngap::ListedSession).collect();

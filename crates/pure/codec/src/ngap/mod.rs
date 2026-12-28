@@ -76,8 +76,9 @@ pub use messages::{
     PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
     PduSessionResourceModifyResponse, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
-    PduSessionResourceSetupResponse, Received, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
+    PduSessionResourceSetupResponse, Received, UeContextModificationFailure,
+    UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
+    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
 };
 pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};

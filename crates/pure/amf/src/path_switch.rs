@@ -152,6 +152,9 @@ impl Amf {
             }
         }
         self.phones.begin_switch(id, switch);
+        if let Some(told) = self.phones.told_limit(id) {
+            told.moved();
+        }
         for session in unknown {
             self.not_switched(id, supi, session, None, ctx);
         }
