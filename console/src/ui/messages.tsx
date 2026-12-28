@@ -30,7 +30,7 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
   }
   const of = (role: Role) => [...nodes].filter((node) => run.roles[node] === role);
   const place = (node: number) => {
-    const at = ORDER.indexOf(run.nodes[node] as string);
+    const at = ORDER.indexOf(run.parts[node] as string);
     return at < 0 ? ORDER.length : at;
   };
   const lanes: Lane[] = [];

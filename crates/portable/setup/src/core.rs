@@ -16,11 +16,11 @@ use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
 use rusty_core_types::{AmfId, GnbId, Guami, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
-use rusty_core_upf::{Gnbs, Upf};
+use rusty_core_upf::Upf;
 
 use crate::{
     AnyNode, SetupError,
-    user_plane::{self, HOST},
+    user_plane::{self, Server, UpfPlace},
 };
 
 /// Where gNBs outside send their messages for N2.
@@ -28,9 +28,11 @@ pub const AMF: NodeId = NodeId::new(1, 0);
 pub(crate) const AUSF: NodeId = NodeId::new(2, 0);
 pub(crate) const UDM: NodeId = NodeId::new(3, 0);
 pub(crate) const SMF: NodeId = NodeId::new(4, 0);
-/// Where gNBs outside send their packets on N3.
+/// Where gNBs outside send their packets on N3. A simulation can have more of them, which are the next
+/// ones of the group.
 pub const UPF: NodeId = NodeId::new(5, 0);
-/// The only data network. Phones that reach real networks do it here.
+/// The host in the data network that is always there. Phones that reach real networks do it here. The
+/// other servers of a simulation are the next ones of the group.
 pub const INTERNET: NodeId = NodeId::new(6, 0);
 
 /// Not every core has it.
@@ -63,19 +65,21 @@ pub(crate) struct Core<'a> {
     pub(crate) allowed_gnbs: Option<BTreeSet<GnbId>>,
     /// What strangers can use up in the AMF.
     pub(crate) limits: Option<amf::Limits>,
-    /// The gNBs on N3.
-    pub(crate) gnbs: Gnbs,
     /// Whether there can be strangers on N3.
     pub(crate) checks_senders: bool,
-    /// On N3 and N4.
-    pub(crate) upf_address: Ipv4Addr,
+    /// At least one, in the order of their nodes.
+    pub(crate) upfs: Vec<UpfPlace>,
+    /// In the data network.
+    pub(crate) servers: Vec<Server>,
+    /// On N4.
+    pub(crate) smf_address: Ipv4Addr,
     /// The date at time zero.
     pub(crate) epoch: Timestamp,
 }
 
 impl Core<'_> {
     /// The functions with their names, in the order in which they start.
-    pub(crate) fn nodes(self) -> Result<Vec<(NodeId, &'static str, AnyNode)>, SetupError> {
+    pub(crate) fn nodes(self) -> Result<Vec<(NodeId, String, AnyNode)>, SetupError> {
         let Self {
             plmn,
             slices,
@@ -87,9 +91,10 @@ impl Core<'_> {
             home_network_keys,
             allowed_gnbs,
             limits,
-            gnbs,
             checks_senders,
-            upf_address,
+            upfs,
+            servers,
+            smf_address,
             epoch,
         } = self;
         let amf = Amf::new(amf::Config {
@@ -106,7 +111,7 @@ impl Core<'_> {
             udm: UDM,
             nssf: has_nssf.then_some(NSSF),
             pcf: has_pcf.then_some(PCF),
-            smfs: user_plane::smf_choices(slices, SMF),
+            smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
         })?;
         let ausf = Ausf::new(ausf::Config {
@@ -116,45 +121,45 @@ impl Core<'_> {
         let udm = Udm::new(subscribers, home_network_keys);
         let smf = user_plane::smf(
             slices,
-            user_plane::n4_address_of_smf(upf_address),
-            UPF,
+            smf_address,
+            &upfs,
             UDM,
             has_pcf.then_some(PCF),
             epoch,
         );
-        let upf = Upf::new(user_plane::upf(
-            gnbs,
-            checks_senders,
-            upf_address,
-            SMF,
-            INTERNET,
-            epoch,
-        ));
-        let internet = DataNetwork::new(data_network::Config {
-            upf: UPF,
-            host: HOST,
+        let hosts = servers.iter().map(|server| {
+            let host = DataNetwork::new(data_network::Config {
+                // Each UPF knows itself which servers it reaches.
+                upfs: upfs.iter().map(|upf| upf.node).collect(),
+                host: server.address,
+            });
+            let host = AnyNode::DataNetwork(Box::new(host));
+            (server.node, server.name.clone(), host)
+        });
+        let hosts: Vec<_> = hosts.collect();
+        let upfs = upfs.into_iter().map(|place| {
+            let (node, name) = (place.node, place.name.clone());
+            let upf = Upf::new(user_plane::upf(place, &servers, checks_senders, SMF, epoch));
+            (node, name, AnyNode::Upf(Box::new(upf)))
         });
         let mut nodes = vec![
-            (AMF, AMF_NAME, AnyNode::Amf(Box::new(amf))),
-            (AUSF, AUSF_NAME, AnyNode::Ausf(Box::new(ausf))),
-            (UDM, UDM_NAME, AnyNode::Udm(Box::new(udm))),
-            (SMF, SMF_NAME, AnyNode::Smf(Box::new(smf))),
-            (UPF, UPF_NAME, AnyNode::Upf(Box::new(upf))),
-            (
-                INTERNET,
-                user_plane::INTERNET,
-                AnyNode::DataNetwork(internet),
-            ),
+            (AMF, AMF_NAME.to_owned(), AnyNode::Amf(Box::new(amf))),
+            (AUSF, AUSF_NAME.to_owned(), AnyNode::Ausf(Box::new(ausf))),
+            (UDM, UDM_NAME.to_owned(), AnyNode::Udm(Box::new(udm))),
+            (SMF, SMF_NAME.to_owned(), AnyNode::Smf(Box::new(smf))),
         ];
+        nodes.extend(upfs);
+        nodes.extend(hosts);
         if has_nssf {
             let nssf = Nssf::new(nssf::Config {
                 plmn,
                 slices: slices.iter().copied().collect(),
             });
-            nodes.push((NSSF, NSSF_NAME, AnyNode::Nssf(Box::new(nssf))));
+            nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
         if has_pcf {
-            nodes.push((PCF, PCF_NAME, AnyNode::Pcf(Box::new(Pcf::new()))));
+            let pcf = AnyNode::Pcf(Box::new(Pcf::new()));
+            nodes.push((PCF, PCF_NAME.to_owned(), pcf));
         }
         Ok(nodes)
     }

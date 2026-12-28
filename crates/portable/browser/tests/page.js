@@ -255,6 +255,17 @@ const tests = {
     core.close();
   },
 
+  // Nothing happens in the first second of the run, so only the call can move its time.
+  async "a pause keeps the time since the last event"() {
+    const core = new Core();
+    const run = await create(core, await load("/scenario.yaml"));
+    await core.call("Play", message({ 1: run, 2: [1] }));
+    await wait(400);
+    const paused = fields(await core.call("Pause", message({ 1: run })))[RUN.time];
+    check(paused > 200_000_000n && paused < 1_000_000_000n, `0.4 seconds passed, not ${paused} ns`);
+    core.close();
+  },
+
   async "datasets are those of the program"() {
     const [scenario, snapshot] = await Promise.all([load("/scenario.yaml"), load("/snapshot.json")]);
     const [whole, part] = await Promise.all([Core.record({ scenario }), Core.record({ snapshot })]);
@@ -262,6 +273,17 @@ const tests = {
       await fetch(`/${name}.sum`, { method: "POST", body: checksum });
       await fetch(`/${name}.tar`, { method: "POST", body: file });
     }
+  },
+
+  // A dataset of it would name a scenario that gives other events.
+  async "a run that was changed is not recorded"() {
+    const core = new Core();
+    const run = await create(core, await load("/scenario.yaml"));
+    const change = "timeline: {second-crash: {at: 0s, do: restart, who: amf}}";
+    await core.call("ChangeRun", message({ 1: run, 2: change }));
+    const snapshot = new TextDecoder().decode(fields(await core.call("SaveRun", message({ 1: run })))[1]);
+    await fails(Core.record({ snapshot }), 3, "cannot be recorded");
+    core.close();
   },
 
   async "a recording can be stopped"() {

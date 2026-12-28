@@ -29,6 +29,10 @@ impl AddressRange {
         Ok(Self { first, last })
     }
 
+    pub(crate) const fn first(self) -> Ipv4Addr {
+        self.first
+    }
+
     /// The address after another one. The first follows the last.
     fn after(self, address: Ipv4Addr) -> Ipv4Addr {
         if address < self.first || address >= self.last {
