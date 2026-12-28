@@ -144,8 +144,8 @@ fn a_restart_only_affects_the_phones_of_one_upf() {
     assert!(answered("sensors-4"));
 }
 
-/// The SMF learns of the restart when the phone comes back for the first time, and associates with
-/// the UPF anew.
+/// The SMF learns of the restart when the phone comes back for the first time. Until it has
+/// associated with the UPF anew, the other one takes the session.
 #[test]
 fn a_upf_that_restarted_takes_new_sessions() {
     let steps = "timeline:
@@ -154,7 +154,12 @@ fn a_upf_that_restarted_takes_new_sessions() {
   again: {at: 20s, who: sensors-3, do: register}
   after: {at: 23s, who: sensors-3, do: ping, server: cache}";
     let run = run(&edited(&[("timeline:", steps)]));
-    assert_eq!(run.addresses["sensors-3"].len(), 2);
+    let at_edge = |address: &Ipv4Addr| address.octets()[1] == 8;
+    let addresses = run.addresses["sensors-3"].iter();
+    assert_eq!(
+        addresses.map(at_edge).collect::<Vec<_>>(),
+        [true, false, true]
+    );
     assert!(run.answers.contains(&("sensors-3".to_owned(), CACHE)));
 }
 
@@ -166,6 +171,19 @@ fn the_nearest_upf_is_taken() {
         "    all: {}\n    central:\n      gnbs: [east]\n",
     )]));
     assert_eq!(run.n3, both_ways(&[("west", "edge"), ("east", "central")]));
+}
+
+/// The SMF never gets an answer from the one nearby.
+#[test]
+fn a_upf_that_does_not_work_is_not_taken() {
+    let steps = "timeline:
+  broken: {at: 0s, who: {interface: n4, to: edge}, do: drop}";
+    let run = run(&edited(&[("timeline:", steps)]));
+    assert_eq!(
+        run.n3,
+        both_ways(&[("west", "central"), ("east", "central")])
+    );
+    assert_eq!(run.open.len(), 15);
 }
 
 /// It is only connected to the others, for later.

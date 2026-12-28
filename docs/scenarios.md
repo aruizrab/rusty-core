@@ -62,7 +62,7 @@ session again. A scenario cannot change what the core uses:
 
 | What | Value |
 |---|---|
-| Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice and UPF |
+| Phones | 10.0.0.1 to 10.127.255.254, [a part of it](#upfs-and-servers) for each slice and UPF |
 | gNBs, towards the UPFs | From 10.128.0.1 on |
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
@@ -184,17 +184,22 @@ network:
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
-- **The core chooses the UPF when a data session opens.** It takes the nearest one, which is the one that reaches the fewest
-  gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first name wins.
+- **The core chooses the UPF when a data session opens.** It takes the nearest one, which is the one that reaches the
+  fewest gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first
+  name wins. It takes a UPF that the SMF cannot use, for example because it does not answer, only if there is no other.
   The core does not know which server a phone is going to use, so give a UPF near the phones all that they need.
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
   `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
   if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, the packets get no
   answer.
-- **A data session keeps its UPF.** A phone that moves is not handed over to a gNB that its UPF does not reach. It stays
-  at its gNB and keeps its data session, however bad the signal is. If it has no connection when it gets there, it is
-  served, but its data session carries nothing until it is back
+- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
+  and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
+  gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
+  connection when it gets there
   ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. If the slices times the UPFs are at
+  most 16, that is 524,286 in each slice, and half as many each time that this product doubles. With 256 UPFs, it is
+  32,766 with one slice and 2,046 with 16. More data sessions are refused.
 - **The core does not send packets from one UPF to another yet**
   ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
   a gNB that would need it to get to a server.

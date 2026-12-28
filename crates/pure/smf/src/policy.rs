@@ -53,14 +53,21 @@ pub struct DataNetwork {
 
 impl DataNetwork {
     /// The UPF for a session of a phone at this gNB. It has to reach the gNB. Among several, the one
-    /// that reaches the fewest is taken for the nearest. The choice is up to us (TS 23.501
-    /// §6.3.3.3).
-    pub(crate) fn anchor_for(&self, gnb: Option<GnbId>) -> Option<&Anchor> {
+    /// that reaches the fewest is taken for the nearest. One that cannot be used now is only taken
+    /// if no other can. The choice is up to us (TS 23.501 §6.3.3.3).
+    pub(crate) fn anchor_for(
+        &self,
+        gnb: Option<GnbId>,
+        is_usable: impl Fn(NodeId) -> bool,
+    ) -> Option<&Anchor> {
         let anchors = self.anchors.iter().filter(|anchor| match &anchor.gnbs {
             None => true,
             Some(gnbs) => gnb.is_some_and(|gnb| gnbs.contains(&gnb)),
         });
-        anchors.min_by_key(|anchor| anchor.gnbs.as_ref().map_or(usize::MAX, BTreeSet::len))
+        anchors.min_by_key(|anchor| {
+            let reached = anchor.gnbs.as_ref().map_or(usize::MAX, BTreeSet::len);
+            (!is_usable(anchor.upf), reached)
+        })
     }
 }
 
@@ -465,10 +472,11 @@ mod tests {
                 },
             }
         };
-        let chosen = |network: &DataNetwork, gnb: Option<u32>| {
-            let anchor = network.anchor_for(gnb.map(id));
+        let chosen_without = |down: &[u32], network: &DataNetwork, gnb: Option<u32>| {
+            let anchor = network.anchor_for(gnb.map(id), |upf| !down.contains(&upf.index()));
             anchor.map(|anchor| anchor.upf.index())
         };
+        let chosen = |network: &DataNetwork, gnb| chosen_without(&[], network, gnb);
 
         let three = network(Vec::from([
             anchor(1, Some(&[1, 2, 3])),
@@ -489,5 +497,10 @@ mod tests {
         assert_eq!(chosen(&everywhere, None), Some(1));
         assert_eq!(chosen(&everywhere, Some(1)), Some(2));
         assert_eq!(chosen(&everywhere, Some(2)), Some(1));
+
+        assert_eq!(chosen_without(&[2], &three, Some(1)), Some(1));
+        assert_eq!(chosen_without(&[3], &three, Some(2)), Some(4));
+        assert_eq!(chosen_without(&[1, 2], &three, Some(1)), Some(2));
+        assert_eq!(chosen_without(&[1], &three, Some(3)), Some(1));
     }
 }

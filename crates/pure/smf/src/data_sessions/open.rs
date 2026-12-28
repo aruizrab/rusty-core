@@ -226,7 +226,8 @@ impl Smf {
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
         );
-        let anchor = network.ok_or(failure)?.anchor_for(gnb);
+        let network = network.ok_or(failure)?;
+        let anchor = network.anchor_for(gnb, |upf| self.is_associated(upf));
         let &Anchor { upf, addresses, .. } = anchor.ok_or(no_upf)?;
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
