@@ -133,6 +133,9 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.
 - For more than about 10,000 phones or much traffic, look at `references/docs/performance.md` first.
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.
+- To change a run while it plays, such as to add phones or a fault, or to use a core that somebody else has started: the
+  command `serve` offers one, and `call` makes calls to it. `rusty-core call --help` lists them. How to start `serve`, give the
+  token and create a run is in `references/docs/control-api.md`.
 
 ## 4. Answer questions about a run
 

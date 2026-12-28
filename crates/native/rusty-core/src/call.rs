@@ -155,11 +155,13 @@ impl Entered {
                 value.ok_or_else(|| format!("`{word}` needs a value after it"))
             };
             match (&*word, options.as_deref_mut()) {
-                ("--core", Some(options)) => options.core = Some(value()?),
-                ("--token", Some(options)) => options.token = Some(value()?),
-                ("--certificates", Some(options)) => options.certificates = Some(value()?),
+                ("--core", Some(options)) => once(&word, &mut options.core, value()?)?,
+                ("--token", Some(options)) => once(&word, &mut options.token, value()?)?,
+                ("--certificates", Some(options)) => {
+                    once(&word, &mut options.certificates, value()?)?;
+                }
                 ("--json", Some(options)) => options.is_json = true,
-                ("--to", _) => entered.to = Some(value()?),
+                ("--to", _) => once(&word, &mut entered.to, value()?)?,
                 ("--help", _) => entered.is_help = true,
                 (option, _) if option.starts_with("--") => {
                     return Err(format!("there is no option `{option}` here"));
@@ -193,16 +195,26 @@ impl Entered {
             Ok((name.to_owned(), value.to_owned()))
         });
         let fields: Fields = fields.collect::<Result<_, _>>()?;
-        let is_given = |name: &str| fields.iter().any(|(given, _)| given == name);
-        let missing = known.iter().filter(|field| field.is_needed);
-        if let Some(missing) = missing
-            .map(|field| &field.name)
-            .find(|name| !is_given(name))
-        {
-            return Err(format!("`{missing}` has to be there"));
+        for field in known {
+            let mut given = fields.iter().filter(|(name, _)| *name == field.name);
+            let first = given.next();
+            if field.is_needed && first.is_none_or(|(_, value)| value.is_empty()) {
+                return Err(format!("`{}` has to be there", field.name));
+            }
+            if !field.is_list && given.next().is_some() {
+                return Err(format!("`{}` is there twice", field.name));
+            }
         }
         Ok((call, fields))
     }
+}
+
+/// Keeps the value of an option that can be there only once.
+fn once(option: &str, kept: &mut Option<String>, value: String) -> Result<(), String> {
+    if kept.replace(value).is_some() {
+        return Err(format!("`{option}` is there twice"));
+    }
+    Ok(())
 }
 
 /// What a value stands for, which can be the content of a file.
@@ -385,6 +397,7 @@ impl Session {
         let is_terminal = io::stdin().is_terminal();
         let lines = lines();
         let mut next = None;
+        let mut number = 0_u64;
         if is_terminal {
             say("Enter a call, `help`, or `quit`. While a stream runs, Enter ends it.")?;
         }
@@ -395,6 +408,7 @@ impl Session {
             let Some(line) = next.take().or_else(|| lines.recv().ok()) else {
                 return Ok(());
             };
+            number += 1;
             let line = match line {
                 // A mistake like any other.
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -427,7 +441,7 @@ impl Session {
             if let Err(error) = done {
                 // A script must not go on as if it had worked.
                 if !is_terminal {
-                    return Err(error);
+                    return Err(format!("line {number}: {error}"));
                 }
                 say(&error)?;
             }
