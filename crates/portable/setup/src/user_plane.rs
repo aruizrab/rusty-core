@@ -13,7 +13,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_scenario::{self as scenario, Name};
-use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf};
+use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice};
 use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
 use rusty_core_upf::{self as upf, Gnbs};
 
@@ -57,6 +57,10 @@ pub(crate) struct UpfPlace {
     pub(crate) gnb_ids: Option<BTreeSet<GnbId>>,
     /// Hosts in the data network.
     pub(crate) servers: BTreeSet<NodeId>,
+    /// The slices whose sessions it takes. All if absent.
+    pub(crate) slices: Option<BTreeSet<Snssai>>,
+    /// Its share of the sessions.
+    pub(crate) weight: u16,
 }
 
 /// A host in the data network that answers phones.
@@ -76,6 +80,8 @@ impl UpfPlace {
             gnbs,
             gnb_ids: None,
             servers: [INTERNET_NODE].into(),
+            slices: None,
+            weight: 1,
         }
     }
 }
@@ -130,9 +136,20 @@ pub(crate) fn upfs(
             gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).collect()),
             gnb_ids: Some(reached().map(|&(_, id, _)| id).collect()),
             servers: servers.map(|server| server.node).collect(),
+            slices: upf.slices.clone(),
+            weight: upf.weight,
         }
     });
     places.collect()
+}
+
+/// What decides which UPF a session gets.
+pub(crate) fn upf_choice(network: &scenario::Network) -> UpfChoice {
+    match network.upf_choice {
+        scenario::UpfChoice::Weighted => UpfChoice::Weighted,
+        // Others may be added.
+        _ => UpfChoice::Nearest,
+    }
 }
 
 /// For each gNB, the addresses and nodes of the UPFs that reach it.
@@ -200,23 +217,31 @@ pub(crate) fn smf(
     slices: &[Snssai],
     address: Ipv4Addr,
     upfs: &[UpfPlace],
+    choice: UpfChoice,
     udm: NodeId,
     pcf: Option<NodeId>,
     epoch: Timestamp,
 ) -> Smf {
     // A session cannot end at a UPF that reaches no server itself.
     let anchors: Vec<_> = (upfs.iter().filter(|upf| !upf.servers.is_empty())).collect();
-    let ranges = slices.len() * anchors.len();
+    let of_slice = |slice: &Snssai| -> Vec<&UpfPlace> {
+        let anchors = anchors.iter().copied();
+        let serves = |upf: &UpfPlace| upf.slices.as_ref().is_none_or(|all| all.contains(slice));
+        anchors.filter(|upf| serves(upf)).collect()
+    };
+    let ranges = slices.iter().map(|slice| of_slice(slice).len()).sum();
     let mut addresses = (0..).map(|number| phone_addresses(number, ranges));
     let networks = slices.iter().map(|slice| {
-        let anchors = anchors.iter().zip(&mut addresses);
+        let anchors = of_slice(slice).into_iter().zip(&mut addresses);
         let anchors = anchors.map(|(upf, addresses)| Anchor {
             upf: upf.node,
             gnbs: upf.gnb_ids.clone(),
+            weight: upf.weight,
             addresses,
         });
         let network = DataNetwork {
             anchors: anchors.collect(),
+            choice,
             default_qos: DefaultQos {
                 // For traffic without special needs (TS 23.501 §5.7.4).
                 five_qi: FiveQi::new(9).expect("a valid number"),

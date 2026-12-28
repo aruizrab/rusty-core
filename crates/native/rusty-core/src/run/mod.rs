@@ -240,9 +240,10 @@ impl<W: Write> Observers<'_, W> {
         let directory = place.display();
         let limit = self.size_limit >> 20;
         match result {
-            Ok(checksum) => warn(format_args!(
-                "the recording in {directory}, sha256:{checksum}, has reached {limit} MiB and ends \
-                 here{then} For a longer one, raise size_limit_mib"
+            Ok(completed) => warn(format_args!(
+                "the recording in {directory}, sha256:{}, has reached {limit} MiB and ends \
+                 here{then} For a longer one, raise size_limit_mib",
+                completed.checksum
             )),
             Err(error) => {
                 warn(format_args!(
@@ -267,12 +268,9 @@ impl<W: Write> Observers<'_, W> {
         let Some((directory, recording)) = self.recording else {
             return printed;
         };
-        let checksum = recording.finish();
-        let checksum = checksum.map_err(|error| cannot_record(directory, &error))?;
-        let place = directory.display();
-        printed.and(crate::print(format_args!(
-            "recorded in {place}, sha256:{checksum}\n"
-        )))
+        let completed = recording.finish(None);
+        let completed = completed.map_err(|error| cannot_record(directory, &error))?;
+        printed.and(crate::print_recorded(directory, &completed))
     }
 }
 

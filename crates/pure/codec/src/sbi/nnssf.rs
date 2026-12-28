@@ -3,12 +3,13 @@
 //! that there are in each tracking area.
 
 use alloc::vec::Vec;
+use core::time::Duration;
 
 use rusty_core_node::HideKeys;
 use rusty_core_types::{AmfSet, Snssai, Tai};
 use serde::{Deserialize, Serialize};
 
-use super::{Operation, Request, Response, ResponseTo, SubscribedSlices};
+use super::{Operation, Request, RequestId, Response, ResponseTo, SubscribedSlices};
 
 /// A message of these services, in either direction.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +22,10 @@ pub enum Message {
     UpdateAvailability(Request<UpdateAvailability>),
     /// Answers [`Message::UpdateAvailability`].
     UpdateAvailabilityResponse(ResponseTo<UpdateAvailability>),
+    /// Says that an AMF supports nothing any more.
+    DeleteAvailability(Request<DeleteAvailability>),
+    /// Answers [`Message::DeleteAvailability`].
+    DeleteAvailabilityResponse(ResponseTo<DeleteAvailability>),
     /// Asks to be told when that changes.
     Subscribe(Request<Subscribe>),
     /// Answers [`Message::Subscribe`].
@@ -62,15 +67,28 @@ impl HideKeys for Message {
                     UpdateAvailability {
                         amf_set: _,
                         supported: _,
+                        originated: _,
                     },
             })
             | Self::UpdateAvailabilityResponse(Response {
                 id: _,
                 result: Ok(_) | Err(_),
             })
+            | Self::DeleteAvailability(Request {
+                id: _,
+                operation: DeleteAvailability { originated: _ },
+            })
+            | Self::DeleteAvailabilityResponse(Response {
+                id: _,
+                result: Ok(()) | Err(_),
+            })
             | Self::Subscribe(Request {
                 id: _,
-                operation: Subscribe { areas: _ },
+                operation:
+                    Subscribe {
+                        areas: _,
+                        originated: _,
+                    },
             })
             | Self::SubscribeResponse(Response {
                 id: _,
@@ -78,7 +96,11 @@ impl HideKeys for Message {
             })
             | Self::Notify(Request {
                 id: _,
-                operation: Notify { authorized: _ },
+                operation:
+                    Notify {
+                        subscription: _,
+                        authorized: _,
+                    },
             })
             | Self::NotifyResponse(Response {
                 id: _,
@@ -139,6 +161,10 @@ pub struct UpdateAvailability {
     pub amf_set: AmfSet,
     /// The areas, each with at least one slice.
     pub supported: Vec<AreaSlices>,
+    /// When it asked, counted from the start of the run, so that a late request does not replace a
+    /// newer one. The specification has this only for sessions, see
+    /// [`CreateSmPolicy`](super::npcf::CreateSmPolicy::originated).
+    pub originated: Duration,
 }
 
 impl Operation for UpdateAvailability {
@@ -148,16 +174,32 @@ impl Operation for UpdateAvailability {
     type Error = Error;
 }
 
+/// Has the function forget what the sender said with [`UpdateAvailability`]:
+/// `DELETE /nssai-availability/{nfId}` (TS 29.531 §5.3.2.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteAvailability {
+    /// As in [`UpdateAvailability`].
+    pub originated: Duration,
+}
+
+impl Operation for DeleteAvailability {
+    type Output = ();
+    type Error = Error;
+}
+
 /// Asks to be told when the slices of these areas change: `POST
 /// /nssai-availability/subscriptions` with `NssfEventSubscriptionCreateData` (TS 29.531
 /// §5.3.2.3 and §6.2.6.2.8).
 ///
 /// A function has one subscription here, so another one replaces it, for which the
-/// specification has a `PATCH`. That is why nothing names it.
+/// specification has a `PATCH`. Its `subscriptionId` is the number of the request, so that a notice
+/// makes sense also if it overtakes the answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subscribe {
     /// The areas.
     pub areas: Vec<Tai>,
+    /// As in [`UpdateAvailability`].
+    pub originated: Duration,
 }
 
 impl Operation for Subscribe {
@@ -170,6 +212,8 @@ impl Operation for Subscribe {
 /// {nfNssaiAvailabilityUri}` with `NssfEventNotification` (TS 29.531 §5.3.2.5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notify {
+    /// `subscriptionId`: the number of the [`Subscribe`] request that this follows from (§6.2.6.2.10).
+    pub subscription: RequestId,
     /// All of them, not only those that changed. An area without any is absent.
     pub authorized: Vec<AreaSlices>,
 }
@@ -187,4 +231,9 @@ pub enum Error {
     SnssaiNotSupported,
     /// `MANDATORY_IE_INCORRECT`: for example, an area of another network.
     MandatoryIeIncorrect,
+    /// `RESOURCE_NOT_FOUND`: there is nothing to delete.
+    ResourceNotFound,
+    /// The function knows a newer request of the sender. The specification has this error only for
+    /// sessions, as [`npcf::Error::LateOverlappingRequest`](super::npcf::Error::LateOverlappingRequest).
+    LateOverlappingRequest,
 }
