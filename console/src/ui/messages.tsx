@@ -336,14 +336,17 @@ function Arrow({ from, to, lane, isLost }: { from: number; to: number; lane: num
       {isLost && (
         <g class="missed">
           <line class="arrow" x1={`${end}%`} x2={`${to}%`} y1="50%" y2="50%" />
-          <svg x={`${to}%`} y="50%" overflow="visible" aria-hidden="true">
-            <path class="tip" d={tip} />
-          </svg>
         </g>
       )}
       <svg x={`${end}%`} y="50%" overflow="visible" aria-hidden="true">
         {isLost ? <path class="cross" d="M-4-4 4 4M4-4-4 4" /> : <path class="tip" d={tip} />}
       </svg>
+      {/* Above the cross, because in a narrow list there is no room for both. */}
+      {isLost && (
+        <svg class="missed" x={`${to}%`} y="50%" overflow="visible" aria-hidden="true">
+          <path class="tip" d={tip} />
+        </svg>
+      )}
       <svg x={`${from}%`} y="50%" overflow="visible" aria-hidden="true">
         <circle class="tip" r="2.5" />
       </svg>

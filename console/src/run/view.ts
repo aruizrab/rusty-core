@@ -192,12 +192,12 @@ function firstRowAfter(run: Run, time: number): number {
   return low;
 }
 
-/** The line of a row, or `NONE` if the filters hide it. */
-/** Whom to show first, so that a fault can be seen if there is one. Without a phone, it is the whole network. */
+/** Whom to show first: the first phone that a fault strikes, or the whole network if faults strike no phone. */
 export function firstToFollow(run: Run): number | undefined {
-  const struck = run.phones.find(({ faults }) => faults > 0);
-  if (struck) return struck.node;
-  return run.kind.includes(kinds.fault) ? undefined : run.phones[0]?.node;
+  let row = run.kind.indexOf(kinds.fault);
+  if (row < 0) return run.phones[0]?.node;
+  while (row >= 0 && run.phone[row] === NONE) row = run.kind.indexOf(kinds.fault, row + 1);
+  return row < 0 ? undefined : run.phone[row];
 }
 
 /**
@@ -208,6 +208,7 @@ export function endOfLost(from: number, to: number, lane: number): number {
   return to > from ? to - lane / 2 : to + lane / 2;
 }
 
+/** The line of a row, or `NONE` if the filters hide it. */
 export function lineOf({ lines }: Shown, row: number): number {
   let low = 0;
   let high = lines.length - 1;

@@ -1,7 +1,7 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
 import type { Open } from "./canvas/between.ts";
-import { Play } from "./canvas/play.ts";
+import { nextToFollow, Play } from "./canvas/play.ts";
 import { browserCore } from "./core/browser.ts";
 import { Live } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
@@ -24,6 +24,8 @@ export const screen = signal<Screen>({ is: "start" });
 export const problem = signal<string | undefined>(undefined);
 
 export const phone = signal<number | undefined>(undefined);
+/** If somebody chose whom to follow. */
+let isOwnChoice = false;
 export const groups = signal<ReadonlySet<Group>>(new Set());
 export const procedure = signal<number | undefined>(undefined);
 export const span = signal<{ from: number; to: number }>({ from: 0, to: 0 });
@@ -198,6 +200,9 @@ async function goOn(): Promise<void> {
       const { from, to } = span.peek();
       // A span that somebody chose stays.
       if (to === spanOf(now.run).end) span.value = { from, to: spanOf(loaded.run).end };
+      const player = play.peek();
+      const next = isOwnChoice || !player ? undefined : nextToFollow(now.run, loaded.run, player);
+      if (next) phone.value = next.node;
       screen.value = { is: "run", about, part: {}, ...loaded, isLive: !isOver };
       isGoingOn.value = false;
     });
@@ -240,6 +245,7 @@ function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void
   const wanted = part.phones?.[0];
   const found = run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase());
   phone.value = found ? found.node : firstToFollow(run);
+  isOwnChoice = found !== undefined;
   windows.value = [];
   groups.value = new Set();
   procedure.value = undefined;
@@ -251,6 +257,7 @@ function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void
 }
 
 export function follow(node: number | undefined): void {
+  isOwnChoice = true;
   phone.value = node;
   const player = play.value;
   player?.stop();

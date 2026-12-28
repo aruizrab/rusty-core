@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
+import { signal } from "@preact/signals";
+import { nextToFollow, Play } from "../canvas/play.ts";
 import { sentence } from "../text.ts";
 import { PROCEDURES } from "./derive.ts";
 import { load, open } from "./load.ts";
@@ -126,20 +128,63 @@ describe("the list", () => {
 });
 
 describe("what is shown first", () => {
-  const phones = (...faults: number[]) => faults.map((faults, node) => ({ node, messages: 9, faults }));
-
-  test("is a phone that a fault strikes, if there is one", () => {
-    assert.equal(firstToFollow({ ...run, phones: phones(0, 0, 2, 1) }), 2);
+  const { fault, sent } = kindNumber;
+  /** Events of phones, and with `NONE` those that are about none. */
+  const of = (...events: [kind: number, phone: number][]) => ({
+    ...run,
+    kind: Int16Array.from(events, ([kind]) => kind),
+    phone: Int32Array.from(events, ([, phone]) => phone),
+    phones: [3, 4, 5].map((node) => ({ node, messages: 9, faults: 0 })),
   });
 
-  test("is the whole network if a fault strikes no phone", () => {
-    assert.equal(firstToFollow({ ...run, phones: phones(0, 0) }), undefined);
+  test("is the phone that the first fault strikes", () => {
+    assert.equal(firstToFollow(of([sent, 3], [fault, NONE], [fault, 5], [fault, 4])), 5);
+  });
+
+  test("is the whole network if faults strike no phone", () => {
+    assert.equal(firstToFollow(of([sent, 3], [fault, NONE])), undefined);
   });
 
   test("is the first phone if nothing goes wrong", () => {
-    const kind = run.kind.map((kind) => (kind === kindNumber.fault ? kindNumber.sent : kind));
-    assert.equal(firstToFollow({ ...run, kind, phones: phones(0, 0) }), 0);
-    assert.equal(firstToFollow({ ...run, kind, phones: [] }), undefined);
+    assert.equal(firstToFollow(of([sent, 4])), 3);
+    assert.equal(firstToFollow({ ...of([sent, 4]), phones: [] }), undefined);
+  });
+
+  test("changes in a live run only with its first fault, and for those who wait for one or have not begun", () => {
+    const [before, after] = [of([sent, 3]), of([sent, 3], [fault, 5])];
+    const rows = signal(Int32Array.of(0));
+    const next = (does: (player: Play) => void, [from, to] = [before, after]) => {
+      const player = new Play(before, rows, undefined, { isLive: true });
+      does(player);
+      return nextToFollow(from, to, player);
+    };
+    assert.deepEqual(
+      next(() => {}),
+      { node: 5 },
+    );
+    assert.deepEqual(
+      next(() => {}, [before, of([sent, 3], [fault, NONE])]),
+      { node: undefined },
+    );
+    const looks = (player: Play) => {
+      player.goTo(0);
+      player.runUntil("trouble");
+    };
+    assert.deepEqual(next(looks), { node: 5 });
+    for (const does of [
+      (player: Play) => player.goTo(0),
+      (player: Play) => player.play(),
+      (player: Play) => player.stepOn(),
+      (player: Play) => {
+        player.goTo(0);
+        player.runUntil("timer");
+      },
+    ])
+      assert.equal(next(does), undefined);
+    for (const does of [() => {}, looks]) {
+      assert.equal(next(does, [after, of([sent, 3], [fault, 5], [fault, 4])]), undefined);
+      assert.equal(next(does, [before, of([sent, 3], [sent, 4])]), undefined);
+    }
   });
 });
 

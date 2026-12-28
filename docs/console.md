@@ -35,7 +35,7 @@ a note above the run says so.
 ## Play a run
 
 The network is above, and the same events are below it as a list. At first both follow one phone. If something goes wrong, it is
-one that a fault strikes, or the whole network if no phone is struck. *Network* and *Messages* at the top give one of
+the first that a fault strikes, or the whole network if no phone is struck. *Network* and *Messages* at the top give one of
 the two all the room.
 
 - **Play** (or the space bar) shows one message after the other. In a simulation, they all take no time, so the console gives each
