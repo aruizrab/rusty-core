@@ -11,7 +11,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, Size};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
-use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
+use rusty_core_sim::{Carried, Released, Report, Reports};
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Message};
@@ -101,9 +101,8 @@ pub(crate) struct Limits {
     cells: BTreeMap<NodeId, CellState>,
     /// When which cell has to act next.
     wakes: BTreeSet<(Time, NodeId, Direction)>,
-    /// What a fault delays before it leaves.
-    #[serde(with = "pairs")]
-    delayed: BTreeMap<(Time, EventId), Carried<Message>>,
+    /// What a fault delays before it leaves, and until when. In the order of the times and causes.
+    delayed: VecDeque<(Time, Carried<Message>)>,
     /// What goes back because a phone left, and since when.
     left: VecDeque<(Time, Carried<Message>)>,
     /// The gNB and the phone if a connection to this gNB still waits.
@@ -227,7 +226,7 @@ impl Limits {
             self.phone_leaves(now, &carried, reports);
         } else if !self.cells.is_empty() && cells_left(&carried).is_some() {
             // The phone is there until then, even if nothing else holds this message.
-            self.delayed.insert((at, carried.cause), carried);
+            self.delay(at, carried);
             return None;
         }
         let Some((gnb, phone, direction)) = place(&carried) else {
@@ -240,7 +239,7 @@ impl Limits {
             return Some((at.after(state.delay), carried));
         }
         if at > now {
-            self.delayed.insert((at, carried.cause), carried);
+            self.delay(at, carried);
             return None;
         }
         if let Message::Uplink(Uplink::Connect { .. }) = carried.message {
@@ -260,9 +259,16 @@ impl Limits {
         None
     }
 
+    /// Keeps something until it leaves.
+    fn delay(&mut self, until: Time, carried: Carried<Message>) {
+        let key = (until, carried.cause);
+        let place = (self.delayed).partition_point(|(time, other)| (*time, other.cause) < key);
+        self.delayed.insert(place, (until, carried));
+    }
+
     pub(crate) fn next_release(&self) -> Option<Time> {
         let wake = self.wakes.first().map(|&(time, ..)| time);
-        let delayed = self.delayed.first_key_value().map(|(&(time, _), _)| time);
+        let delayed = self.delayed.front().map(|&(time, _)| time);
         let left = self.left.front().map(|&(since, _)| since);
         let let_go = self.let_go.first().map(|&(since, ..)| since);
         let first = wake.into_iter().chain(delayed);
@@ -278,10 +284,7 @@ impl Limits {
         if let Some((since, carried)) = self.left.pop_front() {
             return Some(Released::Left(since, carried));
         }
-        if let Some(entry) = self.delayed.first_entry()
-            && entry.key().0 <= now
-        {
-            let carried = entry.remove();
+        if let Some((_, carried)) = self.delayed.pop_front_if(|(time, _)| *time <= now) {
             let left = self.leave(now, now, carried, reports);
             return left.map(|(at, carried)| Released::Left(at, carried));
         }
