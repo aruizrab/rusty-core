@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { boardOf, gnbAt, keyOf, placeAt, positionAt, problemsIn, scaleOf } from "./board.ts";
+import { addGnb, addGroup, addPhone, EMPTY, type Piece, read } from "./scenario.ts";
+
+const CORE = ["ausf", "udm", "amf", "smf", "upf", "internet"];
+const gnb = (name: string, x?: number, y = 0): Piece => ({
+  kind: "gnbs",
+  name,
+  gnbs: [],
+  count: 1,
+  ...(x !== undefined && { position: { x, y } }),
+});
+const phone = (name: string, ...gnbs: string[]): Piece => ({ kind: "phones", name, gnbs, count: 1 });
+
+describe("the board of a scenario", () => {
+  it("connects what the file connects", () => {
+    let text = addGnb(addGnb(EMPTY).text).text;
+    text = addGroup(addPhone(text, "gnb-2").text, ["gnb-1"], 1000).text;
+    const { marks, links } = boardOf(read(text).pieces, CORE, undefined, new Map());
+    const named = links.map(({ a, b, on }) => `${marks[a]?.name} ${marks[b]?.name} ${on}`);
+    assert.deepEqual(named.slice(0, 6), [
+      "gnb-1 amf N2",
+      "gnb-1 upf N3",
+      "gnb-2 amf N2",
+      "gnb-2 upf N3",
+      "phone-1 gnb-2 N1",
+      "group-1 gnb-1 N1",
+    ]);
+    assert.ok(named.includes("smf upf N4"));
+    assert.equal(marks.find(({ name }) => name === "group-1")?.amount, 1000);
+    // A phone of a gNB that is gone has no line, and nothing of the core that the network lacks.
+    const lost = boardOf([phone("anna", "gone")], ["amf"], undefined, new Map());
+    assert.deepEqual([lost.marks.length, lost.links.length], [2, 0]);
+  });
+
+  it("puts nothing on something else", () => {
+    for (const isMap of [false, true]) {
+      const gnbs = Array.from({ length: 4 }, (_, at) => gnb(`gnb-${at}`, isMap ? at * 700 : undefined));
+      const phones = Array.from({ length: 12 }, (_, at) => phone(`phone-${at}`, "gnb-0"));
+      const all = [...gnbs, ...phones];
+      const { marks } = boardOf(all, CORE, isMap ? scaleOf(all) : undefined, new Map());
+      for (const [at, one] of marks.entries()) {
+        for (const other of marks.slice(at + 1)) {
+          const far = Math.hypot(one.x - other.x, one.y - other.y);
+          assert.ok(far > 60, `${one.name} and ${other.name} are ${Math.round(far)} apart`);
+        }
+      }
+    }
+  });
+
+  it("goes from meters to the canvas and back, with north up", () => {
+    const scale = scaleOf([gnb("west", -300, 100), gnb("east", 2700, -500)]);
+    for (const position of [
+      { x: -300, y: 100 },
+      { x: 12, y: -34 },
+    ]) {
+      assert.deepEqual(positionAt(scale, placeAt(scale, position)), position);
+    }
+    const [, south] = placeAt(scale, { x: 0, y: 0 });
+    const [, north] = placeAt(scale, { x: 0, y: 100 });
+    assert.ok(north < south);
+    // One gNB alone has room around it too.
+    assert.deepEqual(scaleOf([gnb("only", 50, 60)]).middle, { x: 50, y: 60 });
+    assert.ok(scaleOf([gnb("only", 50, 60)]).perMeter < 1);
+    assert.deepEqual(scaleOf([]).middle, { x: 0, y: 0 });
+  });
+
+  it("keeps what somebody moved, and what the file places", () => {
+    const all = [gnb("west", 0), gnb("east", 1000), phone("anna", "west")];
+    const moved = new Map([
+      [keyOf({ kind: "phones", name: "anna" }), [7, 8] as const],
+      ["gnbs west", [1, 1] as const],
+    ]) as unknown as ReadonlyMap<string, [number, number]>;
+    const free = boardOf(all, CORE, undefined, moved).marks;
+    assert.deepEqual([free[0]?.x, free[2]?.x, free[2]?.y], [1, 7, 8]);
+    const scale = scaleOf(all);
+    assert.deepEqual([boardOf(all, CORE, scale, moved).marks[0]?.x], [placeAt(scale, { x: 0, y: 0 })[0]]);
+  });
+
+  it("knows on which gNB something was dropped", () => {
+    const board = boardOf(
+      [gnb("west", 0), gnb("east", 1000)],
+      CORE,
+      scaleOf([gnb("west", 0), gnb("east", 1000)]),
+      new Map(),
+    );
+    const [west, east] = board.marks;
+    assert.equal(gnbAt(board, [(west?.x ?? 0) + 20, west?.y ?? 0]), "west");
+    assert.equal(gnbAt(board, [east?.x ?? 0, (east?.y ?? 0) - 40]), "east");
+    assert.equal(gnbAt(board, [((west?.x ?? 0) + (east?.x ?? 0)) / 2, west?.y ?? 0]), undefined);
+    assert.equal(gnbAt(boardOf([], CORE, undefined, new Map()), [0, 0]), undefined);
+  });
+
+  it("reads what the core says", () => {
+    assert.deepEqual(problemsIn("not a valid scenario:\n3:9: no gNB is called x\n12:1: unknown: y\nand 4 more"), [
+      { words: "no gNB is called x", line: 3 },
+      { words: "unknown: y", line: 12 },
+      { words: "and 4 more" },
+    ]);
+    assert.deepEqual(problemsIn("the scenario has 9 gNBs, and the limit is 3"), [
+      { words: "the scenario has 9 gNBs, and the limit is 3" },
+    ]);
+  });
+});

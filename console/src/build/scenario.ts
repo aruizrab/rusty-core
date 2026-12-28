@@ -10,6 +10,7 @@ import {
   isSeq,
   LineCounter,
   type Node,
+  type Pair,
   parseDocument,
   Scalar,
   YAMLMap,
@@ -19,7 +20,7 @@ import {
 /** What people place on the canvas, with the section that it is in. */
 export type Kind = "gnbs" | "phones" | "groups";
 
-export interface Element {
+export interface Piece {
   readonly kind: Kind;
   readonly name: string;
   /** The gNBs that it connects to. Some of them may not exist. */
@@ -65,33 +66,41 @@ stop:
   at: 30s
 `;
 
-/** All gNBs, phones and groups in the order of the file. */
-export function elementsOf(text: string): Element[] {
-  const file = open(text);
-  return KINDS.flatMap((kind) => entries(file, kind).map(([name, node]) => elementOf(kind, name, node)));
+/** What a file says, for a drawing of it. */
+export interface Content {
+  /** All gNBs, phones and groups in the order of the file. */
+  readonly pieces: Piece[];
+  /** If the phones hear the gNBs by where these are, and not by what the file connects. */
+  readonly hasRadio: boolean;
+  /** The functions of the core, and the data network behind it. */
+  readonly core: string[];
+  /** The piece that a line is about, counted from 1 as in the errors of the core. A step is about who does it. */
+  pieceAt(line: number): Piece | undefined;
 }
 
-/** If the phones hear the gNBs by where these are, and not by what the file connects. */
-export function hasRadio(text: string): boolean {
-  return open(text).has("radio");
-}
-
-/** The element that a line of the file is about, counted from 1 as in the errors of the core. A step is about who does it. */
-export function elementAt(text: string, line: number): { kind: Kind; name: string } | undefined {
+export function read(text: string): Content {
   const lines = new LineCounter();
   const file = open(text, lines);
+  const pieces = KINDS.flatMap((kind) => entries(file, kind).map(([name, node]) => pieceOf(kind, name, node)));
+  const network = file.get("network", true);
+  const extra = ["nssf", "pcf"].filter((name) => isMap(network) && network.has(name));
   const lineOf = (place: number | undefined) => (place === undefined ? Number.NaN : lines.linePos(place).line);
-  const isHere = ([, node, key]: Entry) => line >= lineOf(key.range?.[0]) && line <= lineOf(endOf(node ?? key));
-  for (const kind of KINDS) {
-    const [name] = entries(file, kind).find(isHere) ?? [];
-    if (name !== undefined) return { kind, name };
-  }
-  const [, step] = entries(file, "timeline").find(isHere) ?? [];
-  const who = wordOf(step, "who");
-  if (who === undefined) return undefined;
-  const isWho = ({ kind, name }: Element) => name === who || (kind === "groups" && numberIn(who, name) !== undefined);
-  const element = elementsOf(text).find(isWho);
-  return element && { kind: element.kind, name: element.name };
+  return {
+    pieces,
+    hasRadio: file.has("radio"),
+    core: ["ausf", "udm", "amf", "smf", "upf", "internet", ...extra],
+    pieceAt(line) {
+      const isHere = ([, node, key]: Entry) => line >= lineOf(key.range?.[0]) && line <= lineOf(endOf(node ?? key));
+      for (const kind of KINDS) {
+        const [name] = entries(file, kind).find(isHere) ?? [];
+        if (name !== undefined) return pieces.find((piece) => piece.kind === kind && piece.name === name);
+      }
+      const [, step] = entries(file, "timeline").find(isHere) ?? [];
+      const who = wordOf(step, "who");
+      if (who === undefined) return undefined;
+      return pieces.find(({ kind, name }) => name === who || (kind === "groups" && numberIn(who, name) !== undefined));
+    },
+  };
 }
 
 /** A new gNB in the same tracking area as the last one. */
@@ -175,13 +184,28 @@ export function move(text: string, name: string, position: Position): string {
   });
 }
 
+/** Changes how many phones a group has. If the new ones would have the identities of others, all get new ones. */
+export function resize(text: string, name: string, count: number): string {
+  return edit(text, (file) => {
+    const { kind, node } = find(file, name);
+    if (kind !== "groups") throw new Refusal(`${name} is no group.`);
+    if (!Number.isInteger(count) || count < 1) throw new Refusal("A group needs at least one phone.");
+    if (isTaken(file, name, count, name)) throw new Refusal(`Something else has the name of a phone of ${name} then.`);
+    setWord(node, "count", String(count));
+    const all = identities(file);
+    const own = all.find((one) => one.name === name);
+    const isShared = all.some((one) => one !== own && own && one.first <= own.last && one.last >= own.first);
+    if (isShared) setWord(node, "first_supi", freeSupi(file, count));
+  });
+}
+
 /** Changes a name everywhere. */
 export function rename(text: string, before: string, after: string): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, before);
     if (before === after) return;
     if (!NAME.test(after)) throw new Refusal("A name has 1 to 63 lowercase letters, digits and hyphens.");
-    if (isTaken(file, after, kind === "groups" ? elementOf(kind, before, node).count : 0))
+    if (isTaken(file, after, kind === "groups" ? pieceOf(kind, before, node).count : 0, before))
       throw new Refusal(`Something else is called ${after} already.`);
     const key = entries(file, kind).find(([name]) => name === before)?.[2] as Scalar;
     key.value = after;
@@ -221,50 +245,30 @@ export function remove(text: string, name: string): string {
   });
 }
 
-/** The text of a file with all that it was before, to go back. */
-export class History {
-  readonly #texts: string[];
-  #at = 0;
-
-  constructor(text: string) {
-    this.#texts = [text];
-  }
-
-  get text(): string {
-    return this.#texts[this.#at] as string;
-  }
-
-  get canUndo(): boolean {
-    return this.#at > 0;
-  }
-
-  get canRedo(): boolean {
-    return this.#at < this.#texts.length - 1;
-  }
-
-  /** What was undone before is gone then. */
-  change(text: string): void {
-    if (text === this.text) return;
-    this.#texts.splice(this.#at + 1, Number.POSITIVE_INFINITY, text);
-    if (this.#texts.length > MOST_CHANGES) this.#texts.shift();
-    this.#at = this.#texts.length - 1;
-  }
-
-  undo(): void {
-    if (this.canUndo) this.#at--;
-  }
-
-  redo(): void {
-    if (this.canRedo) this.#at++;
-  }
+/** What a file was and is, one text after the other, to go back and forth between them. */
+export interface History {
+  readonly texts: readonly string[];
+  readonly at: number;
 }
 
 /** Of a large file, each text can have a megabyte. */
-const MOST_CHANGES = 100;
+const MOST_TEXTS = 100;
+
+export const begin = (text: string): History => ({ texts: [text], at: 0 });
+export const textOf = ({ texts, at }: History) => texts[at] as string;
+export const undone = ({ texts, at }: History): History => ({ texts, at: Math.max(at - 1, 0) });
+export const redone = ({ texts, at }: History): History => ({ texts, at: Math.min(at + 1, texts.length - 1) });
+
+/** What was undone before is gone then. */
+export function changed(history: History, text: string): History {
+  if (text === textOf(history)) return history;
+  const texts = [...history.texts.slice(0, history.at + 1), text].slice(-MOST_TEXTS);
+  return { texts, at: texts.length - 1 };
+}
 
 /** Reads every word as text, because `000001` is no number here. */
 function open(text: string, lineCounter?: LineCounter): Document {
-  const file = parseDocument(text, { schema: "failsafe", ...(lineCounter && { lineCounter }) });
+  const file = parseDocument(text, { schema: "failsafe", prettyErrors: false, ...(lineCounter && { lineCounter }) });
   const [error] = file.errors;
   if (error) throw new Refusal(`This is not a scenario file: ${error.message}`);
   if (!isMap(file.contents)) throw new Refusal("This is not a scenario file.");
@@ -291,7 +295,7 @@ function entries(file: Document, section: Kind | "timeline"): Entry[] {
   );
 }
 
-function elementOf(kind: Kind, name: string, node: YAMLMap | undefined): Element {
+function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
   const gnbs = node?.get("gnbs", true);
   const at = node?.get("position", true);
   const [x, y] = [Number(wordOf(at, "x") ?? Number.NaN), Number(wordOf(at, "y") ?? Number.NaN)];
@@ -323,16 +327,17 @@ function numberIn(name: string, group: string): number | undefined {
   return /^[1-9]\d*$/.test(number) ? Number(number) : undefined;
 }
 
-/** If something with this name, or one of the `count` phones of a group with it, would be called like something else. */
-function isTaken(file: Document, name: string, count = 0): boolean {
+/** If something else than `self` has this name, or would have that of one of the `count` phones of a group with it. */
+function isTaken(file: Document, name: string, count = 0, self?: string): boolean {
   if (TAKEN.has(name)) return true;
   const isIn = (one: string, group: string, many: number) => (numberIn(one, group) ?? Number.POSITIVE_INFINITY) <= many;
   return KINDS.some((kind) =>
     entries(file, kind).some(
       ([one, node]) =>
-        one === name ||
-        isIn(one, name, count) ||
-        (kind === "groups" && isIn(name, one, elementOf(kind, one, node).count)),
+        one !== self &&
+        (one === name ||
+          isIn(one, name, count) ||
+          (kind === "groups" && isIn(name, one, pieceOf(kind, one, node).count))),
     ),
   );
 }
@@ -340,29 +345,38 @@ function isTaken(file: Document, name: string, count = 0): boolean {
 function freeName(file: Document, start: string): string {
   // A group with this name can have very many phones, and a file that the core refuses any number of them.
   const [, group] = entries(file, "groups").find(([name]) => name === start) ?? [];
-  let number = group ? elementOf("groups", start, group).count + 1 : 1;
+  let number = group ? pieceOf("groups", start, group).count + 1 : 1;
   while (isTaken(file, `${start}-${number}`)) number++;
   return `${start}-${number}`;
 }
 
-/** The first of `count` identities in a row that nobody has, behind all others. */
-function freeSupi(file: Document, count: number): string {
+function plmnOf(file: Document): string {
   const plmn = wordOf(file.get("network", true), "plmn")?.replace("-", "");
   if (!plmn || !/^\d{5,6}$/.test(plmn)) throw new Refusal("The network needs a PLMN first, such as 999-70.");
-  const digits = 15 - plmn.length;
-  let last = 0;
-  for (const kind of ["phones", "groups"] as const) {
-    for (const [, node] of entries(file, kind)) {
+  return plmn;
+}
+
+/** The numbers behind the PLMN that phones and groups have. */
+function identities(file: Document): { name: string; first: number; last: number }[] {
+  const plmn = plmnOf(file);
+  return (["phones", "groups"] as const).flatMap((kind) =>
+    entries(file, kind).flatMap(([name, node]) => {
       const supi = wordOf(node, kind === "phones" ? "supi" : "first_supi")?.replace("imsi-", "");
-      const many = kind === "groups" ? Number(wordOf(node, "count")) || 1 : 1;
-      if (supi?.startsWith(plmn) && supi.length === 15)
-        last = Math.max(last, Number(supi.slice(plmn.length)) + many - 1);
-    }
-  }
-  const first = String(last + 1);
+      if (!supi?.startsWith(plmn) || supi.length !== 15) return [];
+      const first = Number(supi.slice(plmn.length));
+      return [{ name, first, last: first + Math.max(pieceOf(kind, name, node).count, 1) - 1 }];
+    }),
+  );
+}
+
+/** The first of `count` identities in a row that nobody has, behind all others. */
+function freeSupi(file: Document, count: number): string {
+  const plmn = plmnOf(file);
+  const digits = 15 - plmn.length;
+  const last = Math.max(0, ...identities(file).map((one) => one.last));
   if (String(last + count).length > digits)
     throw new Refusal("No identities are left behind those of the other phones.");
-  return `imsi-${plmn}${first.padStart(digits, "0")}`;
+  return `imsi-${plmn}${String(last + 1).padStart(digits, "0")}`;
 }
 
 /** Without a step, phones stay off. Those of a group come one after the other, if the run is long enough for that. */
@@ -394,6 +408,12 @@ function add(file: Document, section: Kind | "timeline", name: string, node: YAM
   if (!isMap(all)) {
     all = new YAMLMap();
     file.set(plain(section), all);
+    // Where docs/scenarios.md has it, and not behind the end of the run.
+    const { items } = file.contents as YAMLMap;
+    const phones = items.findIndex(({ key }) => wordIn(key) === "phones");
+    if (section === "groups" && phones >= 0) items.splice(phones + 1, 0, items.pop() as Pair);
+    const key = items.find((one) => wordIn(one.key) === section)?.key as Scalar;
+    key.spaceBefore = true;
   }
   const { items } = all as YAMLMap;
   // "{}" is how a file says that there is nothing, and not how it lists something.
