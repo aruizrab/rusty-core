@@ -102,7 +102,9 @@ pub(crate) fn refusal_by_ausf(error: nausf::Error) -> GmmCause {
         | nausf::Error::UnsupportedProtectionScheme
         | nausf::Error::InvalidPublicKeyId
         | nausf::Error::InvalidSchemeOutput => GmmCause::IllegalUe,
-        // Not the fault of the phone, so it may try again.
+        // Not the fault of the phone. No cause says so, and with this one it waits for 12 minutes
+        // (TS 24.501 §5.5.1.2.7 d). Cause 22 would not be better: it is for congestion, and
+        // without protection the phone chooses the time itself (§5.5.1.2.5).
         nausf::Error::AvGenerationProblem
         | nausf::Error::UpstreamServerError
         | nausf::Error::ContextNotFound => GmmCause::ProtocolErrorUnspecified,
