@@ -51,7 +51,8 @@ enum Goal {
     Time(Time),
     /// Once it has made this many steps in total.
     Steps(u64),
-    Message,
+    /// Once this many more messages have arrived.
+    Messages(u64),
     /// The event with this number.
     Event(u64),
 }
@@ -222,7 +223,11 @@ impl Run {
                 return Err(Error::invalid("0 steps go nowhere".to_owned()));
             }
             Some(api::step_request::To::Steps(count)) => steps(count),
-            Some(api::step_request::To::NextMessage(true)) => Goal::Message,
+            Some(api::step_request::To::Messages(0)) => {
+                return Err(Error::invalid("0 messages go nowhere".to_owned()));
+            }
+            Some(api::step_request::To::Messages(count)) => Goal::Messages(count),
+            Some(api::step_request::To::NextMessage(true)) => Goal::Messages(1),
             Some(api::step_request::To::NextMessage(false)) => {
                 let message = "`next_message` can only be true or absent".to_owned();
                 return Err(Error::invalid(message));
@@ -381,13 +386,17 @@ impl Play {
                 Until::Time(pace.due(now.saturating_sub(*since)).min(until))
             }
             (Goal::Steps(steps), _) => Until::Steps(steps.saturating_sub(from.steps)),
-            (Goal::Message, _) => Until::Message,
+            (Goal::Messages(_), _) => Until::Message,
             (Goal::Event(event), _) => Until::Event(event),
         };
         match run.advance(until, 1, events) {
             Progress::Limited => return Some(Duration::ZERO),
             Progress::Ended => return None,
             Progress::Reached => {}
+        }
+        if let Goal::Messages(count @ 2..) = self.goal {
+            self.goal = Goal::Messages(count - 1);
+            return Some(Duration::ZERO);
         }
         let (Goal::Time(end), Some((since, pace))) = (self.goal, self.pace) else {
             return None;

@@ -289,14 +289,7 @@ impl Session<'_> {
             }
             match command {
                 Command::Step(steps) => self.step(To::Steps(steps))?,
-                Command::Message(messages) => {
-                    for _ in 0..messages {
-                        self.step(To::NextMessage(true))?;
-                        if self.is_over() {
-                            break;
-                        }
-                    }
-                }
+                Command::Message(messages) => self.step(To::Messages(messages))?,
                 Command::Event(number) => {
                     self.step(To::Event(number))?;
                     let playback = self.core.playback();
@@ -338,10 +331,6 @@ impl Session<'_> {
 
     fn is_interrupted(&self) -> bool {
         self.interrupted.load(Ordering::Relaxed)
-    }
-
-    fn is_over(&self) -> bool {
-        self.core.playback().has_ended() || self.is_interrupted()
     }
 
     /// The next line, or `None` if there will be none or somebody interrupts the program.

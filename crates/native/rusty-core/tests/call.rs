@@ -126,7 +126,7 @@ fn calls_follow_one_another_until_one_fails() {
     let lines = "\nstep 'run=run-1'\nlist-runs\nget-run run=\"run-9\"\ndelete-run run=run-1\n";
     let (status, printed, errors) = core.enter(&["--json"], lines);
     assert_eq!(status, 1);
-    assert_eq!(errors, "NOT_FOUND: there is no run \"run-9\"\n");
+    assert_eq!(errors, "line 4: NOT_FOUND: there is no run \"run-9\"\n");
     let answers = printed
         .lines()
         .map(|line| serde_json::from_str(line).unwrap());
@@ -155,7 +155,8 @@ fn calls_follow_one_another_until_one_fails() {
     ] {
         let (status, printed, errors) = core.enter(&[], line);
         assert_eq!((status, &*printed), (1, ""), "{line}");
-        assert!(errors.starts_with(expected), "{errors}");
+        let expected = format!("line 1: {expected}");
+        assert!(errors.starts_with(&expected), "{errors}");
     }
 }
 
@@ -191,6 +192,16 @@ fn mistakes_are_explained() {
         (&["hello", "--to"], "`--to` needs a value after it\n"),
         (&["--to", "file"], "`--to` needs a call\n"),
         (&["get-run"], "`run` has to be there\n"),
+        (&["get-run", "run="], "`run` has to be there\n"),
+        (&["get-run", "run=a", "run=b"], "`run` is there twice\n"),
+        (
+            &["hello", "--to", "a", "--to", "b"],
+            "`--to` is there twice\n",
+        ),
+        (
+            &["--core", "a", "--core", "b", "hello"],
+            "`--core` is there twice\n",
+        ),
         (&["help", "fly"], "there is no call `fly`"),
     ] {
         let error = core.fail(args, 2);
@@ -201,10 +212,8 @@ fn mistakes_are_explained() {
         );
     }
     for (args, expected) in [
-        (&["get-run", "run="][..], "`run` has to be there"),
-        (&["get-run", "run=a", "run=b"], "`run` is there twice"),
         (
-            &["step", "run=run-1", "next_message=yes"],
+            &["step", "run=run-1", "next_message=yes"][..],
             "`next_message` has to be true or false",
         ),
         (

@@ -49,7 +49,7 @@ comment for each call and field.
 | `DeleteRun` | `DELETE /v1alpha1/runs/{run}` | Ends a run and forgets it |
 | `Play` | `POST /v1alpha1/runs/{run}:play` | Lets it go on, at the `speed` that you want and until the time that you want |
 | `Pause` | `POST /v1alpha1/runs/{run}:pause` | Stops its time |
-| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps`, to the `next_message` or to an `event`, and pauses there |
+| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps` or `messages`, to the `next_message` or to an `event`, and pauses there |
 | `ChangeRun` | `POST /v1alpha1/runs/{run}:change` | Adds phones and steps, such as faults, to a run |
 | `ForkRun` | `POST /v1alpha1/runs/{run}:fork` | Makes a copy of a run in the same place, which goes its own way |
 | `SaveRun` | `GET /v1alpha1/runs/{run}/snapshot` | Returns the content of a file from which the run can go on later |
@@ -140,10 +140,10 @@ rusty-core call save-run run=run-1 --to run.json                # The same file 
 - Without `--json`, an answer has one field on each line, without the empty ones, and a stream one event. With it, answers are those of REST,
   one on each line.
 - If a call fails, the reason is on standard error, and the exit code is 1. It is 2 if the options name no such call or field, or
-  if a field is missing.
+  if a field is missing or there twice.
 
 Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream. From a file or another program, it
-stops at the first call that fails:
+stops at the first call that fails, and says in which line it is:
 
 ```sh
 printf 'step run=run-1 steps=5\nget-run run=run-1\n' | rusty-core call
