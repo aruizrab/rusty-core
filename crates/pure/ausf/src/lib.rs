@@ -27,9 +27,11 @@
 //! more request before the failure. Anything but the answer to the last request is dropped.
 //!
 //! A request that arrives again gets the same answer again, for a minute. So an AMF can repeat it
-//! if no answer comes, and the AUSF does the same with the UDM.
+//! if no answer comes, and the AUSF does the same with the UDM. A repeated request can be older than
+//! the last one about the same phone, which then counts.
 //!
-//! `K_AUSF` is not kept afterwards, because nothing that needs it is implemented.
+//! The remembered answers have `K_SEAF` in them. They are forgotten when the next request arrives after
+//! that minute, so the last ones stay until then. `K_AUSF` is not kept afterwards, because nothing that needs it is implemented.
 
 #![no_std]
 
@@ -249,7 +251,7 @@ impl Ausf {
                 match asked {
                     Asked::Start(request) => {
                         let result = data.and_then(|data| {
-                            self.open_context(response.id, &request.operation, data, ctx)
+                            self.open_context(response.id, amf, &request, data, ctx)
                         });
                         self.respond_to_start(amf, &request, result, ctx);
                     }
@@ -357,10 +359,12 @@ impl Ausf {
     fn open_context(
         &mut self,
         id: RequestId,
-        asked: &Authenticate,
+        amf: NodeId,
+        request: &Request<Authenticate>,
         data: AuthData,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Authentication, nausf::Error> {
+        let asked = &request.operation;
         let (supi, reveal_supi) = match asked.identity {
             SupiOrSuci::Supi(supi) => (supi, false),
             // The UDM must say who it is (TS 29.503 §6.3.6.2.3).
@@ -370,6 +374,11 @@ impl Ausf {
             }
         };
         let network = asked.serving_network;
+        let asked_by = (amf, request.id);
+        if self.contexts.has_newer(supi, network, asked_by) {
+            // The phone has started again since, and answers that challenge.
+            return Err(nausf::Error::ContextNotFound);
+        }
         let (method, expected, k_ausf) = match data.vector {
             Vector::FiveGAka(HomeVector {
                 challenge,
@@ -399,6 +408,7 @@ impl Ausf {
         let RequestId(number) = id;
         let id = AuthCtxId(number);
         let context = Context {
+            asked_by,
             supi,
             serving_network: network,
             reveal_supi,

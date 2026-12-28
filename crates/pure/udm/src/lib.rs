@@ -65,9 +65,9 @@ pub struct Udm {
     /// The SMF that serves each data session of a phone. A phone without any has no
     /// entry.
     serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, ServingSmf>>,
-    /// How AMFs registered, because a late copy would undo that one has left a phone. A copy of
-    /// anything else that is repeated does no harm.
-    amf_requests: AnsweredRequests<Message>,
+    /// What AMFs and AUSFs told it, because a late copy would undo what came after it. A copy of
+    /// a question does no harm: it changes nothing, or only skips a sequence number.
+    answered: AnsweredRequests<Message>,
     /// When these AMFs and SMFs started.
     peers: Peers,
 }
@@ -148,7 +148,7 @@ impl Udm {
             auth_events: BTreeMap::new(),
             serving_amfs: BTreeMap::new(),
             serving_smfs: BTreeMap::new(),
-            amf_requests: AnsweredRequests::default(),
+            answered: AnsweredRequests::default(),
             peers: Peers::default(),
         }
     }
@@ -415,6 +415,18 @@ impl Node for Udm {
             Input::Message { from, message } => (from, message),
             Input::Timer(timer) => match timer {},
         };
+        let once = match &message {
+            Message::ConfirmAuth(request) => Some(request.id),
+            Message::RegisterAmf(request) => Some(request.id),
+            Message::DeregisterAmf(request) => Some(request.id),
+            _ => None,
+        };
+        if let Some(id) = once
+            && let Arrival::Answered(answer) = self.answered.receive(from, id, ctx.now())
+        {
+            ctx.send(from, answer);
+            return;
+        }
         let refused = match message {
             Message::GenerateAuthData(request) => {
                 let result = self.generate_auth_data(&request.operation, ctx);
@@ -425,27 +437,23 @@ impl Node for Udm {
             }
             Message::ConfirmAuth(request) => {
                 let result = self.record(&request.operation, ctx);
-                let response = request.respond(result);
-                ctx.send(from, Message::ConfirmAuthResponse(response));
+                let response = Message::ConfirmAuthResponse(request.respond(result));
+                self.answered.answer(from, request.id, &response);
+                ctx.send(from, response);
                 result.err()
             }
             Message::RegisterAmf(request) => {
-                let id = request.id;
-                if let Arrival::Answered(answer) = self.amf_requests.receive(from, id, ctx.now()) {
-                    ctx.send(from, answer);
-                    return;
-                }
                 let result = self.register_amf(from, &request.operation, ctx);
-                let response = request.respond(result);
-                let response = Message::RegisterAmfResponse(response);
-                self.amf_requests.answer(from, id, &response);
+                let response = Message::RegisterAmfResponse(request.respond(result));
+                self.answered.answer(from, request.id, &response);
                 ctx.send(from, response);
                 result.err()
             }
             Message::DeregisterAmf(request) => {
                 let result = self.deregister_amf(from, &request.operation, ctx);
-                let response = request.respond(result);
-                ctx.send(from, Message::DeregisterAmfResponse(response));
+                let response = Message::DeregisterAmfResponse(request.respond(result));
+                self.answered.answer(from, request.id, &response);
+                ctx.send(from, response);
                 result.err()
             }
             Message::RegisterSmf(request) => {

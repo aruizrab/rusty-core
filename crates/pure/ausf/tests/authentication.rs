@@ -688,6 +688,39 @@ fn a_copy_of_a_request_gets_the_same_answer() {
     }
 }
 
+/// An AMF can repeat what it asked for a registration that the phone has given up. The phone
+/// answers the challenge of the newer one, which stays valid. What another AMF asks has numbers of
+/// its own, so there the last one to arrive counts.
+#[test]
+fn an_older_request_does_not_replace_a_newer_authentication() {
+    let mut core = Core::new();
+    let ask = |core: &mut Core| {
+        nausf::Message::Authenticate(core.request(Authenticate {
+            identity: suci(),
+            serving_network: network("999-70"),
+            resynchronization: None,
+        }))
+    };
+    let (older, other) = (ask(&mut core), ask(&mut core));
+    let newer = core.start(suci(), "999-70").unwrap();
+
+    let late = core.send(AMF, older);
+
+    let [nausf::Message::AuthenticateResponse(response)] = &late.received[..] else {
+        panic!("{:?}", late.received);
+    };
+    assert_eq!(response.result, Err(Error::ContextNotFound));
+    assert_eq!(late.reported, [Event::Refused(Error::ContextNotFound)]);
+
+    let elsewhere = core.send(NodeId::new(9, 0), other);
+
+    assert!(
+        elsewhere
+            .reported
+            .contains(&Event::Abandoned(newer.context))
+    );
+}
+
 #[test]
 fn only_the_udm_can_answer_for_the_udm() {
     let mut core = Core::without_udm();

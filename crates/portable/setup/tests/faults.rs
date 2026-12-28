@@ -319,8 +319,8 @@ fn one_fault_between_core_functions_does_not_keep_a_phone_away() {
     }
 }
 
-/// The AMF counts its requests anew after a restart. No function may take them for copies of
-/// those from before, when the phone uses the same encrypted identity again.
+/// The phone uses the same encrypted identity again after a restart of the AMF. No function may take
+/// the new requests for copies of those from before, so the AMF must not use a number again.
 #[test]
 fn requests_after_a_restart_are_not_taken_for_copies() {
     for method in ["5g_aka", "eap_aka_prime"] {
@@ -331,6 +331,33 @@ fn requests_after_a_restart_are_not_taken_for_copies() {
             );
             let (registered, _) = registered_despite(method, &faults);
             assert!(registered.is_some(), "{method}, {restart} ms");
+        }
+    }
+}
+
+/// A phone is switched off and registers again, while a question about its first try is lost. The
+/// repeated one arrives while the phone answers its new challenge, which has to stay valid.
+#[test]
+fn a_repeated_question_does_not_disturb_a_newer_registration() {
+    for method in ["5g_aka", "eap_aka_prime"] {
+        for (lost, again) in [
+            ("from: ausf, to: udm", 1850..2000),
+            ("from: amf, to: ausf", 2850..3000),
+        ] {
+            for again in again.step_by(25) {
+                let faults = format!(
+                    "  off: {{at: 1200ms, who: phone-1, do: switch_off}}
+  again: {{at: {again}ms, who: phone-1, do: register}}
+  slow: {{at: 0s, who: {{interface: radio}}, do: delay, by: 100ms}}
+  lost: {{at: 1s, who: {{interface: sbi, {lost}}}, do: drop, count: 1}}"
+                );
+                let (registered, _) = registered_despite(method, &faults);
+                let registered = registered.unwrap_or_else(|| panic!("{method}, {faults}"));
+                assert!(
+                    registered <= millis(5000),
+                    "{method}, {faults}: {registered:?}"
+                );
+            }
         }
     }
 }
