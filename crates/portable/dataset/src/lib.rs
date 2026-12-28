@@ -29,7 +29,7 @@ use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
-use rusty_core_setup::{AnyNode, Event, Message, Timer, nas_ciphering, outside_name};
+use rusty_core_setup::{AnyNode, Event, Message, Timer, antennas, nas_ciphering, outside_name};
 use rusty_core_types::Supi;
 use serde::Serialize;
 
@@ -121,9 +121,10 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         create: F,
     ) -> io::Result<Self> {
         let faults = scenario.faults.keys().map(ToString::to_string).collect();
+        let rows = Rows::new(faults, antennas(scenario));
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
-        let mut recorder = Self::start(faults, tables, manifest, names, addresses, create)?;
+        let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.write(SCENARIO, yaml.as_bytes())?;
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
@@ -160,19 +161,18 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
     ) -> io::Result<Self> {
         let capture = &configuration.capture;
         let manifest = Manifest::live(capture);
-        let faults = Vec::new();
+        let rows = Rows::new(Vec::new(), BTreeMap::new());
         let tables = &capture.tables;
-        let mut recorder = Self::start(faults, tables, manifest, names, addresses, create)?;
+        let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.privacy = Privacy::new(capture, configuration.plmn, subscribers);
         recorder.write(CONFIGURATION, yaml.as_bytes())?;
         recorder.capture_all(&capture.interfaces)?;
         Ok(recorder)
     }
 
-    /// With the files that every dataset has. `faults` has their names, and `formats` those of
-    /// the event table.
+    /// With the files that every dataset has. `formats` has those of the event table.
     fn start(
-        faults: Vec<String>,
+        rows: Rows,
         formats: &[TableFormat],
         manifest: Manifest,
         names: &'a BTreeMap<NodeId, String>,
@@ -185,7 +185,7 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         };
         let jsonl = table(TableFormat::Jsonl, JSONL)?;
         let parquet = table(TableFormat::Parquet, PARQUET)?;
-        let tables = Tables::new(faults, jsonl, parquet)?;
+        let tables = Tables::new(rows, jsonl, parquet)?;
         Ok(Self {
             create,
             names,
