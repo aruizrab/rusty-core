@@ -92,6 +92,26 @@ describe("a scenario that people build", () => {
     }
   });
 
+  it("keeps comments where they are", () => {
+    const text = EMPTY.replace("network:\n", "network: # Of the lab.\n  # Its identity\n").replace(
+      "slices: ",
+      "slices: # One\n    ",
+    );
+    assert.deepEqual(changes(text, addGnb(text).text)[0], "-gnbs: {}");
+  });
+
+  it("follows the gNBs of a UPF, and leaves the names of UPFs and servers to them", () => {
+    const text = example("several-upfs.yaml");
+    const reached = (one: string) => read(one).core.upfs.map(({ gnbs }) => gnbs);
+    assert.deepEqual(reached(text), [undefined, ["west"]]);
+    assert.deepEqual(reached(rename(text, "west", "harbor")), [undefined, ["harbor"]]);
+    assert.deepEqual(reached(remove(text.replace("gnbs: [west]\n", "gnbs: [west, east]\n"), "west")), [
+      undefined,
+      ["east"],
+    ]);
+    for (const name of ["edge", "cache"]) assert.throws(() => rename(text, "west", name), /is called .* already/);
+  });
+
   it("builds a network from nothing", () => {
     const { text: one, name: gnb } = addGnb(EMPTY);
     const { text: two, name: phone } = addPhone(one, gnb);
@@ -284,9 +304,13 @@ describe("a scenario that people build", () => {
   });
 
   it("knows the functions of the core", () => {
-    assert.deepEqual(read(SMALL).core, ["ausf", "udm", "amf", "smf", "upf", "internet"]);
-    assert.ok(read(example("slice-outages.yaml")).core.includes("nssf"));
-    assert.ok(read(example("policy-changes.yaml")).core.includes("pcf"));
+    assert.deepEqual(read(SMALL).core, {
+      functions: ["ausf", "udm", "amf", "smf"],
+      upfs: [{ name: "upf" }],
+      servers: ["internet"],
+    });
+    assert.ok(read(example("slice-outages.yaml")).core.functions.includes("nssf"));
+    assert.ok(read(example("policy-changes.yaml")).core.functions.includes("pcf"));
   });
 
   it("goes back and forth between its texts", () => {

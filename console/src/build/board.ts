@@ -1,6 +1,6 @@
 // Where everything of a scenario stands while people build it, in the units of the canvas.
 import { type Link, linkKey, type Mark, type Place, placesOf } from "../canvas/network.ts";
-import type { Piece, Position } from "./scenario.ts";
+import type { Core, Piece, Position } from "./scenario.ts";
 
 /** How meters become places on the canvas. North is up. */
 export interface Scale {
@@ -44,7 +44,7 @@ export const positionAt = ({ middle, perMeter }: Scale, [x, y]: Place): Position
   y: Math.round(middle.y - (y - MIDDLE[1]) / perMeter),
 });
 
-/** How the functions of the core reach each other, as runs show it. */
+/** How the functions of the core reach each other, as runs show it, but for the UPFs. */
 const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
   ["amf", "ausf", "SBI"],
   ["ausf", "udm", "SBI"],
@@ -53,8 +53,6 @@ const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
   ["smf", "udm", "SBI"],
   ["amf", "nssf", "SBI"],
   ["smf", "pcf", "SBI"],
-  ["smf", "upf", "N4"],
-  ["upf", "internet", "N6"],
 ];
 
 export const keyOf = ({ kind, name }: Pick<Piece, "kind" | "name">) => `${kind} ${name}`;
@@ -67,7 +65,7 @@ export interface Board {
 /** `moved` says where people put marks for which the file has no place. `scale` is there only with `radio`. */
 export function boardOf(
   elements: readonly Piece[],
-  core: readonly string[],
+  core: Core,
   scale: Scale | undefined,
   moved: ReadonlyMap<string, Place>,
 ): Board {
@@ -86,9 +84,15 @@ export function boardOf(
       ...mark(keyOf(element), element.kind === "gnbs" ? "gnb" : "phone", element.name),
       ...(element.kind === "groups" && { isGroup: true, amount: element.count }),
     })),
-    ...core.map((name) => mark(`core ${name}`, "function", name)),
+    ...[...core.functions, ...core.upfs.map(({ name }) => name), ...core.servers].map((name) =>
+      mark(`core ${name}`, "function", name),
+    ),
   ];
-  const places = placesOf(marks, undefined);
+  const upfs = new Set(core.upfs.map(({ name }) => name));
+  const servers = new Set(core.servers);
+  const places = placesOf(marks, undefined, ({ name }) =>
+    upfs.has(name) ? "upf" : servers.has(name) ? "internet" : name,
+  );
   // Phones stand left of the map, which is wider than a column of gNBs.
   const right = Math.max(...marks.flatMap(({ role }, at) => (role === "phone" ? [(places[at] as Place)[0]] : [])));
   for (const [at, one] of marks.entries()) {
@@ -107,13 +111,19 @@ export function boardOf(
   for (const element of elements) {
     if (element.kind === "gnbs") {
       link(keyOf(element), "core amf", ["N2"]);
-      link(keyOf(element), "core upf", ["N3"]);
+      for (const { name, gnbs } of core.upfs) {
+        if (!gnbs || gnbs.includes(element.name)) link(keyOf(element), `core ${name}`, ["N3"]);
+      }
       // With `radio`, a phone uses the gNB that it hears best, so a line would promise too much.
     } else if (!scale || element.kind === "phones") {
       for (const gnb of new Set(element.gnbs)) link(keyOf(element), `gnbs ${gnb}`, ["N1"]);
     }
   }
   for (const [a, b, on] of CORE) link(`core ${a}`, `core ${b}`, [on]);
+  for (const { name, servers: reached = core.servers } of core.upfs) {
+    link("core smf", `core ${name}`, ["N4"]);
+    for (const server of reached) link(`core ${name}`, `core ${server}`, ["N6"]);
+  }
   return { marks, links };
 }
 
