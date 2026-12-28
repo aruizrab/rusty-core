@@ -17,7 +17,8 @@ use crate::SetupError;
 pub(crate) struct Changes {
     /// By the number of the step.
     all: BTreeMap<u32, Change>,
-    /// The steps that hold now, in the order in which they began. No two of them change the same number.
+    /// The steps that hold now, in the order in which they began. Of several that change the same number, the
+    /// last one counts.
     held: Vec<u32>,
 }
 
@@ -128,17 +129,20 @@ impl Changes {
         })
     }
 
-    /// A step begins, or is undone. The answer is what it changes, if it is about limits.
-    pub(super) fn turn(&mut self, step: u32, holds: bool) -> Option<About> {
-        let change = self.all.get(&step)?;
+    /// What a step changes, if it is about limits.
+    pub(super) fn about(&self, step: u32) -> Option<About> {
+        Some(match *self.all.get(&step)? {
+            Change::Cell(gnb, _) => About::Cell(gnb),
+            Change::Links(links, _) => About::Links(links),
+        })
+    }
+
+    /// A step about limits begins, or is undone.
+    pub(super) fn turn(&mut self, step: u32, holds: bool) {
         self.held.retain(|&held| held != step);
         if holds {
             self.held.push(step);
         }
-        Some(match *change {
-            Change::Cell(gnb, _) => About::Cell(gnb),
-            Change::Links(links, _) => About::Links(links),
-        })
     }
 
     fn holding(&self) -> impl Iterator<Item = &Change> {

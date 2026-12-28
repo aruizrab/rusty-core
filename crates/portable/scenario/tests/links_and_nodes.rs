@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_scenario::{
-    FaultInterface, MessageEffect, Name, Problem, Scenario, Step, What, Who,
+    Anchor, FaultInterface, MessageEffect, Name, Problem, Scenario, Span, Step, What, Who,
 };
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
@@ -68,15 +68,16 @@ fn reads_steps_for_links() {
         .collect();
     let second = Duration::from_secs;
 
-    assert_eq!((found[0].at, found[0].lasts), (second(1), None));
-    assert!(found[0].fault);
+    assert_eq!(found[0].start.from, Anchor::At(Span::fixed(second(1))));
+    assert_eq!((found[0].lasts, found[0].fault), (None, true));
     let a = messages[0];
     assert_eq!(a.effect, MessageEffect::Drop);
     assert_eq!(a.interface, FaultInterface::N2);
     assert_eq!((&a.from, &a.to), (&None, &None));
     assert_eq!((a.chance, a.skip, a.count), (100, None, None));
 
-    assert_eq!((found[1].at, found[1].lasts), (second(2), Some(second(3))));
+    assert_eq!(found[1].start.from, Anchor::At(Span::fixed(second(2))));
+    assert_eq!(found[1].lasts, Some(Span::fixed(second(3))));
     let b = messages[1];
     assert_eq!(b.effect, MessageEffect::Delay(Duration::from_millis(5)));
     assert_eq!(b.interface, FaultInterface::Radio);
@@ -85,7 +86,7 @@ fn reads_steps_for_links() {
     assert_eq!((b.chance, b.skip, b.count), (5, Some(3), Some(4)));
 
     // It may last longer than the run.
-    assert_eq!(found[2].lasts, Some(second(1000)));
+    assert_eq!(found[2].lasts, Some(Span::fixed(second(1000))));
     assert!(!found[2].fault);
     assert_eq!(messages[2].effect, MessageEffect::Change);
 
@@ -166,7 +167,11 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
     let ending = "only belongs to `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `change_limits`";
     for (step, word, message) in [
-        ("at: 1s, do: drop", "{at", "missing field `who`".to_owned()),
+        (
+            "at: 1s, do: drop",
+            "drop",
+            "this step needs the key `who`".to_owned(),
+        ),
         (
             "at: 1s, do: drop, who: {from: amf}",
             "{from",

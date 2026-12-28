@@ -8,7 +8,7 @@ use std::{
 };
 
 use rusty_core_codec::traffic::{Amount, Example, IpPacket};
-use rusty_core_gnb::{Downlink, Uplink};
+use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
@@ -300,20 +300,27 @@ impl Limits {
     }
 
     /// A step begins or is undone. If it changes limits, what waits already goes on with the new ones, and nothing of it
-    /// is lost.
-    pub(crate) fn step(&mut self, now: Time, step: u32, holds: bool) {
+    /// is lost. The answer is what to tell a gNB that takes more or fewer phones from now on.
+    pub(crate) fn step(&mut self, now: Time, step: u32, holds: bool) -> Option<(NodeId, Message)> {
         self.last_arrivals.retain(|_, last| *last > now);
-        match self.changes.turn(step, holds) {
-            None => {}
-            Some(About::Cell(gnb)) => {
+        match self.changes.about(step)? {
+            About::Cell(gnb) => {
                 let usual = self.usual_cells.get(&gnb).copied().unwrap_or_default();
+                let before = self.changes.cell(gnb, usual);
+                self.changes.turn(step, holds);
                 let limits = self.changes.cell(gnb, usual);
                 self.cells.entry(gnb).or_default().change(now, limits);
                 for direction in [Direction::Down, Direction::Up] {
                     self.wake_later(gnb, direction);
                 }
+                let command = gnb::Command::TakePhones(limits.phones);
+                (limits.phones != before.phones).then(|| (gnb, command.into()))
             }
-            Some(About::Links(links)) => self.links.change(now, links, &self.changes),
+            About::Links(links) => {
+                self.changes.turn(step, holds);
+                self.links.change(now, links, &self.changes);
+                None
+            }
         }
     }
 

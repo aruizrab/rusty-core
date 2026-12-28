@@ -4,7 +4,8 @@ use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_codec::session::BitRate;
 use rusty_core_scenario::{
-    CellLimits, FaultInterface, LimitChange, LinkLimits, Name, NewLimit, Problem, Scenario, What,
+    CellLimits, FaultInterface, LimitChange, LinkLimits, Name, NewLimit, Problem, Scenario, Span,
+    What,
 };
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
@@ -161,7 +162,7 @@ fn reads_changes() {
     assert_eq!(cell.queue, Some(NewLimit::Is(20_000)));
     assert_eq!(cell.phones, Some(NewLimit::None));
     let step = &scenario.timeline["s1"];
-    assert_eq!(step.lasts, Some(Duration::from_secs(2)));
+    assert_eq!(step.lasts, Some(Span::fixed(Duration::from_secs(2))));
     assert!(!step.fault);
 
     let LimitChange::Links {
@@ -326,62 +327,29 @@ fn rejects_changes_that_make_no_sense() {
     }
 }
 
+/// What counts then is decided in the run, because only that knows when some steps begin.
 #[test]
-fn a_number_changes_only_once_at_a_time() {
-    let twice = "another step changes `downlink` here at that time already, on line 58";
-    let first = "at: 1s, who: village, do: change_limits, downlink: 1Mbps";
-    let second = "at: 2s, who: village, do: change_limits, downlink: 2Mbps";
-    let yaml = steps(&[first]);
-    let line = yaml.lines().position(|line| line.contains("s1:")).unwrap() + 1;
-    let twice = twice.replace("58", &line.to_string());
-    rejects(&steps(&[first, second]), "2Mbps", &twice);
-    // One of them can end where the other begins, and other numbers are free.
-    parse(&steps(&[&format!("{first}, for: 1s"), second]));
-    let other = "at: 2s, who: village, do: change_limits, uplink: 2Mbps";
-    parse(&steps(&[first, other]));
-
-    // Links meet if a message can belong to both.
-    let on_n2 = |ends: &str| {
-        format!("at: 1s, who: {{interface: n2, {ends}}}, do: change_limits, delay: 9ms")
-    };
-    let twice = twice.replace("downlink", "delay");
-    let yaml = steps(&[&on_n2("from: amf"), &on_n2("to: village")]);
-    rejects(&yaml, "9ms", &twice);
-    parse(&steps(&[&on_n2("to: town"), &on_n2("to: village")]));
-    parse(&steps(&[&on_n2("from: amf"), &on_n2("to: amf")]));
-    // No message on N2 goes from one gNB to another.
-    parse(&steps(&[&on_n2("from: town"), &on_n2("to: village")]));
+fn steps_can_change_the_same_number_at_the_same_time() {
+    let change = "who: village, do: change_limits, downlink";
+    let first = format!("at: 1s, {change}: 1Mbps");
+    parse(&steps(&[&first, &format!("at: 2s, {change}: 2Mbps")]));
+    parse(&steps(&[
+        &first,
+        &format!("after: s1, for: {{from: 1s, to: 2s}}, {change}: 2Mbps"),
+    ]));
 }
 
-/// Each UPF has links of its own.
 #[test]
 fn a_step_can_name_a_upf() {
     let yaml = include_str!("../../../../scenarios/several-upfs.yaml");
-    let with = |one: &str, other: &str| {
-        let step = |name: &str, ends: &str| {
-            format!("  {name}: {{at: 1s, who: {{{ends}}}, do: change_limits, delay: 9ms}}\n")
-        };
-        let steps = format!("timeline:\n{}{}", step("one", one), step("other", other));
-        yaml.replacen("timeline:\n", &steps, 1)
-    };
-    for (one, other) in [
-        ("interface: n4, from: edge", "interface: n4, to: central"),
-        ("interface: n4, to: edge", "interface: n4, to: central"),
-        ("interface: n6, from: edge", "interface: n6, to: edge"),
-        ("interface: n3, from: edge", "interface: n3, from: west"),
-        ("interface: n3, to: edge", "interface: n3, to: west"),
-        ("interface: n3", "interface: n4"),
+    for ends in [
+        "interface: n4, from: edge",
+        "interface: n4, from: smf, to: central",
+        "interface: n6, from: edge, to: cache",
+        "interface: n3, to: west",
     ] {
-        parse(&with(one, other));
-    }
-    for (one, other) in [
-        ("interface: n4, from: smf", "interface: n4, to: central"),
-        ("interface: n6, from: edge", "interface: n6, to: cache"),
-        ("interface: n3, from: edge", "interface: n3, to: west"),
-        ("interface: sbi, from: amf", "interface: sbi, to: smf"),
-    ] {
-        let problems = Scenario::parse(&with(one, other)).unwrap_err();
-        assert_eq!(problems.len(), 1, "{one} and {other}: {problems:?}");
+        let step = format!("  one: {{at: 1s, who: {{{ends}}}, do: change_limits, delay: 9ms}}");
+        parse(&yaml.replacen("timeline:", &format!("timeline:\n{step}"), 1));
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rusty_core_scenario::{Problem, Scenario, Step, What, Withdrawal};
+use rusty_core_scenario::{Anchor, Problem, Scenario, Span, Step, What, Withdrawal};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/slice-outages.yaml");
 
@@ -61,14 +61,16 @@ fn reads_what_goes_away() {
     let seconds = Duration::from_secs;
 
     let (step, withdrawal) = self::withdrawal(&scenario, "no-slice-3");
-    assert_eq!((step.at, step.lasts), (Duration::ZERO, None));
+    assert_eq!(step.start.from, Anchor::At(Span::fixed(Duration::ZERO)));
+    assert_eq!(step.lasts, None);
     assert!(!step.fault);
     assert_eq!(withdrawal.slice, "3".parse().unwrap());
     let areas = BTreeSet::from(["000002".parse().unwrap()]);
     assert_eq!(withdrawal.tracking_areas, Some(areas));
 
     let (step, withdrawal) = self::withdrawal(&scenario, "no-slice-2");
-    assert_eq!((step.at, step.lasts), (seconds(3), Some(seconds(4))));
+    assert_eq!(step.start.from, Anchor::At(Span::fixed(seconds(3))));
+    assert_eq!(step.lasts, Some(Span::fixed(seconds(4))));
     assert_eq!(withdrawal.slice, "2".parse().unwrap());
     assert_eq!(withdrawal.tracking_areas, None);
 }
@@ -84,6 +86,12 @@ fn steps_that_do_not_meet_are_fine() {
             "slice: 2, at: 1s, tracking_areas: [\"000001\"]",
             "slice: 2, at: 1s, tracking_areas: [\"000002\"]",
         ],
+        // While it is away already.
+        &["slice: 2, at: 1s, for: 3s", "slice: 2, at: 3s"],
+        &[
+            "slice: 2, at: 1s, tracking_areas: [\"000001\"]",
+            "slice: 2, at: 3s",
+        ],
         // Until the end of the run and longer.
         &["slice: 2, at: 3s, for: 10s"],
     ] {
@@ -93,7 +101,6 @@ fn steps_that_do_not_meet_are_fine() {
 
 #[test]
 fn rejects_steps_that_make_no_sense() {
-    let away = "slice 2 is already away then, because of the step on line 41";
     for (steps, word, message) in [
         (&["slice: 9, at: 1s"][..], "9", "the network has no slice 9"),
         (
@@ -130,24 +137,6 @@ fn rejects_steps_that_make_no_sense() {
             &["slice: 2, at: 3s, tracking_areas: [\"000001\", \"000001\"]"],
             "\"000001\"]",
             "tracking area 000001 is already on line 41",
-        ),
-        (
-            &["slice: 2, at: 1s, for: 3s", "slice: 2, at: 3s"],
-            "2, at: 3s",
-            away,
-        ),
-        (
-            &["slice: 2, at: 3s", "slice: 2, at: 1s, for: 3s"],
-            "2, at: 1s",
-            away,
-        ),
-        (
-            &[
-                "slice: 2, at: 1s, tracking_areas: [\"000001\"]",
-                "slice: 2, at: 3s",
-            ],
-            "2, at: 3s",
-            away,
         ),
     ] {
         rejects(&with(steps), word, message);
@@ -199,4 +188,17 @@ fn other_steps_can_strike_an_nssf_that_is_there() {
         assert!(Scenario::parse(&add(EXAMPLE, step)).is_ok(), "{step}");
         rejects(&add(&without, step), "nssf", message);
     }
+}
+
+/// There is only one NSSF, so there are no moments of many for `each_after`.
+#[test]
+fn a_withdrawal_comes_after_another_as_a_whole() {
+    let first = "slice: 1, at: 1s, for: 5s";
+    rejects(
+        &with(&[first, "slice: 2, each_after: s1, for: 1s"]),
+        "s1",
+        "`each_after` is for steps of many, each at a moment of their own, so use `after` here",
+    );
+    let after = with(&[first, "slice: 2, after: s1, for: 1s"]);
+    assert!(Scenario::parse(&after).is_ok());
 }

@@ -1,14 +1,12 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
-use rusty_core_gnb as gnb;
 use rusty_core_node::{NodeId, Time};
-use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
-    self as scenario, Action, CellChange, CellLimits, GroupTraffic, LimitChange, MisbehaviorKind,
-    Name, PhoneRate, PolicyChange, Repeat, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
+    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -20,6 +18,7 @@ use super::{
 };
 use crate::{
     Message, SetupError,
+    changes::Setting,
     core::{AMF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
 };
@@ -41,13 +40,16 @@ pub(super) struct Planned {
     pub(super) stages: Vec<Stage>,
     /// The time from one round to the next, and how many there are.
     pub(super) repeat: Option<(Duration, Option<u32>)>,
-    pub(super) lasts: Option<Duration>,
+    /// The shortest and the longest time after which each round is undone.
+    lasts: Option<(Duration, Duration)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Stage {
     pub(super) until: scenario::Part,
     pub(super) wait: Duration,
+    /// Whether the seed drew that from a range.
+    pub(super) is_drawn: bool,
     pub(super) pace: Pace,
 }
 
@@ -65,13 +67,12 @@ pub(super) enum Does {
     Tell(Order),
     Restart,
     Disconnect,
-    Withdraw(nssf::Command, nssf::Command),
-    ChangePolicy(pcf::Command, pcf::Command),
+    /// Only one function has this setting.
+    Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
     Strike,
-    /// It changes limits, which is done elsewhere too. The commands tell the gNB how many phones it takes then and
-    /// after it, if that changes.
-    ChangeLimits(Option<(gnb::Command, gnb::Command)>),
+    /// It changes limits, which is done elsewhere too, see [`crate::limits`].
+    ChangeLimits,
 }
 
 /// What a phone is told, or the network about it.
@@ -104,6 +105,7 @@ pub(super) struct Habit {
 impl Planned {
     pub(super) fn new(
         (name, step): (&Name, &Step),
+        seed: u64,
         directory: &Directory,
         number: impl Fn(&Name) -> Option<u32>,
     ) -> Result<Self, SetupError> {
@@ -116,25 +118,18 @@ impl Planned {
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::ChangeLimits(LimitChange::Links { .. }) => {
-                (Choice::default(), Does::ChangeLimits(None))
+                (Choice::default(), Does::ChangeLimits)
             }
-            What::ChangeLimits(LimitChange::Cell { gnb, change }) => {
-                let gnb = directory.node(gnb)?;
-                let commands = take_phones(directory, gnb, change);
-                (Choice::only(gnb), Does::ChangeLimits(commands))
+            What::ChangeLimits(LimitChange::Cell { gnb, .. }) => {
+                (Choice::only(directory.node(gnb)?), Does::ChangeLimits)
             }
             What::WithdrawSlice(Withdrawal {
                 slice,
                 tracking_areas: areas,
                 ..
             }) => {
-                let (slice, areas) = (*slice, areas.clone());
-                let restore = nssf::Command::Restore {
-                    slice,
-                    areas: areas.clone(),
-                };
-                let withdraw = nssf::Command::Withdraw { slice, areas };
-                (Choice::only(NSSF), Does::Withdraw(withdraw, restore))
+                let away = Setting::Away(*slice, areas.clone());
+                (Choice::only(NSSF), Does::Set(away))
             }
             What::ChangePolicy(PolicyChange {
                 slice,
@@ -143,32 +138,36 @@ impl Planned {
                 five_qi,
                 ..
             }) => {
-                let slice = *slice;
                 let change = pcf::Change {
                     uplink: *uplink,
                     downlink: *downlink,
                     five_qi: *five_qi,
                 };
-                let change = pcf::Command::Change { slice, change };
-                let revert = pcf::Command::Revert { slice };
-                (Choice::only(PCF), Does::ChangePolicy(change, revert))
+                (
+                    Choice::only(PCF),
+                    Does::Set(Setting::Policy(*slice, change)),
+                )
             }
             What::ChangePhoneRate(PhoneRate {
                 uplink, downlink, ..
             }) => {
-                let change = pcf::Command::LimitPhones(pcf::Limit {
+                let limit = pcf::Limit {
                     uplink: *uplink,
                     downlink: *downlink,
-                });
-                let revert = pcf::Command::EndLimit;
-                (Choice::only(PCF), Does::ChangePolicy(change, revert))
+                };
+                (Choice::only(PCF), Does::Set(Setting::PhoneRate(limit)))
             }
         };
-        let stages = step.stages.iter().map(|stage| Stage {
-            until: stage.until,
-            wait: stage.wait,
-            pace: stage.spread.into(),
-        });
+        let stages = step
+            .stages
+            .iter()
+            .zip(1_u32..)
+            .map(|(stage, number)| Stage {
+                until: stage.until,
+                wait: (stage.wait).draw(&format!("wait/{number}"), seed, name.as_str()),
+                is_drawn: !stage.wait.is_fixed(),
+                pace: stage.spread.into(),
+            });
         Ok(Self {
             name: StepName {
                 step: name.to_string(),
@@ -181,7 +180,7 @@ impl Planned {
             repeat: step
                 .repeat
                 .map(|Repeat { every, times, .. }| (every, times)),
-            lasts: step.lasts,
+            lasts: step.lasts.map(|lasts| (lasts.from, lasts.to)),
         })
     }
 
@@ -189,6 +188,97 @@ impl Planned {
     pub(super) fn stage(&self, number: u32) -> Option<&Stage> {
         let place = usize::try_from(number).ok()?.checked_sub(1)?;
         self.stages.get(place)
+    }
+
+    /// When the step is over if it begins now with these, or in these parts if there are stages.
+    /// `None` if it goes on until the run ends.
+    pub(super) fn over(
+        &self,
+        now: Time,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        seed: u64,
+    ) -> Option<Time> {
+        let (rounds, round) = self.last_round()?;
+        let lasts = self
+            .lasts(round, seed)
+            .map_or(Duration::ZERO, |(time, _)| time);
+        let mut stages = self.stages.iter().zip(parts);
+        let Some((_, first)) = stages.next() else {
+            let length = self.pace.length(members.len());
+            return Some(members.last(now).after(rounds).after(length).after(lasts));
+        };
+        let own = self
+            .stages
+            .first()
+            .map(|stage| stage.pace.length(first.len()));
+        let mut start = now;
+        let mut over = now.after(own.unwrap_or_default());
+        for (stage, part) in stages {
+            start = start.after(stage.wait);
+            over = over.max(start.after(stage.pace.length(part.len())));
+        }
+        Some(over.after(lasts))
+    }
+
+    /// When the part of each member is over, like [`Self::over`].
+    pub(super) fn over_for_each(
+        &self,
+        now: Time,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        seed: u64,
+    ) -> BTreeMap<NodeId, Time> {
+        let Some((rounds, round)) = self.last_round() else {
+            return BTreeMap::new();
+        };
+        let lasts = self
+            .lasts(round, seed)
+            .map_or(Duration::ZERO, |(time, _)| time);
+        let dice = self.dice(seed);
+        let times = if self.stages.is_empty() {
+            members.times(self.pace, now, round, dice)
+        } else {
+            let mut start = now;
+            let mut times = Vec::new();
+            for ((stage, part), place) in self.stages.iter().zip(parts).zip(0..) {
+                if place > 0 {
+                    start = start.after(stage.wait);
+                }
+                times.extend(stage.pace.times(part, start, 1, dice));
+            }
+            times
+        };
+        let times = times.into_iter();
+        times
+            .map(|(at, node)| (node, at.after(rounds).after(lasts)))
+            .collect()
+    }
+
+    /// How much later than the first round the last one begins, and its number. `None` if there is
+    /// no last one.
+    fn last_round(&self) -> Option<(Duration, u32)> {
+        if let Does::Tell(Order::Misbehave { times, every, .. }) = &self.does {
+            // They do all rounds by themselves.
+            return Some((every.saturating_mul((*times)?.saturating_sub(1)), 1));
+        }
+        let Some((every, rounds)) = self.repeat else {
+            return Some((Duration::ZERO, 1));
+        };
+        let rounds = rounds?;
+        Some((every.saturating_mul(rounds.saturating_sub(1)), rounds))
+    }
+
+    /// After how long this round is undone, and whether that was drawn from a range.
+    pub(super) fn lasts(&self, round: u32, seed: u64) -> Option<(Duration, bool)> {
+        let (from, to) = self.lasts?;
+        let span = Span::between(from, to);
+        let step = &self.name.step;
+        let time = match round {
+            1 => span.draw("for", seed, step),
+            _ => span.draw(&format!("for/{round}"), seed, step),
+        };
+        Some((time, !span.is_fixed()))
     }
 
     pub(super) fn dice(&self, seed: u64) -> Dice<'_> {
@@ -199,27 +289,15 @@ impl Planned {
     }
 }
 
-/// If a step changes how many phones a gNB takes, what tells it so, and what ends that.
-fn take_phones(
-    directory: &Directory,
-    gnb: NodeId,
-    change: &CellChange,
-) -> Option<(gnb::Command, gnb::Command)> {
-    change.phones?;
-    let usual = *directory.cells.get(&gnb)?;
-    let command = |limits: CellLimits| gnb::Command::TakePhones(limits.phones);
-    Some((command(usual.changed(change)), command(usual)))
-}
-
 impl Does {
-    /// Whether it is something that several can do.
-    pub(super) const fn is_for_many(&self) -> bool {
-        matches!(self, Self::Tell(_) | Self::Restart | Self::Disconnect)
+    /// Whether only one function can do it.
+    pub(super) const fn is_of_function(&self) -> bool {
+        matches!(self, Self::Set(_))
     }
 
     /// Whether it is about links or cells, and not about what nodes do.
     pub(super) const fn is_between_nodes(&self) -> bool {
-        matches!(self, Self::Strike | Self::ChangeLimits(_))
+        matches!(self, Self::Strike | Self::ChangeLimits)
     }
 }
 
@@ -233,7 +311,93 @@ impl From<Spread> for Pace {
     }
 }
 
+/// Those who do a step, or a round of it.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Members {
+    /// They begin together.
+    Together(Vec<NodeId>),
+    /// Each has a moment of its own to begin.
+    Each {
+        own: Vec<(Time, NodeId)>,
+        /// When the last one can begin at the latest, as the file says.
+        last: Time,
+    },
+}
+
+impl Members {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Together(nodes) => nodes.len(),
+            Self::Each { own, .. } => own.len(),
+        }
+    }
+
+    /// The same ones, this much later.
+    pub(super) fn later(self, by: Duration) -> Self {
+        match self {
+            Self::Together(nodes) => Self::Together(nodes),
+            Self::Each { mut own, last } => {
+                for (at, _) in &mut own {
+                    *at = at.after(by);
+                }
+                let last = last.after(by);
+                Self::Each { own, last }
+            }
+        }
+    }
+
+    /// When each does it in this round, the last one first. Those who begin together do so at
+    /// `start`.
+    pub(super) fn times(
+        &self,
+        pace: Pace,
+        start: Time,
+        round: u32,
+        dice: Dice<'_>,
+    ) -> Vec<(Time, NodeId)> {
+        let own = match self {
+            Self::Together(nodes) => return pace.times(nodes, start, round, dice),
+            Self::Each { own, .. } => own,
+        };
+        // What it adds to the moment of each.
+        let nodes: Vec<_> = own.iter().map(|(_, node)| *node).collect();
+        let added = match pace {
+            Pace::Over(_) => pace.times(&nodes, Time::ZERO, round, dice),
+            Pace::Together | Pace::Gap(_) => Vec::new(),
+        };
+        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).collect();
+        let time = |(at, node): &(Time, NodeId)| {
+            let added = added.get(node).map(|time| time.since(Time::ZERO));
+            (at.after(added.unwrap_or_default()), *node)
+        };
+        let mut times: Vec<_> = own.iter().map(time).collect();
+        times.sort_by_key(|(time, _)| *time);
+        times.reverse();
+        times
+    }
+
+    /// The last moment at which one of them can begin.
+    fn last(&self, start: Time) -> Time {
+        match self {
+            Self::Together(_) => start,
+            Self::Each { last, .. } => *last,
+        }
+    }
+}
+
 impl Pace {
+    /// How long it takes until so many have done it.
+    pub(super) fn length(self, count: usize) -> Duration {
+        match self {
+            Self::Together => Duration::ZERO,
+            Self::Gap(gap) => {
+                let before_last = u32::try_from(count.saturating_sub(1));
+                gap.saturating_mul(before_last.unwrap_or(u32::MAX))
+            }
+            Self::Over(time) => time,
+        }
+    }
+
     /// When each of these does it, the last one first. They queue in the order in which they are.
     /// `round` counts from 1.
     pub(super) fn times(

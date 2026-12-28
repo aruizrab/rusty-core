@@ -43,6 +43,8 @@ struct Log {
     /// Who is connected to the village, and how many are, from when on.
     here: BTreeSet<NodeId>,
     counts: Vec<(Time, usize)>,
+    /// In which seconds the village learned how many phones it takes.
+    told: Vec<(u64, u32)>,
 }
 
 impl Observer<AnyNode> for Log {
@@ -56,6 +58,13 @@ impl Observer<AnyNode> for Log {
                 self.sent.insert(event.id, event.time);
             }
             EventKind::Input(Input::Message { from, message }) => {
+                if is_village
+                    && let Message::GnbCommand(gnb::Command::TakePhones(most)) = message.with_keys()
+                {
+                    let second = event.time.as_nanos() / 1_000_000_000;
+                    self.told.push((second, most.unwrap_or_default()));
+                    return;
+                }
                 let cause = event.cause.unwrap();
                 let (on, octets) = match message.with_keys() {
                     Message::N2(_) => ("n2", 0),
@@ -252,6 +261,32 @@ fn a_gnb_takes_as_many_phones_as_the_step_says() {
     ]));
     assert_eq!(log.most(seconds(10), seconds(15)), 7);
     assert!((8..=18).contains(&log.most(seconds(15), END)));
+}
+
+/// Like for slices: of several steps, the one that began last counts, and without it the others.
+#[test]
+fn the_newest_change_of_a_number_counts() {
+    let village = "who: village, do: change_limits";
+    let log = run(&with(&[
+        &format!("at: 0s, for: 12s, {village}, phones: 7, downlink: 1Mbps"),
+        &format!("at: 3s, for: 5s, {village}, phones: 2"),
+        &format!("at: 9s, for: 9s, {village}, downlink: 10Mbps"),
+        // It ends while the newer one holds, which changes nothing.
+        &format!("at: 13s, for: 2s, {village}, phones: 12"),
+        &format!("at: 14s, {village}, phones: 9"),
+    ]));
+    let during = |from: u64, to: u64| {
+        let arrived = log.on("radio", ["village", ""]);
+        let arrived = arrived.filter(|it| (seconds(from)..seconds(to)).contains(&it.at));
+        8 * arrived.map(|it| it.octets).sum::<u64>() / (to - from)
+    };
+    assert!(during(4, 9) < 1_100_000);
+    assert!((5_000_000..10_100_000).contains(&during(10, 18)));
+
+    assert_eq!(
+        log.told,
+        [(0, 7), (3, 2), (8, 7), (12, 18), (13, 12), (14, 9)]
+    );
 }
 
 /// Also while a step holds, and while messages wait.

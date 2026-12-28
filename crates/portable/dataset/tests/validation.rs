@@ -392,15 +392,20 @@ fn cut_short(step: &str, end: Option<Duration>) -> String {
 
 #[test]
 fn a_step_that_does_not_repeat_has_to_reach_everyone() {
-    let problems = cut_short(
-        "  late: {at: 4500ms, who: {at_gnb: gnb-1}, do: open_session, session: 3, gap: 2s}",
-        None,
-    );
+    let late = "  late: {at: 4500ms, who: {at_gnb: gnb-1}, do: open_session, session: 3, gap: 2s}";
+    let problems = cut_short(late, None);
 
     assert!(
         problems.contains("the step `late` for m-1 at 6.500000000 s never ran"),
         "{problems}"
     );
+
+    // The same if it waits for something.
+    let problems = cut_short(&late.replace("at: 4500ms", "after: in, wait: 3500ms"), None);
+
+    let expected = "step late was cut short by the end of the run, with 2 times left to do it";
+    assert!(problems.contains(expected), "{problems}");
+    assert!(!problems.contains("never ran"), "{problems}");
 }
 
 #[test]
@@ -451,5 +456,70 @@ fn limits_do_not_make_a_run_invalid() {
         report["checks"]["outcome"]["notes"],
         json!(["phone-1 has 0 of 2 answers to its pings"]),
         "{report}"
+    );
+}
+
+/// Phone 1 registers only once, so what waits for a second time never comes.
+const NEVER: &str = "when: {kind: reported, node: phone-1, name: Registered, nth: 2}";
+
+#[test]
+fn a_step_whose_event_never_comes_makes_a_run_invalid() {
+    let yaml = with_steps(&format!(
+        "  late: {{{NEVER}, who: phone-1, do: ping}}\n  \
+         behind: {{after: late, who: phone-1, do: ping}}"
+    ));
+
+    let (_, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], false);
+    assert_eq!(
+        report["checks"]["steps"]["problems"],
+        json!([
+            "step late never began, because Registered happened 1 of 2 times in time",
+            "step behind never began, because step late never began"
+        ])
+    );
+}
+
+#[test]
+fn an_optional_step_need_not_begin() {
+    let yaml = with_steps(&format!(
+        "  late: {{{NEVER}, who: amf, do: restart, optional: true}}\n  \
+         behind: {{after: late, who: {{interface: n2}}, do: drop}}"
+    ));
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, Vec::<String>::new(), "{report}");
+    assert_eq!(results(&report), ["passed"; 4]);
+
+    // Stopping the run is the only problem of one that was stopped.
+    let (_, report) = record(&yaml, Some(Duration::from_millis(4500)));
+    let expected = ["failed", "passed", "passed", "not_checked"];
+    assert_eq!(results(&report), expected, "{report}");
+}
+
+#[test]
+fn an_optional_fault_may_strike_nothing() {
+    let idle = "  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000, optional: true}";
+
+    let (dataset, report) = record(&with_steps(idle), None);
+
+    assert_eq!(dataset.problems, Vec::<String>::new());
+    assert_eq!(results(&report), ["passed"; 4]);
+}
+
+#[test]
+fn a_run_that_was_stopped_names_the_steps_that_still_waited() {
+    let yaml = with_steps(&format!(
+        "  late: {{{NEVER}, who: phone-1, do: ping}}\n  \
+         behind: {{after: late, who: phone-1, do: ping}}"
+    ));
+
+    let (_, report) = record(&yaml, Some(Duration::from_millis(4500)));
+
+    assert_eq!(
+        report["checks"]["steps"]["problems"],
+        json!(["the step `behind` never ran", "the step `late` never ran"])
     );
 }

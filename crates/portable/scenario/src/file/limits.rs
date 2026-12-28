@@ -9,13 +9,13 @@ use rusty_core_codec::session::BitRate;
 use schemars::JsonSchema;
 use serde::de::{Error as _, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
 use super::values::{Rate, Size};
 use super::{File, GnbFile, NO_XN, Problems, Time, place, present, without_default};
 use crate::{
     CellChange, CellLimits, FaultInterface, Limited, LinkChange, LinkLimits, Name, NetworkLimits,
-    NewLimit, limits::Quantity,
+    NewLimit, limits::Quantity, spanned::Spanned,
 };
 
 /// Our choice: the longest packet, with the headers of a tunnel, fits into any queue.
@@ -582,31 +582,6 @@ pub(super) enum Place<'a> {
         from: Option<&'a Name>,
         to: Option<&'a Name>,
     },
-}
-
-impl Place<'_> {
-    /// Whether both are about the same cell, or allow the same interface, sender and receiver.
-    pub(super) fn meets(&self, other: &Self) -> bool {
-        let same = |one: Option<&Name>, other: Option<&Name>| {
-            one.is_none() || other.is_none() || one == other
-        };
-        match (self, other) {
-            (Self::Cell(gnb), Self::Cell(other)) => gnb == other,
-            (
-                Self::Links {
-                    interface,
-                    from,
-                    to,
-                },
-                Self::Links {
-                    interface: other_interface,
-                    from: other_from,
-                    to: other_to,
-                },
-            ) => interface == other_interface && same(*from, *other_from) && same(*to, *other_to),
-            _ => false,
-        }
-    }
 }
 
 fn new<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<NewLimit<T::Number>> {

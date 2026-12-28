@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::Ipv4Addr;
 
-use rusty_core_node::NodeId;
-use rusty_core_scenario::{CellLimits, Name, Part, chance};
+use rusty_core_node::{NodeId, Time};
+use rusty_core_scenario::{Name, Part, chance};
 use rusty_core_sim::Nodes;
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +30,6 @@ pub(crate) struct Directory {
     pub(crate) phones: Vec<Row>,
     /// The addresses of the hosts in the data network.
     pub(crate) hosts: BTreeMap<String, Ipv4Addr>,
-    /// What the cell of each gNB can usually carry.
-    pub(crate) cells: BTreeMap<NodeId, CellLimits>,
 }
 
 /// Those who can do a step, and how to choose among them.
@@ -78,6 +76,10 @@ impl Row {
     pub(crate) const fn node(self, index: u32) -> NodeId {
         let first = self.first.as_u64();
         node(first.saturating_add(index as u64))
+    }
+
+    pub(crate) fn has(self, node: NodeId) -> bool {
+        (self.first..=self.node(self.count.saturating_sub(1))).contains(&node)
     }
 
     fn nodes(self) -> impl Iterator<Item = NodeId> {
@@ -179,9 +181,7 @@ impl Choice {
 
     /// Whether this node can be among them.
     pub(super) fn can_have(&self, node: NodeId) -> bool {
-        self.of
-            .iter()
-            .any(|row| (row.first..=row.node(row.count.saturating_sub(1))).contains(&node))
+        self.of.iter().any(|row| row.has(node))
     }
 
     /// All who can be among them, whatever happens in the run.
@@ -196,10 +196,11 @@ impl Choice {
     }
 
     /// Those who do the step now, in the order in which they would queue. `begun` has those who
-    /// have begun each step that a choice names.
+    /// have begun each step that a choice names. If `among` is there, only these can do it.
     pub(super) fn choose(
         &self,
         dice: Dice<'_>,
+        among: Option<&BTreeMap<NodeId, Time>>,
         begun: &BTreeMap<u32, BTreeSet<NodeId>>,
         nodes: &dyn Nodes<AnyNode>,
     ) -> Vec<NodeId> {
@@ -214,7 +215,8 @@ impl Choice {
         };
         let all = self.of.iter().flat_map(|row| row.nodes());
         let fitting = all.filter(|&node| {
-            has_begun(self.step, node) != Some(false)
+            among.is_none_or(|among| among.contains_key(&node))
+                && has_begun(self.step, node) != Some(false)
                 && has_begun(self.except, node) != Some(true)
                 && (self.at_gnb.is_empty() || uses_gnb(node))
         });

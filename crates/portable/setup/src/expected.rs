@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     simulation::phone_node,
     timeline::{ByPhone, Order},
+    waiting::Missing,
 };
 
 /// The lowest number of a data session.
@@ -41,6 +42,11 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
+    /// The steps that never began although they are not optional, and why.
+    pub missed: BTreeMap<String, Missing>,
+    /// The steps that the end of the run cut short although they are not optional, and how many
+    /// times somebody would still have done them.
+    pub cut_short: BTreeMap<String, u64>,
     /// In which data session a phone has traffic.
     traffic: BTreeMap<NodeId, PduSessionId>,
     /// The phones that the core refuses.
@@ -58,15 +64,47 @@ pub struct Expected {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Now {
     time: Time,
+    /// Whether nodes may have done something since the first order of this moment, so that nobody
+    /// can say here whether they were done with that.
+    is_mixed: bool,
+    /// Who was told something.
+    told: BTreeMap<NodeId, Told>,
     registering: BTreeSet<NodeId>,
     opened: BTreeSet<(NodeId, PduSessionId)>,
     closed: BTreeSet<(NodeId, PduSessionId)>,
     /// How many pings should be answered.
     #[serde(with = "crate::pairs")]
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
-    /// The phones that were told something before a change of the run, which came at the same
-    /// moment. Nobody knows how far they got with it.
-    halfway: BTreeSet<NodeId>,
+}
+
+/// The most that a phone was told at one moment.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum Told {
+    Register,
+    /// Something that needs a data session, or opens one.
+    UseSession,
+    /// Something that ends what the phone has.
+    Other,
+}
+
+impl Told {
+    const fn new(order: &Order) -> Self {
+        match order {
+            Order::Phone(Command::Register) => Self::Register,
+            Order::Phone(
+                Command::OpenSession { .. } | Command::Ping { .. } | Command::StartTraffic { .. },
+            ) => Self::UseSession,
+            Order::Phone(
+                Command::CloseSession(_)
+                | Command::Deregister
+                | Command::SwitchOff
+                | Command::Misbehave { .. },
+            )
+            | Order::NetworkDeregister
+            | Order::NetworkCloseSession(_)
+            | Order::Misbehave { .. } => Self::Other,
+        }
+    }
 }
 
 impl Expected {
@@ -88,27 +126,41 @@ impl Expected {
         self.has_limits |= all.has_limits();
         self.expect_outages(all);
         if self.now.time == now {
-            let Now {
-                registering,
-                opened,
-                closed,
-                pings,
-                ..
-            } = &self.now;
-            let sessions = opened.iter().chain(closed).chain(pings.keys());
-            let halfway = sessions.map(|(phone, _)| phone).chain(registering);
-            let halfway: Vec<_> = halfway.copied().collect();
-            self.now.halfway.extend(halfway);
+            // Nobody knows how far the phones got with what they were told before.
+            self.now.is_mixed = true;
         }
     }
 
-    /// A phone, or the network about it, is told this.
-    pub(crate) fn told(&mut self, time: Time, node: NodeId, order: &Order) {
+    /// A phone, or the network about it, is told this. `is_reaction` says whether that is because
+    /// of something that happened at this very moment.
+    pub(crate) fn told(&mut self, time: Time, is_reaction: bool, node: NodeId, order: &Order) {
         if time != self.now.time {
             self.now = Now {
                 time,
                 ..Now::default()
             };
+        }
+        self.now.is_mixed |= is_reaction;
+        let new = Told::new(order);
+        let before = self.now.told.get(&node).copied();
+        self.now
+            .told
+            .insert(node, before.map_or(new, |before| before.max(new)));
+        if self.now.is_mixed
+            && let Some(before) = before
+        {
+            if before == Told::Other || new != Told::UseSession {
+                // Nobody can say how far the phone and the network were with the other orders.
+                self.expect_anything(node);
+                self.uncounted_pings.insert(node);
+                self.uncounted_traffic.insert(node);
+                return;
+            }
+            if before == Told::UseSession {
+                // Nor whether its data session was open yet.
+                self.uncounted_pings.insert(node);
+                self.uncounted_traffic.insert(node);
+            }
         }
         let is_registering = self.now.registering.contains(&node);
         match order {
@@ -158,11 +210,6 @@ impl Expected {
         }
         if self.without_slices.contains_key(&node) {
             self.expect_anything(node);
-        }
-        if self.now.halfway.contains(&node) {
-            self.expect_anything(node);
-            self.uncounted_pings.insert(node);
-            self.uncounted_traffic.insert(node);
         }
     }
 
