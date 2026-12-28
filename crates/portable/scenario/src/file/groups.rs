@@ -1,12 +1,13 @@
 //! The section `groups` as written.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_core_codec::load::{Burst, InvalidBurst};
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
 use super::radio::MobilityFile;
@@ -86,9 +87,18 @@ pub(super) struct GroupFile {
     real_packets: Option<Spanned<Percent>>,
     /// How the phones move, from when they register on. If absent, they are nowhere, and always
     /// hear their gNB.
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "shared")]
     #[schemars(with = "MobilityFile", transform = without_default)]
-    pub(super) mobility: Option<Spanned<MobilityFile>>,
+    pub(super) mobility: Option<Arc<Spanned<MobilityFile>>>,
+}
+
+/// A long path is there only once, however often the group is copied.
+fn shared<'de, T, D>(deserializer: D) -> Result<Option<Arc<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(|value| Some(Arc::new(value)))
 }
 
 /// Bursts of packets that a phone sends to a host in the data network, and what it gets
@@ -218,16 +228,20 @@ impl GroupFile {
         self.count.value.into()
     }
 
-    /// Where something in the file is about the whole group.
-    pub(super) const fn place(&self) -> Location {
-        self.count.referenced
+    /// Other phones like these, which arrive in the same way from time zero on.
+    pub(super) fn copy(&self, count: Spanned<u32>, first_supi: Spanned<Supi>) -> Self {
+        let mut copy = self.clone();
+        copy.arrival.start = Spanned::new(Time(Duration::ZERO), count.referenced, count.defined);
+        copy.count = count;
+        copy.first_supi = first_supi;
+        copy
     }
 
     pub(super) const fn start_mut(&mut self) -> &mut Spanned<Time> {
         &mut self.arrival.start
     }
 
-    fn last_supi(&self) -> Option<Supi> {
+    pub(super) fn last_supi(&self) -> Option<Supi> {
         let last = self.count.value.checked_sub(1)?;
         self.first_supi.value.plus(last)
     }
@@ -406,10 +420,9 @@ impl File {
 
         let plmn = self.network.plmn;
         let supi = &group.first_supi;
-        let belongs = |supi| matches!(supi, Supi::Imsi(imsi) if imsi.msin(plmn).is_some());
-        if !belongs(supi.value) {
+        if !self.has_supi(supi.value) {
             problems.add(supi.referenced, super::foreign_supi(plmn));
-        } else if count.value > 0 && !group.last_supi().is_some_and(belongs) {
+        } else if count.value > 0 && !group.last_supi().is_some_and(|last| self.has_supi(last)) {
             problems.add(
                 supi.referenced,
                 format!("network {plmn} has too few identities after this one for all phones"),
@@ -457,6 +470,11 @@ impl File {
                 .to_owned();
             problems.add(group.arrival.start.referenced, message);
         }
+    }
+
+    /// Whether this is an identity of the network.
+    pub(super) fn has_supi(&self, supi: Supi) -> bool {
+        matches!(supi, Supi::Imsi(imsi) if imsi.msin(self.network.plmn).is_some())
     }
 
     /// Reports each group that has an identity of another one or of a listed phone.

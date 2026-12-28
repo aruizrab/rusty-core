@@ -30,7 +30,7 @@ mod radio;
 use faults::FaultFile;
 use groups::GroupFile;
 use nssf::NssfFile;
-pub use open::{Added, OpenScenario};
+pub use open::{Added, Growth, OpenScenario};
 use pcf::PcfFile;
 use radio::{PositionFile, RadioFile};
 
@@ -477,13 +477,16 @@ fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
 }
 
 pub(crate) fn size(yaml: &str) -> Result<Size, Problem> {
-    let file: File = read(yaml)?;
+    read(yaml).map(|file: File| size_of_file(&file))
+}
+
+fn size_of_file(file: &File) -> Size {
     let (phones, gnbs, faults) = (file.phones.len(), file.gnbs.len(), file.faults.len());
     let end = file.stop.at.0;
     let mut size = size_of(phones, gnbs, &file.groups, faults, end);
     let xn = file.gnbs.values().filter_map(|gnb| gnb.xn.as_ref());
     size.listed_gnbs += xn.map(|others| others.value.len()).sum::<usize>();
-    Ok(size)
+    size
 }
 
 fn size_of(
@@ -907,7 +910,7 @@ impl File {
         let plmn = self.network.plmn;
         for phone in self.phones.values() {
             let supi = phone.supi.value;
-            if !matches!(supi, Supi::Imsi(imsi) if imsi.msin(plmn).is_some()) {
+            if !self.has_supi(supi) {
                 problems.add(phone.supi.referenced, foreign_supi(plmn));
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {

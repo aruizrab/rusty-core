@@ -1595,6 +1595,73 @@ fn a_turn_repeats_one_change_at_most() {
 }
 
 /// A snapshot from elsewhere cannot go beyond the limits of changes either.
+/// Whoever restores a file did not write its changes, so the error says which one is wrong.
+#[test]
+fn a_damaged_change_in_a_snapshot_is_named() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    change(&mut control, &run, CHANGE).unwrap();
+    let step = "timeline: [{at: 0s, phone: late, do: register}]";
+    change(&mut control, &run, step).unwrap();
+    let snapshot = save(&mut control, &run).unwrap();
+    let damaged = snapshot.replace("timeline: [{at: 0s", "timelin: [{at: 0s");
+    assert_ne!(damaged, snapshot);
+    let error = restore(&mut control, damaged).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(
+        error.message.starts_with("change 2 in the snapshot: "),
+        "{error}"
+    );
+}
+
+/// A copy is short, but it can have as many phones and lists as its group.
+#[test]
+fn copies_have_the_same_limits() {
+    let group = "groups: {g: {count: 3, first_supi: imsi-999700000001000, gnbs: [gnb-1], \
+                 arrival: {start: 0s, pattern: together}}}";
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    change(&mut control, &run, group).unwrap();
+    let before = save(&mut control, &run).unwrap();
+    let copy = "copies: {h: {of: g, count: 4}}";
+    change(&mut control, &run, copy).unwrap();
+    let snapshot = save(&mut control, &run).unwrap();
+    let limits = Limits::default();
+    for (strict, problem) in [
+        (
+            Limits {
+                phones: 7,
+                ..limits
+            },
+            "would have 8 phones, and the limit is 7",
+        ),
+        (
+            Limits {
+                listed_gnbs: 1,
+                ..limits
+            },
+            "would have 2 gNBs in lists",
+        ),
+    ] {
+        let mut control = Control::new(strict);
+        let error = restore(&mut control, snapshot.clone()).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains(problem), "{error}");
+
+        let run = restore(&mut control, before.clone()).unwrap().run;
+        advance(&mut control, 1000);
+        let error = change(&mut control, &run, copy).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains(problem), "{error}");
+    }
+    let run = restore(&mut control, snapshot).unwrap().run;
+    advance(&mut control, 1000);
+    // The copy of a group that is not there says so.
+    let error = change(&mut control, &run, "copies: {i: {of: x, count: 1}}").unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(error.message.contains("no group named x"), "{error}");
+}
+
 #[test]
 fn restoring_changes_has_the_same_limits() {
     let mut control = Control::default();

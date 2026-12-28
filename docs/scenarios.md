@@ -263,7 +263,8 @@ ends. `pcf: {}` is a PCF without changes. Data sessions then may do the same as 
 
 ## Steps
 
-Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`):
+Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`). No step may be earlier than
+the one before it:
 
 | `do` | The phone |
 |---|---|

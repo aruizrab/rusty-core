@@ -28,6 +28,8 @@ answered, so both are costly to change.
 - **A change is a piece of a scenario** ([#182](https://github.com/aruizrab/rusty-core/issues/182)), whose times count from
   now, and not a call for each kind of action. So whatever scenarios learn, live runs learn too, and one document describes both. The
   timeline sends the change to itself as a message, so it is an event, and everything that follows has it as its cause.
+  Only `copies` is not in scenarios, because there, somebody can copy the text of a group. A program that shows a run
+  may not have that text.
 - **The cursor counts events.** Numbers of events have gaps, so they could not say how many were missed. A count is
   also the same in every repetition of a run.
 - **An event is a row of the [event tables](0013-event-tables.md)**, made by the same code and with the same words. So

@@ -9,7 +9,7 @@ use serde_saphyr::{Location, Spanned};
 use super::{File, Percent, Problems, Time, Word, present, without_default};
 use crate::{
     Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name,
-    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
+    faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, TIMELINE},
 };
 
 /// Something that goes wrong on purpose.
@@ -200,10 +200,6 @@ impl FaultFile {
         }
     }
 
-    pub(super) const fn place(&self) -> Location {
-        self.at.referenced
-    }
-
     pub(super) const fn at_mut(&mut self) -> &mut Spanned<Time> {
         &mut self.at
     }
@@ -317,6 +313,12 @@ impl File {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);
         }
+    }
+
+    /// Whether a gNB, function or anything else that is no phone has this name.
+    pub(super) fn has_node(&self, name: &Name) -> bool {
+        let mut others = self.functions().chain([DATA_NETWORK, TIMELINE]);
+        self.gnbs.contains_key(name) || others.any(|other| other == name.as_str())
     }
 
     fn has_function(&self, name: &Name) -> bool {

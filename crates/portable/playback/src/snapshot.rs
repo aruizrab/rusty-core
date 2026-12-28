@@ -67,7 +67,12 @@ pub enum RestoreError {
     /// Its scenario cannot run.
     Start(StartError),
     /// Something was added that does not fit to the run.
-    Action(ChangeError),
+    Action {
+        /// Which of the additions, from 1.
+        number: usize,
+        /// What is wrong with it.
+        error: ChangeError,
+    },
     /// The run of its scenario never gets to its place, or its checksum does not fit.
     Changed,
     /// The state cannot be compared.
@@ -88,10 +93,9 @@ impl fmt::Display for RestoreError {
                  with it. This is {VERSION}"
             ),
             Self::Start(error) => write!(f, "the scenario in the snapshot cannot run: {error}"),
-            Self::Action(error) => write!(
-                f,
-                "something that the snapshot adds to the run does not fit: {error}"
-            ),
+            Self::Action { number, error } => {
+                write!(f, "change {number} in the snapshot does not fit to its run: {error}")
+            }
             Self::Changed => f.write_str(
                 "the snapshot was changed or damaged, or another program made it: its checksum does \
                  not fit the run of its scenario",
@@ -256,7 +260,10 @@ impl Restoring {
         }
         if let Some(action) = action {
             let done = playback.change(&action.added, observer);
-            done.map_err(RestoreError::Action)?;
+            done.map_err(|error| RestoreError::Action {
+                number: playback.actions().len() + 1,
+                error,
+            })?;
             return Ok(false);
         }
         if playback.snapshot().map_err(RestoreError::State)? != *snapshot {

@@ -243,6 +243,14 @@ fn a_restored_run_repeats_everything_that_was_added() {
 }
 
 #[test]
+fn it_does_so_with_copies_of_groups() {
+    let copy = "copies: {more: {of: crowd, count: 3}}";
+    let again = "copies: {most: {of: more, count: 2}}
+timeline: [{at: 0s, phone: more-3, do: deregister}]";
+    check_repeats(EMPTY, [GROUP, copy, again, TROUBLE]);
+}
+
+#[test]
 fn it_does_so_with_faults_that_were_there_before() {
     let flood = "timeline: [{at: 0s, phone: phone-1, do: flood}]";
     check_repeats(FAULTS, [flood, TROUBLE, PHONE, GROUP]);
@@ -505,11 +513,11 @@ fn what_does_not_fit_changes_nothing() {
         ("", "1:1: there is nothing in this, so nothing would happen"),
         (
             "phones: {amf: {supi: imsi-999700000000901, gnb: gnb-1}}",
-            "two nodes would be called `amf`, so give the gNB or phone another name",
+            "1:10: the run already has a node named amf",
         ),
         (
             "phones: {gnb-1: {supi: imsi-999700000000901, gnb: gnb-1}}",
-            "two nodes would be called `gnb-1`, so give the gNB or phone another name",
+            "1:10: the run already has a node named gnb-1",
         ),
     ] {
         let error = playback.change(piece, &mut lines).unwrap_err();
@@ -560,7 +568,10 @@ fn refuses_a_snapshot_whose_actions_were_changed() {
     let error = changed(|actions| actions[1]["added"] = "phones: 3".into());
     assert!(matches!(
         error,
-        RestoreError::Action(ChangeError::Scenario(_))
+        RestoreError::Action {
+            number: 2,
+            error: ChangeError::Scenario(_)
+        }
     ));
 }
 

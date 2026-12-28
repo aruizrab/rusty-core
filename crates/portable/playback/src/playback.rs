@@ -183,7 +183,7 @@ impl Playback {
     }
 
     /// Adds a piece of a scenario to the run, with some of the sections `phones`, `groups`,
-    /// `timeline` and `faults`. Its times count from now. This is an event, which the answer names
+    /// `copies`, `timeline` and `faults`. Its times count from now. This is an event, which the answer names
     /// and which causes all that follows from it.
     ///
     /// It is recorded, so that a [`Snapshot`](crate::Snapshot) can repeat it.

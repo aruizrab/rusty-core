@@ -101,3 +101,5 @@ pub(crate) const PCF: &str = "pcf";
 /// The names of the nodes that every run has, besides those in the file.
 pub(crate) const FUNCTIONS: [&str; 5] = ["amf", "ausf", "udm", "smf", "upf"];
 pub(crate) const DATA_NETWORK: &str = "internet";
+/// It sends the steps, and is no function either.
+pub(crate) const TIMELINE: &str = "timeline";

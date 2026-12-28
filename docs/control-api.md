@@ -61,7 +61,7 @@ An event has the columns of the [event tables](datasets.md) of a recording, with
 an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
 **Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups`,
-`timeline` and `faults`. All its times count from now. It works while the run plays, too:
+`timeline` and `faults`, or `copies`, which only a change can have. All its times count from now. It works while the run plays, too:
 
 ```sh
 cat >change.yaml <<'END'
@@ -78,11 +78,16 @@ jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq 
 
 - Everything that a scenario can do to phones, and every fault that it can inject, works here. gNBs, the network and the end of the run
   cannot change. But if new phones move between gNBs where nobody did before, those gNBs get to know each other.
+- `copies: {visitors: {of: people, count: 20}}` adds 20 phones like those of the group `people`, as a new group with the
+  phones `visitors-1` to `visitors-20`. The group can come from the scenario or from an earlier change. The new phones
+  arrive in the `pattern` of that group, but it begins now and not at the `start` of that group. Their identities follow
+  the highest one of the run, unless `first_supi` says where they begin.
+- The steps of one change are in order of time, as in a scenario. Two changes don't need to be.
 - Steps can be about every phone of the run, also about those in groups. They are not checked for sense, because
   nobody knows which state the phone will be in. So a phone that is not registered may be told to open a session.
 - The answer has the number of the event that stands for the change. Whatever follows from it goes back to it by its `cause`:
   the registration of a new phone, the restart of a function. A fault in messages is a row with the name of the fault.
-- If anything is wrong in it, nothing changes, and the error says in which line.
+- If anything is wrong in it, nothing changes, and the error says in which line of the change, counted from 1.
 - Changes are recorded. Saving and restoring the run repeats them at the same place, with the same events.
 
 **Saving.** The file holds the scenario, what was added and a place in its run ([ADR 17](adr/0017-snapshots.md)). To restore it, the core

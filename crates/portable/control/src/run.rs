@@ -7,7 +7,7 @@ use rusty_core_playback::{
     ChangeError, Pace, Playback, Progress, RestoreError, Restoring, Snapshot, Speed, StartError,
     Until,
 };
-use rusty_core_scenario::{OpenScenario, Problem, Scenario, Size};
+use rusty_core_scenario::{Growth, Problem, Scenario, Size};
 use rusty_core_setup::{AnyNode, Simulation};
 
 use crate::events::{Events, Watch};
@@ -20,7 +20,7 @@ pub(crate) struct Run {
     /// Hash of the scenario.
     scenario: String,
     /// How much there is in it, with all that was added.
-    size: Size,
+    size: Growth,
     /// The most messages and timers that may wait.
     max_waiting: usize,
     /// Why it cannot go on.
@@ -85,8 +85,11 @@ impl Run {
         let actions = snapshot.actions();
         let octets = actions.iter().map(|action| action.added.len()).sum();
         check_changes(actions.len(), snapshot.scenario().len(), octets, limits)?;
-        for action in actions {
-            size = grown(size, &action.added, scenario.stop.at, limits)?;
+        for (number, action) in (1_usize..).zip(actions) {
+            size = grown(&size, &action.added, limits).map_err(|error| {
+                let message = format!("change {number} in the snapshot: {}", error.message);
+                Error::new(error.code, message)
+            })?;
         }
         let (playback, restoring) = Restoring::start(snapshot).map_err(|error| match error {
             RestoreError::Start(error) => cannot_start(&error),
@@ -114,7 +117,7 @@ impl Run {
             stage: Stage::Paused,
             events: self.events.clone(),
             scenario: self.scenario.clone(),
-            size: self.size,
+            size: self.size.clone(),
             max_waiting: self.max_waiting,
             problem: None,
             parent: name.to_owned(),
@@ -128,7 +131,7 @@ impl Run {
         let octets: usize = actions.iter().map(|action| action.added.len()).sum();
         let octets = octets.saturating_add(change.len());
         check_changes(actions.len() + 1, run.yaml().len(), octets, limits)?;
-        let size = grown(self.size, change, run.scenario().stop.at, limits)?;
+        let size = grown(&self.size, change, limits)?;
         let event = self.playback.change(change, &mut self.events.watch());
         let event = event.map_err(|error| match error {
             ChangeError::Ended => Error::new(Code::FailedPrecondition, error.to_string()),
@@ -405,19 +408,10 @@ fn check_changes(
 }
 
 /// How much a run has once something was added to it. Refuses what is beyond the limits.
-fn grown(size: Size, change: &str, end: Duration, limits: &Limits) -> Result<Size, Error> {
-    let new = OpenScenario::size_of_piece(change, end);
-    let new = new.map_err(|problem| cannot_change(&[problem]))?;
-    let grown = Size {
-        phones: size.phones.saturating_add(new.phones),
-        // Nobody can add any.
-        gnbs: size.gnbs,
-        faults: size.faults.saturating_add(new.faults),
-        listed_gnbs: size.listed_gnbs.saturating_add(new.listed_gnbs),
-        points: size.points.max(new.points),
-        turns: size.turns.max(new.turns),
-    };
-    check_size(&grown, "the run would have", limits)?;
+fn grown(size: &Growth, change: &str, limits: &Limits) -> Result<Growth, Error> {
+    let grown = size.with(change);
+    let grown = grown.map_err(|problem| cannot_change(&[problem]))?;
+    check_size(&grown.size(), "the run would have", limits)?;
     Ok(grown)
 }
 
@@ -448,15 +442,15 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
 }
 
 /// Refuses a scenario that is beyond the limits, before it takes any memory.
-fn check(yaml: &str, limits: &Limits) -> Result<(Scenario, Size), Error> {
+fn check(yaml: &str, limits: &Limits) -> Result<(Scenario, Growth), Error> {
     let most = limits.scenario_octets;
     if yaml.len() > most {
         let message = format!("the scenario has more than {most} octets");
         return Err(Error::new(Code::ResourceExhausted, message));
     }
     let invalid = |problems| cannot_start(&StartError::Scenario(problems));
-    let size = Scenario::size(yaml).map_err(|problem| invalid(vec![problem]))?;
-    check_size(&size, "the scenario has", limits)?;
+    let size = Growth::start(yaml).map_err(|problem| invalid(vec![problem]))?;
+    check_size(&size.size(), "the scenario has", limits)?;
     Ok((Scenario::parse(yaml).map_err(invalid)?, size))
 }
 

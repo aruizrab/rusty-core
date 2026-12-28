@@ -275,6 +275,17 @@ const tests = {
     }
   },
 
+  // A dataset of it would name a scenario that gives other events.
+  async "a run that was changed is not recorded"() {
+    const core = new Core();
+    const run = await create(core, await load("/scenario.yaml"));
+    const change = "faults: {second-crash: {at: 0s, do: restart, node: amf}}";
+    await core.call("ChangeRun", message({ 1: run, 2: change }));
+    const snapshot = new TextDecoder().decode(fields(await core.call("SaveRun", message({ 1: run })))[1]);
+    await fails(Core.record({ snapshot }), 3, "cannot be recorded");
+    core.close();
+  },
+
   async "a recording can be stopped"() {
     const recording = Core.record({ scenario: people(COUNT) }, { signal: AbortSignal.timeout(500) });
     const error = await recording.catch((error) => error);

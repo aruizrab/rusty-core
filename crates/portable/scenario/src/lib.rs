@@ -27,7 +27,7 @@ mod server;
 mod traffic;
 
 pub use faults::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault};
-pub use file::{Added, OpenScenario};
+pub use file::{Added, Growth, OpenScenario};
 pub use groups::{Arrival, ArrivalPattern, Group};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,

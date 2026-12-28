@@ -251,8 +251,9 @@ message StepRequest {
 message ChangeRunRequest {
   string run = 1;
   // A piece of a scenario file as in docs/scenarios.md, in YAML or JSON, with at least one of the
-  // sections `phones`, `groups`, `timeline` and `faults`. All its times count from now. Steps can
-  // be about every phone of the run, also about those in groups.
+  // sections `phones`, `groups`, `timeline`, `faults` and `copies`. The last one is only for
+  // changes: `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. All
+  // times count from now. Steps can be about every phone of the run, also about those in groups.
   string change = 2;
 }
 
