@@ -29,6 +29,7 @@ use crate::{
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
     phones::{Registration, Repaired, Request, Step},
+    reachability::for_phones,
     refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
 };
@@ -159,6 +160,7 @@ impl Amf {
         // Before the phone has the new connection, so that nothing of the old one gets there.
         let messages = old.map(|old| self.leave_connection(old, ctx));
         self.phones.resume(id, tmsi?);
+        self.is_back(id, ctx);
         ctx.emit(|| Event::Recognized(id));
         for message in messages.into_iter().flatten() {
             self.hold(id, message, ctx);
@@ -175,7 +177,10 @@ impl Amf {
         key_set: u8,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if request.kind == RegistrationKind::MobilityUpdate {
+        if matches!(
+            request.kind,
+            RegistrationKind::MobilityUpdate | RegistrationKind::PeriodicUpdate
+        ) {
             return self.update_registration(id, request, key_set, ctx);
         }
         let request = match self.accept_request(request, Some(key_set), false) {
@@ -808,8 +813,7 @@ impl Amf {
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
-            // The AMF does not watch whether phones are still there, so they need not say so.
-            periodic_update_timer: Some(nas::Timer::Deactivated),
+            periodic_update_timer: Some(for_phones(self.config.periodic_update)),
         })
     }
 
@@ -826,8 +830,8 @@ impl Amf {
 pub(crate) fn registration_asked_for(request: &RegistrationRequest) -> Result<(), GmmCause> {
     match request.kind {
         RegistrationKind::Initial => Ok(()),
-        // The AMF does not know the phone, or periodic updates, which are not implemented. With
-        // this cause, the phone registers from the start (§5.5.1.3.5).
+        // The AMF does not know the phone. With this cause, it registers from the start
+        // (§5.5.1.3.5).
         RegistrationKind::MobilityUpdate | RegistrationKind::PeriodicUpdate => {
             Err(GmmCause::UeIdentityCannotBeDerived)
         }

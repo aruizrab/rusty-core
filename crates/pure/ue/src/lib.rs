@@ -63,11 +63,9 @@
 //! # What it leaves out
 //!
 //! - It keeps its connection, however weak the signal is, until its gNB hands it over.
-//! - It does not tell the network when it comes to another tracking area, nor from time to
-//!   time that it is still there (TS 24.501 §5.5.1.3.2), which is issue #404.
-//! - Where a real phone would look for a cell that it may use, it stops until it
-//!   is told to register. A real one also returns to a cell that it did not trust after
-//!   some minutes.
+//! - If the network refuses to serve it where it is, only a phone that moves looks for another
+//!   cell, and only for one in another tracking area. Any other one stops until it is told to
+//!   register. A real one also returns to a cell that it did not trust after some minutes.
 //! - After a reject, or when it has left, it waits for the network to end the connection
 //!   without a time limit (T3540). Only a phone that is switched off has one. The same goes for
 //!   a phone that gets no slices any more and has to register again (TS 24.501 §5.4.4.3).
@@ -83,17 +81,16 @@
 //! - It never names a slice for a data session, and the network chooses one of those that the
 //!   phone may use. After a refusal it does not ask for other slices by itself (TS 24.501
 //!   §5.5.1.2.5, cause 62).
-//! - It does not notice that it left the area in which a slice was refused, until it registers
-//!   somewhere else (issue #404). Nor does it ask for that slice if it is told to register while it
-//!   is registered, because it is still in that area.
+//! - It does not ask for a slice that was refused in its area if it is told to register while it is
+//!   registered, because it is still in that area.
 //! - Without a connection, it asks for a service to open or close a data session, to send user
 //!   data, because the network called it, or to repeat a request about a session.
-//! - It updates its registration only to tell about a session that it dropped, after it was
-//!   refused a service in a restricted area (TS 24.501 §5.5.1.3.2, cases m and t), or because the
-//!   network wants it. After five
-//!   attempts that failed, it still asks for services and sends user data (§5.2.3.2.3). If it is
-//!   told to leave during an update, it does not wait for the answer (§5.5.1.3.7 l). Both are
-//!   issue #401.
+//! - It updates its registration only in another tracking area, to say that it is still there, to
+//!   tell about a session that it dropped, after it was refused a service in a restricted area
+//!   (TS 24.501 §5.5.1.3.2, cases a, b, m and t), or because the network wants it. After five
+//!   attempts that failed in its own area, it still asks for services and sends user data
+//!   (§5.2.3.2.3). If it is told to leave during an update or in another area, it does not wait for
+//!   the update (§5.5.1.3.7 l). Both are issue #401.
 //! - It asks only for new sessions, not for changes, but follows those of the network. If the
 //!   network refuses a type of session or asks the phone to open one again, it waits for the
 //!   next command. It refuses a flow besides the default one in a session of unstructured data,
@@ -166,7 +163,7 @@ use sim_card::SimCard;
 use slices::Slices;
 use traffic::OwnTraffic;
 use unsent::{Unsent, What};
-use update::Update;
+use update::{Update, UpdateEvery};
 use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -222,6 +219,7 @@ pub struct Phone {
     /// The number of the last transaction about a data session, or 0 before the first.
     last_transaction: u8,
     slices: Slices,
+    update_every: UpdateEvery,
     /// Which data sessions it may not ask for at the moment.
     waits: Waits,
     /// The data sessions that it asks for once it is registered.
@@ -259,6 +257,8 @@ struct Deregistered {
     register_after_refusal: bool,
     /// Whether it registers by itself once the network has ended the connection.
     register_on_release: bool,
+    /// Whether it registers by itself in another tracking area.
+    register_elsewhere: bool,
     /// Runs while a phone that is switched off still has a radio connection.
     power_off: Option<TimerId>,
 }
@@ -275,10 +275,17 @@ impl Deregistered {
         self.register_on_release || self.power_off.is_some()
     }
 
+    /// Whether it would register at once in another tracking area (TS 24.501 §5.2.2.3.2 and
+    /// §5.2.2.3.3 d).
+    const fn tries_elsewhere(&self) -> bool {
+        (self.register_elsewhere || self.retry.is_some()) && !self.waits_for_release()
+    }
+
     /// The phone does not register by itself any more.
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         self.register_on_release = false;
         self.register_after_refusal = false;
+        self.register_elsewhere = false;
         if let Some(timer) = self.retry.take() {
             ctx.cancel_timer(timer);
         }
@@ -310,6 +317,14 @@ struct Registered {
     service: Option<Box<Service>>,
     /// Only if the network does not know yet what changed.
     update: Option<Box<Update>>,
+    /// Whether T3512 is the only reason for the update.
+    only_periodic: bool,
+    /// Whether the phone came to another area and the network has accepted no update since, also if
+    /// the phone is back. Then its registration does not count (5U2 NOT UPDATED, TS 24.501
+    /// §5.1.3.2.2).
+    is_outdated: bool,
+    /// T3512. It runs while the phone has no connection.
+    periodic: Option<TimerId>,
 }
 
 impl Phone {
@@ -339,6 +354,7 @@ impl Phone {
             refusals: Refusals::default(),
             last_transaction: 0,
             slices: Slices::new(slices),
+            update_every: UpdateEvery::default(),
             waits: Waits::default(),
             wanted: Vec::new(),
             pings: Pings::default(),
@@ -351,7 +367,13 @@ impl Phone {
         })
     }
 
-    /// Whether the phone is registered with the network.
+    /// The permanent identity of the phone.
+    #[must_use]
+    pub const fn supi(&self) -> Supi {
+        self.supi
+    }
+
+    /// Whether the phone takes itself for registered. The network may have given it up since.
     #[must_use]
     pub const fn is_registered(&self) -> bool {
         matches!(self.state, State::Registered(_))
@@ -396,13 +418,20 @@ impl Phone {
     }
 
     /// Takes the state out, handles an input and puts the next state in.
-    fn advance(&mut self, next: impl FnOnce(&mut Self, State) -> State) {
+    fn advance(
+        &mut self,
+        ctx: &mut Ctx<'_>,
+        next: impl FnOnce(&mut Self, State, &mut Ctx<'_>) -> State,
+    ) {
         let nothing = State::Deregistered(Deregistered::default());
         let state = core::mem::replace(&mut self.state, nothing);
         let was_registered = matches!(state, State::Registered(_));
-        self.state = next(self, state);
+        self.state = next(self, state, ctx);
         if was_registered && matches!(self.state, State::Deregistered(_) | State::Leaving(_)) {
             self.slices.left();
+        }
+        if let State::Registered(registered) = &mut self.state {
+            registered.time_periodic_update(self.update_every, ctx);
         }
     }
 
@@ -415,19 +444,23 @@ impl Phone {
             Command::Deregister => {
                 self.behave(ctx);
                 self.traffic.stop(ctx);
-                self.advance(|phone, state| phone.leave_network(state, false, ctx));
+                self.advance(ctx, |phone, state, ctx| {
+                    phone.leave_network(state, false, ctx)
+                });
             }
             Command::SwitchOff => {
                 self.behave(ctx);
                 self.traffic.stop(ctx);
                 self.stop_measuring(ctx);
-                self.advance(|phone, state| phone.leave_network(state, true, ctx));
+                self.advance(ctx, |phone, state, ctx| {
+                    phone.leave_network(state, true, ctx)
+                });
             }
             Command::OpenSession {
                 session,
                 session_type,
                 dnn,
-            } => self.advance(|phone, state| {
+            } => self.advance(ctx, |phone, state, ctx| {
                 let State::Registered(mut registered) = state else {
                     let wanted = Wanted {
                         session,
@@ -445,7 +478,7 @@ impl Phone {
                 phone.open_session(&mut registered, wanted, ctx);
                 phone.stay(registered, ctx)
             }),
-            Command::CloseSession(session) => self.advance(|phone, state| {
+            Command::CloseSession(session) => self.advance(ctx, |phone, state, ctx| {
                 let State::Registered(mut registered) = state else {
                     phone.close_unregistered(session, ctx);
                     return state;
@@ -470,7 +503,7 @@ impl Phone {
     }
 
     fn register_anew(&mut self, ctx: &mut Ctx<'_>) {
-        self.advance(|phone, state| {
+        self.advance(ctx, |phone, state, ctx| {
             phone.reset_attempts(ctx);
             let known = phone.stop_everything(state, ctx);
             phone.start_measuring(ctx);
@@ -522,10 +555,10 @@ impl Phone {
                 without,
             } => return self.hand_over(to, identity, &without, ctx),
             Downlink::SessionReleased { session } => return self.lose_user_plane(session),
-            Downlink::Arrived => return,
+            Downlink::Arrived => return self.check_area(ctx),
             downlink => downlink,
         };
-        self.advance(|phone, state| match (state, downlink) {
+        self.advance(ctx, |phone, state, ctx| match (state, downlink) {
             (State::Registering(registration), Downlink::Nas(NasPdu(octets))) => {
                 phone.continue_registration(registration, &octets, ctx)
             }
@@ -634,7 +667,7 @@ impl Phone {
             }
             return;
         }
-        self.advance(|phone, state| match (state, timer) {
+        self.advance(ctx, |phone, state, ctx| match (state, timer) {
             (State::Deregistered(Deregistered { known, .. }), Timer::ShortPause) => {
                 State::Registering(phone.register(known, ctx))
             }
@@ -644,6 +677,7 @@ impl Phone {
             }
             (state, Timer::Refusal) => {
                 phone.refusals.expired();
+                phone.trust_doubted_areas();
                 match state {
                     State::Deregistered(Deregistered {
                         known,
@@ -686,6 +720,9 @@ impl Phone {
             (State::Registered(registered), Timer::LongPause) => {
                 phone.reset_attempts(ctx);
                 phone.update_again(registered, ctx)
+            }
+            (State::Registered(registered), Timer::PeriodicUpdate) => {
+                phone.is_still_there(registered, ctx)
             }
             (State::Registered(mut registered), Timer::ServicePause) => {
                 service::pause_is_over(&mut registered);
@@ -766,6 +803,7 @@ impl Phone {
             }
             Outcome::Other(nas::Message::ConfigurationUpdateCommand(command)) => {
                 self.slices.changed(&command, ctx);
+                self.area_changed(&command);
                 if command.acknowledge {
                     let complete = nas::ConfigurationUpdateComplete;
                     self.send(complete, &mut registered.session, ctx);
@@ -896,6 +934,7 @@ impl Phone {
         if matches!(uplink, Uplink::Connect { .. }) {
             self.stop_arriving(ctx);
             self.choose_gnb(ctx.now());
+            self.tries_here();
         }
         ctx.send(self.gnb, Message::Uplink(uplink));
     }

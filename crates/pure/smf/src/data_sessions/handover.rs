@@ -18,7 +18,7 @@ use rusty_core_node::Ctx;
 use serde::{Deserialize, Serialize};
 
 use super::{Asker, DataSession, NotUpdated, Stage, Way, relay::commanded, update_error};
-use crate::{Smf, rules};
+use crate::{NotForwarded, Smf, rules};
 
 /// A handover that is under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +149,9 @@ impl Smf {
         let there = accepted.forwarding;
         let usable = there.and_then(|there| rules::gnb_tunnel(there, flows.iter().copied()));
         let direct = there.filter(|_| has_direct_path && usable.is_some());
+        if there.is_some() && usable.is_none() && !flows.is_empty() {
+            self.does_not_forward(id, NotForwarded::Unusable, ctx);
+        }
         if direct.is_none()
             && let Some(there) = usable
             && self.relay(id, update, (there, &flows), ctx)

@@ -3040,14 +3040,16 @@ fn tunnels_of_bearers_are_only_for_gnbs_that_reach_each_other() {
 #[test]
 fn a_phone_moves_without_its_packets_if_need_be() {
     let v6 = TunnelAddress::V6(std::net::Ipv6Addr::LOCALHOST);
-    for said in [
-        wants_packets(TunnelAddress::V4(NEW_GNB), &[]),
-        wants_packets(v6, &[1]),
+    for (said, reported) in [
+        (wants_packets(TunnelAddress::V4(NEW_GNB), &[]), &[][..]),
+        (wants_packets(v6, &[]), &[]),
+        (wants_packets(v6, &[1]), &[NotForwarded::Unusable]),
     ] {
         let mut core = Core::new();
         let context = core.opened(1);
         core.prepare(context, said);
         assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+        assert_eq!(core.not_forwarded(), reported);
         assert_eq!(relay_of_upf(&core), None);
         let answer = core.hand_over(context, HandoverState::Completed, None);
         assert_eq!(answer, DONE);
@@ -3070,6 +3072,18 @@ fn a_upf_can_refuse_to_pass_packets_on() {
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
+}
+
+/// It says that it has made the tunnel, but not where.
+#[test]
+fn a_tunnel_without_an_address_is_reported() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.upf_refuses(&caught, pfcp::Cause::RequestAccepted);
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Unusable]);
 }
 
 /// It changes nothing then (TS 29.244 §6.3.3.3), so the tunnel from before is still there.

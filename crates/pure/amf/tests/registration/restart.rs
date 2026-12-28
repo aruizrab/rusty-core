@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Event, Message as Sent};
+use rusty_core_amf::{Amf, Event, Message as Sent};
 use rusty_core_codec::{
     nas::{self, SecurityContext, UlNasTransport},
     ngap::{self, AmfUeNgapId, Cause, CauseNas, HandoverCancel, NasPdu, Transfer},
@@ -14,7 +14,6 @@ use rusty_core_codec::{
         },
     },
 };
-use rusty_core_crypto::NasAlgorithm;
 use rusty_core_types::PduSessionId;
 
 use crate::{
@@ -265,7 +264,7 @@ fn an_amf_that_restarted_counts_on() {
     let mut ids = vec![ask(&mut network)];
     for _ in 0..2 {
         let restart = network.sim.now().after(Duration::from_nanos(1));
-        network = Network::started_at(restart, amf(NasAlgorithm::Aes, None, None));
+        network = Network::started_at(restart, Amf::new(config()).unwrap());
         let id = ask(&mut network);
         assert!(!ids.contains(&id));
         ids.push(id);

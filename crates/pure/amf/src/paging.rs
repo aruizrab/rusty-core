@@ -75,6 +75,9 @@ impl Amf {
         if self.pages.0.contains_key(&supi) {
             return Err(namf::Error::AlreadyPaging);
         }
+        if self.silent.is_unreachable(supi) {
+            return Err(namf::Error::UeNotReachable);
+        }
         self.send_page(supi, 1, session, notify, ctx);
         Ok(Transferred::Attempting)
     }

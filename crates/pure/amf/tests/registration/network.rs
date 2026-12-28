@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rusty_core_amf::{Amf, Config, Event, Failure, Limits, Message as Sent, SmfChoice};
+use rusty_core_amf::{
+    Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
+};
 use rusty_core_codec::{
     nas::{
         self, AuthenticationResponse, IdentityRequest, IdentityType, KeySet, MobileIdentity,
@@ -248,25 +250,25 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
 }
 
 /// It chooses SMFs for the slices 1 and 3, and no others.
-pub(crate) fn amf(ciphering: NasAlgorithm, limits: Option<Limits>, nssf: Option<NodeId>) -> Amf {
-    Amf::new(Config {
+pub(crate) fn config() -> Config {
+    Config {
         name: "amf-1".try_into().unwrap(),
         guami: "999-70-010041".parse().unwrap(),
         slices: slices(&["1", "2", "3", "4"]),
         gnbs: None,
-        limits,
-        ciphering,
+        limits: None,
+        ciphering: NasAlgorithm::Aes,
+        periodic_update: PERIODIC_UPDATE,
         ausf: AUSF,
         udm: UDM,
-        nssf,
+        nssf: None,
         smfs: [("1", SMF, "internet"), ("3", OTHER_SMF, "company")]
             .map(|(slice, smf, dnn)| {
                 let default_dnn = dnn.parse().unwrap();
                 (slice.parse().unwrap(), SmfChoice { smf, default_dnn })
             })
             .into(),
-    })
-    .unwrap()
+    }
 }
 
 impl Network {
@@ -287,7 +289,16 @@ impl Network {
         limits: Option<Limits>,
         nssf: Option<NodeId>,
     ) -> Self {
-        Self::started_at(Time::ZERO, amf(ciphering, limits, nssf))
+        Self::with_config(Config {
+            ciphering,
+            limits,
+            nssf,
+            ..config()
+        })
+    }
+
+    pub(crate) fn with_config(config: Config) -> Self {
+        Self::started_at(Time::ZERO, Amf::new(config).unwrap())
     }
 
     /// The AMF starts then, and the gNBs know it at once.

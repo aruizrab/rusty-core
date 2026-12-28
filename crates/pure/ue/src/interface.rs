@@ -313,6 +313,8 @@ pub enum Timer {
     SuciLifetime,
     /// T3517: the network did not answer a service request.
     Service,
+    /// T3512: time to tell the network that the phone is still there.
+    PeriodicUpdate,
     /// T3525: time to ask for a service again after many attempts.
     ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
