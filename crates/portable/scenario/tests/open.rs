@@ -120,6 +120,20 @@ fn new_steps_can_be_about_whole_groups() {
     assert_eq!(steps.collect::<Vec<_>>(), [1, 3, 5]);
 }
 
+/// Also what the run has planned for that phone, but nothing about others.
+#[test]
+fn all_steps_of_the_phones_that_a_piece_names_are_known() {
+    let planned = "timeline: {z: {at: 1ms, who: sensors, do: register}}";
+    let open = example().add(planned, NOW).unwrap().grown;
+    let piece = "timeline: {a: {at: 2ms, who: sensors-2, do: deregister}}";
+    let steps = open.add(piece, NOW).unwrap().every_step();
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|step| (step.step, step.phone.as_str(), step.by_itself))
+        .collect();
+    assert_eq!(steps, [(4, "sensors-2", false), (5, "sensors-2", false)]);
+}
+
 #[test]
 fn json_is_fine_too() {
     let json = r#"{"timeline": {"go": {"at": "1ms", "who": "phone-1", "do": "deregister"}}}"#;
