@@ -115,7 +115,7 @@ export interface Run extends Table {
 }
 
 /** Numbers for texts that repeat. */
-class Texts {
+export class Texts {
   readonly list: string[];
   readonly #numbers: Map<string, number>;
   #length = 0;
