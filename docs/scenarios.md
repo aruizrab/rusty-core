@@ -293,9 +293,10 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   reaches the fewest gNBs.
   Equally near ones share the data sessions by `weight`: the next one goes where, counted with it, there are the fewest open
   ones of the slice for the weight, and to the first name if that is equal. So with the same weights, they take turns.
-- **The core chooses once for each data session.** If the UPF does not answer then, or has just lost its state, the core
-  refuses the data session and does not try another UPF
-  ([#868](https://github.com/aruizrab/rusty-core/issues/868)). Later ones go to others once the core has noticed.
+- **If that UPF has just lost its state, or does not answer, the core chooses again** for 15 seconds, which is a little less
+  than the phone waits. If the only ones left have lost their state, the data session waits until one works again, which
+  the SMF reports as `DataSessionWaits`. Until the core has noticed after 12.5 seconds that a UPF does not answer, other data
+  sessions can still go there ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
 - **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
   `nearest`.
 - **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
@@ -979,7 +980,9 @@ A few things to know:
   - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
     ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
     at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
-    UPF can be refused ([#685](https://github.com/aruizrab/rusty-core/issues/685)).
+    UPF takes 5 seconds longer, because the SMF waits before it sets up a new association. If another UPF reaches the
+    gNB, that one takes the session at once. A `close_session` during these 5 seconds does nothing, because the phone
+    does not have the session yet.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
