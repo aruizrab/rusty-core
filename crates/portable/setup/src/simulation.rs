@@ -258,7 +258,8 @@ impl Simulation {
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
-        between.timeline.add(steps, now, Some(event));
+        let never = between.timeline.add(steps, now, Some(event));
+        between.timeline.never_begin(never, &mut between.expected);
         between.timeline.add_subscribers(&subscribers);
         between.expected.change(&all, refused, now);
         Ok(event)

@@ -1180,6 +1180,70 @@ fn a_run_with_faults_only_has_to_end() {
     assert!(text.contains(end), "{text}");
 }
 
+/// The time must not grow with the square of the length of a file.
+#[test]
+fn many_steps_that_name_each_other_are_read_quickly() {
+    const STEPS: usize = 20_000;
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let place = directory("many-steps");
+    for (name, key) in [
+        ("chosen", "at: 1s, who: {step: "),
+        ("each", "each_after: "),
+        ("after", "who: phone-1, after: "),
+    ] {
+        let end = if name == "chosen" { "}" } else { "" };
+        let steps = (1..STEPS).map(|number| {
+            let before = number - 1;
+            format!("  s{number:05}: {{{key}s{before:05}{end}, do: ping}}\n")
+        });
+        let first = "timeline:\n  s00000: {at: 1s, who: phone-1, do: ping}\n";
+        let steps = first.to_owned() + &steps.collect::<String>();
+        let path = place(name);
+        std::fs::write(&path, example.replace("timeline:\n", &steps)).unwrap();
+        let start = std::time::Instant::now();
+        let output = run(&["validate", &path]);
+        let time = start.elapsed();
+        assert!(output.status.success(), "{name}: {output:?}");
+        // It takes about two seconds without optimization, and minutes if it grows like that.
+        assert!(time.as_secs() < 40, "{name} took {time:?}");
+    }
+}
+
+/// Also with faults, because it is certain that the steps should begin.
+#[test]
+fn a_run_fails_if_a_step_never_begins() {
+    let place = directory("never-begins");
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    // The first by name is not the reason for the second.
+    let steps = |optional: &str| {
+        format!(
+            "timeline:
+  after: {{after: crash, wait: 1s, who: smf, do: restart}}
+  crash: {{when: {{kind: reported, node: phone-1, name: Registered, nth: 2}}, who: amf, do: restart{optional}}}"
+        )
+    };
+    let write = |name: &str, optional: &str| {
+        let path = place(name);
+        std::fs::write(&path, example.replace("timeline:", &steps(optional))).unwrap();
+        path
+    };
+    let needed = write("needed.yaml", "");
+    let optional = write("optional.yaml", ", optional: true");
+
+    let output = run(&["sim", &needed]);
+    assert_eq!(output.status.code(), Some(1));
+    let why = "step crash never began, ";
+    let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(text.contains(why), "{text}");
+    assert!(run(&["sim", &optional]).status.success());
+
+    let output = run(&["batch", &needed, &optional]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let expected = format!("needed: failed: {why}");
+    assert!(text.starts_with(&expected), "{text}");
+    assert!(text.contains("\noptional: 1 of 1 gNBs"), "{text}");
+}
+
 #[test]
 fn a_batch_needs_a_name_for_each_run() {
     for args in [&["batch"][..], &["batch", "--seeds", "x", PING]] {

@@ -81,6 +81,8 @@ pub enum Command {
         /// The tracking areas where it comes back, or everywhere. After it was taken away
         /// everywhere, only everywhere does something.
         areas: Option<BTreeSet<Tac>>,
+        /// If it comes back everywhere, the areas where it stays away nevertheless.
+        except: BTreeSet<Tac>,
     },
 }
 
@@ -98,7 +100,12 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::Command(
-                Command::Withdraw { slice: _, areas: _ } | Command::Restore { slice: _, areas: _ },
+                Command::Withdraw { slice: _, areas: _ }
+                | Command::Restore {
+                    slice: _,
+                    areas: _,
+                    except: _,
+                },
             ) => self.clone(),
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
         }
@@ -137,6 +144,8 @@ pub enum Event {
         slice: Snssai,
         /// The tracking areas where it came back, or everywhere.
         areas: Option<BTreeSet<Tac>>,
+        /// If it came back everywhere, the areas where it stays away nevertheless.
+        except: BTreeSet<Tac>,
     },
     /// It refused a request.
     Refused(Error),
@@ -315,17 +324,30 @@ impl Nssf {
                 }
                 ctx.emit(|| Event::SliceWithdrawn { slice, areas });
             }
-            Command::Restore { slice, areas } => {
+            Command::Restore {
+                slice,
+                areas,
+                except,
+            } => {
                 if let Some(gone) = self.withdrawn.get_mut(&slice) {
                     match &areas {
                         Some(areas) => gone.areas.retain(|area| !areas.contains(area)),
-                        None => *gone = Withdrawal::default(),
+                        None => {
+                            *gone = Withdrawal {
+                                everywhere: false,
+                                areas: except.clone(),
+                            }
+                        }
                     }
                     if *gone == Withdrawal::default() {
                         self.withdrawn.remove(&slice);
                     }
                 }
-                ctx.emit(|| Event::SliceRestored { slice, areas });
+                ctx.emit(|| Event::SliceRestored {
+                    slice,
+                    areas,
+                    except,
+                });
             }
         }
         for (amf, authorized) in self.known_to_amfs() {

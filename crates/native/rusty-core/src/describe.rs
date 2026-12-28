@@ -28,7 +28,9 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer};
+use rusty_core_setup::{
+    Change, Event, Limit, LimitEvent, Message, Missing, StepEvent, StepName, Timer,
+};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -229,16 +231,29 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::EndLimit) => {
             "command to end the limit for phones".to_owned()
         }
-        Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
+        Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
+            format!("command to let phones go to gNB {} too", neighbor.id)
+        }
+        Message::NssfCommand(command) => nssf_command_name(command),
+    }
+}
+
+fn nssf_command_name(command: &nssf::Command) -> String {
+    match command {
+        nssf::Command::Withdraw { slice, areas } => {
             format!(
                 "command to take slice {slice} away {}",
                 places(areas.as_ref())
             )
         }
-        Message::NssfCommand(nssf::Command::Restore { slice, areas }) => {
+        nssf::Command::Restore {
+            slice,
+            areas,
+            except,
+        } => {
             format!(
                 "command to bring slice {slice} back {}",
-                places(areas.as_ref())
+                places_except(areas.as_ref(), except)
             )
         }
     }
@@ -377,6 +392,15 @@ fn places(areas: Option<&BTreeSet<Tac>>) -> String {
     match areas {
         Some(areas) => format!("in area {}", list(areas)),
         None => "everywhere".to_owned(),
+    }
+}
+
+fn places_except(areas: Option<&BTreeSet<Tac>>, except: &BTreeSet<Tac>) -> String {
+    let places = places(areas);
+    if except.is_empty() {
+        places
+    } else {
+        format!("{places} except in area {}", list(except))
     }
 }
 
@@ -542,6 +566,31 @@ fn step_event(event: &StepEvent) -> String {
             members(Some(*count))
         ),
         StepEvent::Undone(_) => format!("step {step} is undone"),
+        StepEvent::NeverBegan { missing: why, .. } => {
+            format!("step {step} never begins, {}", missing(why))
+        }
+        StepEvent::CutShort { left, .. } => format!("step {step} is {}", cut_short(*left)),
+    }
+}
+
+/// What the end of the run did to a step.
+pub(crate) fn cut_short(left: u64) -> String {
+    let times = if left == 1 { "time" } else { "times" };
+    format!("cut short by the end of the run, with {left} {times} left to do it")
+}
+
+/// Why a step never began.
+pub(crate) fn missing(why: &Missing) -> String {
+    match why {
+        Missing::Event { event, nth, seen } => {
+            let what = event.name.as_deref().unwrap_or("what it waited for");
+            match (nth, seen) {
+                (1, _) => format!("because {what} did not happen in time"),
+                _ => format!("because {what} happened {seen} of {nth} times in time"),
+            }
+        }
+        Missing::Step(step) => format!("because step {step} never began"),
+        Missing::Time => "because the run ended first".to_owned(),
     }
 }
 
@@ -768,8 +817,15 @@ fn nssf_event(event: &nssf::Event) -> String {
         nssf::Event::SliceWithdrawn { slice, areas } => {
             format!("took slice {slice} away {}", places(areas.as_ref()))
         }
-        nssf::Event::SliceRestored { slice, areas } => {
-            format!("brought slice {slice} back {}", places(areas.as_ref()))
+        nssf::Event::SliceRestored {
+            slice,
+            areas,
+            except,
+        } => {
+            format!(
+                "brought slice {slice} back {}",
+                places_except(areas.as_ref(), except)
+            )
         }
         nssf::Event::Refused(error) => format!("refused a request: {error:?}"),
         nssf::Event::Ignored => "ignored a message that it does not expect".to_owned(),

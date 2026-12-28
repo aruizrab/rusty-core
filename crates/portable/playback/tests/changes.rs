@@ -531,11 +531,19 @@ fn slices_and_policies_change_live_too() {
         let undone = lines.json().find(|row| row["name"] == "Undone").unwrap();
         assert_eq!(undone["cause"], event.as_u64());
         assert_eq!(undone["time_ns"], 2_701_000_000_u64);
-        // It would overlap with the first one.
+        // The third one begins while the second one goes on, and is over later.
         let again = piece.replace("odd", "again").replace("1ms", "0s");
         change(&mut playback, &again, &mut lines);
-        let error = playback.change(&piece.replace("odd", "third"), &mut lines);
-        assert!(matches!(error, Err(ChangeError::Scenario(_))), "{piece}");
+        change(
+            &mut playback,
+            &piece.replace("odd", "third").replace("200ms", "300ms"),
+            &mut lines,
+        );
+        play_to(&mut playback, 4000, &mut lines);
+        let undone = lines.json().filter(|row| row["name"] == "Undone");
+        let undone = undone.filter_map(|row| row["time_ns"].as_u64());
+        let undone: Vec<_> = undone.filter(|time| *time > 2_990_000_000).collect();
+        assert_eq!(undone, [3_291_000_000], "{piece}");
     }
 }
 
@@ -1125,4 +1133,216 @@ fn a_fork_keeps_what_was_added() {
     let (restored, _) = restore(&saved);
     assert_eq!(restored.parent(), fork.parent());
     assert_eq!(restored.snapshot().unwrap(), saved);
+}
+
+/// What the timeline says about steps, with the time in milliseconds.
+fn said(lines: &Lines) -> Vec<(u64, String, String)> {
+    let rows = lines.json().filter(|row| row["kind"] == "step");
+    let rows = rows.map(|row| {
+        let time = row["time_ns"].as_u64().unwrap() / 1_000_000;
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        (time, text(&row["name"]), text(&row["data"]["step"]))
+    });
+    rows.collect()
+}
+
+/// When the steps with this name began, in milliseconds.
+fn began(lines: &Lines, step: &str) -> Vec<u64> {
+    let rows = said(lines).into_iter();
+    rows.filter(|(_, name, of)| name == "Began" && of == step)
+        .map(|(time, ..)| time)
+        .collect()
+}
+
+/// It takes from 100 ms to 300 ms.
+const COMES: &str = "come: {at: 100ms, who: crowd, do: register, over: 200ms}";
+
+/// They can be ahead, going on, or over when the new steps come.
+#[test]
+fn new_steps_can_follow_those_of_the_run() {
+    for (now, with, after) in [(50, 110, 310), (200, 200, 310), (1000, 1000, 1000)] {
+        let mut playback = start(&crowd(COMES));
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, now, &mut lines);
+        let piece = "timeline:
+  a-behind: {after: b-after, wait: 5ms, who: crowd-1, do: ping}
+  b-after: {after: come, wait: 10ms, who: crowd-2, do: ping}
+  c-with: {with: come, wait: 10ms, who: crowd-3, do: ping}
+  d-each: {each_after: come, wait: 10ms, do: ping}";
+        let event = change(&mut playback, piece, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        assert_eq!(began(&lines, "c-with"), [with], "at {now}");
+        assert_eq!(began(&lines, "b-after"), [after], "at {now}");
+        assert_eq!(began(&lines, "a-behind"), [after + 5], "at {now}");
+        // Everybody does it a moment after they registered, but not in the past.
+        let told = |name: &str| -> BTreeMap<_, _> {
+            let rows = lines.json().filter(|row| {
+                row["node"] == "timeline" && row["kind"] == "sent" && row["name"] == name
+            });
+            let rows = rows.map(|row| {
+                let time = row["time_ns"].as_u64().unwrap();
+                (row["peer"].to_string(), time)
+            });
+            // Only the first three do another step, too.
+            let rows = rows.filter(|(phone, _)| phone.len() > r#""crowd-3""#.len());
+            rows.collect()
+        };
+        let mut expected = told("Register");
+        for time in expected.values_mut() {
+            *time = (*time + 10_000_000).max(now * 1_000_000);
+        }
+        assert_eq!(expected.len(), 11);
+        assert_eq!(told("Ping"), expected, "at {now}");
+        let rows = lines.follow(event);
+        for step in ["a-behind", "b-after", "c-with", "d-each"] {
+            let cause = lines.json().find(|row| row["data"]["step"] == step);
+            assert_eq!(cause.unwrap()["cause"], event.as_u64(), "{step}");
+        }
+        assert!(rows.len() > 20);
+    }
+}
+
+#[test]
+fn new_steps_see_only_what_happens_from_then_on() {
+    let mut playback = start(&crowd(COMES));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1000, &mut lines);
+    let registered = "when: {kind: reported, name: Registered, node: crowd-1";
+    let piece = format!(
+        "timeline:
+  behind: {{after: gives-up, who: crowd-3, do: ping}}
+  gives-up: {{{registered}}}, within: 200ms, who: crowd-2, do: ping}}
+  sees: {{{registered}}}, who: crowd-4, do: ping}}
+  too-late: {{{registered}, nth: 2}}, optional: true, who: crowd-2, do: ping}}"
+    );
+    let event = change(&mut playback, &piece, &mut lines);
+    play_to(&mut playback, 1500, &mut lines);
+    let again = "timeline: {again: {at: 0s, who: crowd-1, do: register}}";
+    change(&mut playback, again, &mut lines);
+    // What names a step that never begins never does either, and says so at once.
+    let hopeless = "timeline:
+  a: {after: b, who: crowd-5, do: ping}
+  b: {each_after: c, do: ping}
+  c: {with: behind, who: crowd-5, do: ping}
+  d: {after: c, who: crowd-5, do: ping}
+  x: {when: {kind: reported, name: AmfLost}, optional: true, who: crowd-5, do: ping}";
+    let last = change(&mut playback, hopeless, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+
+    let never = said(&lines).into_iter();
+    let never: Vec<_> = never.filter(|(_, name, _)| name == "NeverBegan").collect();
+    let row = |time, step: &str| (time, "NeverBegan".to_owned(), step.to_owned());
+    assert_eq!(
+        never,
+        [
+            row(1200, "gives-up"),
+            row(1200, "behind"),
+            row(1500, "c"),
+            row(1500, "b"),
+            row(1500, "a"),
+            row(1500, "d"),
+            row(20_000, "too-late"),
+            row(20_000, "x"),
+        ]
+    );
+    assert_eq!(began(&lines, "sees").len(), 1);
+    let cause = |step: &str| {
+        let row = lines.json().find(|row| row["data"]["step"] == step);
+        row.unwrap()["cause"].as_u64().unwrap()
+    };
+    assert_eq!(cause("gives-up"), event.as_u64());
+    assert_eq!(cause("a"), last.as_u64());
+}
+
+/// What the run has comes first, whatever the names are.
+#[test]
+fn a_new_step_knows_who_does_one_of_the_run_at_the_same_moment() {
+    let planned = format!("{COMES}, z: {{at: 1s, who: {{of: crowd, count: 4}}, do: open_session}}");
+    let mut playback = start(&crowd(&planned));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 500, &mut lines);
+    let piece = "timeline: {a: {at: 500ms, who: {step: z}, do: ping}}";
+    change(&mut playback, piece, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let a = lines
+        .json()
+        .find(|row| row["name"] == "Began" && row["data"]["step"] == "a");
+    assert_eq!(a.unwrap()["data"]["members"], 4);
+    let steps = said(&lines).into_iter().map(|(_, _, step)| step);
+    assert_eq!(steps.collect::<Vec<_>>(), ["come", "z", "a"]);
+}
+
+#[test]
+fn a_restored_run_knows_for_what_new_steps_wait() {
+    check_repeats(
+        &crowd("come: {at: 1ms, who: crowd, do: register, over: 600ms}"),
+        [
+            "timeline: {each: {each_after: come, wait: {from: 1ms, to: 90ms}, do: open_session}}",
+            "timeline: {third: {when: {kind: reported, name: Registered, nth: 3}, within: 1s, \
+             who: crowd, do: ping}}",
+            "timeline: {odd: {after: third, wait: {from: 0s, to: 1s}, who: amf, do: restart}}",
+            "timeline: {end: {each_after: each, do: deregister}}",
+        ],
+    );
+}
+
+/// The end of a run goes through all of them, which must not fill the stack.
+#[test]
+fn a_run_can_have_a_long_chain_of_steps() {
+    const STEPS: usize = 20_000;
+    let steps = (1..STEPS).map(|number| {
+        let before = number - 1;
+        format!("s{number:05}: {{after: s{before:05}, who: crowd-1, do: ping}}, ")
+    });
+    let first = "s00000: {at: 1s, who: crowd-1, do: ping}, ";
+    let chain = first.to_owned() + &steps.collect::<String>();
+    let chain = chain.trim_end_matches(", ");
+    let mut playback = start(&crowd(chain));
+    let mut lines = Lines::new(&playback);
+    to_the_end(&mut playback, &mut lines);
+    assert_eq!(said(&lines).len(), STEPS);
+}
+
+/// Somebody can add steps in the middle of a moment, and they can follow what was long ago.
+#[test]
+fn new_steps_come_after_the_rest_of_the_moment() {
+    let planned = format!(
+        "{COMES}, y: {{at: 1s, who: crowd-9, do: ping}}, z: {{at: 1s, who: crowd-9, do: ping}}"
+    );
+    let mut playback = start(&crowd(&planned));
+    let mut lines = Lines::new(&playback);
+    while began(&lines, "y").is_empty() {
+        playback.advance(Until::Steps(1), u64::MAX, &mut lines);
+    }
+    assert_eq!(began(&lines, "z"), [0; 0]);
+    let piece = "timeline:
+  a: {after: come, who: crowd-1, do: ping}
+  b: {each_after: come, do: ping}";
+    change(&mut playback, piece, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let steps = said(&lines).into_iter().map(|(_, _, step)| step);
+    assert_eq!(steps.collect::<Vec<_>>(), ["come", "y", "z", "a", "b"]);
+    let told = lines
+        .json()
+        .filter(|row| row["node"] == "timeline" && row["name"] == "Ping");
+    let told: Vec<_> = told.map(|row| row["peer"].clone()).take(3).collect();
+    assert_eq!(told, ["crowd-9", "crowd-9", "crowd-1"]);
+}
+
+/// Each phone counts from when it does the new step, and not from when it could have done so.
+#[test]
+fn rounds_of_new_steps_begin_when_they_are_added() {
+    let mut playback = start(&crowd(COMES));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1000, &mut lines);
+    let piece = "timeline:
+  a: {each_after: come, do: ping, every: 2s, times: 2}
+  b: {each_after: a, wait: 500ms, do: deregister}";
+    change(&mut playback, piece, &mut lines);
+    to_the_end(&mut playback, &mut lines);
+    let told = lines.json().filter(|row| {
+        row["node"] == "timeline" && row["kind"] == "sent" && row["name"] == "Deregister"
+    });
+    let times: Vec<_> = told.map(|row| row["time_ns"].as_u64().unwrap()).collect();
+    assert_eq!(times, [3_500_000_000; 20]);
 }

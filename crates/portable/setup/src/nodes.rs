@@ -154,7 +154,11 @@ impl HideKeys for Message {
             })
             | Self::NssfCommand(
                 nssf::Command::Withdraw { slice: _, areas: _ }
-                | nssf::Command::Restore { slice: _, areas: _ },
+                | nssf::Command::Restore {
+                    slice: _,
+                    areas: _,
+                    except: _,
+                },
             )
             | Self::PcfCommand(
                 pcf::Command::Change {

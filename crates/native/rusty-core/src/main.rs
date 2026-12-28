@@ -209,26 +209,26 @@ fn print_run(
 ) -> Result<(), String> {
     let end = Time::ZERO.after(scenario.stop.at);
     let mut out = io::BufWriter::new(io::stdout().lock());
-    let failed = writeln!(out, "{}", identity(scenario))
+    let wrong = writeln!(out, "{}", identity(scenario))
         .and_then(|()| sim::run(simulation, end, out, observer))
         .map_err(cannot_write_output)?;
-    judge(path, scenario, &failed)
+    judge(path, scenario, wrong)
 }
 
-/// Says whether a run ended as it should. `failed` lists what was not as it should be.
-fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), String> {
-    let is_failure = sim::is_failure(scenario, failed);
-    let wrong = failed.join(", ");
-    if is_failure {
-        let path = path.display();
-        return Err(format!("{path}: the run did not end as it should: {wrong}"));
+/// Says whether a run ended as it should, or what was `wrong`.
+fn judge(path: &Path, scenario: &Scenario, wrong: sim::Wrong) -> Result<(), String> {
+    let (failed, excused) = wrong.judge(scenario);
+    if !excused.is_empty() {
+        let wrong = excused.join(", ");
+        print(format_args!(
+            "without faults, this would be wrong: {wrong}\n"
+        ))?;
     }
-    if wrong.is_empty() {
+    if failed.is_empty() {
         return Ok(());
     }
-    print(format_args!(
-        "without faults, this would be wrong: {wrong}\n"
-    ))
+    let (path, wrong) = (path.display(), failed.join(", "));
+    Err(format!("{path}: the run did not end as it should: {wrong}"))
 }
 
 /// What is wrong with a file, one problem per line.
