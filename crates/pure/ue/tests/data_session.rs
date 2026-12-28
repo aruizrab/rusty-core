@@ -43,6 +43,8 @@ const TIMER: Duration = Duration::from_secs(16);
 const MOMENT: Duration = Duration::from_nanos(1);
 /// How long a phone waits after some refusals if the network says no time.
 const LONG: Duration = Duration::from_mins(12);
+/// Not long enough for T3512, after which the phone says that it is still there.
+const NEARLY_T3512: Duration = Duration::from_mins(53);
 /// Longer than any time in these tests.
 const FOREVER: Duration = Duration::from_hours(100);
 const NOTHING: [Did; 0] = [];
@@ -1424,7 +1426,7 @@ fn gives_up_a_service_request_without_a_connection() {
     ] {
         let mut bench = asking();
         assert_eq!(bench.radio(downlink), [not_opened(2, reason)]);
-        assert_eq!(bench.wait(FOREVER), NOTHING);
+        assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
         assert_eq!(bench.sessions(), [1]);
         let did = bench.close(1);
         service_request(&mut bench, &did);
@@ -1517,7 +1519,7 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert_eq!(bench.ask(2), [not_opened(2, refused)]);
             assert_eq!(bench.close(1), [not_closed(1, refused)]);
             // T3247 lifts it if anyone could have sent the reject.
-            assert_eq!(bench.wait(FOREVER), NOTHING);
+            assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
             let did = bench.close(1);
             if is_protected {
                 assert_eq!(did, [not_closed(1, refused)]);

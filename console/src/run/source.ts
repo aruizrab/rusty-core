@@ -1,4 +1,4 @@
-// What a table file has to offer, whichever of the two formats it has.
+// What a table of events has to offer, whether it is one of the two kinds of files or comes from a core.
 import type { Row } from "./run.ts";
 
 /** What there is to know about an event apart from the columns in memory. Numbers are text, because they can need 64 bits. */
@@ -31,12 +31,14 @@ export interface Take {
 }
 
 export interface Source {
-  format: "Parquet" | "JSONL";
+  format: "Parquet" | "JSONL" | "Live";
   /** The version of the columns, if the table itself says it. */
   schema?: number;
   /** How many events there are, or an estimate. */
   events: number;
   isExact: boolean;
+  /** If the run is not over and more events can come. */
+  goesOn?: boolean;
   /** When the last event happened. */
   end: number;
   read(span: Span, take: Take, progress: (share: number) => void): Promise<{ isCutShort: boolean }>;

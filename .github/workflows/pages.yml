@@ -1,6 +1,6 @@
 name: Landing page
 
-# Publishes the landing page of main, once GitHub Pages is turned on for the repository.
+# Publishes the landing page and the web console of main, once GitHub Pages is turned on for the repository.
 on:
   push:
     branches: [main]

@@ -359,7 +359,7 @@ impl Phone {
         if self.wanted.is_empty() {
             return;
         }
-        self.advance(|phone, state| match state {
+        self.advance(ctx, |phone, state, ctx| match state {
             PhoneState::Registered(mut registered) => {
                 for wanted in core::mem::take(&mut phone.wanted) {
                     phone.open_session(&mut registered, wanted, ctx);
