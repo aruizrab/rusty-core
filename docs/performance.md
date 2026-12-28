@@ -208,14 +208,16 @@ With [`run`](run.md#real-networks), one TCP connection of a phone, through the t
 
 | Way | From the phone | To the phone |
 |---|---|---|
-| Ordinary sockets | 1.9 Gbit/s | 1.9 to 2.2 Gbit/s |
-| A TUN device | 2.8 Gbit/s | 2.1 Gbit/s |
+| Ordinary sockets | 1.7 to 2.1 Gbit/s | 1.4 to 1.7 Gbit/s |
+| A TUN device | 1.8 to 2.3 Gbit/s | 1.5 to 1.7 Gbit/s |
 
 One thread of the core handles the packets of all phones and all signaling. It is busy nearly all the time at these speeds, so
-all phones share them, and more connections do not make it faster. Threads that read and write add up to 60% of another processor core.
+all phones share them, and more connections do not make it faster. Threads that read and write add up to 90% of another processor core.
 
 Measured on 27 December 2026 with a release build, with the radio, the phone and the host on the same machine with four processor cores
-(Intel Xeon). A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and was not measured.
+(Intel Xeon at 2.1 GHz), in six runs with sockets and four with a TUN device. Such a machine varies much: the version before, which put every
+packet into words also when it did not [print](run.md) them, had 1.4 to 1.7 and 1.0 to 1.3 Gbit/s with sockets in runs in between, about a fifth
+less. A real radio is much slower, so usually it sets the limit. Recording needs more time for each packet and is not in these numbers.
 
 If a phone sends much at once, the kernel drops what the socket of N3 has no room for, and a connection can fall from Gbit/s to
 less than 10 Mbit/s. So the program asks for 4 MiB, and gets at most what `net.core.rmem_max` allows. The usual 208 KiB were enough on
