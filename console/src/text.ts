@@ -77,6 +77,10 @@ export function sentence(run: Run, row: number): string {
         : `A fault strikes ${nameOf(run, run.message[row] as number)} of ${node}: ${name}`;
     case kinds.measured:
       return `${node} is measured: ${name}`;
+    case kinds.step:
+      // Its name in the scenario is in its data, which is not in memory.
+      if (name === "Began") return "A step of the scenario begins";
+      return name === "Undone" ? "A step of the scenario is undone" : `A step of the scenario: ${name}`;
     default:
       return `${node}: ${run.kinds[run.kind[row] as number]} ${name}`;
   }

@@ -49,6 +49,8 @@ pub struct Limits {
     pub gnbs: u32,
     /// Faults in one run. Each looks at every message, or keeps a copy of the node that it restarts.
     pub faults: u32,
+    /// What the steps of one run tell its phones, one by one. Few lines can mean very many.
+    pub phone_steps: u32,
     /// Points on the way of a phone. Each phone keeps all of its way.
     pub points: u32,
     /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
@@ -72,6 +74,7 @@ impl Default for Limits {
             phones: 10_000,
             gnbs: 200,
             faults: 50,
+            phone_steps: 200_000,
             points: 1000,
             listed_gnbs: 5000,
             turns: 10_000,
@@ -92,6 +95,10 @@ enum Unary {
     DeleteRun,
     Play,
     Pause,
+    Step,
+    ForkRun,
+    SaveRun,
+    RestoreRun,
     ListNodes,
 }
 
@@ -105,11 +112,19 @@ impl Unary {
             "DeleteRun" => Self::DeleteRun,
             "Play" => Self::Play,
             "Pause" => Self::Pause,
+            "Step" => Self::Step,
+            "ForkRun" => Self::ForkRun,
+            "SaveRun" => Self::SaveRun,
+            "RestoreRun" => Self::RestoreRun,
             "ListNodes" => Self::ListNodes,
             _ => return None,
         })
     }
 }
+
+/// How many steps a run may make while somebody waits for the answer to a call. Usually, they take
+/// well below a millisecond.
+const STEPS: u32 = 100;
 
 /// The only call with a stream of answers.
 const STREAM_EVENTS: &str = "StreamEvents";
@@ -168,7 +183,31 @@ impl Control {
                 let _: api::HelloRequest = decode(request)?;
                 Ok(self.hello().encode_to_vec())
             }
-            Unary::CreateRun => self.create_run(&decode(request)?),
+            Unary::CreateRun => {
+                let api::CreateRunRequest { scenario } = decode(request)?;
+                self.add(|control| Run::new(&scenario, &control.limits))
+            }
+            Unary::RestoreRun => {
+                let api::RestoreRunRequest { snapshot } = decode(request)?;
+                self.add(|control| Run::restore(&snapshot, &control.limits))
+            }
+            Unary::ForkRun => {
+                let api::ForkRunRequest { run } = decode(request)?;
+                self.add(|control| control.run(&run)?.fork(&run))
+            }
+            Unary::SaveRun => {
+                let api::SaveRunRequest { run } = decode(request)?;
+                let snapshot = self.run(&run)?.save()?;
+                Ok(api::SavedRun { snapshot }.encode_to_vec())
+            }
+            Unary::Step => {
+                let request: api::StepRequest = decode(request)?;
+                let run = self.run_mut(&request.run)?;
+                run.step(request.to)?;
+                // Usually, it is there at once. Steps need no clock.
+                run.advance(Duration::ZERO, STEPS);
+                Ok(run.describe(request.run).encode_to_vec())
+            }
             Unary::ListRuns => {
                 let _: api::ListRunsRequest = decode(request)?;
                 let runs = self.runs.iter();
@@ -197,7 +236,7 @@ impl Control {
             Unary::Pause => {
                 let request: api::PauseRequest = decode(request)?;
                 let run = self.run_mut(&request.run)?;
-                run.pause();
+                run.pause()?;
                 Ok(run.describe(request.run).encode_to_vec())
             }
             Unary::ListNodes => {
@@ -284,13 +323,28 @@ impl Control {
         runs.filter_map(|run| run.advance(now, inputs)).min()
     }
 
+    /// Does the same, but only for runs that play with a speed. Whoever waited as long as
+    /// [`Control::advance`] said, or less, calls this before a call is answered. Otherwise, the
+    /// call finds these runs where they were before the wait, and one that it pauses loses that time.
+    pub fn keep_up(&mut self, now: Duration, inputs: u32) {
+        for run in self.runs.values_mut().filter(|run| run.has_speed()) {
+            run.advance(now, inputs);
+        }
+    }
+
     fn hello(&self) -> api::HelloResponse {
-        let capabilities = [api::Capability::CreateRuns, api::Capability::Play];
+        let capabilities = [
+            api::Capability::CreateRuns,
+            api::Capability::Play,
+            api::Capability::Fork,
+            api::Capability::Save,
+        ];
         let Limits {
             runs,
             phones,
             gnbs,
             faults,
+            phone_steps,
             points,
             listed_gnbs,
             turns,
@@ -308,6 +362,7 @@ impl Control {
                 phones,
                 gnbs,
                 faults,
+                phone_steps,
                 points,
                 listed_gnbs,
                 turns,
@@ -318,7 +373,8 @@ impl Control {
         }
     }
 
-    fn create_run(&mut self, request: &api::CreateRunRequest) -> Result<Vec<u8>, Error> {
+    /// Adds a run if there is room for one, and describes it.
+    fn add(&mut self, make: impl FnOnce(&Self) -> Result<Run, Error>) -> Result<Vec<u8>, Error> {
         if self.runs.len() >= self.limits.runs as usize {
             let message = format!(
                 "there are {} runs already, which is the limit. Delete one first",
@@ -326,7 +382,7 @@ impl Control {
             );
             return Err(Error::new(Code::ResourceExhausted, message));
         }
-        let run = Run::new(&request.scenario, &self.limits)?;
+        let run = make(self)?;
         self.last_run += 1;
         let described = run.describe(name(self.last_run));
         self.runs.insert(self.last_run, run);

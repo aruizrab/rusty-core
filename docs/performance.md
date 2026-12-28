@@ -177,8 +177,8 @@ of N3, too.
 
 Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
 [`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
-`arrival: {start: 0s, pattern: random, within: 1s}`, `open_session_after: 500ms`, `device: camera` and
-`real_packets: "100%"`.
+`open_session_after: 500ms`, `device: camera` and
+`real_packets: "100%"`. Its phones register at `0s` with `over: 1s`.
 
 ## Messages
 

@@ -222,7 +222,7 @@ impl Gnb {
             security_capabilities: context.capabilities,
             key,
             chaining_count,
-            ambr: context.ambr.unwrap_or(no_limit),
+            ambr: connection.limit.unwrap_or(no_limit),
             sessions: sessions.collect(),
             rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
         };
@@ -341,7 +341,7 @@ impl Gnb {
             return;
         }
         self.end_earlier_try(context.amf_ue_id, ctx);
-        (self.connections).expect(ran_ue_id, context.amf_ue_id, ctx.now());
+        (self.connections).expect(ran_ue_id, context.amf_ue_id, context.ambr, ctx.now());
         let (not_admitted, failed): (Vec<_>, Vec<_>) = refused.into_iter().unzip();
         let key = KGnb::from_bytes(*context.key.as_bytes());
         let command = rrc::HandoverCommand {
@@ -352,7 +352,6 @@ impl Gnb {
         let kept = Context::new(
             request.guami,
             context.security_capabilities,
-            Some(context.ambr),
             key,
             context.chaining_count,
         );

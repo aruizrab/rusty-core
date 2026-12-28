@@ -45,7 +45,8 @@
 //!   (issue #176).
 //! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
 //!   §8.4.6), and ignores what another says about that.
-//! - It does not limit the rate of packets, and treats all flows alike.
+//! - It knows how much the data sessions of a phone may use, but does not limit the rate of
+//!   packets, and treats all flows alike.
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).
 //! - It has no flows with a guaranteed rate, and a change of a session cannot remove a flow.
@@ -85,6 +86,7 @@ use rusty_core_codec::{
         self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
         NgSetupRequest, NodeName, PagingDrx, TunnelAddress, UplinkNasTransport, UserLocation,
     },
+    session::Ambr,
     traffic::Amount,
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
@@ -272,6 +274,12 @@ impl Gnb {
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.setup == Setup::Complete
+    }
+
+    /// The most that all data sessions of a phone may use together, if the AMF said so.
+    #[must_use]
+    pub fn limit(&self, phone: NodeId) -> Option<Ambr> {
+        self.connections.of_phone(phone)?.limit
     }
 
     /// The data sessions of a phone that are set up, in the order of their numbers.

@@ -23,6 +23,7 @@ are costly to change.
   the last fault or misbehavior behind it, and this one can name another. Nothing is guessed from
   how an event looks, so what has no trail of causes has no label. One number for each row is
   enough for that, and the recorder only remembers events that can still cause others.
+  A limit or a rate that a fault changed is [the one exception](0022-limits-and-congestion.md#labels).
 - **Every recorded run has its events.** A run without them has no complete record, and later
   features build on them. Until 2026-12-27 they were always in both formats. Since then a scenario
   chooses Parquet, JSONL or both, and gets Parquet if it does not say

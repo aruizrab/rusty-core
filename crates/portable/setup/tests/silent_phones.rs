@@ -12,7 +12,7 @@ use rusty_core_ue as ue;
 /// A phone that sleeps nearly all the time. The core waits for it for five minutes, and gives it
 /// up after five more.
 const SLEEPY: &str = r#"
-format: 1
+format: 2
 seed: 1
 network:
   plmn: 999-70
@@ -27,10 +27,10 @@ phones:
   phone-1:
     supi: imsi-999700000000001
     gnb: gnb-1
-timeline:
-  - {at: 1s, do: register, phone: phone-1}
 capture: {interfaces: []}
 stop: {at: 20min}
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
 "#;
 
 /// When the phone updated its registration, and when it was given up.
@@ -75,8 +75,8 @@ fn a_sleeping_phone_stays_registered() {
 
 #[test]
 fn a_phone_that_is_out_of_reach_is_given_up() {
-    let faults = "faults:\n  tunnel: {at: 3min, do: drop, interface: radio}\n";
-    let log = run(&format!("{SLEEPY}{faults}"));
+    let fault = "  tunnel: {at: 3min, who: {interface: radio}, do: drop}\n";
+    let log = run(&format!("{SLEEPY}{fault}"));
     assert_eq!(log.updated.len(), 2);
     let [at] = log.given_up[..] else {
         panic!("not given up once: {:?}", log.given_up);

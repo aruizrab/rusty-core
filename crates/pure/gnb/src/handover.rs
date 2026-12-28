@@ -616,7 +616,8 @@ impl Gnb {
             self.refuse_phone(amf_ue_id, FAILED, ignored, ctx);
             return;
         }
-        self.connections.expect(ran_ue_id, amf_ue_id, ctx.now());
+        self.connections
+            .expect(ran_ue_id, amf_ue_id, request.ue_ambr, ctx.now());
         let key = key_from(&request.security_context, here);
         let identity = self.await_phone(ran_ue_id, &key, ctx);
         let command = rrc::HandoverCommand {
@@ -679,7 +680,6 @@ impl Gnb {
         let context = Context::new(
             request.guami,
             request.security_capabilities,
-            Some(request.ue_ambr),
             key,
             request.security_context.chaining_count,
         );

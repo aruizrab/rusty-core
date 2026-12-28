@@ -60,6 +60,9 @@ impl Gnb {
             Ngap::InitialContextSetupRequest(request) => {
                 self.set_up_context(request, ignored, ctx);
             }
+            Ngap::UeContextModificationRequest(request) => {
+                self.modify_context(&request, ignored, ctx);
+            }
             Ngap::UeContextReleaseCommand(command) => {
                 self.release_by_command(&command, ignored, ctx);
             }
@@ -289,7 +292,6 @@ impl Gnb {
             let context = Context::new(
                 request.guami,
                 request.security_capabilities,
-                None,
                 KGnb::from_bytes(*request.key.as_bytes()),
                 ChainingCount::default(),
             );
