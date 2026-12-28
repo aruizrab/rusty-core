@@ -115,6 +115,8 @@ says how a new section is made.
   not `NoAnswer`, or `NoUserPlane` for pings and traffic.
 - A phone that left, was refused or should register again ends its connection by itself after 10 seconds, if it misses
   that the network has ended it. In the events of a run, its timer `PowerOff` is now `Release`.
+- The last line of `sim` no longer counts phones as registered that the core has forgotten in a restart, and the control
+  API counts neither these nor those that the core has given up.
 
 ## [0.3.0] - 2026-12-28
 
