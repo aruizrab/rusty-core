@@ -24,7 +24,8 @@ npm run build     # Write the page to dist/.
 - `src/core` speaks the [control API](../docs/control-api.md) with a core. `browser.ts` reaches the one in the page. `live.ts` keeps it a little ahead of
   the playback, and hands its events in pieces to the worker, which reads them as it does a recorded run.
 - `src/canvas` is the network with its playback. It takes only a run, so another page can show it alone: `showNetwork` in
-  `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md). It takes the element,
+  `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md). A content security policy of
+  that page has to allow workers from `blob:`, and then covers the worker too. It takes the element,
   the files as `{ name, parquet }` or `{ name, jsonl }` with a `File` each, and the name of the phone to follow first.
 - `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
   `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.

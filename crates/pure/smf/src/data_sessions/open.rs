@@ -25,7 +25,7 @@ use super::{
     encode, update_error,
 };
 use crate::{
-    Event, NoUpf, NotSent, Smf, Timer, UpfReason,
+    DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
     policy::{self, Anchor, Refusal, Terms, Wish},
     pool::Pool,
     rules::{self, PlaneChange},
@@ -34,8 +34,9 @@ use crate::{
 /// How long the UDM and the PCF may take together. Our choice: shorter than a phone waits for the network
 /// (T3580, 16 seconds), so that it is told before it asks again.
 const UDM_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a session that needs another UPF, or one that restarted, goes on trying. Our choice, for
-/// the same reason. The end keeps UPFs that always lose it from making the SMF ask for ever.
+/// After this time, a session that needs another UPF, or one that restarted, makes no new try. Our
+/// choice, for the same reason, although the last try can take longer than the phone waits. The end keeps
+/// UPFs that always lose it from making the SMF ask for ever.
 const PATIENCE: Duration = Duration::from_secs(15);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
@@ -276,8 +277,8 @@ impl Smf {
             nsmf::Error::InsufficientResources,
             SmCause::InsufficientSliceAndDnnResources,
         );
-        let chosen = self.choose_upf(session, |upf| self.is_associated(upf));
-        let chosen = chosen.ok_or(failure)?;
+        let (network, sessions) = self.network_of(session).ok_or(failure)?;
+        let chosen = network.anchor_for(session.gnb, |upf| self.is_associated(upf), sessions);
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
             let (supi, session) = (session.supi, session.session);
@@ -371,30 +372,29 @@ impl Smf {
         }
     }
 
-    /// Chooses among the UPFs that are like this. `None` if the SMF does not know the network.
-    fn choose_upf(
+    /// The network of a session, and how many sessions each UPF has there.
+    fn network_of(
         &self,
         session: &DataSession,
-        is_usable: impl Fn(NodeId) -> bool,
-    ) -> Option<Result<(&Anchor, UpfReason), NoUpf>> {
+    ) -> Option<(&DataNetwork, impl Fn(NodeId) -> usize + use<'_>)> {
         let networks = self.config.networks.get(&session.slice)?;
         let network = networks.get(&session.dnn)?;
         let pools = self.data_sessions.pools.get(&session.slice);
         let pools = pools.and_then(|pools| pools.get(&session.dnn));
-        let sessions = |upf| {
+        let sessions = move |upf| {
             pools
                 .and_then(|pools| pools.get(&upf))
                 .map_or(0, Pool::used)
         };
-        Some(network.anchor_for(session.gnb, is_usable, sessions))
+        Some((network, sessions))
     }
 
-    /// Whether no UPF can take a session now, but one that restarted soon can.
     fn has_to_wait(&self, id: SmContextRef) -> bool {
-        self.data_sessions.contexts.get(&id).is_some_and(|session| {
-            let has_upf = |chosen| matches!(chosen, Some(Ok(_)));
-            !has_upf(self.choose_upf(session, |upf| self.is_associated(upf)))
-                && has_upf(self.choose_upf(session, |upf| self.returning.contains(&upf)))
+        let session = self.data_sessions.contexts.get(&id);
+        let network = session.and_then(|session| Some((session.gnb, self.network_of(session)?)));
+        network.is_some_and(|(gnb, (network, sessions))| {
+            let works = |upf| self.is_associated(upf);
+            network.has_to_wait(gnb, works, |upf| self.returning.contains(&upf), sessions)
         })
     }
 

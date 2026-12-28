@@ -70,7 +70,12 @@ impl RadioSession {
 /// lost and others only slow. So the AMF waits until the gNB has confirmed a release first. All
 /// answers to earlier setups have come by then, or never will.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RadioSessions(SmallMap<PduSessionId, RadioSession>);
+pub(crate) struct RadioSessions {
+    sessions: SmallMap<PduSessionId, RadioSession>,
+    /// What the gNB said that it let go, until it answers about a session with the same number. If
+    /// it refuses to set that up, its notice was about an earlier one, and it still has the session.
+    let_go: Vec<PduSessionId>,
+}
 
 impl RadioSessions {
     /// A gNB has these sessions, although it was not told to set them up one by one.
@@ -83,12 +88,15 @@ impl RadioSessions {
             };
             radio.insert(*session, there);
         }
-        Self(radio)
+        Self {
+            sessions: radio,
+            let_go: Vec::new(),
+        }
     }
 
     /// Records that the gNB was told to do something.
     pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client, now: Time) {
-        let mut radio = self.0.remove(&session).unwrap_or_default();
+        let mut radio = self.sessions.remove(&session).unwrap_or_default();
         radio
             .pending
             .retain(|told| now.since(told.since) < ANSWER_LOST);
@@ -100,13 +108,13 @@ impl RadioSessions {
         if task == Task::Release {
             radio.next = None;
         }
-        self.0.insert(session, radio);
+        self.sessions.insert(session, radio);
     }
 
     /// The gNB was told to release the session, and gets it again after that. Nobody wants to know
     /// any more how earlier setups went.
     pub(crate) fn set_up_next(&mut self, session: PduSessionId, next: Delivery) {
-        if let Some(radio) = self.0.get_mut(&session) {
+        if let Some(radio) = self.sessions.get_mut(&session) {
             for told in &mut radio.pending {
                 if told.task == Task::SetUp {
                     told.client = Client::Amf;
@@ -118,36 +126,63 @@ impl RadioSessions {
 
     /// What was to come after the release, if there is something.
     pub(crate) fn take_next(&mut self, session: PduSessionId) -> Option<Delivery> {
-        let next = self.0.get_mut(&session)?.next.take()?;
+        let next = self.sessions.get_mut(&session)?.next.take()?;
         Some(*next)
     }
 
     /// Whether the gNB was told to do something about a session, and can still be at it.
     pub(crate) fn is_under_way(&self, session: PduSessionId, now: Time) -> bool {
-        let last = self.0.get(&session).and_then(|radio| radio.pending.back());
+        let last = self
+            .sessions
+            .get(&session)
+            .and_then(|radio| radio.pending.back());
         last.is_some_and(|told| now.since(told.since) < ANSWER_TIMEOUT)
     }
 
     /// Forgets the sessions, because the connection ends. Returns them, also those that the
     /// gNB has not answered for.
     pub(crate) fn take(&mut self) -> Vec<PduSessionId> {
-        let all = core::mem::take(&mut self.0);
+        let all = core::mem::take(self).sessions;
         all.keys().copied().collect()
     }
 
     /// The gNB lets go of a session by itself.
     pub(crate) fn lost(&mut self, session: PduSessionId) {
-        self.0.remove(&session);
+        self.sessions.remove(&session);
+    }
+
+    /// Whether it is news if the gNB lets a session go without being told to. If it was told to
+    /// release the session as well, that goes on as if nothing had happened.
+    pub(crate) fn can_let_go(&self, session: PduSessionId) -> bool {
+        let radio = self.sessions.get(&session);
+        radio.is_some_and(|radio| {
+            let is_release = |told: &Pending| told.task == Task::Release;
+            radio.is_set_up() && !radio.pending.iter().any(is_release)
+        })
+    }
+
+    /// The gNB let a session go without being told to. Returns whether that is news.
+    pub(crate) fn let_go(&mut self, session: PduSessionId) -> bool {
+        let is_news = self.can_let_go(session);
+        if is_news {
+            self.sessions.remove(&session);
+            if !self.let_go.contains(&session) {
+                self.let_go.push(session);
+            }
+        }
+        is_news
     }
 
     /// The sessions that the gNB has, or will have.
     pub(crate) fn set_up(&self) -> Vec<PduSessionId> {
-        let there = self.0.iter().filter(|(_, radio)| radio.is_set_up());
+        let there = self.sessions.iter().filter(|(_, radio)| radio.is_set_up());
         there.map(|(session, _)| *session).collect()
     }
 
     pub(crate) fn is_set_up(&self, session: PduSessionId) -> bool {
-        self.0.get(&session).is_some_and(RadioSession::is_set_up)
+        self.sessions
+            .get(&session)
+            .is_some_and(RadioSession::is_set_up)
     }
 
     /// Records an answer of the gNB. Returns who wants to know it, or `None` if the gNB was
@@ -158,18 +193,20 @@ impl RadioSessions {
         task: Task,
         succeeded: bool,
     ) -> Option<Client> {
-        let radio = self.0.get_mut(&session)?;
+        let radio = self.sessions.get_mut(&session)?;
         let position = radio.pending.iter().position(|told| told.task == task)?;
         // The gNB never answered what came before.
         let told = radio.pending.drain(..=position).next_back()?;
+        let was_let_go = self.let_go.contains(&session);
+        self.let_go.retain(|other| *other != session);
         match task {
             // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4).
-            Task::SetUp => radio.is_there |= succeeded,
+            Task::SetUp => radio.is_there |= succeeded || was_let_go,
             Task::Modify => {}
             Task::Release => radio.is_there = false,
         }
         if radio.pending.is_empty() && !radio.is_there && radio.next.is_none() {
-            self.0.remove(&session);
+            self.sessions.remove(&session);
         }
         Some(told.client)
     }

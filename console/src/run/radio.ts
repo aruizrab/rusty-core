@@ -1,6 +1,6 @@
 // Where gNBs and phones are, what phones receive there, and how they were handed over. The columns do not say
 // it, only `data` does, see docs/datasets.md.
-import { members } from "./json.ts";
+import { copied, members, parsed } from "./json.ts";
 import { kindNumber as kinds, NONE, type Run } from "./run.ts";
 import type { Source } from "./source.ts";
 
@@ -9,6 +9,9 @@ export interface Position {
   x: number;
   y: number;
 }
+
+/** With more gNBs than this, their marks would cover each other on the map. */
+export const MOST_SITES = 40;
 
 /** A gNB with its place. */
 export interface Site extends Position {
@@ -82,7 +85,7 @@ export function siteOf(node: number, data: string): Site | undefined {
 // biome-ignore lint/suspicious/noExplicitAny: What is in it is checked where it is used.
 function parse(text: string | undefined): any {
   try {
-    return JSON.parse(text ?? "null");
+    return parsed(text ?? "null");
   } catch {
     return undefined;
   }
@@ -92,7 +95,7 @@ function parse(text: string | undefined): any {
 function innermost(value: unknown): string | undefined {
   let inner = value;
   for (let depth = 0; depth < 8 && typeof inner === "object" && inner !== null; depth++) [inner] = Object.values(inner);
-  return typeof inner === "string" ? inner.slice(0, 80) : undefined;
+  return typeof inner === "string" ? copied(inner.slice(0, 80)) : undefined;
 }
 
 /** A whole number that has room in the columns. The file can come from a stranger. */
