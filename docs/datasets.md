@@ -304,6 +304,10 @@ at its last limit, because its packets went one after the other. The part arrive
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
 
+A phone can drop a connection and connect to the same gNB again while something from the old connection is still on its
+way. So the first message of the new one has a number, `attempt` in `data`, and the gNB first answers `Heard` with it on
+`radio`. The phone ignores whatever arrives before that.
+
 ### Where phones are
 
 A phone of a group that [moves](scenarios.md#movement) reports `Measured` at regular times, from when it
