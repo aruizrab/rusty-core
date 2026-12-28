@@ -305,6 +305,17 @@ impl Plan<'_> {
                 let revert = (!is_replaced).then(|| pcf::Command::Revert { slice }.into());
                 Some((PCF, revert))
             }
+            What::ChangePhoneRate(rate) => {
+                let limit = pcf::Limit {
+                    uplink: rate.uplink,
+                    downlink: rate.downlink,
+                };
+                happens(Happens::Told(PCF, pcf::Command::LimitPhones(limit).into()));
+                // A rate that starts at the same moment replaces this one.
+                let is_replaced = step.end().is_some_and(|end| self.limits_phones_at(end));
+                let revert = (!is_replaced).then(|| pcf::Command::EndLimit.into());
+                Some((PCF, revert))
+            }
         };
         if let (Some(end), Some((node, command))) = (step.end(), undo)
             && end < self.scenario.stop.at
@@ -330,6 +341,12 @@ impl Plan<'_> {
             step.at == at
                 && matches!(&step.what, What::ChangePolicy(other) if other.slice == change.slice)
         })
+    }
+
+    /// Whether phones get another rate then.
+    fn limits_phones_at(&self, at: std::time::Duration) -> bool {
+        let mut steps = self.scenario.timeline.values();
+        steps.any(|step| step.at == at && matches!(step.what, What::ChangePhoneRate(_)))
     }
 }
 

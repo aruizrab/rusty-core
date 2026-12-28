@@ -238,14 +238,14 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
 | `for` | After how long the change ends | It stays |
 | `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `downlink` | The most that it may receive | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. The changes of one slice may not overlap, but one can start when another
-ends. Without such a step, data sessions may do the same as without a PCF.
+A change of a slice needs at least one of the last three. The changes of one slice may not overlap, but one can start
+when another ends. Without such a step, data sessions may do the same as without a PCF.
 
 - A data session that opens during a change has it from the start.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
@@ -255,6 +255,22 @@ ends. Without such a step, data sessions may do the same as without a PCF.
   of its slice.
 - **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
   alike.
+
+The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
+That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
+
+```yaml
+  slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
+```
+
+`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+has no `slice`, and two of them may not overlap. It counts for all phones, and their gNB learns it: with the first data
+session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
+`PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
+gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
+the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
+phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
+which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
@@ -308,7 +324,7 @@ What `do` can say depends on `who`:
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a host in the data network |
-| `replay`, `flood`, `malformed`, `wrong_keys` | [misbehaves](#misbehaving-phones) |
+| `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
 
@@ -373,6 +389,7 @@ A phone can also do what no honest one does. Try
 | `flood` | requests to be registered, each on a new connection, without ever answering |
 | `malformed` | messages with random damage or of random octets, most of them with valid protection (but then never a request to leave), and such packets if it has a data session |
 | `wrong_keys` | messages that make sense, but are protected with keys that the core does not have |
+| `take_over` | claims that it comes from another gNB, to get the connection of a phone that is [handed over](#movement) at this moment. It tries every identity that the gNB can have given such a phone, but does not have its key |
 
 | Key | Says | If absent |
 |---|---|---|
@@ -385,6 +402,11 @@ timeline:
   break: {at: 5s, who: phone-1, do: malformed, every: 20ms, times: 500}
   join-again: {at: 20s, who: phone-1, do: register}
 ```
+
+Without faults, messages take no time, so a phone that is handed over arrives in the same instant in which the gNB
+expects it. For `take_over` to meet it on its way, a fault has to delay it, as in
+[`stolen-handover.yaml`](../scenarios/stolen-handover.yaml). A gNB that refuses a claim to a connection because of the
+key reports `ArrivalRefused`.
 
 A phone can misbehave at any time, also before it registers. It stops early when it has to
 `register`, `deregister` or `switch_off`, or misbehave in another way. If it sent
@@ -565,6 +587,9 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
+The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
+§6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.
+
 <a id="xn"></a>
 
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
@@ -688,7 +713,8 @@ These four also have more keys of their own:
 
 A few things to know:
 
-- `change` does not work on `sbi`, because these messages have no octets yet.
+- `change` does not work on `sbi`, because these messages have no octets yet. On `radio` it changes only the messages
+  between phones and the core (NAS) and IP packets, not what a phone and a gNB say to each other.
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
@@ -703,9 +729,9 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers which slices are away. The PCF also remembers the changes and which data sessions are open. Messages that
-  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
-  connection the next time.
+  The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
+  which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
+  phone only learns that its gNB restarted when it uses its connection the next time.
 
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or

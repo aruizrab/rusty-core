@@ -48,7 +48,7 @@ impl Log {
             Uplink::Connect { nas, .. } => Some((true, &nas.0[..])),
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
             Uplink::HearsBetter(_)
-            | Uplink::Arrive(_)
+            | Uplink::Arrive { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release
@@ -101,6 +101,7 @@ fn messages_go_out_at_their_times_and_no_more_than_asked_for() {
         Misbehavior::Flood,
         Misbehavior::Malformed,
         Misbehavior::WrongKeys,
+        Misbehavior::TakeOver,
     ] {
         let mut bench = Bench::registered();
         let start = bench.sim.now();
@@ -182,6 +183,22 @@ fn malformed_messages_are_of_every_kind() {
     assert!(authentic > 220, "{authentic}");
     // Some damage does not make a message unreadable, which only makes it strange.
     assert!(readable > 0 && readable < authentic, "{readable}");
+}
+
+/// Each of these messages claims to be from another phone, and none has the same code.
+#[test]
+fn a_phone_that_wants_a_connection_of_another_tries_every_number() {
+    let mut bench = Bench::registered();
+    let log = misbehave(&mut bench.sim, Misbehavior::TakeOver, 100, 2);
+    let mut codes = std::collections::BTreeSet::new();
+    for ((_, uplink), number) in log.sent.iter().zip(1..) {
+        let Uplink::Arrive { identity, code } = uplink else {
+            panic!("{uplink:?}");
+        };
+        assert_eq!(*identity, number);
+        codes.insert(*code);
+    }
+    assert_eq!(codes.len(), 100);
 }
 
 #[test]

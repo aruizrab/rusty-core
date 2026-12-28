@@ -73,7 +73,7 @@ pub enum Message {
     Nausf(nausf::Message),
     /// Between the AMF and the NSSF.
     Nnssf(nnssf::Message),
-    /// Between an SMF and the PCF.
+    /// Between the PCF and an SMF or the AMF.
     Npcf(npcf::Message),
     /// Between the AMF and an SMF, about its sessions.
     Nsmf(nsmf::Message),
@@ -154,7 +154,12 @@ impl HideKeys for Message {
                             five_qi: _,
                         },
                 }
-                | pcf::Command::Revert { slice: _ },
+                | pcf::Command::Revert { slice: _ }
+                | pcf::Command::LimitPhones(pcf::Limit {
+                    uplink: _,
+                    downlink: _,
+                })
+                | pcf::Command::EndLimit,
             ) => self.clone(),
         }
     }
@@ -341,6 +346,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
+        Message::Npcf(message) => Some(amf::Message::Npcf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
@@ -354,7 +360,6 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::Command(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::Npcf(_)
         | Message::PcfCommand(_) => None,
     }
 }
@@ -636,13 +641,14 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
         Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         } => ue::Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         },
+        Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
@@ -658,13 +664,14 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
         ue::Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         } => Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         },
+        ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
@@ -681,6 +688,7 @@ impl From<amf::Message> for Message {
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Nnssf(message) => Self::Nnssf(message),
+            amf::Message::Npcf(message) => Self::Npcf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
         }
@@ -812,7 +820,7 @@ impl From<ue::Message> for Message {
                     packet,
                 },
                 ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-                ue::Uplink::Arrive(identity) => Uplink::Arrive(identity),
+                ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
                 ue::Uplink::Listen(identity) => Uplink::Listen(identity),
                 ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
                 ue::Uplink::Release => Uplink::Release,

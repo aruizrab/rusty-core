@@ -54,6 +54,7 @@ fn subscriber(sqn: u64) -> Subscriber {
             sqn: sqn.try_into().unwrap(),
         },
         slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+        ue_ambr: session_data().ambr,
         data_networks: SmallMap::from([(
             "1".parse().unwrap(),
             SmallMap::from([("internet".parse().unwrap(), session_data())]),
@@ -385,6 +386,7 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
     let stranger = "imsi-999700000000002".parse().unwrap();
     let data = AccessData {
         slices: subscriber(0).slices,
+        ue_ambr: subscriber(0).ue_ambr,
     };
     for (supi, registered, known) in [
         (supi(), Ok(()), Ok(data)),
