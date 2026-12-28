@@ -9,7 +9,7 @@ use std::{
 use rusty_core_codec::traffic::Amount;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{NamedStep, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
+use rusty_core_setup::{AnyNode, Event, Message, Missing, Simulation, Timer, outside_name};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
@@ -140,7 +140,10 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Wrong) {
         }
     }
     failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
-    let missed = expected.missed.iter();
+    // Those that only wait for one of the others come last, because some places show just the first.
+    let mut missed: Vec<_> = expected.missed.iter().collect();
+    missed.sort_by_key(|(_, why)| matches!(why, Missing::Step(_)));
+    let missed = missed.into_iter();
     let steps = missed.map(|(step, why)| format!("step {step} never began, {}", missing(why)));
     let wrong = Wrong {
         steps: steps.collect(),

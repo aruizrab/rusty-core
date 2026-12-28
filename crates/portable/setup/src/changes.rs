@@ -77,16 +77,19 @@ impl Changes {
         let others = self.withdrawals.iter();
         let others = others.filter(|(_, other, _)| *other == slice);
         let others: Option<Vec<_>> = others.map(|(.., areas)| areas.as_ref()).collect();
-        // Otherwise, another one takes it away everywhere.
-        let others = others?;
-        let Some(mut areas) = areas else {
-            return Some(nssf::Command::Restore { slice, areas: None });
+        // Without a list, another one takes it away everywhere.
+        let away: BTreeSet<Tac> = others?.into_iter().flatten().copied().collect();
+        let (areas, except) = match areas {
+            None => (None, away),
+            Some(areas) => {
+                let back: BTreeSet<Tac> = areas.difference(&away).copied().collect();
+                (Some((!back.is_empty()).then_some(back)?), BTreeSet::new())
+            }
         };
-        areas.retain(|area| !others.iter().any(|other| other.contains(area)));
-        let areas = (!areas.is_empty()).then_some(areas)?;
         Some(nssf::Command::Restore {
             slice,
-            areas: Some(areas),
+            areas,
+            except,
         })
     }
 
@@ -112,37 +115,68 @@ mod tests {
         areas.iter().map(|area| Tac::new(*area).unwrap()).collect()
     }
 
-    /// Two steps take a slice away, and end in the order `ends`. The areas are those in which it
-    /// comes back each time, or everywhere if that is `Some(&[])`.
-    fn check(both: [Option<&[u32]>; 2], ends: [u32; 2], back: [Option<&[u32]>; 2]) {
-        let slice = "2".parse().unwrap();
-        let mut changes = Changes::default();
-        for (areas, number) in both.into_iter().zip(0..) {
-            let areas = areas.map(self::areas);
-            let told = changes.begin(number, &Setting::Away(slice, areas.clone()));
-            assert_eq!(told, nssf::Command::Withdraw { slice, areas }.into());
-        }
-        for (step, back) in ends.into_iter().zip(back) {
-            let command = back.map(|back| {
-                let areas = (!back.is_empty()).then(|| areas(back));
-                nssf::Command::Restore { slice, areas }.into()
-            });
-            assert_eq!(changes.end(step), command, "{both:?} {ends:?}");
+    /// Where the slice is away, for the NSSF: whether everywhere, and else in which areas.
+    fn obey(state: &mut (bool, BTreeSet<Tac>), message: Message) {
+        match message {
+            Message::NssfCommand(nssf::Command::Withdraw { areas, .. }) => match areas {
+                Some(areas) => state.1.extend(areas),
+                None => state.0 = true,
+            },
+            Message::NssfCommand(nssf::Command::Restore { areas, except, .. }) => match areas {
+                Some(areas) => state.1.retain(|area| !areas.contains(area)),
+                None => *state = (false, except),
+            },
+            other => panic!("{other:?}"),
         }
     }
 
+    /// Three steps take a slice away in all kinds of areas, and end in every order.
     #[test]
-    fn a_slice_comes_back_once_nothing_takes_it_away() {
-        const EVERYWHERE: Option<&[u32]> = Some(&[]);
-        check([None, None], [0, 1], [None, EVERYWHERE]);
-        check([None, None], [1, 0], [None, EVERYWHERE]);
-        check([None, Some(&[1])], [0, 1], [EVERYWHERE, Some(&[1])]);
-        check([None, Some(&[1])], [1, 0], [None, EVERYWHERE]);
-        check(
-            [Some(&[1, 2]), Some(&[2])],
-            [0, 1],
-            [Some(&[1]), Some(&[2])],
-        );
+    fn a_slice_is_away_exactly_while_a_step_takes_it_away() {
+        const ORDERS: [[u32; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let slice = "2".parse().unwrap();
+        let kinds = [None, Some(&[1][..]), Some(&[2]), Some(&[1, 2])].map(|kind| kind.map(areas));
+        for number in 0..kinds.len().pow(3) {
+            let steps = [number % 4, number / 4 % 4, number / 16].map(|kind| kinds[kind].clone());
+            for order in ORDERS {
+                let mut changes = Changes::default();
+                let mut state = (false, BTreeSet::new());
+                for (step, areas) in (0..).zip(&steps) {
+                    let setting = Setting::Away(slice, areas.clone());
+                    obey(&mut state, changes.begin(step, &setting));
+                }
+                for (ended, step) in (1..).zip(order) {
+                    let before = state.clone();
+                    let told = changes.end(step);
+                    let is_told = told.is_some();
+                    if let Some(message) = told {
+                        obey(&mut state, message);
+                    }
+                    let is_away = |(everywhere, areas): &(bool, BTreeSet<Tac>), area| {
+                        *everywhere || areas.contains(&Tac::new(area).unwrap())
+                    };
+                    for area in [1, 2, 3] {
+                        let area_id = Tac::new(area).unwrap();
+                        let still = order[ended..].iter().any(|step| {
+                            let areas = &steps[*step as usize];
+                            areas.as_ref().is_none_or(|areas| areas.contains(&area_id))
+                        });
+                        assert_eq!(is_away(&state, area), still, "{steps:?} {order:?} {ended}");
+                    }
+                    // It says something exactly if something comes back.
+                    let is_different =
+                        (1..4).any(|area| is_away(&before, area) != is_away(&state, area));
+                    assert_eq!(is_told, is_different, "{steps:?} {order:?} {ended}");
+                }
+            }
+        }
     }
 
     #[test]

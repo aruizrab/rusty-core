@@ -197,16 +197,26 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::Revert { slice }) => {
             format!("command to end the change for slice {slice}")
         }
-        Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
+        Message::NssfCommand(command) => nssf_command_name(command),
+    }
+}
+
+fn nssf_command_name(command: &nssf::Command) -> String {
+    match command {
+        nssf::Command::Withdraw { slice, areas } => {
             format!(
                 "command to take slice {slice} away {}",
                 places(areas.as_ref())
             )
         }
-        Message::NssfCommand(nssf::Command::Restore { slice, areas }) => {
+        nssf::Command::Restore {
+            slice,
+            areas,
+            except,
+        } => {
             format!(
                 "command to bring slice {slice} back {}",
-                places(areas.as_ref())
+                places_except(areas.as_ref(), except)
             )
         }
     }
@@ -287,6 +297,15 @@ fn places(areas: Option<&BTreeSet<Tac>>) -> String {
     match areas {
         Some(areas) => format!("in area {}", list(areas)),
         None => "everywhere".to_owned(),
+    }
+}
+
+fn places_except(areas: Option<&BTreeSet<Tac>>, except: &BTreeSet<Tac>) -> String {
+    let places = places(areas);
+    if except.is_empty() {
+        places
+    } else {
+        format!("{places} except in area {}", list(except))
     }
 }
 
@@ -652,8 +671,15 @@ fn nssf_event(event: &nssf::Event) -> String {
         nssf::Event::SliceWithdrawn { slice, areas } => {
             format!("took slice {slice} away {}", places(areas.as_ref()))
         }
-        nssf::Event::SliceRestored { slice, areas } => {
-            format!("brought slice {slice} back {}", places(areas.as_ref()))
+        nssf::Event::SliceRestored {
+            slice,
+            areas,
+            except,
+        } => {
+            format!(
+                "brought slice {slice} back {}",
+                places_except(areas.as_ref(), except)
+            )
         }
         nssf::Event::Refused(error) => format!("refused a request: {error:?}"),
         nssf::Event::Ignored => "ignored a message that it does not expect".to_owned(),

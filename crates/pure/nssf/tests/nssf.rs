@@ -180,11 +180,16 @@ impl Network {
     }
 
     fn restore(&mut self, sst: u8, areas: Option<&[u32]>) -> Log {
-        let (slice, areas) = (slice(sst), set_of(areas));
-        self.send(
-            OPERATOR,
-            Message::Command(Command::Restore { slice, areas }),
-        )
+        self.restore_except(sst, areas, &[])
+    }
+
+    fn restore_except(&mut self, sst: u8, areas: Option<&[u32]>, except: &[u32]) -> Log {
+        let command = Command::Restore {
+            slice: slice(sst),
+            areas: set_of(areas),
+            except: except.iter().copied().map(tac).collect(),
+        };
+        self.send(OPERATOR, Message::Command(command))
     }
 }
 
@@ -320,8 +325,21 @@ fn an_amf_hears_when_a_slice_goes_and_comes_back() {
     let restored = Event::SliceRestored {
         slice: slice(1),
         areas: None,
+        except: BTreeSet::new(),
     };
     assert_eq!(log.reported, [restored]);
+    assert_eq!(told(&log), there(&[(1, &[1, 2, 3]), (2, &[1])]));
+}
+
+#[test]
+fn a_slice_comes_back_except_in_some_areas() {
+    let mut network = Network::with_amf();
+    network.withdraw(1, Some(&[1]));
+    network.withdraw(1, None);
+    // Area 1 was taken away on its own too, but only what is named stays away.
+    let log = network.restore_except(1, None, &[2]);
+    assert_eq!(told(&log), there(&[(1, &[1, 2, 3])]));
+    let log = network.restore(1, Some(&[2]));
     assert_eq!(told(&log), there(&[(1, &[1, 2, 3]), (2, &[1])]));
 }
 
