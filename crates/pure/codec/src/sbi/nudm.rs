@@ -174,7 +174,12 @@ impl HideKeys for Message {
             })
             | Self::GetAccessDataResponse(Response {
                 id: _,
-                result: Ok(AccessData { slices: _ }) | Err(_),
+                result:
+                    Ok(AccessData {
+                        slices: _,
+                        ue_ambr: _,
+                    })
+                    | Err(_),
             })
             | Self::GetSessionData(Request {
                 id: _,
@@ -384,6 +389,10 @@ impl Operation for GetAccessData {
 pub struct AccessData {
     /// The slices that it may use.
     pub slices: SubscribedSlices,
+    /// `subscribedUeAmbr`: the most that all its sessions may use together, if there is such a
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ue_ambr: Option<Ambr>,
 }
 
 /// Asks which sessions a phone may have with one data network in one slice:
