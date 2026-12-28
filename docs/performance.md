@@ -165,15 +165,15 @@ above and in the next section are for one thread. These are for the whole progra
 
 | Recorded run | One thread | Two threads | Memory |
 |---|---|---|---|
-| 100,000 phones as above, everything recorded | 72 s | 41 s | 998 and 1,004 MiB |
-| [`first-dataset.yaml`](../scenarios/first-dataset.yaml) | 1.2 to 1.4 s | 0.8 s | 41 and 62 MiB |
-| 200 cameras as below, Parquet | 7.7 to 8.6 s | 6.6 to 6.9 s | 43 and 65 MiB |
-| 200 cameras as below, Parquet, N2, N3 and N4 | 9.3 to 9.5 s | 7.2 to 7.5 s | 44 and 66 MiB |
+| 100,000 phones as above, everything recorded | 52 s | 33 s | 995 and 1,001 MiB |
+| [`first-dataset.yaml`](../scenarios/first-dataset.yaml) | 0.9 s | 0.7 s | 42 and 60 MiB |
+| 200 cameras as below, Parquet | 6.0 to 6.7 s | 4.2 to 5.0 s | 46 and 69 MiB |
+| 200 cameras as below, Parquet, N2, N3 and N4 | 7.9 to 8.2 s | 5.4 to 5.5 s | 46 and 68 MiB |
 
 With much traffic, the recording takes longer than the run, which then waits for it. Copying the packets for the other
 thread also costs something: both together need up to a third more processor time. With one processor there is no second thread.
 
-Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz, the first line once and
+Measured on 28 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.3 GHz, the first line once and
 the others twice. To get the numbers for one thread, start the program with `taskset -c 0`.
 
 ## Recording traffic
@@ -300,21 +300,21 @@ The same connection with ordinary sockets, on another machine than above:
 
 | Recorded | From the phone | To the phone | Events that are missing |
 |---|---|---|---|
-| Nothing | 1.7 to 1.8 Gbit/s | 1.5 to 1.7 Gbit/s | |
-| The events | 1.5 to 1.6 Gbit/s | 1.3 to 1.4 Gbit/s | None |
-| The same with `allow_gaps: true` | 1.3 to 1.6 Gbit/s | 1.1 to 1.4 Gbit/s | None to 13% |
-| The events, N2, N3 and N4 | 1.3 Gbit/s | 1.1 to 1.3 Gbit/s | None |
-| The same with `allow_gaps: true` | 1.4 to 1.7 Gbit/s | 1.3 to 1.4 Gbit/s | 10 to 30% |
-| The events on the thread of the core, as with one processor | 0.7 to 0.8 Gbit/s | 0.6 to 0.7 Gbit/s | None |
-| The same on that thread with N2, N3 and N4 | 0.5 to 0.7 Gbit/s | 0.5 to 0.6 Gbit/s | None |
+| Nothing | 2.3 to 2.6 Gbit/s | 2.3 to 2.6 Gbit/s | |
+| The events | 1.8 to 1.9 Gbit/s | 1.8 to 2.0 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.9 to 2.0 Gbit/s | 1.9 to 2.0 Gbit/s | None to 13% |
+| The events, N2, N3 and N4 | 1.3 to 1.6 Gbit/s | 1.3 to 1.6 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.7 to 1.9 Gbit/s | 1.6 to 2.1 Gbit/s | 10 to 30% |
+| The events on the thread of the core, as with one processor | 1.1 Gbit/s | 1.1 Gbit/s | None |
+| The same on that thread with N2, N3 and N4 | 0.9 to 1.0 Gbit/s | 0.9 Gbit/s | None |
 
 So at the highest speed, writing the recording takes longer than what the core does. The core then waits, or [events are
-missing](run.md) with `allow_gaps: true`. That gains little with the events alone, and up to a third with the captures. With the
-allocator of [a release](#per-phone) the core is faster, up to 2.7 Gbit/s, but the recording is not by as much: with `allow_gaps: true`, up to 7% of the
-events were missing, and about 30% with the captures. More than half of the time of the second thread goes to the Parquet file.
+missing](run.md) with `allow_gaps: true`. That gains little with the events alone, and about a quarter with the captures. More than half of the
+time of the second thread goes to the Parquet file.
 
-When the disk stopped for three seconds, with `allow_gaps: true`, the connection went on with 1.6 Gbit/s, and what happened then was missing. Without the second thread, it
-fell to 0.4 Gbit/s.
+Tried with an earlier version: with the allocator of [a release](#per-phone) and `allow_gaps: true`, up to 7% of the events were missing, and
+about 30% with the captures. When the disk stopped for three seconds, also with `allow_gaps: true`, the connection kept its speed, and what
+happened then was missing. Without the second thread, it fell to a quarter.
 
 ### Phones that register
 
@@ -322,14 +322,13 @@ These phones conceal their identity with `profile_b`, register and open a data s
 
 | Phones | Recorded | All have a session after | One phone needs (median, 99%) |
 |---|---|---|---|
-| 10,000 at once | Nothing | 6.0 s | 0.12 s, 0.15 s |
-| 10,000 at once | The events, N2, N3 and N4 | 6.2 s | 0.13 s, 0.16 s |
-| 10,000 at once | The same on the thread of the core | 14.4 s | 0.27 s, 10 s |
-| 1,000 in each second | Either | | 0.03 s, 0.04 s |
+| 10,000 at once | Nothing | 3.5 to 3.6 s | 0.07 s, 0.09 s |
+| 10,000 at once | The events, N2, N3 and N4 | 3.4 to 3.7 s | 0.07 s, 0.08 to 0.09 s |
+| 10,000 at once | The same on the thread of the core | 3.5 s | 0.09 to 0.10 s, 0.19 to 0.22 s |
+| 1,000 in each second | Nothing, or the events, N2, N3 and N4 | | 0.01 s, 0.01 s |
 
-"At once" is as fast as the simulated radio of the test can: about 1,700 phones in a second. So it sets the limit here. The thread
-with the functions of the core needs 0.41 ms for a phone without a recording, 0.44 ms with one, and 0.56 ms if it also writes it. So
-it would be busy all the time at about 2,400, 2,300 and 1,800 phones in a second. The 10 s are most likely the wait for
-packets of N2 that were lost, because the core read them too late.
+"At once" is as fast as the simulated radio of the test can: about 2,800 phones in a second. So it sets the limit here. The thread
+with the functions of the core needs 0.23 ms for a phone, with or without a recording beside it, and 0.34 ms if it also writes it. So
+it would be busy all the time at about 4,300 and 3,000 phones in a second. On slower machines, the core comes to its limit earlier.
 
-Measured on 27 December 2026, in one to three runs of each kind, on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz.
+Measured on 28 December 2026, mostly in two runs of each kind, on a shared cloud machine with 4 processors, an Intel Xeon at 2.3 GHz.
