@@ -174,7 +174,8 @@ export class TableBuilder {
     if (at === this.#id.length) this.#grow();
     // The file can come from a stranger. Everything else relies on causes that lead backwards.
     if (!Number.isSafeInteger(row.id) || row.id < 0) throw new Error(`${row.id} is not the number of an event.`);
-    if (!Number.isFinite(row.time) || !(row.time >= (at === 0 ? 0 : (this.#time[at - 1] as number)))) {
+    if (!Number.isFinite(row.time)) throw new Error(`Event ${row.id} does not say when it happened.`);
+    if (!(row.time >= (at === 0 ? 0 : (this.#time[at - 1] as number)))) {
       throw new Error(`Event ${row.id} is earlier than the one before it.`);
     }
     if (typeof row.node !== "string" || typeof row.kind !== "string") {

@@ -131,6 +131,22 @@ test("a table with another compression is not called damaged", async () => {
   );
 });
 
+test("a table without times or without events says so", async () => {
+  for (const time_ns of [undefined, "x"]) {
+    await assert.rejects(
+      read({ jsonl: jsonl({ ...event, time_ns }) }),
+      /^Error: Event 0 does not say when it happened\.$/,
+    );
+  }
+  const blank = new File(["\n\n\n"], "events.jsonl");
+  await assert.rejects(read({ jsonl: blank }), /^Error: There is no event in this run\.$/);
+  const { source } = await read({ jsonl: jsonl(event) });
+  await assert.rejects(
+    load(source, { span: { from: 1, to: 2 } }, () => {}),
+    /There is no event in this part of the run/,
+  );
+});
+
 describe("a table with too much in it", () => {
   test("has a name that is too long", async () => {
     const long = "A".repeat(1001);

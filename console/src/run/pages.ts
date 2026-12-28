@@ -11,6 +11,8 @@ import { readStruct } from "./thrift.ts";
 
 /** Rusty Core needs 1,500 octets for each 20,000 rows. */
 const LARGEST_INDEX = 1 << 26;
+/** What is read at once if less is needed. */
+const BLOCK = 1 << 20;
 const MAGIC = "PAR1";
 const COMPRESSIONS = ["no compression", "SNAPPY", "GZIP", "LZO", "BROTLI", "LZ4", "ZSTD", "LZ4_RAW"];
 const [PLAIN, PLAIN_DICTIONARY, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, RLE_DICTIONARY] = [0, 2, 5, 6, 8];
@@ -42,16 +44,18 @@ export interface Index {
   columns: Map<string, { type: number; repetition: number }>;
   /** What the writer says about the whole file. */
   notes: Map<string, string>;
+  part: Part;
 }
 
 /** Reads what the end of the file says about it. */
 export async function readIndex(file: File): Promise<Index> {
-  const end = new Octets(await part(file, file.size - 8, 8));
+  const part = blocksOf(file);
+  const end = new Octets(await part(file.size - 8, 8));
   const size = end.int();
   if (new TextDecoder().decode(end.take(4)) !== MAGIC) throw new Damage("it does not end like a Parquet file");
   if (size > LARGEST_INDEX) throw new Foreign(`${file.name} has too many parts for the console.`);
-  const index: Index = { rows: 0, groups: [], columns: new Map(), notes: new Map() };
-  readStruct(new Octets(await part(file, file.size - 8 - size, size)), (id, field) => {
+  const index: Index = { rows: 0, groups: [], columns: new Map(), notes: new Map(), part };
+  readStruct(new Octets(await part(file.size - 8 - size, size)), (id, field) => {
     if (id === 2) {
       field.list((element) => {
         let [name, type, repetition] = ["", -1, -1];
@@ -121,9 +125,23 @@ function readChunk(file: File, about: StructField, chunks: Group["chunks"]): voi
   chunks.set(path.join("."), { start: dictionary || values, size, isCompressed: compression === 1, ...range });
 }
 
-async function part(file: File, start: number, size: number): Promise<Uint8Array> {
-  if (!(start >= 0 && size >= 0 && start + size <= file.size)) throw new Damage("a part of it is not there");
-  return new Uint8Array(await file.slice(start, start + size).arrayBuffer());
+type Part = (start: number, size: number) => Promise<Uint8Array>;
+
+/** Reads parts of a file, and keeps what is around the last one, because small parts next to each other are slow. */
+function blocksOf(file: File): Part {
+  let [first, block] = [0, new Uint8Array(0)];
+  return async (start, size) => {
+    if (!(start >= 0 && size >= 0 && start + size <= file.size)) throw new Damage("a part of it is not there");
+    if (size > BLOCK) return new Uint8Array(await file.slice(start, start + size).arrayBuffer());
+    if (start < first || start + size > first + block.length) {
+      // The columns of a group are not read in the order that they have in the file.
+      const from = start - (start % BLOCK);
+      const octets = new Uint8Array(await file.slice(from, from + 2 * BLOCK).arrayBuffer());
+      [first, block] = [from, octets];
+      return octets.subarray(start - from, start - from + size);
+    }
+    return block.subarray(start - first, start - first + size);
+  };
 }
 
 /** Counts the text and the messages that one reading takes out of a file. */
@@ -163,7 +181,7 @@ const decoder = new TextDecoder();
 /** The values of a column in some rows of a group. */
 export async function readColumn<K extends keyof Kinds>(
   file: File,
-  { columns }: Index,
+  { columns, part }: Index,
   group: Group,
   name: string,
   kind: K,
@@ -197,7 +215,7 @@ export async function readColumn<K extends keyof Kinds>(
     return isWanted ? make(value) : undefined;
   };
   const found: unknown[] = [];
-  const pages = new Octets(await part(file, chunk.start, chunk.size));
+  const pages = new Octets(await part(chunk.start, chunk.size));
   let dictionary: unknown[] | undefined;
   let row = 0;
   while (row < to) {

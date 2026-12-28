@@ -48,6 +48,11 @@ export async function open(dataset: Dataset): Promise<{ about: About; source: So
       notes.push("manifest.json cannot be read, so the recording was probably cut short.");
     }
   }
+  const table = format === "Parquet" ? "parquet" : "jsonl";
+  const octets = manifest?.octets?.[table];
+  if (octets !== undefined && octets !== dataset[table]?.size) {
+    notes.push("The table of events does not have the size that manifest.json says, so it was cut short or changed.");
+  }
   if (manifest?.isNewer || (source.schema ?? 0) > SCHEMA) {
     notes.push("A newer version of Rusty Core wrote this, so what the console shows can be wrong.");
   }
@@ -166,7 +171,7 @@ async function read(
     },
     progress,
   );
-  if (table.count === 0) throw new Error(NOTHING);
+  if (table.count === 0) throw new Error(span ? NOTHING : "There is no event in this run.");
   const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
   const run = derive(
     table.finish(),

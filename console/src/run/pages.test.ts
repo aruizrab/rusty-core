@@ -304,6 +304,48 @@ describe("a column that lies", () => {
   });
 });
 
+describe("a file", () => {
+  /** Counts how often somebody reads from it. */
+  class Counted extends File {
+    reads = 0;
+    override slice(...where: Parameters<File["slice"]>) {
+      this.reads += 1;
+      return super.slice(...where);
+    }
+  }
+
+  test("with many small parts is not read in many small pieces", async () => {
+    const texts = ["node", "peer", "kind", "interface", "name"].map((name) => ({ name, values: ["a"] }));
+    const numbers = ["id", "cause", "label", "time_ns"].map((name) => ({ name, values: [1] }));
+    const file = new Counted([parquetFile([...texts, ...numbers], 1, 1000)], "events.parquet");
+    const source = await openParquet(file);
+    let count = 0;
+    const add = () => ++count > 0;
+    await source.read({ from: 0, to: 1 }, { before: add, add }, () => {});
+    assert.equal(count, 1000);
+    assert.ok(file.reads < 5, `${file.reads} reads`);
+  });
+
+  test("gives the octets that somebody asks for, in any order", async () => {
+    const mega = 1 << 20;
+    const octets = Uint8Array.from({ length: 4 * mega }, (_, at) => (at * 7919) >> 8);
+    const end = parquetFile([{ name: "it", values: [1] }]);
+    const { part } = await readIndex(new File([octets, end], "events.parquet"));
+    for (const [start, size] of [
+      [5, 10],
+      [mega - 3, 10],
+      [mega - 1, mega],
+      [3 * mega - 1, 2],
+      [2 * mega - 1, 2],
+      [0, 0],
+      [100, 3 * mega],
+      [mega, 10],
+    ] as const) {
+      assert.deepEqual(await part(start, size), octets.subarray(start, start + size), `${start} ${size}`);
+    }
+  });
+});
+
 describe("an index that lies", () => {
   const fileOf = (index: number[], size = index.length, end = "PAR1") =>
     new File(

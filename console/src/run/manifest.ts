@@ -21,6 +21,8 @@ export interface Manifest {
   hiddenUserPackets: boolean;
   isFork: boolean;
   wasStopped: boolean;
+  /** How many octets each table of events has. */
+  octets?: { parquet: unknown; jsonl: unknown };
 }
 
 export function readManifest(text: string): Manifest {
@@ -34,6 +36,7 @@ export function readManifest(text: string): Manifest {
     return { [key]: value };
   };
   const tables = (says.tables ?? {}) as Record<string, unknown>;
+  const files = (says.files ?? {}) as Record<string, { octets?: unknown } | null | undefined>;
   const seed = /^\d{1,20}$/.exec(members(text).get("seed") ?? "")?.[0];
   return {
     ...word("version"),
@@ -46,5 +49,6 @@ export function readManifest(text: string): Manifest {
     hiddenUserPackets: says.hidden_user_packets === true,
     isFork: "parent" in says,
     wasStopped: "stopped" in says,
+    octets: { parquet: files["events.parquet"]?.octets, jsonl: files["events.jsonl"]?.octets },
   };
 }
