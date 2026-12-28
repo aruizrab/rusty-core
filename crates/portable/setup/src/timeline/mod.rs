@@ -648,7 +648,9 @@ impl Timeline {
             // Otherwise, the next round counts its own.
             let is_cut = next.is_some_and(|every| now.after(every) >= self.stop);
             let rounds = rounds.filter(|_| is_cut).unwrap_or(round) - round;
-            let more = count(nodes.len()).saturating_mul(rounds.into());
+            // A fault of links is one thing, whomever it strikes.
+            let each = if is_link { 1 } else { count(nodes.len()) };
+            let more = each.saturating_mul(rounds.into());
             self.count_cut_short(number, &times, more);
         }
         if let Some(every) = next.filter(|every| now.after(*every) < self.stop) {

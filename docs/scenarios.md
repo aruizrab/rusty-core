@@ -360,7 +360,8 @@ the reason, the last lines of the output list these steps, and the run fails. Wi
 for the steps that wait for this one.
 
 If it happens so late that the run ends before everybody has done the step, in all its stages and `times`, the run fails
-in the same way. The row is then called `CutShort`, and says how many times somebody would still have done it.
+in the same way. The row is then called `CutShort`, and says how many times somebody would still have done it. For a
+fault of messages, it counts its rounds. A phone that misbehaves repeats that by itself, so its `times` don't count here.
 
 ### What phones do
 

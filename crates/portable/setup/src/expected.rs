@@ -64,12 +64,44 @@ struct Now {
     /// Whether nodes have done something since the first order of this moment, so that nobody can
     /// say here whether they were done with that.
     is_mixed: bool,
+    /// Who was told something.
+    told: BTreeMap<NodeId, Told>,
     registering: BTreeSet<NodeId>,
     opened: BTreeSet<(NodeId, PduSessionId)>,
     closed: BTreeSet<(NodeId, PduSessionId)>,
     /// How many pings should be answered.
     #[serde(with = "crate::pairs")]
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
+}
+
+/// The most that a phone was told at one moment.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum Told {
+    Register,
+    /// Something that needs a data session, or opens one.
+    UseSession,
+    /// Something that ends what the phone has.
+    Other,
+}
+
+impl Told {
+    const fn new(order: &Order) -> Self {
+        match order {
+            Order::Phone(Command::Register) => Self::Register,
+            Order::Phone(
+                Command::OpenSession { .. } | Command::Ping { .. } | Command::StartTraffic { .. },
+            ) => Self::UseSession,
+            Order::Phone(
+                Command::CloseSession(_)
+                | Command::Deregister
+                | Command::SwitchOff
+                | Command::Misbehave { .. },
+            )
+            | Order::NetworkDeregister
+            | Order::NetworkCloseSession(_)
+            | Order::Misbehave { .. } => Self::Other,
+        }
+    }
 }
 
 impl Expected {
@@ -93,6 +125,27 @@ impl Expected {
             };
         }
         self.now.is_mixed |= is_reaction;
+        let new = Told::new(order);
+        let before = self.now.told.get(&node).copied();
+        self.now
+            .told
+            .insert(node, before.map_or(new, |before| before.max(new)));
+        if self.now.is_mixed
+            && let Some(before) = before
+        {
+            if before == Told::Other || new != Told::UseSession {
+                // Nobody can say how far the phone and the network were with the other orders.
+                self.expect_anything(node);
+                self.uncounted_pings.insert(node);
+                self.uncounted_traffic.insert(node);
+                return;
+            }
+            if before == Told::UseSession {
+                // Nor whether its data session was open yet.
+                self.uncounted_pings.insert(node);
+                self.uncounted_traffic.insert(node);
+            }
+        }
         let is_registering = self.now.registering.contains(&node);
         match order {
             Order::Phone(Command::Register) => {
@@ -103,9 +156,6 @@ impl Expected {
                 if self.refused.get(node).is_none() {
                     self.registered.insert(node);
                 }
-            }
-            Order::NetworkDeregister if is_registering && self.now.is_mixed => {
-                self.expect_anything(node);
             }
             // The AMF hears of the removal before a registration that starts at the
             // same time, which then goes on (TS 24.501 §5.5.2.3.5 d).
@@ -145,10 +195,6 @@ impl Expected {
     }
 
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
-        if self.now.is_mixed && self.now.closed.contains(&session) {
-            self.expect_anything(session.0);
-            return;
-        }
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
         if self.registered.contains(&session.0)
@@ -200,9 +246,7 @@ impl Expected {
 
     /// The phone or the network closes a data session, unless it is only just being opened.
     fn expect_closed(&mut self, session: (NodeId, PduSessionId)) {
-        if self.now.is_mixed && self.now.opened.contains(&session) {
-            self.expect_anything(session.0);
-        } else if !self.now.opened.contains(&session) && self.sessions.remove(&session) {
+        if !self.now.opened.contains(&session) && self.sessions.remove(&session) {
             self.now.closed.insert(session);
         }
     }
@@ -212,9 +256,6 @@ impl Expected {
     fn expect_answer(&mut self, session: (NodeId, PduSessionId)) {
         let (phone, _) = session;
         if self.unpredictable.contains(&phone) {
-            self.uncounted_pings.insert(phone);
-        }
-        if self.now.is_mixed && self.now.opened.contains(&session) {
             self.uncounted_pings.insert(phone);
         }
         // A session that the phone only just asked for is not open yet.
@@ -238,8 +279,8 @@ impl Expected {
             if *answered == 0 {
                 self.answered_pings.remove(&phone);
             }
-            // Only some misbehavior makes the phone lose the answer. Or it came before that.
-            if self.unpredictable.contains(&phone) || self.now.is_mixed {
+            // Only some misbehavior makes the phone lose the answer.
+            if self.unpredictable.contains(&phone) {
                 self.uncounted_pings.insert(phone);
             }
         }

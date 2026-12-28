@@ -372,7 +372,7 @@ fn reactions_at_the_same_moment_are_no_mistake() {
         (
             format!("off: {{{REGISTERED}, who: trio-1, do: network_deregister}}"),
             false,
-            true,
+            false,
         ),
         (
             format!("{open}\n  ping: {{{OPENED}, who: trio-1, do: ping}}"),
@@ -381,15 +381,29 @@ fn reactions_at_the_same_moment_are_no_mistake() {
         ),
         (
             format!("{open}\n  close: {{{OPENED}, who: trio-1, do: close_session}}"),
-            true,
-            true,
+            false,
+            false,
         ),
         (
             format!(
                 "open: {{at: 2s, who: trio-1, do: open_session}}\n  close: {{{OPENED}, who: trio-1, do: close_session}}"
             ),
             false,
-            true,
+            false,
+        ),
+        (
+            format!("{open}\n  shut: {{after: open, who: trio-1, do: close_session}}"),
+            false,
+            false,
+        ),
+        // The phone registers again while the network still removes it.
+        (
+            format!(
+                "off: {{{REGISTERED}, who: trio-1, do: network_deregister}}
+  on: {{when: {{kind: sent, node: amf, nth: 5}}, at: 999ms, who: trio-1, do: register}}"
+            ),
+            false,
+            false,
         ),
         // A moment later, everything is certain.
         (
@@ -451,6 +465,10 @@ fn a_step_that_the_run_cuts_short_says_so() {
             Some((2, false)),
         ),
         ("who: smf, do: restart, every: 400ms", None),
+        (
+            "who: {interface: n4}, do: delay, by: 1ms, for: 1ms, every: 400ms, times: 5",
+            Some((2, false)),
+        ),
         // The last ones never have a turn.
         (
             "who: trio, do: register, stages: [{count: 1}, {count: 3, wait: 1s}]",
