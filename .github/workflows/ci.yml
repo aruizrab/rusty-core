@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -20,6 +21,8 @@ env:
   # every run until something else changes its key. So set RUST_CACHE_GENERATION: 1 here in
   # the same pull request, or raise it: names that start with RUST are part of the key.
 
+# A draft cannot be merged. So it gets only the quick jobs, and all of them once it is ready for
+# review, because all branches together share 20 machines.
 jobs:
   rust:
     name: Format, lint, test, docs
@@ -57,6 +60,7 @@ jobs:
 
   codec:
     name: Wireshark, DuckDB, Prometheus and fuzzing
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -96,6 +100,7 @@ jobs:
 
   sctp:
     name: Our SCTP against that of the Linux kernel
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -120,6 +125,7 @@ jobs:
 
   repeatable:
     name: Same bytes on every run
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -141,6 +147,7 @@ jobs:
 
   browser:
     name: The core in a browser
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -184,6 +191,7 @@ jobs:
 
   scale:
     name: Speed and memory with 100,000 phones
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -231,6 +239,7 @@ jobs:
 
   container:
     name: Container image, also with outside simulators
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -265,6 +274,7 @@ jobs:
 
   unused:
     name: Architecture rules, unused dependencies and files
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -328,9 +338,10 @@ jobs:
         with:
           advanced-security: false
 
-  # The one check that branch protection requires, so jobs can change freely.
+  # The one check that branch protection requires, so jobs can change freely. A draft skips jobs,
+  # so its check has another name, and "ci" is missing until it is ready and all of them ran.
   ci:
-    name: ci
+    name: ${{ github.event.pull_request.draft && 'quick checks of a draft' || 'ci' }}
     if: always()
     needs: [rust, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
@@ -339,7 +350,7 @@ jobs:
     steps:
       - name: Fail unless every job succeeded
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || (contains(needs.*.result, 'skipped') && !github.event.pull_request.draft) }}
         run: test "$FAILED" = false
 
   release:
