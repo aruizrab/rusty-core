@@ -358,9 +358,18 @@ impl Gnb {
     }
 
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
+        if let Uplink::Connect {
+            attempt: Some(attempt),
+            ..
+        } = uplink
+        {
+            ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
+        }
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
-            Uplink::Connect { cause, s_tmsi, nas } => {
+            Uplink::Connect {
+                cause, s_tmsi, nas, ..
+            } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 if !self.admits(cause, ctx) {
                     turn_away(phone, ctx);

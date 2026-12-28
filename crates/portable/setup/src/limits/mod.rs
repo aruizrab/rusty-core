@@ -1171,6 +1171,7 @@ mod tests {
             cause: RrcEstablishmentCause::MoData,
             s_tmsi: None,
             nas: NasPdu(Vec::new()),
+            attempt: None,
         };
         let arrive = Uplink::Arrive {
             identity: 1,

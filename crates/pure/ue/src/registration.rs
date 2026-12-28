@@ -178,6 +178,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: first.into(),
+            attempt: None,
         };
         self.send_signaling(connect, ctx);
         Registration {

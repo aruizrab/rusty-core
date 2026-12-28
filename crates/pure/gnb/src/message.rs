@@ -109,6 +109,10 @@ pub enum Uplink {
         s_tmsi: Option<STmsi>,
         /// Its first message to the core.
         nas: NasPdu,
+        /// A number of its own, if it dropped a connection to this gNB before. The gNB answers with
+        /// [`Downlink::Heard`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt: Option<u8>,
     },
     /// Another message to the core.
     Nas(NasPdu),
@@ -152,6 +156,7 @@ impl HideKeys for Uplink {
                 cause: _,
                 s_tmsi: _,
                 nas: NasPdu(_),
+                attempt: _,
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
@@ -175,6 +180,11 @@ impl HideKeys for Uplink {
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
+    /// The gNB has heard that the phone connects, with this number. What the phone hears before this belongs to a
+    /// connection that it has dropped. It stands for the contention resolution of the random access, which repeats
+    /// what the phone said of itself (TS 38.300 §8.1, §9.2.6, TS 38.331 §5.3.3.3). Only a phone that
+    /// may still hear something old needs it.
+    Heard(u8),
     /// The phone cannot connect, because the gNB cannot pass its first message on or has no room (TS 38.331
     /// §5.3.15).
     Reject {
@@ -239,7 +249,8 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject { .. }
+            Self::Heard(_)
+            | Self::Reject { .. }
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
             | Self::SessionReleased { .. }

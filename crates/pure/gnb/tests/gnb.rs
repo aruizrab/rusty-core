@@ -317,6 +317,29 @@ fn turns_phones_away_without_a_core() {
     );
 }
 
+/// Also if it cannot help the phone, because the phone ignores everything before this.
+#[test]
+fn first_tells_a_phone_that_comes_back_that_it_heard_it() {
+    let again = || Uplink::Connect {
+        cause: ngap::RrcEstablishmentCause::MoSignalling,
+        s_tmsi: None,
+        nas: nas(0x41),
+        attempt: Some(7),
+    };
+    let heard = Did::ToPhone(PHONE, Downlink::Heard(7));
+    let mut without_core = Bench::new();
+    without_core.run_until(Time::ZERO);
+    let did = without_core.phone(PHONE, again());
+    let reject = Did::ToPhone(PHONE, Downlink::Reject { wait: None });
+    assert_eq!(did[..2], [heard, reject]);
+
+    let mut bench = Bench::ready();
+    bench.phone(PHONE, connect());
+    let did = bench.phone(PHONE, again());
+    assert_eq!(did[0], Did::ToPhone(PHONE, Downlink::Heard(7)));
+    assert!(did.len() > 1);
+}
+
 #[test]
 fn drops_what_it_cannot_pass_on() {
     let mut bench = Bench::ready();
@@ -351,6 +374,7 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
         cause: ngap::RrcEstablishmentCause::MoSignalling,
         s_tmsi: None,
         nas: too_long(),
+        attempt: None,
     };
     let unsendable = Did::Reported(Event::Unsendable(ngap::EncodeError::TooLong));
     let mut bench = Bench::ready();

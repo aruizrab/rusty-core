@@ -365,10 +365,18 @@ fn a_phone_without_a_list_of_areas_says_nothing() {
     );
 }
 
+/// A gNB says at the end that it heard the phone, if the phone waits for that.
 fn run(sim: &mut Sim<Phone>, seconds: u64) -> Log {
     let mut log = Log::default();
     let end = sim.now().after(Duration::from_secs(seconds));
     sim.run_until(end, &mut log);
+    if let Some((gnb, Uplink::Connect { attempt, .. })) = log.sent.last()
+        && let Some(attempt) = *attempt
+    {
+        let heard = Message::Downlink(Downlink::Heard(attempt));
+        sim.send(*gnb, PHONE, heard, &mut ());
+        sim.run_until(end, &mut log);
+    }
     log
 }
 

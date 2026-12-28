@@ -187,6 +187,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: octets.into(),
+            attempt: None,
         };
         self.send_signaling(connect, ctx);
         wait_for_accept(guti, Session::new(Some(security)), switch_off, ctx)
@@ -211,7 +212,7 @@ impl Phone {
 
     /// Ends the connection because the network does not let the phone go. It counts itself as
     /// gone.
-    pub(crate) fn stop_leaving(&self, leaving: Leaving, ctx: &mut Ctx<'_>) -> State {
+    pub(crate) fn stop_leaving(&mut self, leaving: Leaving, ctx: &mut Ctx<'_>) -> State {
         self.drop_connection(ctx);
         gone(leaving.end(ctx), Departure::Wanted, ctx)
     }

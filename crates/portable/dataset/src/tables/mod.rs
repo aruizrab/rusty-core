@@ -727,32 +727,7 @@ impl Sent {
             Message::NssfCommand(command) => in_words("command", tagged(&command)?),
             Message::PcfCommand(command) => in_words("command", tagged(&command)?),
             Message::GnbCommand(command) => in_words("command", tagged(&command)?),
-            Message::Uplink(uplink) => match uplink {
-                Uplink::Connect { cause, s_tmsi, nas } => {
-                    let mut content = on_n1(nas.0);
-                    content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
-                    content
-                }
-                Uplink::Nas(nas) => on_n1(nas.0),
-                Uplink::Data {
-                    session,
-                    flow,
-                    packet: IpPacket { octets, stands_for },
-                } => {
-                    let mut content = on_wire("radio", Some("Data"), octets);
-                    content.data = present([
-                        ("session", json!(session)),
-                        ("flow", json!(flow)),
-                        ("stands_for", json!(stands_for)),
-                    ])?;
-                    content
-                }
-                uplink @ (Uplink::HearsBetter(_)
-                | Uplink::Arrive { .. }
-                | Uplink::Listen(_)
-                | Uplink::StopListening(_)
-                | Uplink::Release) => in_words("radio", tagged(&uplink)?),
-            },
+            Message::Uplink(uplink) => from_phone(uplink)?,
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(nas.0),
                 Downlink::Data {
@@ -773,7 +748,8 @@ impl Sent {
                     data: present([("wait", json!(wait))])?,
                     ..Content::default()
                 },
-                downlink @ (Downlink::SessionReady { .. }
+                downlink @ (Downlink::Heard(_)
+                | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
@@ -820,6 +796,45 @@ fn change_content(change: &Change) -> io::Result<Content> {
             ("steps", named(&change.steps)),
         ])?,
         ..Content::default()
+    })
+}
+
+/// What a phone tells its gNB.
+fn from_phone(uplink: Uplink) -> io::Result<Content> {
+    Ok(match uplink {
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            attempt,
+        } => {
+            let mut content = on_n1(nas.0);
+            content.data = present([
+                ("cause", json!(cause)),
+                ("s_tmsi", json!(s_tmsi)),
+                ("attempt", json!(attempt)),
+            ])?;
+            content
+        }
+        Uplink::Nas(nas) => on_n1(nas.0),
+        Uplink::Data {
+            session,
+            flow,
+            packet: IpPacket { octets, stands_for },
+        } => {
+            let mut content = on_wire("radio", Some("Data"), octets);
+            content.data = present([
+                ("session", json!(session)),
+                ("flow", json!(flow)),
+                ("stands_for", json!(stands_for)),
+            ])?;
+            content
+        }
+        uplink @ (Uplink::HearsBetter(_)
+        | Uplink::Arrive { .. }
+        | Uplink::Listen(_)
+        | Uplink::StopListening(_)
+        | Uplink::Release) => in_words("radio", tagged(&uplink)?),
     })
 }
 

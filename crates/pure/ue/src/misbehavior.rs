@@ -329,6 +329,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: self.guti().map(Guti::s_tmsi),
             nas: octets.into(),
+            attempt: None,
         };
         ctx.send(self.gnb, Message::Uplink(connect));
     }

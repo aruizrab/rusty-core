@@ -728,6 +728,7 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         },
         Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
+        Downlink::Heard(attempt) => ue::Downlink::Heard(attempt),
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
         Downlink::NoConnection => ue::Downlink::NoConnection,
@@ -760,6 +761,7 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         },
         ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
+        ue::Downlink::Heard(attempt) => Downlink::Heard(attempt),
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
         ue::Downlink::NoConnection => Downlink::NoConnection,
@@ -768,7 +770,17 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
 
 fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
     match uplink {
-        ue::Uplink::Connect { cause, s_tmsi, nas } => Uplink::Connect { cause, s_tmsi, nas },
+        ue::Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            attempt,
+        } => Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            attempt,
+        },
         ue::Uplink::Nas(nas) => Uplink::Nas(nas),
         ue::Uplink::Data {
             session,
@@ -789,7 +801,17 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
 
 fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
     match uplink {
-        Uplink::Connect { cause, s_tmsi, nas } => ue::Uplink::Connect { cause, s_tmsi, nas },
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            attempt,
+        } => ue::Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            attempt,
+        },
         Uplink::Nas(nas) => ue::Uplink::Nas(nas),
         Uplink::Data {
             session,

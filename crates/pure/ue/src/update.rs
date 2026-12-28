@@ -248,6 +248,7 @@ impl Phone {
                 cause: RrcEstablishmentCause::MoSignalling,
                 s_tmsi: may_name_amf.then(|| guti.s_tmsi()),
                 nas: octets.into(),
+                attempt: None,
             };
             self.send_signaling(connect, ctx);
         }
