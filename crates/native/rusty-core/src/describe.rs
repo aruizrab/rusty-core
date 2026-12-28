@@ -27,7 +27,8 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Event, Limit, LimitEvent, Message, Timer};
+use rusty_core_scenario::NamedStep;
+use rusty_core_setup::{Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -41,7 +42,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
-    faults: &[String],
+    steps: &[NamedStep],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -65,14 +66,25 @@ pub(crate) fn describe(
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
         EventKind::Reported(Event::Limit(event)) => limit_event(event, names)?,
+        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
+            format!("step {step} begins")
+        }
+        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
+            format!("step {step} is undone")
+        }
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
-            let fault = number.and_then(|number| faults.get(number));
-            let fault = fault.map_or("without a name", String::as_str);
-            format!("fault {fault}: {}", fault_effect(effect, names))
+            let step = number.and_then(|number| steps.get(number));
+            let kind = if step.is_none_or(|step| step.fault) {
+                "fault"
+            } else {
+                "step"
+            };
+            let name = step.map_or("without a name", |step| &step.name);
+            format!("{kind} {name}: {}", fault_effect(effect, names))
         }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {

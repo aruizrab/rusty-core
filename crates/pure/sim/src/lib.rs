@@ -37,9 +37,9 @@
 //! # Interference
 //!
 //! A [`Hook`] can lose, delay, change or copy each message between sending and delivery, and
-//! restart nodes or cut their connections. Without one, nothing of that happens. Everything it
-//! does is an event ([`FaultEffect`]), and whatever follows from it names that event as its
-//! cause. A delayed message arrives in the order of its new time.
+//! restart nodes or cut their connections. It can also tell nodes something at a moment of its
+//! choice. Without one, nothing of that happens. Everything it does is an event, and whatever
+//! follows from it names that event as its cause. A delayed message arrives in the order of its new time.
 //!
 //! # Measuring
 //!
@@ -319,12 +319,15 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 self.report(time, observer);
             }
         }
-        if let Some(time) = self.hook.next_time()
-            && self.next_input().is_none_or(|input| time <= input)
+        let others = self.next_input().into_iter().chain(self.next_release());
+        if let Some(time) = self.hook.next_time().map(|time| time.max(self.now))
+            && others
+                .min()
+                .is_none_or(|other| time < other || (time == other && !self.hook.gives_way()))
         {
-            self.now = self.now.max(time);
+            self.now = time;
             if let Some(action) = self.hook.act(self.now) {
-                self.strike(action, observer);
+                self.act(action, observer);
             }
             return true;
         }
@@ -692,17 +695,44 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         }
     }
 
-    /// Does what the hook wants with a node, and publishes it.
+    /// Does what the hook wants, and publishes it.
+    fn act(&mut self, action: Action<N>, observer: &mut (impl Observer<N> + ?Sized)) {
+        match action {
+            Action::Strike {
+                fault,
+                cause,
+                node,
+                event,
+            } => self.strike((fault, cause), node, event, observer),
+            Action::Report(Report { node, cause, event }) => {
+                let id = self.next_id.take_next();
+                self.apply(node, cause, Effect::Emit { id, event }, observer);
+            }
+            Action::Send {
+                cause,
+                from,
+                to,
+                message,
+            } => {
+                let id = self.next_id.take_next();
+                self.apply(from, cause, Effect::Send { id, to, message }, observer);
+            }
+        }
+    }
+
+    /// Does something to a node, and publishes it.
     fn strike(
         &mut self,
-        Action { fault, node, event }: Action<N>,
+        (fault, cause): (u32, Option<EventId>),
+        node: NodeId,
+        event: Incident<N>,
         observer: &mut (impl Observer<N> + ?Sized),
     ) {
         let fault_id = self.next_id.take_next();
         let mut happened = |effect| {
             let event = RunEvent {
                 id: fault_id,
-                cause: None,
+                cause,
                 time: self.now,
                 node,
                 kind: EventKind::Fault { fault, effect },

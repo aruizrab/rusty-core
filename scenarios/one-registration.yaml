@@ -2,7 +2,7 @@
 #
 # One phone registers and stays.
 # The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -22,8 +22,9 @@ phones:
     gnb: gnb-1
 
 timeline:
-  - at: 1s
-    phone: phone-1
+  join:
+    at: 1s
+    who: phone-1
     do: register
 
 capture:

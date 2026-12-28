@@ -7,6 +7,7 @@ use std::io;
 use prost::Message as _;
 use rusty_core_dataset::{INTERFACES, KINDS, Row, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent};
+use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Antenna, AnyNode, Event, Message, Timer};
 
 use crate::words::Words;
@@ -37,13 +38,13 @@ pub(crate) struct Events {
 
 impl Events {
     pub(crate) const fn new(
-        faults: Vec<String>,
+        steps: Vec<NamedStep>,
         antennas: BTreeMap<NodeId, Antenna>,
         names: BTreeMap<NodeId, String>,
         max_octets: usize,
     ) -> Self {
         Self {
-            rows: Rows::new(faults, antennas),
+            rows: Rows::new(steps, antennas),
             names,
             kept: VecDeque::new(),
             dropped: 0,

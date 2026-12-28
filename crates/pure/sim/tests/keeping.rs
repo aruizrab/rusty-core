@@ -95,7 +95,12 @@ impl Hook<Memory> for Slow {
             notice: Number(0),
         };
         let (fault, node) = (1, B);
-        Some(Action { fault, node, event })
+        Some(Action::Strike {
+            fault,
+            cause: None,
+            node,
+            event,
+        })
     }
 
     fn leave(
@@ -249,6 +254,19 @@ fn what_leaves_can_wait() {
     assert_eq!(log.chain("got 3"), ["sent 3", "waits", "got 3"]);
     assert_eq!(log.chain("dropped"), ["sent 99", "dropped"]);
     assert!(log.0.is_sorted_by_key(|(id, ..)| *id));
+}
+
+/// Nothing else happens in between.
+#[test]
+fn what_goes_on_does_so_before_a_later_action() {
+    let hook = Slow {
+        link: MILLI * 2,
+        cut: Some(milli(5)),
+        ..Slow::default()
+    };
+    let (mut sim, mut log) = send(hook, &[1]);
+    sim.run_until(milli(20), &mut log);
+    assert_eq!(got(&sim)[0], (milli(3), 1));
 }
 
 #[test]

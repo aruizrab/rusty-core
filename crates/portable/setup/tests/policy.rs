@@ -109,11 +109,16 @@ impl Run {
     }
 }
 
-/// The example with these changes.
-fn with(changes: &str) -> String {
-    let (before, rest) = EXAMPLE.split_once("      - {slice: \"2\"").unwrap();
+/// The example with these steps instead of its own change.
+fn with(steps: &str) -> String {
+    let (before, rest) = EXAMPLE.split_once("  limit: ").unwrap();
     let (_, after) = rest.split_once('\n').unwrap();
-    format!("{before}{changes}\n{after}")
+    format!("{before}{steps}\n{after}")
+}
+
+/// The example with this step too.
+fn and(step: &str) -> String {
+    EXAMPLE.replacen("timeline:", &format!("timeline:\n  {step}"), 1)
 }
 
 /// TS 23.502 §4.3.3.2. The sessions of slice 2 change from 3.5 to 7.5 seconds.
@@ -148,8 +153,8 @@ fn open_sessions_follow_the_policy() {
 #[test]
 fn a_change_can_follow_another_at_once() {
     let mut run = Run::new(&with(
-        "      - {slice: \"2\", from: 6s, until: 7s, uplink: 2Mbps}\n      \
-         - {slice: \"2\", from: 7s, uplink: 3Mbps}",
+        "  b: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: 2, uplink: 2Mbps}\n  \
+         a: {at: 7s, who: pcf, do: change_policy, slice: 2, uplink: 3Mbps}",
     ));
     run.until(10);
     assert_eq!(run.changes_of("tablets-1"), [(2, 100, 9), (3, 100, 9)]);
@@ -164,8 +169,9 @@ fn the_lowest_and_highest_rates_reach_the_phone() {
         ("65535Mbps", 65_535_000),
         ("4Tbps", 4_000_000_000),
     ] {
-        let change =
-            format!("      - {{slice: \"2\", from: 6s, uplink: {rate}, downlink: {rate}}}");
+        let change = format!(
+            "  a: {{at: 6s, who: pcf, do: change_policy, slice: 2, uplink: {rate}, downlink: {rate}}}"
+        );
         let mut run = Run::new(&with(&change));
         run.until(10);
         let limits = run.limits();
@@ -178,9 +184,8 @@ fn the_lowest_and_highest_rates_reach_the_phone() {
 /// of the PCF is on its way for longer than the change.
 #[test]
 fn a_change_can_overtake_the_answer_to_a_new_session() {
-    let late =
-        "\nfaults: {late: {at: 0s, for: 3490ms, do: delay, by: 1s, interface: sbi, from: pcf}}\n";
-    let mut run = Run::new(&format!("{EXAMPLE}{late}"));
+    let late = "late: {at: 0s, for: 3490ms, do: delay, by: 1s, who: {interface: sbi, from: pcf}}";
+    let mut run = Run::new(&and(late));
     run.until(7);
     let low = run.limits().into_iter().filter(|it| *it == (1_000, 5_000));
     assert_eq!(low.count(), 5);
@@ -192,17 +197,20 @@ fn a_change_can_overtake_the_answer_to_a_new_session() {
 /// the PCF is asked about the first.
 #[test]
 fn a_late_request_does_not_replace_a_newer_session() {
-    let example = EXAMPLE.replacen("{slice: \"2\"", "{slice: \"1\"", 1);
+    let example = EXAMPLE.replacen(
+        "change_policy, slice: \"2\"",
+        "change_policy, slice: \"1\"",
+        1,
+    );
     let (before, after) = example.split_once("phones: {}").unwrap();
     let after = after.replacen(
-        "timeline: []",
+        "timeline:",
         "timeline:
-  - {at: 1s, phone: p1, do: register}
-  - {at: 1100ms, phone: p1, do: open_session}
-  - {at: 1300ms, phone: p1, do: register}
-  - {at: 1400ms, phone: p1, do: open_session}
-faults:
-  late: {at: 1050ms, do: delay, by: 400ms, interface: sbi, from: smf, to: pcf, count: 1}",
+  p1: {at: 1s, who: p1, do: register}
+  p2: {at: 1100ms, who: p1, do: open_session}
+  p3: {at: 1300ms, who: p1, do: register}
+  p4: {at: 1400ms, who: p1, do: open_session}
+  late: {at: 1050ms, do: delay, by: 400ms, who: {interface: sbi, from: smf, to: pcf}, count: 1}",
         1,
     );
     let phone = "phones: {p1: {supi: imsi-999700000000201, gnb: gnb-1}}";
@@ -213,8 +221,8 @@ faults:
 
 #[test]
 fn a_pcf_that_restarts_forgets_nothing() {
-    let restart = "\nfaults: {again: {at: 5s, do: restart, node: pcf}}\n";
-    let mut run = Run::new(&format!("{EXAMPLE}{restart}"));
+    let restart = "again: {at: 5s, do: restart, who: pcf}";
+    let mut run = Run::new(&and(restart));
     run.until(10);
     assert_eq!(run.changes_of("tablets-1"), [DURING, BEFORE]);
     assert_eq!((run.log.changed, run.log.not_changed), (7, 0));
@@ -222,10 +230,9 @@ fn a_pcf_that_restarts_forgets_nothing() {
 
 #[test]
 fn a_pcf_without_changes_decides_like_the_subscription() {
-    let with_pcf = EXAMPLE.split_once("  pcf:\n").unwrap();
-    let (_, after) = with_pcf.1.split_once("\ngnbs:").unwrap();
+    let without_change = with("");
     let runs = ["  pcf: {}\n", ""].map(|pcf| {
-        let mut run = Run::new(&format!("{}{pcf}\ngnbs:{after}", with_pcf.0));
+        let mut run = Run::new(&without_change.replace("  pcf: {}\n", pcf));
         run.until(10);
         assert_eq!((run.log.changed, run.log.not_changed), (0, 0));
         run

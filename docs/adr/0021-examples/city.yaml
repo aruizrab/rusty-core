@@ -31,20 +31,20 @@ profiles:
     on_failure: stubborn
   resident: # No preset.
     open_session_after: {from: 1s, to: 5s}
-    mobility: {model: random_waypoint, speed: {from: 3km/h, to: 6km/h}, pause: 2m}
+    mobility: {model: random_waypoint, speed: {from: 3km/h, to: 6km/h}, pause: 2min}
     behaviors:
-      rest: {lasts: 20m, traffic: {news: {every: {each_time: {average: 30m}}, downlink: {packets: 2, octets: 500}}}}
+      rest: {lasts: 20min, traffic: {news: {every: {each_time: {average: 30min}}, downlink: {packets: 2, octets: 500}}}}
       browse:
-        lasts: 3m
+        lasts: 3min
         traffic: {pages: {every: {each_time: {average: 5s}}, uplink: {size: 2kB}, downlink: {size: {each_time: {median: 200kB, average: 500kB, at_most: 5MB}}}}}
       stream:
-        lasts: 15m
+        lasts: 15min
         traffic: {video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: {from: 2Mbps, to: 5Mbps}}}}
     habits:
       always: {spend: {rest: "70%", browse: "20%", stream: "10%"}}
   gadget: # Restarts its modem every minute while its server does not answer.
     open_session_after: 1s
-    traffic: {status: {every: 1m, first: random, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}}
+    traffic: {status: {every: 1min, first: random, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}}
     on_failure: broken
 
 phones: {}
@@ -59,10 +59,10 @@ groups:
     profile: {resident: "60%", crossing: "10%", smart_meter/1: "25%", gadget: "5%"}
 
 timeline:
-  arrive: {at: 1s, who: city, do: register, over: 1m}
-  match:  {after: arrive, wait: 10m, who: {of: city, profile: resident, share: "50%"}, do: change_traffic, behavior: stream, over: 10s}
-  outage: {after: match, wait: 5m, who: internet, do: fail, for: 10m}
-  calm:   {after: outage, wait: 10m, who: {step: match}, do: resume_habits, over: 5m}
+  arrive: {at: 1s, who: city, do: register, over: 1min}
+  match:  {after: arrive, wait: 10min, who: {of: city, profile: resident, share: "50%"}, do: change_traffic, behavior: stream, over: 10s}
+  outage: {after: match, wait: 5min, who: internet, do: fail, for: 10min}
+  calm:   {after: outage, wait: 10min, who: {step: match}, do: resume_habits, over: 5min}
 
 expect:
   cameras-stay: {who: {of: city, profile: crossing}, is: in_session, at_least: "99%"}

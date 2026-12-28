@@ -25,11 +25,7 @@ use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    limits::LimitEvent,
-    measurements::Measured,
-    timeline::{NoEvent, StepDue, Timeline},
-};
+use crate::{limits::LimitEvent, measurements::Measured, timeline::StepEvent};
 
 /// Any node of a run.
 ///
@@ -56,8 +52,6 @@ pub enum AnyNode {
     Gnb(Box<Gnb>),
     /// A simulated phone.
     Phone(Box<Phone>),
-    /// What tells the phones and the AMF what to do.
-    Timeline(Timeline),
 }
 
 const _: () = assert!(
@@ -217,8 +211,6 @@ pub enum Timer {
     Gnb(gnb::Timer),
     /// A timer of a phone.
     Phone(ue::Timer),
-    /// The timeline has something to do.
-    Timeline(StepDue),
 }
 
 /// What a node reports about itself, or what is measured of it.
@@ -249,6 +241,8 @@ pub enum Event {
         /// The node that sent it.
         from: NodeId,
     },
+    /// What the timeline says about a step.
+    Step(StepEvent),
     /// What was measured of the node in an interval that ends now.
     Measured(Measured),
     /// What a limit did to the messages of others. The node is where it is, such as the gNB of a
@@ -320,11 +314,6 @@ impl Node for AnyNode {
             Self::Phone(phone) => {
                 if let Some(input) = accept(input, to_phone, phone_timer, ctx) {
                     ctx.delegate(|ctx| phone.handle(input, ctx));
-                }
-            }
-            Self::Timeline(timeline) => {
-                if let Some(input) = accept(input, |_| None, timeline_timer, ctx) {
-                    ctx.delegate(|ctx| timeline.handle(input, ctx));
                 }
             }
         }
@@ -629,84 +618,42 @@ fn to_phone(message: Message) -> Option<ue::Message> {
 fn amf_timer(timer: Timer) -> Option<amf::Timer> {
     match timer {
         Timer::Amf(timer) => Some(timer),
-        Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
     match timer {
         Timer::Ausf(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn smf_timer(timer: Timer) -> Option<smf::Timer> {
     match timer {
         Timer::Smf(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn upf_timer(timer: Timer) -> Option<upf::Timer> {
     match timer {
         Timer::Upf(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
     }
 }
 
 fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
     match timer {
         Timer::Gnb(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Phone(_)
-        | Timer::Timeline(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Phone(_) => None,
     }
 }
 
 fn phone_timer(timer: Timer) -> Option<ue::Timer> {
     match timer {
         Timer::Phone(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Timeline(_) => None,
-    }
-}
-
-fn timeline_timer(timer: Timer) -> Option<StepDue> {
-    match timer {
-        Timer::Timeline(timer) => Some(timer),
-        Timer::Amf(_)
-        | Timer::Ausf(_)
-        | Timer::Smf(_)
-        | Timer::Upf(_)
-        | Timer::Gnb(_)
-        | Timer::Phone(_) => None,
+        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) => None,
     }
 }
 
@@ -1007,12 +954,6 @@ impl From<ue::Timer> for Timer {
     }
 }
 
-impl From<StepDue> for Timer {
-    fn from(timer: StepDue) -> Self {
-        Self::Timeline(timer)
-    }
-}
-
 impl From<amf::Event> for Event {
     fn from(event: amf::Event) -> Self {
         Self::Amf(event)
@@ -1070,11 +1011,5 @@ impl From<gnb::Event> for Event {
 impl From<ue::Event> for Event {
     fn from(event: ue::Event) -> Self {
         Self::Phone(event)
-    }
-}
-
-impl From<NoEvent> for Event {
-    fn from(event: NoEvent) -> Self {
-        match event {}
     }
 }

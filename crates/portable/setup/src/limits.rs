@@ -1001,8 +1001,8 @@ mod tests {
     #[test]
     fn who_leaves_later_takes_everything_then() {
         let example = include_str!("../../../../scenarios/traffic.yaml");
-        let faults = "faults:\n  late: {at: 1ms, do: delay, by: 1ms, interface: radio}\n\ncapture:";
-        let scenario = Scenario::parse(&example.replace("capture:", faults)).unwrap();
+        let faults = "timeline:\n  late: {at: 1ms, do: delay, by: 1ms, who: {interface: radio}}";
+        let scenario = Scenario::parse(&example.replace("timeline:", faults)).unwrap();
         let faults = Simulation::new(&scenario)
             .unwrap()
             .sim

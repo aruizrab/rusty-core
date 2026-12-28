@@ -229,11 +229,9 @@ impl Observer<AnyNode> for Times {
 
 #[test]
 fn what_a_fault_delays_takes_no_room_before_that() {
-    let faults = "faults:
-  late: {at: 0s, do: delay, by: 2s, interface: radio}
-
-capture:";
-    let yaml = EXAMPLE.replace("capture:", faults);
+    let faults = "timeline:
+  late: {at: 0s, do: delay, by: 2s, who: {interface: radio}}";
+    let yaml = EXAMPLE.replace("timeline:", faults);
     let mut simulation = of_scenario(
         &yaml,
         Some(CellLimits {
@@ -354,8 +352,8 @@ fn phones_that_move_take_along_what_waits() {
 fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {
     const CRASH: Time = Time::from_nanos(15_000_000_000);
     let yaml = EXAMPLE.replace(
-        "capture:",
-        "faults:\n  crash: {at: 15s, do: restart, node: gnb-1}\n\ncapture:",
+        "timeline:",
+        "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}",
     );
     assert_ne!(yaml, EXAMPLE);
     let limits = CellLimits {

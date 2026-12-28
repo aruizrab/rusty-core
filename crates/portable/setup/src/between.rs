@@ -5,11 +5,16 @@ use rusty_core_sim::{Action, Carried, Hook, Interference, Released, Report, Repo
 use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
 
-use crate::{AnyNode, Event, Faults, Message, Timer, limits::Limits, measurements::Measurements};
+use crate::{
+    AnyNode, Event, Faults, Message, Timer, limits::Limits, measurements::Measurements,
+    timeline::Timeline,
+};
 
-/// Makes faults happen, lets messages wait where the network is full, and measures the nodes. It is saved with the run.
+/// Makes the steps of a scenario happen, lets messages wait where the network is full, and measures the nodes. It is
+/// saved with the run.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Between {
+    pub(crate) timeline: Timeline,
     pub(crate) faults: Faults,
     pub(crate) limits: Limits,
     pub(crate) measurements: Measurements,
@@ -21,11 +26,15 @@ impl Hook<AnyNode> for Between {
     }
 
     fn next_time(&self) -> Option<Time> {
-        self.faults.next_time()
+        self.timeline.next_time()
     }
 
-    fn act(&mut self, now: Time) -> Option<Action<AnyNode>> {
-        self.faults.act(now)
+    fn gives_way(&self) -> bool {
+        self.timeline.gives_way()
+    }
+
+    fn act(&mut self, _: Time) -> Option<Action<AnyNode>> {
+        self.timeline.act()
     }
 
     fn leave(
@@ -72,8 +81,12 @@ impl Hook<AnyNode> for Between {
     }
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if let EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) = &event.kind {
-            self.limits.heard(event.node, *sinr);
+        match &event.kind {
+            EventKind::Reported(Event::Step(_)) => self.timeline.said(event.id),
+            EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
+                self.limits.heard(event.node, *sinr);
+            }
+            _ => {}
         }
         self.measurements.add(event);
     }

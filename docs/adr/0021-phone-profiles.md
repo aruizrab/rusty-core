@@ -27,8 +27,8 @@ profiles:
   resident:                                   # No preset.
     open_session_after: 1s
     behaviors:
-      rest:   {lasts: 20m}
-      stream: {lasts: 15m, traffic: {video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}}}}
+      rest:   {lasts: 20min}
+      stream: {lasts: 15min, traffic: {video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: 4Mbps}}}}
     habits:
       always: {spend: {rest: "90%", stream: "10%"}}
 
@@ -107,7 +107,7 @@ without `uplink` says the same.
 | `{from: 2Mbps, to: 4Mbps}` in a profile, or in `traffic`, `mobility` or `speed` of a step | once by each phone, which then keeps it |
 | `{one_of: {24h: "40%", 2h: "60%"}}` in the same places | once by each phone, with these chances, which add up to 100% |
 | `{each_time: {from: 20, to: 200}}` | anew for each burst |
-| `{from: 1m, to: 5m}` as `at`, `wait`, `for`, `average` or `by` of a step | once for the step, or for its round ([ADR 20](0020-one-timeline.md#random-values)) |
+| `{from: 1min, to: 5min}` as `at`, `wait`, `for`, `average` or `by` of a step | once for the step, or for its round ([ADR 20](0020-one-timeline.md#random-values)) |
 | What varies between runs | once for each run, in a form of its own ([#698](https://github.com/aruizrab/rusty-core/issues/698)) |
 
 - **Any time, size, rate, speed or number in a profile can be a range or `one_of`**, but not shares and times of day.
@@ -131,7 +131,7 @@ A profile has either `traffic`, which it does all the time, or `behaviors`.
   next one. A profile with one behavior needs no habits.
 - **The time of day comes from `starts_at: "06:00"`**, a new key of the scenario. Whoever uses `from` needs it, also
   through a preset, and `validate` says so. Steps still count from the start of the run.
-- **`early_or_late: 30m`** lets each phone begin its day up to this much earlier or later than the file says, always
+- **`early_or_late: 30min`** lets each phone begin its day up to this much earlier or later than the file says, always
   by the same amount.
 - **Random switching** is several behaviors in one part, and **a fixed schedule** is one behavior with 100% in each
   part. Both can be mixed. A behavior that has 100% wherever it appears needs no `lasts`. One that only steps use
@@ -159,7 +159,7 @@ by one also send one by one, and a meter with `every: 24h` needs `first: random`
 time after a common start.
 
 A stream with a long `every` in a short turn may never send, because it starts over in the next turn. `validate` says
-so if its first burst comes later than the average `lasts`. `{each_time: {average: 30m}}` has no such problem: the
+so if its first burst comes later than the average `lasts`. `{each_time: {average: 30min}}` has no such problem: the
 chance of a burst is the same at every moment, however long the turn.
 
 ### When a step begins and ends
@@ -179,7 +179,7 @@ From strongest to weakest:
 - **Without `for`, a step stays**, also when the phone leaves and comes back, until another `change_traffic` or
   `resume_habits`.
 - **`resume_habits` is a new word for phones** that ends every `change_traffic` before it. Unlike `undo`, it has a
-  `who` and can spread: `calm: {after: show, wait: 5m, who: {step: show}, do: resume_habits, over: 5m}`.
+  `who` and can spread: `calm: {after: show, wait: 5min, who: {step: show}, do: resume_habits, over: 5min}`.
 - **A phone that left does nothing.** One that comes back does what a step that still holds says, or else its habits.
 - **`move` replaces how and where a phone moves** until another `move`. Its `mobility` has the keys of a profile, with
   `area` or `points` next to it.
@@ -189,7 +189,7 @@ From strongest to weakest:
 A behavior can have `misbehave` instead of `traffic`, for a device that is infected or broken:
 
 ```yaml
-attack: {lasts: 2m, misbehave: {do: flood, every: 100ms}}
+attack: {lasts: 2min, misbehave: {do: flood, every: 100ms}}
 ```
 
 The words and keys are those of the steps, without `times`, because the turn says how long it goes on. The turn only
@@ -212,7 +212,7 @@ have to be there that mean something for it, so `rest_for` not with `tries: unli
 | `longest_wait` | The wait does not grow beyond this. Never less than `first_wait` | 128s [a] | 0s | 50s |
 | `random_part` | Share of each wait that is random, from nothing up to all of this part | `"50%"`* | `"0%"` | `"0%"` |
 | `tries` | How often it tries before it gives up | 10* | `unlimited` | `unlimited` |
-| `rest_for` | How long it then sends nothing in this stream, before it goes on with the planned bursts | 15m* | | |
+| `rest_for` | How long it then sends nothing in this stream, before it goes on with the planned bursts | 15min* | | |
 | `each_try` | `send_again`, `reopen_session` or `restart_modem` | `send_again` | `send_again` | `restart_modem` [c] |
 | `ignores_waits` | Whether it asks again although the network told it to wait | `false` | `false` | `true`* |
 

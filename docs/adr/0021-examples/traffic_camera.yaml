@@ -18,7 +18,7 @@ values:
     longest_wait: 128s
     random_part: "50%"
     tries: 10
-    rest_for: 15m
+    rest_for: 15min
     each_try: send_again
     ignores_waits: false
 
