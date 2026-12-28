@@ -11,7 +11,7 @@ export const SEARCHED = 16_000_000;
 const LONGEST_NAME = 1000;
 /** The different names of all nodes together, and those of everything else that has one. All are in the memory of the page. A million phones need 14 million. */
 const MOST_NAMES = 100_000_000;
-/** What messages, timers and steps are called. Rusty Core has a few hundred names of its own, and a scenario names its steps. */
+/** What messages, timers and steps are called. Rusty Core has a few hundred names, and no scenario adds one. */
 const MOST_OTHERS = 100_000;
 /** The page looks at each of them more than once. The largest runs have 500,000 phones. */
 const MOST_NODES = 1_000_000;
