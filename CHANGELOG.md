@@ -49,6 +49,9 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
+  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
+  `Unreadable`.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.

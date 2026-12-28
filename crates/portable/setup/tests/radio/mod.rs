@@ -43,6 +43,7 @@ pub(crate) fn radio(
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
+        most_phones: None,
         neighbors: std::collections::BTreeMap::new(),
     });
     radio

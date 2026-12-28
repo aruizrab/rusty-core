@@ -251,7 +251,12 @@ impl Phone {
             _ if self.has_radio() => Radio::Busy,
             _ => Radio::Free,
         };
+        let before = self.gnb;
         self.measure(radio, ctx);
+        if self.gnb != before && self.no_room.is_some() {
+            // Only its old gNB had no room (TS 38.331 §5.3.3.6).
+            self.try_again_for_room(ctx);
+        }
         if radio == Radio::Free {
             self.check_area(ctx);
         }
@@ -350,7 +355,7 @@ impl Phone {
                 deregistered.stop_waiting(ctx);
                 phone.reset_attempts(ctx);
                 phone.slices.left();
-                State::Registering(phone.register(deregistered.known, ctx))
+                phone.register(deregistered.known, ctx)
             }
             other => other,
         });
@@ -388,7 +393,7 @@ impl Phone {
     }
 
     /// Whether the phone has a connection, or is about to.
-    fn has_radio(&self) -> bool {
+    pub(crate) fn has_radio(&self) -> bool {
         match &self.state {
             State::Registered(registered) => registered.has_radio(),
             State::Deregistered(deregistered) => deregistered.waits_for_release(),
@@ -431,6 +436,22 @@ impl Phone {
         };
         ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });
+    }
+
+    /// The phone left a gNB before this was sent, so the new one gets it, if there is one.
+    pub(crate) fn send_there(&self, left: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
+        if self.gnb == left || !self.has_radio() {
+            return;
+        }
+        let can_go = match &uplink {
+            Uplink::Nas(_) => true,
+            Uplink::Data { session, .. } => self.way_out(*session).is_ok(),
+            // Only the old one has a use for the others.
+            _ => false,
+        };
+        if can_go {
+            ctx.send(self.gnb, Message::Uplink(uplink));
+        }
     }
 
     /// The gNB of the phone uses a key from its latest one for the core from now on.

@@ -155,11 +155,14 @@ pub(crate) struct UdpMessage<'a> {
 impl<'a> From<&'a TunnelDatagram> for UdpMessage<'a> {
     fn from(datagram: &'a TunnelDatagram) -> Self {
         // One that stands for a single packet is that packet.
-        let others = datagram.stands_for.filter(|amount| amount.packets != 1);
+        let others = datagram
+            .stands_for
+            .filter(|example| example.amount.packets != 1);
         Self {
             octets: &datagram.octets,
             marking: datagram.marking,
-            comment: others.map(|Amount { packets, octets }| {
+            comment: others.map(|example| {
+                let Amount { packets, octets } = example.amount;
                 format!("stands for {packets} packets with {octets} octets")
             }),
         }

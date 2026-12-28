@@ -165,7 +165,7 @@ FROM 'runs/first/events.parquet' WHERE kind = 'reported' ORDER BY id;
 
 | Column | Type | Holds |
 |---|---|---|
-| `id` | 64-bit number | The number of the event. Some numbers are missing. It rises, except that the `fault` row of a message comes right after the message and can have a higher number than the rows that follow |
+| `id` | 64-bit number | The number of the event. Some numbers are missing. It rises, except that the `fault` and `limit` rows of a message can come right after the message and have higher numbers than the rows that follow |
 | `cause` | 64-bit number | The `id` of the event that led to this one |
 | `label` | 64-bit number | The `id` of the fault or misbehavior behind this event, see [Labels](#labels) |
 | `time_ns` | 64-bit number | Virtual time in nanoseconds since the start |
@@ -186,18 +186,19 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 |---|---|---|
 | `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again. For a phone that was [added later](control-api.md#calls), the `Changed` row |
 | `sent` | It sent a message | What the node was handling |
-| `received` | A message arrived | Its `sent` row, or the last `fault` that struck it |
+| `received` | A message arrived. With [limits](#limits), `data` can say how long it waited | Its `sent` row, or the last `fault` or `limit` that did something to it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
 | `timer_set`, `timer_cancelled` | It set or cancelled a timer | What the node was handling |
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
 | `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
+| `limit` | Something in the network [got full](#limits), or dropped or gave back a message because of that | Depends on `name` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, or something is
-measured. Follow
+sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, a limit is reached, or
+something is measured. Follow
 `cause` or `timer` to get them for the other rows.
 
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
@@ -246,7 +247,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
 
 | `interface` | Between | Content |
 |---|---|---|
@@ -258,7 +259,8 @@ the names of the new `phones`, `groups` and `steps`.
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
-A packet with `stands_for` in `data` is an example for that many packets.
+A packet with `stands_for` in `data` is an example for that many packets. If it has `before` in there, it is a part of
+a burst, and so many packets of that went before.
 
 The tables hold no keys: they are zeros, as in the captures. They do hold the permanent
 identities (SUPI) of simulated phones in the clear. `run` replaces those of phones outside and records zeros
@@ -268,6 +270,30 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Limits
+
+A cell can carry only so much, if it has limits. No scenario can set them yet
+([#849](https://github.com/aruizrab/rusty-core/issues/849)). Then messages wait for each other, and rows of the kind
+`limit` say what happens because of that. `node` is where the limit is, such as the gNB of a cell. `limit` in `data`
+says which one it is: `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be
+connected.
+
+| `name` | Means | `cause` |
+|---|---|---|
+| `Dropped` | A message found no room in the queue of its phone, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
+| `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
+| `Free` | That is over: nothing waits any more, or a phone can connect again | None |
+
+There is no row for each message that waits. Instead, `data` in the row where it arrives has `waited`: for how many
+nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone.
+
+A burst that stands for many packets can arrive in parts. Each has a `received` row of its own with the same `cause`,
+and says in `stands_for` how many packets it is and how many of the burst came `before`.
+
+A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
+phone has to wait.
 
 ### Where phones are
 
@@ -395,7 +421,7 @@ What differs from TS 28.552, or is easy to misread:
 
 - **Means of numbers are exact.** The document takes samples. Here each number counts for as long
   as it stood, and then the mean is rounded.
-- **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults)
+- **Times are virtual.** Nodes and messages take no time unless a [fault](scenarios.md#faults) or a [limit](#limits)
   delays them, so times are often 0.
 - **Not everything is split.** What the AMF, the UPF and gNBs do is not split by slice, handovers are
   not split by the other gNB, and requests for sessions are not split by their type, because all of
