@@ -675,6 +675,7 @@ impl StepFile {
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
         let first_registrations = self.first_registrations();
+        let mut known = BTreeMap::new();
         for step in self.timeline.values() {
             if step.at.value.0 >= self.stop.at.0 {
                 problems.add(
@@ -690,7 +691,7 @@ impl File {
             }
             self.check_areas(step, problems);
             if let Some(who) = step.phones() {
-                self.check_ping(step, who, problems);
+                self.check_ping(step, who, &mut known, problems);
                 let count = self.groups.get(who).map_or(1, |group| group.count.value);
                 step.check_spread(count, self.stop.at.0, problems);
                 // Whoever registers again may do so shortly before the end, for example to see
@@ -708,28 +709,48 @@ impl File {
     }
 
     /// Reports a ping to a server to which there is no way.
-    fn check_ping(&self, step: &StepFile, who: &Name, problems: &mut Problems) {
+    ///
+    /// Many steps can name the same large group, so `known` keeps what was found for the phones and
+    /// servers of the steps before.
+    fn check_ping<'a>(
+        &'a self,
+        step: &'a StepFile,
+        who: &'a Name,
+        known: &mut BTreeMap<(&'a Name, &'a str), Option<String>>,
+        problems: &mut Problems,
+    ) {
         if step.word() != ActionWord::Ping {
             return;
         }
-        let gnbs = if let Some(phone) = self.phones.get(who) {
-            Gnbs::Each(vec![&phone.gnb.value])
-        } else if let Some(group) = self.groups.get(who) {
-            group.used_gnbs(None)
-        } else if let Some((group, number)) = who.as_phone_of_group()
-            && let Some(group) = self.groups.get(&group)
-        {
-            group.used_gnbs(Some(number))
-        } else {
-            // This is reported elsewhere.
-            return;
-        };
-        self.check_server(
-            step.server.as_ref(),
-            step.action.referenced,
-            &gnbs,
-            problems,
-        );
+        let server = step.server.as_ref();
+        let at = server.map_or(step.action.referenced, |server| server.referenced);
+        let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+        let who = self.moving_group_of(who).unwrap_or(who);
+        let why_not = known.entry((who, server)).or_insert_with(|| {
+            // Phones that do not exist are reported elsewhere.
+            self.why_no_server(server, &self.gnbs_of(who)?)
+        });
+        if let Some(message) = why_not {
+            problems.add(at, message.clone());
+        }
+    }
+
+    /// The group of this phone if it moves. All phones of such a group use the same gNBs.
+    fn moving_group_of(&self, who: &Name) -> Option<&Name> {
+        let (name, group) = self.groups.get_key_value(&self.group_of(who)?)?;
+        group.mobility.is_some().then_some(name)
+    }
+
+    /// The gNBs that this phone or group uses, if it exists.
+    fn gnbs_of(&self, who: &Name) -> Option<Gnbs<'_>> {
+        if let Some(phone) = self.phones.get(who) {
+            return Some(Gnbs::Each(vec![&phone.gnb.value]));
+        }
+        if let Some(group) = self.groups.get(who) {
+            return Some(group.used_gnbs(None));
+        }
+        let (group, number) = who.as_phone_of_group()?;
+        Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
     /// When each phone or group is told to register for the first time.

@@ -52,19 +52,86 @@ type Names = Spanned<Vec<Spanned<Name>>>;
 pub(super) type UpfFiles = Spanned<BTreeMap<Name, Spanned<UpfFile>>>;
 pub(super) type ServerFiles = BTreeMap<Name, Spanned<ServerFile>>;
 
-fn contains(names: Option<&Names>, name: &str) -> bool {
-    names.is_some_and(|names| names.value.iter().any(|other| other.value.as_str() == name))
+/// Some of the UPFs of a file, a bit for each in the order of their names.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct UpfSet([u64; MAX_UPFS.div_ceil(64)]);
+
+impl UpfSet {
+    fn insert(&mut self, upf: usize) {
+        if let Some(bits) = self.0.get_mut(upf / 64) {
+            *bits |= 1 << (upf % 64);
+        }
+    }
+
+    fn contains(self, upf: usize) -> bool {
+        (self.0.get(upf / 64)).is_some_and(|bits| bits & (1 << (upf % 64)) != 0)
+    }
+
+    fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.0
+            .iter()
+            .zip(other.0)
+            .any(|(one, other)| one & other != 0)
+    }
+}
+
+/// Which UPFs reach each gNB, or each server.
+#[derive(Default)]
+struct ReachedBy {
+    /// Those without a list, which reach all.
+    all: UpfSet,
+    listed: BTreeMap<Name, UpfSet>,
+}
+
+impl ReachedBy {
+    fn add(&mut self, upf: usize, names: Option<&Names>) {
+        let Some(names) = names else {
+            return self.all.insert(upf);
+        };
+        for name in &names.value {
+            let listed = self.listed.entry(name.value.clone()).or_default();
+            listed.insert(upf);
+        }
+    }
+
+    fn of(&self, name: &str) -> UpfSet {
+        let mut upfs = self.listed.get(name).copied().unwrap_or_default();
+        for (bits, all) in upfs.0.iter_mut().zip(self.all.0) {
+            *bits |= all;
+        }
+        upfs
+    }
+}
+
+/// What the UPFs of a file reach. It is worked out once, because looking through their lists for each
+/// step would take minutes in a long file, and `serve` answers nobody meanwhile.
+pub(super) struct Reach {
+    numbers: BTreeMap<Name, usize>,
+    gnbs: ReachedBy,
+    servers: ReachedBy,
+}
+
+impl Reach {
+    fn new(upfs: &BTreeMap<Name, Spanned<UpfFile>>) -> Self {
+        let (mut gnbs, mut servers) = (ReachedBy::default(), ReachedBy::default());
+        for (number, upf) in upfs.values().enumerate() {
+            gnbs.add(number, upf.value.gnbs.as_ref());
+            servers.add(number, upf.value.servers.as_ref());
+        }
+        let numbers = upfs.keys().cloned().zip(0..).collect();
+        Self {
+            numbers,
+            gnbs,
+            servers,
+        }
+    }
 }
 
 impl UpfFile {
-    pub(super) fn reaches_gnb(&self, gnb: &str) -> bool {
-        self.gnbs.is_none() || contains(self.gnbs.as_ref(), gnb)
-    }
-
-    pub(super) fn reaches_server(&self, server: &str) -> bool {
-        self.servers.is_none() || contains(self.servers.as_ref(), server)
-    }
-
     fn reaches_any_server(&self) -> bool {
         (self.servers.as_ref()).is_none_or(|servers| !servers.value.is_empty())
     }
@@ -102,16 +169,25 @@ impl File {
         of_upfs.sum()
     }
 
+    /// What the UPFs reach, or `None` if there is only the usual one, which reaches everything, or
+    /// more than there can be, which is reported.
+    fn reach(&self) -> Option<&Reach> {
+        let upfs = self.upfs().filter(|upfs| upfs.len() <= MAX_UPFS)?;
+        Some(self.reach.get_or_init(|| Reach::new(upfs)))
+    }
+
     /// Whether packets go directly between a UPF and a gNB, or a server.
     pub(super) fn is_connected(&self, upf: &Name, other: &Name) -> bool {
-        let Some(upf) = self.upfs().and_then(|upfs| upfs.get(upf)) else {
+        let Some(reach) = self.reach() else {
             return true;
         };
-        if self.gnbs.contains_key(other) {
-            upf.value.reaches_gnb(other.as_str())
+        let reached_by = if self.gnbs.contains_key(other) {
+            &reach.gnbs
         } else {
-            upf.value.reaches_server(other.as_str())
-        }
+            &reach.servers
+        };
+        let number = reach.numbers.get(upf);
+        number.is_none_or(|&number| reached_by.of(other.as_str()).contains(number))
     }
 
     /// The UPFs to which each one is connected, whoever of the two says so.
@@ -149,10 +225,10 @@ impl File {
         for (name, upf) in &written.value {
             self.check_upf(name, upf, problems);
         }
-        self.check_ways_out(&written.value, problems);
+        let Some(reach) = self.reach() else { return };
+        self.check_ways_out(&written.value, reach, problems);
         for (name, server) in &self.network.servers {
-            let mut upfs = written.value.values();
-            if !upfs.any(|upf| upf.value.reaches_server(name.as_str())) {
+            if reach.servers.of(name.as_str()).is_empty() {
                 let message = format!("no UPF reaches {name}, so add it to `servers` of one");
                 problems.add(server.referenced, message);
             }
@@ -184,7 +260,7 @@ impl File {
         }
         for (at, server) in each(servers) {
             if !self.is_server(server.as_str()) {
-                problems.add(at, no_server(&server));
+                problems.add(at, no_server(server.as_str()));
             }
         }
         for (at, other) in each(upfs) {
@@ -198,7 +274,12 @@ impl File {
 
     /// Reports each UPF from which no packet gets to a server, and each gNB without a UPF from which one
     /// does.
-    fn check_ways_out(&self, upfs: &BTreeMap<Name, Spanned<UpfFile>>, problems: &mut Problems) {
+    fn check_ways_out(
+        &self,
+        upfs: &BTreeMap<Name, Spanned<UpfFile>>,
+        reach: &Reach,
+        problems: &mut Problems,
+    ) {
         let connections = self.connections();
         // From those that reach a server themselves, along the connections.
         let direct = upfs.iter();
@@ -212,22 +293,25 @@ impl File {
                 }
             }
         }
-        for (name, upf) in upfs {
-            if !with_way_out.contains(name) {
+        let (mut to_server, mut out) = (UpfSet::default(), UpfSet::default());
+        for (number, (name, upf)) in upfs.iter().enumerate() {
+            if upf.value.reaches_any_server() {
+                to_server.insert(number);
+            }
+            if with_way_out.contains(name) {
+                out.insert(number);
+            } else {
                 let message = format!("no packet gets from {name} to a server");
                 problems.add(upf.referenced, message);
             }
         }
         for (gnb, of_gnb) in &self.gnbs {
-            let reached_by = || {
-                let upfs = upfs.iter();
-                upfs.filter(|(_, upf)| upf.value.reaches_gnb(gnb.as_str()))
-            };
-            let message = if reached_by().next().is_none() {
+            let reached_by = reach.gnbs.of(gnb.as_str());
+            let message = if reached_by.is_empty() {
                 format!("no UPF reaches {gnb}, so add it to `gnbs` of one")
-            } else if reached_by().any(|(_, upf)| upf.value.reaches_any_server()) {
+            } else if reached_by.overlaps(to_server) {
                 continue;
-            } else if reached_by().any(|(name, _)| with_way_out.contains(name)) {
+            } else if reached_by.overlaps(out) {
                 format!(
                     "{gnb} gets to a server only through a second UPF, and the core cannot send \
                      packets from one UPF to another yet"
@@ -240,37 +324,29 @@ impl File {
         }
     }
 
-    /// Reports a server that does not exist, or to which the phones have no way.
+    /// Why these phones cannot use a server, if it does not exist or they have no way to it.
     ///
     /// Which UPF a phone gets is up to the core, so there may be no way in the run either.
-    pub(super) fn check_server(
-        &self,
-        server: Option<&Spanned<Name>>,
-        otherwise: Location,
-        gnbs: &Gnbs<'_>,
-        problems: &mut Problems,
-    ) {
-        let name = server.map_or(DATA_NETWORK, |server| server.value.as_str());
-        let at = server.map_or(otherwise, |server| server.referenced);
-        if !self.is_server(name) {
-            return problems.add(at, format!("there is no server named {name}"));
+    pub(super) fn why_no_server(&self, server: &str, gnbs: &Gnbs<'_>) -> Option<String> {
+        if !self.is_server(server) {
+            return Some(no_server(server));
         }
-        let Some(upfs) = self.upfs() else { return };
+        let reach = self.reach()?;
+        let to_server = reach.servers.of(server);
         // A gNB that does not exist has been reported.
         let has_way = |gnb: &Name| {
-            let mut upfs = upfs.values().map(|upf| &upf.value);
-            !self.gnbs.contains_key(gnb)
-                || upfs.any(|upf| upf.reaches_gnb(gnb.as_str()) && upf.reaches_server(name))
+            !self.gnbs.contains_key(gnb) || reach.gnbs.of(gnb.as_str()).overlaps(to_server)
         };
-        let message = match gnbs {
-            Gnbs::Each(gnbs) => match gnbs.iter().find(|gnb| !has_way(gnb)) {
-                Some(gnb) => format!("no UPF reaches both {gnb} and {name}"),
-                None => return,
-            },
-            Gnbs::Any(gnbs) if gnbs.is_empty() || gnbs.iter().any(|gnb| has_way(gnb)) => return,
-            Gnbs::Any(_) => format!("no UPF reaches both {name} and a gNB of these phones"),
-        };
-        problems.add(at, message);
+        match gnbs {
+            Gnbs::Each(gnbs) => {
+                let without = gnbs.iter().find(|gnb| !has_way(gnb))?;
+                Some(format!("no UPF reaches both {without} and {server}"))
+            }
+            Gnbs::Any(gnbs) if gnbs.is_empty() || gnbs.iter().any(|gnb| has_way(gnb)) => None,
+            Gnbs::Any(_) => Some(format!(
+                "no UPF reaches both {server} and a gNB of these phones"
+            )),
+        }
     }
 
     /// What the UPFs reach, with everything spelled out. Empty if there is only the usual one.
@@ -294,8 +370,9 @@ impl File {
             (name.clone(), upf)
         });
         let upfs: BTreeMap<_, _> = upfs.collect();
-        // A file without problems has a UPF for each gNB and server, so this one reaches everything.
-        if upfs.len() == 1 && upfs.keys().any(|name| name.as_str() == UPF) {
+        // A file without problems has a UPF for each gNB, so a single one reaches all of them.
+        let is_usual = |(name, upf): (&Name, &Upf)| name.as_str() == UPF && upf.servers == servers;
+        if upfs.len() == 1 && upfs.iter().all(is_usual) {
             return BTreeMap::new();
         }
         upfs
@@ -316,6 +393,6 @@ pub(super) fn chosen_server(server: Option<Spanned<Name>>) -> Option<Name> {
     server.filter(|server| server.as_str() != DATA_NETWORK)
 }
 
-fn no_server(name: &Name) -> String {
+fn no_server(name: &str) -> String {
     format!("there is no server named {name}")
 }

@@ -1,6 +1,7 @@
 //! The file as written, with the position of every value that a later check
 //! can complain about.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ mod values;
 use groups::GroupFile;
 use radio::{PositionFile, RadioFile};
 use timeline::{ActionWord, StepFile};
-use user_plane::{MAX_SERVERS, MAX_UPFS, ServerFile, ServerFiles, UpfFile, UpfFiles};
+use user_plane::{MAX_SERVERS, MAX_UPFS, Reach, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
 pub(crate) const FORMAT: u32 = 2;
 /// The most slices that the subscription of one phone can have. This is our
@@ -87,6 +88,9 @@ pub(crate) struct File {
     capture: CaptureFile,
     /// When the run ends.
     stop: StopFile,
+    /// What the UPFs reach, once somebody has asked.
+    #[serde(skip)]
+    reach: OnceCell<Reach>,
 }
 
 #[derive(Deserialize, JsonSchema)]

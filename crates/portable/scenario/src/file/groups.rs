@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// The most phones that all groups can have together. This is our choice: so many can have
-/// a data session at once, whatever slices they use.
+/// a data session at once, whatever slices they use, if the slices times the UPFs are at most 16.
 const MAX_PHONES: u32 = 500_000;
 
 /// Phones that have the same configuration. They are called like the group, followed by a
@@ -247,15 +247,21 @@ impl GroupFile {
 
     /// The gNBs that its phones use, or the one with this number.
     pub(super) fn used_gnbs(&self, number: Option<u32>) -> Gnbs<'_> {
-        let gnbs = self.gnbs.value.iter().map(|gnb| &gnb.value);
+        let gnbs = &self.gnbs.value;
+        let all = || gnbs.iter().map(|gnb| &gnb.value).collect();
         if self.mobility.is_some() {
-            return Gnbs::Any(gnbs.collect());
+            return Gnbs::Any(all());
         }
         // They take turns.
-        let position = number.and_then(|number| number.checked_sub(1)?.try_into().ok());
+        let position = number.and_then(|number| usize::try_from(number.checked_sub(1)?).ok());
+        let position = position.and_then(|position| position.checked_rem(gnbs.len()));
         Gnbs::Each(match position {
-            Some(position) => gnbs.cycle().nth(position).into_iter().collect(),
-            None => gnbs.collect(),
+            Some(position) => gnbs
+                .get(position)
+                .map(|gnb| &gnb.value)
+                .into_iter()
+                .collect(),
+            None => all(),
         })
     }
 
@@ -380,7 +386,12 @@ impl File {
             let sends = group.traffic.as_ref().map(|traffic| traffic.referenced);
             let sends = sends.or(group.device.as_ref().map(|device| device.referenced));
             let at = sends.unwrap_or(group.gnbs.referenced);
-            self.check_server(group.server.as_ref(), at, &group.used_gnbs(None), problems);
+            let server = group.server.as_ref();
+            let at = server.map_or(at, |server| server.referenced);
+            let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+            if let Some(message) = self.why_no_server(server, &group.used_gnbs(None)) {
+                problems.add(at, message);
+            }
         }
     }
 

@@ -190,6 +190,14 @@ fn every_gnb_needs_a_upf_and_every_upf_a_way_out() {
             ("{servers", "no packet gets from c to a server"),
         ],
     );
+    // The gNB is not to blame.
+    rejects(
+        &network(
+            "upfs: {a: {gnbs: [west]}, b: {gnbs: [east], servers: []}}",
+            &[],
+        ),
+        &[("{gnbs: [east]", "no packet gets from b to a server")],
+    );
 }
 
 #[test]
@@ -248,10 +256,61 @@ fn there_are_limits() {
     parse(&network(&upfs(256), &[]));
     let found = problems(&network(&upfs(257), &[]));
     assert_eq!(found[0].1, "a network has at most 256 UPFs");
+    // This one is the last by name and the only one that reaches west, but only the number is reported.
+    let last = upfs(257).replace("{}", "{gnbs: [east]}");
+    let last = last.replace("u99: {gnbs: [east]}", "u99: {}");
+    let found = problems(&network(&last, &["p: {at: 2s, who: ann, do: ping}"]));
+    assert_eq!(found.len(), 1, "{found:?}");
     let servers = |count| upfs(count).replace("upfs", "servers");
     parse(&network(&servers(253), &[]));
     let found = problems(&network(&servers(254), &[]));
     assert_eq!(found[0].1, "a network has at most 253 servers");
+}
+
+/// `serve` answers nobody meanwhile. This test takes minutes if the time grows with the steps times
+/// what all UPFs list, or times the number of the phone.
+#[test]
+fn a_file_with_many_steps_and_long_lists_is_checked_soon() {
+    const GNBS: usize = 2000;
+    const STEPS: usize = 8000;
+    let gnbs = (3..GNBS)
+        .map(|gnb| format!("  g{gnb}: {{id: \"{gnb:06x}/24\", tracking_area: \"000001\"}}\n"));
+    let names = (3..GNBS).map(|gnb| format!("g{gnb}"));
+    let names = names.collect::<Vec<_>>().join(", ");
+    // Only the last UPFs reach `internet` and `far`, and that one from another gNB.
+    let upfs = (0..60)
+        .map(|upf| format!("  u{upf:02}: {{gnbs: [west, east, {names}], servers: [cache]}}\n"));
+    let lines = format!(
+        "upfs:\n{}  u98: {{gnbs: [west], servers: [far]}}\n  \
+         u99: {{gnbs: [{names}], servers: [internet]}}\n\
+         servers:\n  cache: {{}}\n  far: {{}}",
+        upfs.collect::<String>()
+    );
+    let file = |step: &dyn Fn(usize) -> String, more: &str| {
+        let steps = (0..STEPS).map(|number| format!("s{number}: {{at: 2s, {}}}", step(number)));
+        let steps = steps.collect::<Vec<_>>();
+        let steps: Vec<_> = steps.iter().map(String::as_str).collect();
+        let group = format!(
+            "  big: {{count: 499000, first_supi: imsi-999700000100000, gnbs: [{names}]{more}}}\n"
+        );
+        network(&lines, &steps)
+            .replace("\ntimeline:\n", &format!("\n{group}timeline:\n"))
+            .replace(
+                "phones:\n",
+                &(gnbs.clone().collect::<String>() + "phones:\n"),
+            )
+    };
+    parse(&file(&|_| "who: big, do: ping".to_owned(), ""));
+    let member = |number| format!("who: big-{}, do: ping", 490_000 + number);
+    parse(&file(&member, ""));
+    let lost = "for: 1ms, do: drop, who: {interface: n3, from: g1999, to: u59}";
+    parse(&file(&|_| lost.to_owned(), ""));
+
+    let far = |number| format!("who: big-{}, do: ping, server: far", number + 1);
+    let found = problems(&file(&far, ", mobility: {model: still}"));
+    let message = "no UPF reaches both far and a gNB of these phones";
+    let found = found.iter().filter(|problem| problem.1 == message);
+    assert_eq!(found.count(), STEPS);
 }
 
 /// A long file is refused before it is checked, also if its lists are not written out.
@@ -265,6 +324,19 @@ fn the_size_counts_what_the_upfs_reach() {
         without + 5
     );
     assert_eq!(listed("upfs: {a: {}}\nservers: {cache: {}}"), without + 4);
+}
+
+/// It is called like the usual UPF, but does not reach everything as that one does.
+#[test]
+fn a_upf_keeps_its_servers_if_it_is_called_like_the_usual_one() {
+    let servers = "servers: {cache: {}}";
+    let found = |upf: &str| parse(&network(&format!("upfs: {{{upf}}}\n{servers}"), &[]));
+    let upfs = found("upf: {servers: [cache]}").network.upfs;
+    let upf = upfs.values().next().unwrap();
+    assert_eq!(upf.servers.len(), 1, "{upfs:?}");
+    for everything in ["upf: {}", "upf: {servers: [internet, cache]}"] {
+        assert_eq!(found(everything).network.upfs.len(), 0, "{everything}");
+    }
 }
 
 #[test]
@@ -302,6 +374,11 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         ),
         (
             "who: many-2, do: ping, server: cache",
+            "cache",
+            "no UPF reaches both east and cache",
+        ),
+        (
+            "who: many-4, do: ping, server: cache",
             "cache",
             "no UPF reaches both east and cache",
         ),

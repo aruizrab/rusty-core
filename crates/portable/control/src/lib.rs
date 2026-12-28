@@ -53,8 +53,9 @@ pub struct Limits {
     pub phone_steps: u32,
     /// Points on the way of a phone. Each phone keeps all of its way.
     pub points: u32,
-    /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
-    /// neighbors takes as long as gNBs times entries.
+    /// Entries in the lists of gNBs of groups and for Xn, and in all lists of UPFs, where a list that
+    /// is left out counts with all gNBs or servers. To find out which gNBs are neighbors takes as long
+    /// as gNBs times entries.
     pub listed_gnbs: u32,
     /// How often a phone turns in a whole run, roughly. If nobody has asked for long where it is,
     /// it makes up for all of its turns in one step.

@@ -423,7 +423,8 @@ pub struct Size {
     pub faults: usize,
     /// What phones are told to do, one by one.
     pub phone_steps: u64,
-    /// All entries in the lists of gNBs that groups and gNBs have, and in those of UPFs.
+    /// All entries in the lists of gNBs that groups and gNBs have, and in the lists of UPFs. A list
+    /// that a UPF leaves out counts with all that it stands for.
     pub listed_gnbs: usize,
     /// The most points that a phone passes on its way.
     pub points: usize,
