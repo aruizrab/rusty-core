@@ -119,8 +119,9 @@ pub enum Arrival<P> {
     Response(P, Result<Body, Failure>),
     /// A copy of a request. It got the same answer again.
     Repeated,
-    /// Nothing that can be used: a response that nobody waits for, or something without
-    /// a readable header.
+    /// A response that nobody waits for, or not from this peer or not of this kind.
+    Unasked(Received),
+    /// Nothing that can be used, such as something without a readable header.
     Discarded,
 }
 
@@ -295,8 +296,11 @@ impl<P> Delivery<P> {
         response: Result<Received, DecodeError>,
         ctx: &mut Ctx<'_, N>,
     ) -> Arrival<P> {
+        let unasked = |response: Result<Received, DecodeError>| {
+            response.map_or(Arrival::Discarded, Arrival::Unasked)
+        };
         let Some(request) = self.requests.get(&sequence) else {
-            return Arrival::Discarded;
+            return unasked(response);
         };
         let expected = match &response {
             Ok(received) => {
@@ -305,10 +309,10 @@ impl<P> Delivery<P> {
             Err(error) => error.answers(request.message_type),
         };
         if request.to != from || !expected {
-            return Arrival::Discarded;
+            return unasked(response);
         }
         let Some(request) = self.requests.remove(&sequence) else {
-            return Arrival::Discarded;
+            return unasked(response);
         };
         // One that cannot be read ends the request too (TS 29.244 §7.6.1).
         ctx.cancel_timer(request.timer);

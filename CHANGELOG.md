@@ -11,6 +11,8 @@ says how a new section is made.
 - `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
   Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
   where it was, and no longer fails for each recording that is there.
+- `batch` has the new option [`--then`](docs/scenarios.md#a-program-of-your-own), which gives each recording to a program of
+  yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
@@ -50,6 +52,11 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
+- When the SMF or the AMF restarts, the other functions notice it at the next contact and drop the sessions and
+  phones that it lost. Before, they kept them, a phone could go on sending into a session that nobody served, and
+  two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
+  `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
+  the field `recovery_time` in messages between the core functions are new.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.

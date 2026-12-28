@@ -548,25 +548,20 @@ impl Phone {
         }
         // Whatever it says, its gNB knows it.
         self.stop_arriving(ctx);
-        if let Downlink::Data { session, packet } = downlink {
-            self.receive_packet(session, &packet, ctx);
-            return;
-        }
-        if let Downlink::HandOver {
-            to,
-            command,
-            without,
-        } = downlink
-        {
-            self.hand_over(to, command, &without, ctx);
-            return;
-        }
-        if let Downlink::NewKey(count) = downlink {
-            return self.take_new_key(count, ctx);
-        }
-        if downlink == Downlink::Arrived {
-            return self.check_area(ctx);
-        }
+        let downlink = match downlink {
+            Downlink::Data { session, packet } => {
+                return self.receive_packet(session, &packet, ctx);
+            }
+            Downlink::HandOver {
+                to,
+                command,
+                without,
+            } => return self.hand_over(to, command, &without, ctx),
+            Downlink::NewKey(count) => return self.take_new_key(count, ctx),
+            Downlink::SessionReleased { session } => return self.lose_user_plane(session),
+            Downlink::Arrived => return self.check_area(ctx),
+            downlink => downlink,
+        };
         self.advance(ctx, |phone, state, ctx| match (state, downlink) {
             (State::Registering(registration), Downlink::Nas(NasPdu(octets))) => {
                 phone.continue_registration(registration, &octets, ctx)
@@ -640,6 +635,7 @@ impl Phone {
                 state,
                 Downlink::Nas(_)
                 | Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::Reject
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
@@ -651,6 +647,14 @@ impl Phone {
                 state
             }
         });
+    }
+
+    /// The phone finds out why when it wants to use the session. In any other state, it has given
+    /// the session up already.
+    fn lose_user_plane(&mut self, session: PduSessionId) {
+        if let State::Registered(registered) = &mut self.state {
+            registered.sessions.deactivate(&[session]);
+        }
     }
 
     fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {
