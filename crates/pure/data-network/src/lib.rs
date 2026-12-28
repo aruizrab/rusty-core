@@ -109,6 +109,10 @@ impl DataNetwork {
             amount: packet.amount(),
         });
         let Some(wanted) = load.wanted else { return };
+        if packet.stands_for.is_some_and(|example| example.before > 0) {
+            // Only the first packet of a burst asks.
+            return;
+        }
         ctx.emit(|| Event::TrafficSent {
             to: from,
             amount: wanted.amount(),

@@ -18,14 +18,15 @@ use rusty_core_codec::{
         NetworkDeregistrationRequest, RefusedSlice, RegistrationAccept, RegistrationKind,
         SliceRefusal,
     },
-    ngap::RrcEstablishmentCause,
+    ngap::{NasPdu, RrcEstablishmentCause},
     session::SessionType,
+    traffic::IpPacket,
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
 use rusty_core_ue::{Command, Config, Downlink, Event, Message, Phone, Timer, Uplink};
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Qfi, Snssai};
 
 use common::{Bench, Did, PHONE, UPDATED, USER, accept, accept_update, update, updates};
 use moving::{
@@ -134,7 +135,7 @@ fn a_phone_that_has_moved_too_does_not_only_say_that_it_is_there() {
         assert_eq!(kind(&mut bench, &did), RegistrationKind::PeriodicUpdate);
         // It tries again 10 s later, but in the east.
         bench.wait(Duration::from_secs(5));
-        bench.radio(Downlink::Reject);
+        bench.radio(Downlink::Reject { wait: None });
         let (_, did) = until_it_connects(&mut bench);
         assert_eq!(kind(&mut bench, &did), RegistrationKind::MobilityUpdate);
     }
@@ -175,7 +176,7 @@ fn a_phone_in_another_area_waits_for_the_update() {
     bench.radio(Downlink::Release);
     until_it_connects(&mut bench);
     let fails = |bench: &mut Bench| {
-        let did = bench.send(EAST, Message::Downlink(Downlink::Reject));
+        let did = bench.send(EAST, Message::Downlink(Downlink::Reject { wait: None }));
         let connects = |did: &Did| matches!(did, Did::Connected(..));
         assert!(!did.iter().any(connects), "{did:?}");
     };
@@ -219,15 +220,15 @@ fn a_phone_that_comes_back_updates_before_it_asks_for_a_service() {
         bench.radio(Downlink::Release);
         until_it_connects(&mut bench);
         for _ in 0..4 {
-            bench.send(EAST, Message::Downlink(Downlink::Reject));
+            bench.send(EAST, Message::Downlink(Downlink::Reject { wait: None }));
             until_it_connects(&mut bench);
         }
         // From now on, it waits for twelve minutes, and wants something meanwhile.
-        bench.send(EAST, Message::Downlink(Downlink::Reject));
+        bench.send(EAST, Message::Downlink(Downlink::Reject { wait: None }));
         assert_eq!(bench.send(USER, open(1)), []);
         let (_, did) = until_it_connects(&mut bench);
         assert_updates(&mut bench, &did, &[]);
-        let did = bench.radio(Downlink::Reject);
+        let did = bench.radio(Downlink::Reject { wait: None });
         assert!(did.contains(&Did::Reported(Event::WillRetry {
             after: Duration::from_secs(10)
         })));
@@ -419,8 +420,20 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
     assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
     assert_eq!(measured(&bench.wait(Duration::from_secs(4))), WEST);
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), WEST);
-    bench.radio(Downlink::Reject);
+    bench.radio(Downlink::Reject { wait: None });
     assert_eq!(measured(&bench.wait(Duration::from_secs(10))), EAST);
+}
+
+/// Only the old gNB had no room (TS 38.331 §5.3.3.6).
+#[test]
+fn asks_another_gnb_at_once_if_one_has_no_room() {
+    let mut sim = moving();
+    run(&mut sim, 45);
+    assert_eq!(connected_to(&tell(&mut sim, Command::Register)), [WEST]);
+    let full = Message::Downlink(Downlink::Reject { wait: Some(16) });
+    sim.send(WEST, PHONE, full, &mut ());
+    assert_eq!(connected_to(&run(&mut sim, 5)), []);
+    assert_eq!(connected_to(&run(&mut sim, 10)), [EAST]);
 }
 
 #[test]
@@ -516,6 +529,46 @@ fn asks_for_a_session_that_did_not_move_with_it() {
         };
         assert!(is_right, "{sent:?}");
     }
+}
+
+/// The old gNB is gone, so what the radio had not sent there goes to the new one.
+#[test]
+fn takes_along_what_was_not_sent() {
+    let data = |session| Uplink::Data {
+        session: id(session),
+        flow: Qfi::new(1).unwrap(),
+        packet: IpPacket {
+            octets: vec![1],
+            stands_for: None,
+        },
+    };
+    let nas = Uplink::Nas(NasPdu(vec![2]));
+    let mut bench = Bench::registered_with(moving_config());
+    bench.open(1, 1, online::accept());
+    let sim = &mut bench.sim;
+    let give_back = |sim: &mut Sim<Phone>, uplink: &Uplink| {
+        sim.send(WEST, PHONE, Message::NotSent(uplink.clone()), &mut ());
+        run(sim, 0).sent
+    };
+    // Without another gNB, nobody takes it.
+    assert_eq!(give_back(sim, &nas), []);
+    let command = Downlink::HandOver {
+        to: EAST,
+        identity: 7,
+        without: vec![],
+    };
+    sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+    run(sim, 0);
+    for uplink in [nas.clone(), data(1)] {
+        assert_eq!(give_back(sim, &uplink), [(EAST, uplink)]);
+    }
+    // There is no second session, and the new gNB hears for itself.
+    for uplink in [data(2), Uplink::HearsBetter(EAST)] {
+        assert_eq!(give_back(sim, &uplink), []);
+    }
+    sim.send(EAST, PHONE, Message::Downlink(Downlink::Release), &mut ());
+    run(sim, 0);
+    assert_eq!(give_back(sim, &nas), []);
 }
 
 /// T304 (TS 38.331 §5.3.5.8.3).

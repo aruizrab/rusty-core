@@ -648,7 +648,7 @@ fn examples_are_counted_for_all_that_they_stand_for() {
         packets: 1_000,
         octets: 1_200_000,
     };
-    let stands_for = Some(amount);
+    let stands_for = Some(amount.into());
     let from_gnb = |upf: &mut Running, packet: &[u8]| {
         let octets = in_tunnel(
             upf.tunnel,

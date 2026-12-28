@@ -44,8 +44,8 @@
 //! - Its radio does not number packets, so it does not tell the next gNB which one is next (TS 38.413
 //!   §8.4.6), and ignores what another says about that.
 //! - It does not limit the rate of packets, and treats all flows alike.
-//! - The AMF does not hear of a NAS message that did not reach a phone because that has left
-//!   (issue #499).
+//! - The AMF only hears of a NAS message that did not reach a phone if that left while the message waited in
+//!   a full cell, and not if it had left before (issue #499).
 //! - It has no flows with a guaranteed rate, and a change of a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
@@ -55,6 +55,7 @@
 
 extern crate alloc;
 
+mod admission;
 mod connections;
 mod context;
 mod forwarding;
@@ -89,6 +90,7 @@ use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai};
 use serde::{Deserialize, Serialize};
 
+use admission::turn_away;
 use connections::Connections;
 use forwarding::Forwards;
 use handover::Handovers;
@@ -134,6 +136,9 @@ pub struct Config {
     /// After how long without a message or packet the gNB lets a phone go, which stays
     /// registered. If absent, never.
     pub inactivity_timer: Option<Duration>,
+    /// The most phones that can be connected. Emergency calls, priority users and phones that the network
+    /// calls get in anyway. If absent, there is no limit.
+    pub most_phones: Option<u32>,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
 }
@@ -232,6 +237,8 @@ pub struct Gnb {
     /// Runs until the gNB asks the AMF again to accept it.
     setup_timer: Option<TimerId>,
     connections: Connections,
+    /// Whether it turned a phone away because it had too many, and still has.
+    is_full: bool,
     sessions: DataSessions,
     listeners: Listeners,
     handovers: Handovers,
@@ -259,6 +266,7 @@ impl Gnb {
             setup: Setup::NotStarted,
             setup_timer: None,
             connections: Connections::default(),
+            is_full: false,
             sessions: DataSessions::default(),
             listeners: Listeners::default(),
             handovers: Handovers::default(),
@@ -342,6 +350,10 @@ impl Gnb {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { cause, s_tmsi, nas } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
+                if !self.admits(cause, ctx) {
+                    turn_away(phone, ctx);
+                    return;
+                }
                 let ran_ue_id = self.connections.add(phone, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
@@ -403,8 +415,8 @@ impl Gnb {
 
 /// Turns away a phone that is not connected.
 fn reject(phone: NodeId, ctx: &mut Ctx<'_>) {
-    ctx.send(phone, Message::Downlink(Downlink::Reject));
-    ctx.emit(|| Event::PhoneRejected { phone });
+    ctx.send(phone, Message::Downlink(Downlink::Reject { wait: None }));
+    ctx.emit(|| Event::PhoneRejected { phone, wait: None });
 }
 
 impl Node for Gnb {
@@ -416,6 +428,8 @@ impl Node for Gnb {
     /// cell it does not have to know them.
     fn restart_after(&mut self, before: &Self) {
         self.listeners.clone_from(&before.listeners);
+        // It says so when it starts.
+        self.is_full = before.is_full;
     }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
@@ -449,16 +463,21 @@ impl Node for Gnb {
                 Message::Uplink(uplink) if from != self.config.amf && from != ctx.node() => {
                     self.handle_uplink(from, uplink, ctx);
                 }
+                Message::NotSent(downlink) if from != self.config.amf => {
+                    self.take_back(from, downlink, ctx);
+                }
                 Message::N2(_)
                 | Message::N2Lost
                 | Message::N3(_)
                 | Message::Xn(_)
                 | Message::XnU(_)
                 | Message::Uplink(_)
-                | Message::Downlink(_) => {
+                | Message::Downlink(_)
+                | Message::NotSent(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }
             },
         }
+        self.check_room(ctx);
     }
 }

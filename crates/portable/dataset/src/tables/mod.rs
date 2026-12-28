@@ -7,7 +7,7 @@ mod labels;
 pub(crate) mod parquet;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -16,12 +16,12 @@ use rusty_core_codec::{
     nas::{self, Pdu},
     ngap,
     pfcp::{self, delivery::Datagram},
-    traffic::{IpPacket, TunnelDatagram},
+    traffic::{Example, IpPacket, TunnelDatagram},
     xnap,
 };
-use rusty_core_gnb::{Downlink, Uplink};
+use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_setup::{Antenna, Event, Measured, Message, Part, Timer};
+use rusty_core_setup::{Antenna, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -35,7 +35,7 @@ use crate::sctp::Stream;
 pub(crate) const SCHEMA: u32 = 2;
 
 /// Everything that [`Row::kind`] can be.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 11] = [
     "started",
     "sent",
     "received",
@@ -46,6 +46,7 @@ pub const KINDS: [&str; 10] = [
     "reported",
     "fault",
     "measured",
+    "limit",
 ];
 
 /// Everything that [`Content::interface`] can be.
@@ -111,6 +112,21 @@ pub struct Rows {
     /// What messages under way are called, by the event of sending them. To find out again
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
+    /// How long messages waited at limits, in nanoseconds, and which part of a burst it was, by the event
+    /// that causes their arrival. Parts are in the order in which they arrive.
+    limited: BTreeMap<EventId, BTreeMap<Limit, VecDeque<Turn>>>,
+}
+
+/// How long something waited at a limit, in nanoseconds, and what it is if it is a part.
+type Turn = (u64, Option<Example>);
+
+/// What limits did to a message that arrives.
+#[derive(Default)]
+struct Limited {
+    /// How long it waited, in nanoseconds.
+    waited: BTreeMap<Limit, u64>,
+    /// What arrives, if it is only a part.
+    part: Option<Example>,
 }
 
 impl Rows {
@@ -123,10 +139,12 @@ impl Rows {
             antennas,
             labels: Labels::new(),
             under_way: BTreeMap::new(),
+            limited: BTreeMap::new(),
         }
     }
 
-    /// The row of the next event. `names` says what to call the nodes.
+    /// The row of the next event, or `None` if it is told in the row of a later one. `names` says
+    /// what to call the nodes.
     ///
     /// # Errors
     ///
@@ -135,7 +153,7 @@ impl Rows {
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         names: &'a BTreeMap<NodeId, String>,
-    ) -> io::Result<Row<'a>> {
+    ) -> io::Result<Option<Row<'a>>> {
         self.next_with(event, None, names)
     }
 
@@ -146,15 +164,66 @@ impl Rows {
         event: &RunEvent<'_, Message, Timer, Event>,
         sent: Option<Sent>,
         names: &'a BTreeMap<NodeId, String>,
-    ) -> io::Result<Row<'a>> {
+    ) -> io::Result<Option<Row<'a>>> {
+        if let EventKind::Reported(Event::Limit(LimitEvent::Waited {
+            limit, nanos, part, ..
+        })) = event.kind
+            && let Some(cause) = event.cause
+        {
+            let limits = self.limited.entry(cause).or_default();
+            limits.entry(*limit).or_default().push_back((*nanos, *part));
+            return Ok(None);
+        }
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, self)?;
-        row.label = self.labels.next(event);
+        if let Some(Limited { waited, part }) = self.limited(event) {
+            let waited = (!waited.is_empty()).then_some(waited);
+            row.content.data = present([("waited", json!(waited)), ("stands_for", json!(part))])?;
+        }
+        row.label = self.labels.next(event).filter(|_| row.cause.is_some());
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
         }
-        Ok(row)
+        Ok(Some(row))
+    }
+
+    /// What limits did to a message, if it arrives with this event.
+    fn limited(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> Option<Limited> {
+        match &event.kind {
+            EventKind::Input(Input::Message { .. }) | EventKind::Lost(Input::Message { .. }) => {
+                self.limited_by(event.cause?)
+            }
+            EventKind::Fault {
+                effect: FaultEffect::LostUnderWay { request, .. },
+                ..
+            } => {
+                self.limited_by(*request);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes what limits did to the next message with this cause.
+    fn limited_by(&mut self, cause: EventId) -> Option<Limited> {
+        let Entry::Occupied(mut limits) = self.limited.entry(cause) else {
+            return None;
+        };
+        let mut limited = Limited::default();
+        for (&limit, parts) in limits.get_mut() {
+            if let Some((nanos, part)) = parts.pop_front() {
+                limited.part = part.or(limited.part);
+                // The first part of a burst does not wait.
+                if nanos > 0 {
+                    limited.waited.insert(limit, nanos);
+                }
+            }
+        }
+        if limits.get().values().all(VecDeque::is_empty) {
+            limits.remove();
+        }
+        Some(limited)
     }
 
     /// What the message is called that ends its way with this event.
@@ -172,7 +241,8 @@ impl Rows {
                     | FaultEffect::Changed(_)
                     | FaultEffect::Duplicated { .. },
                 ..
-            } => event.cause?,
+            }
+            | EventKind::Reported(Event::Limit(LimitEvent::Dropped { .. })) => event.cause?,
             EventKind::Fault {
                 effect: FaultEffect::LostUnderWay { request, .. },
                 ..
@@ -209,7 +279,9 @@ impl<W: Write + Send> Tables<W> {
         names: &BTreeMap<NodeId, String>,
         identities: Option<&mut Names>,
     ) -> io::Result<()> {
-        let mut row = self.rows.next_with(event, sent, names)?;
+        let Some(mut row) = self.rows.next_with(event, sent, names)? else {
+            return Ok(());
+        };
         if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
             *data = identities.replace_in(data);
         }
@@ -295,6 +367,17 @@ impl<'a> Row<'a> {
             EventKind::Reported(report) => {
                 row.kind = match report {
                     Event::Measured(_) => "measured",
+                    Event::Limit(limit) => {
+                        if let LimitEvent::Dropped { peer, .. } = limit {
+                            row.peer = Some(node_name(names, *peer));
+                        }
+                        "limit"
+                    }
+                    Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
+                        // As for other limits, not only the last phone is behind it.
+                        row.cause = None;
+                        "limit"
+                    }
                     _ => "reported",
                 };
                 row.content = report_content(report)?;
@@ -496,6 +579,7 @@ impl Sent {
                 Downlink::Nas(nas) => on_n1(nas.0),
                 Downlink::Data {
                     session,
+                    flow: _,
                     packet: IpPacket { octets, stands_for },
                 } => {
                     let mut content = on_wire("radio", Some("Data"), octets);
@@ -505,13 +589,25 @@ impl Sent {
                     ])?;
                     content
                 }
-                downlink @ (Downlink::Reject
-                | Downlink::SessionReady { .. }
+                Downlink::Reject { wait } => Content {
+                    interface: Some("radio"),
+                    name: Some("Reject".into()),
+                    data: present([("wait", json!(wait))])?,
+                    ..Content::default()
+                },
+                downlink @ (Downlink::SessionReady { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(&downlink)?),
+            },
+            // There is no such message. It is what waits in a gNB or a phone.
+            Message::UplinkNotSent(_) | Message::DownlinkNotSent(_) => Content {
+                interface: Some("radio"),
+                name: Some(Cow::Borrowed("NotSent")),
+                octets: None,
+                data: None,
             },
         })
     }
@@ -602,11 +698,45 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),
         Event::DataNetwork(event) => tagged(event),
+        Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Free)) => {
+            let mut content = tagged(event)?;
+            content.data = present([("limit", json!("Phones"))])?;
+            Ok(content)
+        }
         Event::Gnb(event) => tagged(event),
         Event::Phone(event) => tagged(event),
         Event::Misdirected { .. } => tagged(report),
         Event::Measured(measured) => measured_content(measured),
+        Event::Limit(event) => limit_content(event),
     }
+}
+
+fn limit_content(event: &LimitEvent) -> io::Result<Content> {
+    let (name, limit, amount, rest) = match event {
+        LimitEvent::Dropped {
+            limit,
+            peer: _,
+            amount,
+            rest,
+        } => ("Dropped", limit, Some(amount), rest.as_ref()),
+        LimitEvent::Full { limit } => ("Full", limit, None, None),
+        LimitEvent::Free { limit } => ("Free", limit, None, None),
+        LimitEvent::Returned {
+            limit,
+            peer: _,
+            amount,
+        } => ("Returned", limit, amount.as_ref(), None),
+        LimitEvent::Waited { limit, .. } => ("Waited", limit, None, None),
+    };
+    Ok(Content {
+        name: Some(name.into()),
+        data: present([
+            ("limit", json!(limit)),
+            ("amount", json!(amount)),
+            ("rest", json!(rest)),
+        ])?,
+        ..Content::default()
+    })
 }
 
 /// A measurement has the name that it has in TS 28.552.
@@ -760,6 +890,7 @@ mod tests {
         let n2 = Message::N2(vec![0xFF; 3]);
         let radio = Message::Downlink(Downlink::Data {
             session: PduSessionId::new(1).unwrap(),
+            flow: Qfi::new(1).unwrap(),
             packet: IpPacket {
                 octets: vec![0x45],
                 stands_for: None,
@@ -846,7 +977,7 @@ mod tests {
         let row = sent(&Message::N3(TunnelDatagram {
             octets: vec![0xFF],
             marking: Some(Dscp(46)),
-            stands_for: Some(amount),
+            stands_for: Some(amount.into()),
         }));
         assert_eq!(
             row["data"],
@@ -875,6 +1006,7 @@ mod tests {
             (
                 Message::Downlink(Downlink::Data {
                     session,
+                    flow: Qfi::new(1).unwrap(),
                     packet: packet(),
                 }),
                 Some(json!({ "session": 1 })),
@@ -888,7 +1020,7 @@ mod tests {
     fn a_radio_message_without_content_has_its_name() {
         for (message, name) in [
             (Message::Uplink(Uplink::Release), "Release"),
-            (Message::Downlink(Downlink::Reject), "Reject"),
+            (Message::Downlink(Downlink::Reject { wait: None }), "Reject"),
             (Message::Downlink(Downlink::Release), "Release"),
         ] {
             let row = sent(&message);

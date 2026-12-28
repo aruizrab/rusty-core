@@ -225,7 +225,8 @@ Ready-made settings mimic real life, such as a normal day, a crowded place and a
 Phones and their apps react: they send less, try again, or give up. The core defends itself as 3GPP describes: it tells gNBs and phones to stay away for a while.
 
 - Where limits are and what happens at them: [#726](https://github.com/aruizrab/rusty-core/issues/726)
-- Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727)
+- Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727), [#850](https://github.com/aruizrab/rusty-core/issues/850)
+- Set in a scenario: [#849](https://github.com/aruizrab/rusty-core/issues/849)
 - Links: [#728](https://github.com/aruizrab/rusty-core/issues/728)
 - Core functions: [#729](https://github.com/aruizrab/rusty-core/issues/729)
 - The core defends itself: [#730](https://github.com/aruizrab/rusty-core/issues/730)

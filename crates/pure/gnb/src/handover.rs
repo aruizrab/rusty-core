@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CELL, Ctx, Downlink, Event, Gnb, HandoverCause, HandoverPath, Message, Neighbor, ReleaseReason,
     Setup, Timer,
+    admission::NO_ROOM,
     connections::{Connection, Lost},
     context::Context,
     n2::WRONG_STATE,
@@ -112,6 +113,11 @@ pub(crate) enum Stage {
 }
 
 impl Handovers {
+    /// How many phones are on their way.
+    pub(crate) fn coming(&self) -> usize {
+        self.coming.len()
+    }
+
     /// Whether every identity belongs to a phone on its way.
     pub(crate) fn is_full(&self) -> bool {
         self.coming.len() > usize::from(u16::MAX)
@@ -574,12 +580,13 @@ impl Gnb {
         let refusal = if self.setup != Setup::Complete {
             Some(WRONG_STATE)
         } else if self.handovers.is_full() {
-            let cause = CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell;
-            Some(Cause::RadioNetwork(cause))
+            Some(NO_ROOM)
         } else if self.connections.of_amf_id(amf_ue_id).is_some() {
             // No two phones have the same number there (§10.6).
             let cause = CauseRadioNetwork::InconsistentRemoteUeNgapId;
             Some(Cause::RadioNetwork(cause))
+        } else if !self.finds_room(ctx) {
+            Some(NO_ROOM)
         } else {
             None
         };

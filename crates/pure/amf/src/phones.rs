@@ -10,7 +10,7 @@ use alloc::{
 use rusty_core_codec::{
     eap,
     nas::{GmmCause, KeySet, RefusedSlice, SecurityContext, UeSecurityCapability},
-    ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
+    ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, NasPdu, RanUeNgapId},
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
         nausf::{AuthCtxId, Authentication},
@@ -66,6 +66,8 @@ struct Phone {
     /// What waits until the phone has switched to new keys or another gNB, or has updated its
     /// registration, in the order of arrival.
     held: Vec<Delivery>,
+    /// Messages for the phone that its gNB could not send, because the phone went to another one.
+    not_delivered: Vec<NasPdu>,
     /// What the gNB was told about the sessions of the phone.
     radio: RadioSessions,
     /// The user planes that the phone waits for, if it asked for some.
@@ -457,6 +459,7 @@ impl Phones {
             numbers: Numbers::default(),
             security: None,
             held: Vec::new(),
+            not_delivered: Vec::new(),
             radio: RadioSessions::default(),
             activation: None,
             handover: None,
@@ -948,6 +951,7 @@ impl Phones {
             new.numbers = core::mem::take(&mut old.numbers);
             new.security = old.security.take();
             new.held = core::mem::take(&mut old.held);
+            new.not_delivered = core::mem::take(&mut old.not_delivered);
             new.activation = old.activation.take();
             new.keys = old.keys.take().map(KeyChain::in_use);
             new.profile = old.profile.take();
@@ -1258,6 +1262,20 @@ impl Phones {
             }
             _ => Some(held),
         }
+    }
+
+    /// Keeps a message that did not reach the phone, until it is at its new gNB. Returns whether there was
+    /// room for it.
+    pub(crate) fn hold_not_delivered(&mut self, id: AmfUeNgapId, nas: NasPdu) -> bool {
+        let phone = self.by_id.get_mut(&id);
+        let phone =
+            phone.filter(|phone| phone.released.is_none() && phone.not_delivered.len() < MAX_HELD);
+        phone.map(|phone| phone.not_delivered.push(nas)).is_some()
+    }
+
+    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId) -> Vec<NasPdu> {
+        let phone = self.by_id.get_mut(&id);
+        phone.map_or_else(Vec::new, |phone| core::mem::take(&mut phone.not_delivered))
     }
 
     /// Whether something waits for [`Self::take_held`].

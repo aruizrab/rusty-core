@@ -26,7 +26,10 @@ use crate::{
     data_sessions::{
         FIRST, SECOND, answer_update, items, later, open, session, transfer, transferred, update,
     },
-    handover::{NEW_RAN_ID, answer_all, for_gnb, prepare, required, updates, with_sessions},
+    handover::{
+        NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, updates,
+        with_sessions,
+    },
     network::*,
     recovery::{age, offer_new_keys, protected},
     service,
@@ -384,6 +387,21 @@ fn what_an_smf_has_waits_for_the_path_switch() {
     let ids = (command.amf_ue_id, command.ran_ue_id);
     assert_eq!(ids, (network.id, NEW_RAN_ID));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+}
+
+/// The old gNB says so before the new one has the phone, or later.
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_after_the_path_switch() {
+    let (mut network, _) = with_sessions();
+    let told = |octet| not_delivered(&network, octet);
+    let [early, meanwhile, late] = [1, 2, 3].map(told);
+    network.n2(early).assert_silent();
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    assert_eq!(repeated(&log), []);
+    network.n2(meanwhile).assert_silent();
+    let log = answer_all(&mut network, &log, [done(1), done(2)]);
+    assert_eq!(repeated(&log), [(NEW_RAN_ID, 1), (NEW_RAN_ID, 2)]);
+    assert_eq!(repeated(&network.n2(late)), [(NEW_RAN_ID, 3)]);
 }
 
 /// The phone asks at its new gNB for the user plane of a session that did not move with it. That

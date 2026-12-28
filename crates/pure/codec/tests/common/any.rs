@@ -811,6 +811,15 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
             }
             .into()
         }),
+        (ue_ids(), nas(), cause()).prop_map(|((amf_ue_id, ran_ue_id), nas, cause)| {
+            ngap::NasNonDeliveryIndication {
+                amf_ue_id,
+                ran_ue_id,
+                nas: Some(nas),
+                cause: Some(cause),
+            }
+            .into()
+        }),
         (
             ue_ids(),
             guami(),

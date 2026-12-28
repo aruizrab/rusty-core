@@ -84,7 +84,9 @@ impl Observer<Gnb> for Recorder {
                     Did::ToGnb(to, received.message)
                 }
                 Message::XnU(datagram) => Did::Forwarded(to, datagram.clone()),
-                Message::N2Lost | Message::Uplink(_) => panic!("a gNB sent {message:?}"),
+                Message::N2Lost | Message::Uplink(_) | Message::NotSent(_) => {
+                    panic!("a gNB sent {message:?}")
+                }
             },
             EventKind::Reported(event) => Did::Reported(event.clone()),
             _ => return,
@@ -114,6 +116,7 @@ pub(crate) fn config() -> Config {
         n3_address: [192, 0, 2, 1].into(),
         upfs: [([192, 0, 2, 100].into(), UPF)].into(),
         inactivity_timer: None,
+        most_phones: None,
         neighbors: [(OTHER_GNB, neighbor()), (THIRD_GNB, neighbor())].into(),
     }
 }

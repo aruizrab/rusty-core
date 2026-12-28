@@ -211,10 +211,10 @@ This also holds for several limits in a row and with others around. What differs
 - **Which phone loses how much can be wrong by a factor of two and more**, in both directions, when phones share a
   full link. Their parts come one after the other, while real packets are mixed. An example: 30 cameras and 30 phones
   with small packets share a cell and then an N3 that gets 120% of what it carries, with a queue of 20 ms. The small
-  packets lose 24% and not 11%, the cameras 40% and not 41%. With packets of several sizes and a short queue, the
-  total can be higher too. Parts of 1 ms do not solve this, and cost five times the messages. So **a study of which
-  phones suffer at a full limit needs `real_packets`**, and [#728](https://github.com/aruizrab/rusty-core/issues/728)
-  says so in the description of the format.
+  packets lose 24% and not 11%, the cameras 40% and not 41%. With packets of several sizes, the total can be higher
+  too, most with a short queue. Parts of 1 ms do not solve this, and cost five times the messages. So **a study of
+  which phones suffer at a full limit needs `real_packets`**, and
+  [#728](https://github.com/aruizrab/rusty-core/issues/728) says so in the description of the format.
 
 10 ms and 100 ms are our choice. 100 ms is also what makes a limit [full](#in-the-dataset). Cutting adds at most about
 100 messages per second to a link or cell that is always busy, or ten for each phone if more than ten wait in a cell,

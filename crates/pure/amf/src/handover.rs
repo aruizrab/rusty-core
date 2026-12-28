@@ -13,8 +13,8 @@ use rusty_core_codec::{
         AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
         DownlinkRanStatusTransfer, HandoverCancelAcknowledge, HandoverCommand, HandoverFailure,
         HandoverNotify, HandoverPreparationFailure, HandoverRefusedTransfer, HandoverRequest,
-        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType, SessionItem,
-        SessionToTakeOver, SetupFailureTransfer, Transfer,
+        HandoverRequestAcknowledge, HandoverRequired, HandoverTarget, HandoverType,
+        NasNonDeliveryIndication, SessionItem, SessionToTakeOver, SetupFailureTransfer, Transfer,
     },
     sbi::{
         RequestId,
@@ -26,7 +26,11 @@ use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{PduSessionId, Supi, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Event, Timer, n2::send_ngap, phones::Connection};
+use crate::{
+    Amf, Event, Timer,
+    n2::{report_ignored, send_ngap},
+    phones::Connection,
+};
 
 /// How long the SMFs may take each time, before the phone moves without the sessions of those that
 /// did not answer (TS 23.502 §4.9.1.3.2, step 8). Our choice: short, because a gNB does not wait
@@ -656,10 +660,47 @@ impl Amf {
 
     /// Sends what waited for the end of a handover.
     pub(crate) fn resume_deliveries(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        self.repeat_not_delivered(id, ctx);
         let held = self.phones.take_held(id);
         self.deliver_held(held, ctx);
         self.update_slices(id, ctx);
         self.renew_keys_if_needed(id, ctx);
+    }
+
+    /// A gNB could not give a message to a phone, usually because that went to another gNB. It gets it there
+    /// (TS 24.501 §5.4.1.3.7, §5.4.2.7 and others). It never got it, so it takes it as it is.
+    pub(crate) fn not_delivered(
+        &mut self,
+        gnb: NodeId,
+        message: NasNonDeliveryIndication,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let (id, ran_id) = (message.amf_ue_id, message.ran_ue_id);
+        let connection = self.phones.connection(id);
+        // The new gNB can be faster than this one, and has the phone already.
+        let has_moved = connection.is_some_and(|it| it.gnb != gnb);
+        if !has_moved && !self.identify(gnb, id, ran_id, ctx) {
+            return;
+        }
+        report_ignored(gnb, id, ran_id, ignored, ctx);
+        let is_held = message
+            .nas
+            .is_some_and(|nas| self.phones.hold_not_delivered(id, nas));
+        if !is_held {
+            ctx.emit(|| Event::Ignored);
+        } else if has_moved
+            && self.phones.handover(id).is_none()
+            && self.phones.path_switch(id).is_none()
+        {
+            self.repeat_not_delivered(id, ctx);
+        }
+    }
+
+    fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        for nas in self.phones.take_not_delivered(id) {
+            self.send_nas(id, nas, ctx);
+        }
     }
 
     /// A phone starts something else, so it does not move. What waited for the end of the handover
@@ -667,6 +708,7 @@ impl Amf {
     pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if self.phones.handover(id).is_some() {
             self.stop_handover(id, NOT_NOW, ctx);
+            self.repeat_not_delivered(id, ctx);
             let held = self.phones.take_held(id);
             self.deliver_now(id, held, ctx);
         }

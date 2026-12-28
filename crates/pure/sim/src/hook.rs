@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use rusty_core_node::{EventId, Node, NodeId, RunEvent, Time};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Sees every message between sending and delivery, and can change what becomes of it. It can
 /// also act on its own at certain times, and measure what happens.
@@ -26,6 +26,65 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     /// It is time to act. [`Hook::next_time`] must move on with each call, or the run stands
     /// still.
     fn act(&mut self, now: Time) -> Option<Action<N>>;
+
+    /// A message leaves its sender at `at`, which is later than now if a fault delays it. The answer
+    /// is when it arrives. `None` keeps it: it either comes back through [`Hook::release`], or is lost.
+    ///
+    /// The usual answer is that it arrives at `at`.
+    fn leave(
+        &mut self,
+        _now: Time,
+        at: Time,
+        carried: Carried<N::Message>,
+        _reports: &mut Reports<'_, N::Event>,
+    ) -> Option<(Time, Carried<N::Message>)> {
+        Some((at, carried))
+    }
+
+    /// A message has reached its receiver, which handles it now if it is in the answer. `None`
+    /// keeps it, as in [`Hook::leave`].
+    fn arrive(
+        &mut self,
+        _now: Time,
+        carried: Carried<N::Message>,
+        _reports: &mut Reports<'_, N::Event>,
+    ) -> Option<Carried<N::Message>> {
+        Some(carried)
+    }
+
+    /// When it wants [`Hook::release`] to be called next. That comes before every input at the
+    /// same time, and after [`Hook::act`].
+    fn next_release(&self) -> Option<Time> {
+        None
+    }
+
+    /// A message that it kept can go on, or something about it changes. [`Hook::next_release`]
+    /// must move on after a few calls, or the run stands still.
+    fn release(
+        &mut self,
+        _now: Time,
+        _reports: &mut Reports<'_, N::Event>,
+    ) -> Option<Released<N::Message>> {
+        None
+    }
+
+    /// Gives up the messages between two nodes that it keeps, in either direction, because their
+    /// connection is lost. They have to be in the order in which they were sent.
+    fn give_up(&mut self, _between: [NodeId; 2]) -> Vec<Carried<N::Message>> {
+        Vec::new()
+    }
+
+    /// When the last message between two nodes that it kept went on. It is `now` if it still keeps one.
+    /// `None` if it does not know of any. A node can ask this with
+    /// [`Ctx::last_underway`](rusty_core_node::Ctx::last_underway).
+    fn last_kept(&self, _now: Time, _node: NodeId, _peer: NodeId) -> Option<Time> {
+        None
+    }
+
+    /// How many messages it keeps.
+    fn keeps(&self) -> usize {
+        0
+    }
 
     /// Whether it wants to see every event. This answer must never change, because nodes only
     /// report to somebody who listens.
@@ -61,6 +120,45 @@ pub struct Report<E> {
     pub cause: Option<EventId>,
     /// What there is to say.
     pub event: E,
+}
+
+/// Takes the reports of a hook while it decides about a message, and gives each a number. So the
+/// message can name a report as the cause of what happens to it next.
+#[derive(Debug)]
+pub struct Reports<'a, E> {
+    pub(crate) next_id: &'a mut EventId,
+    pub(crate) reports: &'a mut Vec<(EventId, Report<E>)>,
+}
+
+impl<E> Reports<'_, E> {
+    /// Publishes this right after the hook has answered.
+    pub fn add(&mut self, report: Report<E>) -> EventId {
+        let id = self.next_id.take_next();
+        self.reports.push((id, report));
+        id
+    }
+}
+
+/// A message on its way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried<M> {
+    /// The event that causes its arrival.
+    pub cause: EventId,
+    /// The sender.
+    pub from: NodeId,
+    /// The receiver.
+    pub to: NodeId,
+    /// The message, with its keys.
+    pub message: M,
+}
+
+/// A message that a hook kept until now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Released<M> {
+    /// It has left its sender, and arrives at this time.
+    Left(Time, Carried<M>),
+    /// It had arrived before, and its receiver handles it now.
+    Arrived(Carried<M>),
 }
 
 /// A message that a node sends.

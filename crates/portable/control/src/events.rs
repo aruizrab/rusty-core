@@ -122,10 +122,11 @@ impl Observer<AnyNode> for Watch<'_> {
             return;
         }
         match events.rows.next(event, &events.names) {
-            Ok(row) => {
+            Ok(Some(row)) => {
                 let row = row.into();
                 events.keep(row);
             }
+            Ok(None) => {}
             Err(error) => events.problem = Some(cannot_show(event, &error)),
         }
     }

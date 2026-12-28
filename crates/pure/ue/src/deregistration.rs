@@ -14,7 +14,8 @@ use rusty_core_types::Guti;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
+    Ctx, Departure, Deregistered, Event, Failure, Known, Occasion, Phone, Registered, State, Timer,
+    Uplink,
     refusals::forbids_area,
     registration::LONG_PAUSE,
     session::{Outcome, Session},
@@ -73,6 +74,7 @@ impl Phone {
             self.waits.switched_off();
             self.refusals.switched_off(ctx);
             self.slices.switched_off();
+            self.stop_waiting_for_room(ctx);
             self.forget_refused_areas();
         }
         let known = match state {
@@ -158,7 +160,8 @@ impl Phone {
     /// Asks with the first message of a new connection.
     ///
     /// Without its keys, the phone could not prove who it is, and the network would have to
-    /// authenticate it only to let it go. So this phone just counts itself as gone.
+    /// authenticate it only to let it go. So this phone just counts itself as gone. It also does if its gNB has
+    /// no room for it at the moment (§5.5.2.2.6 b).
     fn connect_to_leave(&mut self, known: Known, switch_off: bool, ctx: &mut Ctx<'_>) -> State {
         let Known {
             guti,
@@ -167,6 +170,10 @@ impl Phone {
         else {
             return gone(known, departure(switch_off), ctx);
         };
+        if self.has_to_wait_for_room(ctx) {
+            let security = Some(security);
+            return gone(Known { guti, security }, departure(switch_off), ctx);
+        }
         let request = self.request_to_leave(guti, Some(security.key_set), switch_off, ctx);
         let octets = match security.context.protect_initial(request) {
             // The network finds the keys by the temporary identity.
@@ -284,7 +291,7 @@ impl Phone {
             ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
             return State::Deregistered(Deregistered {
                 known,
-                register_on_release: true,
+                register_on: Some(Occasion::Release),
                 ..Deregistered::default()
             });
         }

@@ -903,6 +903,15 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UserLocationInformation(location()),
         ),
         build_ngap!(
+            NASNonDeliveryIndication,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::xn_handover_triggered
+            )),
+        ),
+        build_ngap!(
             InitialContextSetupRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),

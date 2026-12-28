@@ -299,7 +299,10 @@ impl Hook<AnyNode> for Faults {
 /// a phone that listens, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_)) => return None,
+        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_))
+        // No node sends these.
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_) => return None,
         Message::Uplink(_) | Message::Downlink(_) => FaultInterface::Radio,
         Message::N2(_) => FaultInterface::N2,
         Message::N3(_) => FaultInterface::N3,
@@ -343,7 +346,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Uplink::Release,
         )
         | Message::Downlink(
-            Downlink::Reject
+            Downlink::Reject { .. }
             | Downlink::SessionReady { .. }
             | Downlink::HandOver { .. }
             | Downlink::Arrived
@@ -352,6 +355,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::NoConnection,
         )
         | Message::N2Lost
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)

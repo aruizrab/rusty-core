@@ -10,7 +10,7 @@ use rusty_core_codec::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
         OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
-    traffic::{Amount, IpPacket, Ipv4Header, TunnelDatagram},
+    traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
@@ -47,7 +47,7 @@ pub(crate) enum Decision<'a> {
 /// A user packet, or the example for several.
 pub(crate) struct UserPacket<'a> {
     pub(crate) octets: &'a [u8],
-    pub(crate) stands_for: Option<Amount>,
+    pub(crate) stands_for: Option<Example>,
 }
 
 impl<'a> From<&'a IpPacket> for UserPacket<'a> {
@@ -61,10 +61,7 @@ impl<'a> From<&'a IpPacket> for UserPacket<'a> {
 
 impl UserPacket<'_> {
     pub(crate) fn amount(&self) -> Amount {
-        self.stands_for.unwrap_or(Amount {
-            packets: 1,
-            octets: self.octets.len() as u64,
-        })
+        amount_of(self.stands_for, self.octets.len())
     }
 }
 

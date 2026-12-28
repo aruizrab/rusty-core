@@ -17,7 +17,7 @@ use rusty_core_codec::{
         RequestId,
         nsmf::{self, CreateSmContext, SmContextRef},
     },
-    traffic::{Amount, TunnelDatagram},
+    traffic::{TunnelDatagram, amount_of},
 };
 use rusty_core_gnb::{HandoverCause, ReleaseReason};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, RunEvent, Time};
@@ -606,10 +606,7 @@ impl Volume {
         };
         // Every packet that this one stands for would have had such a header of its own.
         let header = (octets.len() - carried.len()) as u64;
-        let amount = stands_for.unwrap_or(Amount {
-            packets: 1,
-            octets: carried.len() as u64,
-        });
+        let amount = amount_of(*stands_for, carried.len());
         let headers = amount.packets.saturating_mul(header);
         self.packets.add(amount.packets, now);
         self.octets.add(amount.octets.saturating_add(headers), now);

@@ -1,15 +1,17 @@
 //! What stands between the nodes of a run.
 
-use rusty_core_node::{RunEvent, Time};
-use rusty_core_sim::{Action, Hook, Interference, Report, Sending};
+use rusty_core_node::{EventKind, NodeId, RunEvent, Time};
+use rusty_core_sim::{Action, Carried, Hook, Interference, Released, Report, Reports, Sending};
+use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
 
-use crate::{AnyNode, Event, Faults, Message, Timer, measurements::Measurements};
+use crate::{AnyNode, Event, Faults, Message, Timer, limits::Limits, measurements::Measurements};
 
-/// Makes faults happen and measures the nodes. It is saved with the run.
+/// Makes faults happen, lets messages wait where the network is full, and measures the nodes. It is saved with the run.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Between {
     pub(crate) faults: Faults,
+    pub(crate) limits: Limits,
     pub(crate) measurements: Measurements,
 }
 
@@ -26,11 +28,44 @@ impl Hook<AnyNode> for Between {
         self.faults.act(now)
     }
 
+    fn leave(
+        &mut self,
+        now: Time,
+        at: Time,
+        carried: Carried<Message>,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<(Time, Carried<Message>)> {
+        self.limits.leave(now, at, carried, reports)
+    }
+
+    fn next_release(&self) -> Option<Time> {
+        self.limits.next_release()
+    }
+
+    fn release(
+        &mut self,
+        now: Time,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<Released<Message>> {
+        self.limits.release(now, reports)
+    }
+
+    fn last_kept(&self, now: Time, node: NodeId, peer: NodeId) -> Option<Time> {
+        self.limits.last_kept(now, node, peer)
+    }
+
+    fn keeps(&self) -> usize {
+        self.limits.keeps()
+    }
+
     fn observes(&self) -> bool {
         true
     }
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) = &event.kind {
+            self.limits.heard(event.node, *sinr);
+        }
         self.measurements.add(event);
     }
 

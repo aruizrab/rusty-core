@@ -27,7 +27,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Event, Message, Timer};
+use rusty_core_setup::{Event, Limit, LimitEvent, Message, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -64,6 +64,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
+        EventKind::Reported(Event::Limit(event)) => limit_event(event, names)?,
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
@@ -80,6 +81,33 @@ pub(crate) fn describe(
     })
 }
 
+fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
+    let direction = |limit| match limit {
+        Limit::Downlink => "to",
+        Limit::Uplink => "from",
+    };
+    Some(match event {
+        LimitEvent::Dropped {
+            limit,
+            peer,
+            amount: Amount { packets, .. },
+            rest: _,
+        } => {
+            let (direction, peer) = (direction(*limit), name(names, *peer));
+            let plural = if *packets == 1 { "" } else { "s" };
+            format!("has no room for {packets} packet{plural} {direction} {peer}, which are lost")
+        }
+        LimitEvent::Returned { limit, peer, .. } => {
+            let (direction, peer) = (direction(*limit), name(names, *peer));
+            format!("had not sent something {direction} {peer}, which is gone")
+        }
+        LimitEvent::Full { limit } => format!("is full {} phones", direction(*limit)),
+        LimitEvent::Free { limit } => format!("has room again {} phones", direction(*limit)),
+        // As for measurements, there are many.
+        LimitEvent::Waited { .. } => return None,
+    })
+}
+
 /// Whether [`describe`] has something to say about an event. It is much faster, and has to name the
 /// same events.
 #[cfg(any(test, target_os = "linux"))]
@@ -89,7 +117,11 @@ pub(crate) fn is_described(kind: &EventKind<'_, Message, Timer, Event>) -> bool 
         EventKind::Input(_)
             | EventKind::TimerSet { .. }
             | EventKind::TimerCancelled { .. }
-            | EventKind::Reported(Event::Measured(_) | Event::Phone(ue::Event::Measured { .. }))
+            | EventKind::Reported(
+                Event::Measured(_)
+                    | Event::Phone(ue::Event::Measured { .. })
+                    | Event::Limit(LimitEvent::Waited { .. })
+            )
     )
 }
 
@@ -148,31 +180,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
-        Message::Nausf(message) => match message {
-            nausf::Message::Authenticate(_) => "authentication request",
-            nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-                "authentication challenge"
-            }
-            nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-                "authentication error"
-            }
-            nausf::Message::Confirm(_) => "authentication confirmation request",
-            nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => {
-                "authentication result"
-            }
-            nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-                "authentication confirmation error"
-            }
-            nausf::Message::ContinueEap(_) => "EAP response",
-            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-                Ok(nausf::EapStep::Request(_)) => "EAP request",
-                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                    "authentication result"
-                }
-                Err(_) => "authentication error",
-            },
-        }
-        .to_owned(),
+        Message::Nausf(message) => nausf_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -187,6 +195,8 @@ fn message_name(message: &Message) -> String {
         Message::N6(packet) => packet_name(packet),
         Message::Uplink(uplink) => uplink_name(uplink),
         Message::Downlink(downlink) => downlink_name(downlink),
+        Message::UplinkNotSent(uplink) => format!("{}, not sent", uplink_name(uplink)),
+        Message::DownlinkNotSent(downlink) => format!("{}, not sent", downlink_name(downlink)),
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
@@ -216,6 +226,31 @@ fn message_name(message: &Message) -> String {
                 places(areas.as_ref())
             )
         }
+    }
+}
+
+const fn nausf_name(message: &nausf::Message) -> &'static str {
+    match message {
+        nausf::Message::Authenticate(_) => "authentication request",
+        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
+            "authentication challenge"
+        }
+        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
+            "authentication error"
+        }
+        nausf::Message::Confirm(_) => "authentication confirmation request",
+        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
+        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
+            "authentication confirmation error"
+        }
+        nausf::Message::ContinueEap(_) => "EAP response",
+        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+            Ok(nausf::EapStep::Request(_)) => "EAP request",
+            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                "authentication result"
+            }
+            Err(_) => "authentication error",
+        },
     }
 }
 
@@ -319,7 +354,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
 
 fn downlink_name(downlink: &gnb::Downlink) -> String {
     match downlink {
-        gnb::Downlink::Reject => "radio connection reject",
+        gnb::Downlink::Reject { .. } => "radio connection reject",
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
@@ -874,7 +909,16 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             "was neither accepted nor refused by the AMF and asks again".to_owned()
         }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
-        gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
+        gnb::Event::PhoneRejected { phone, wait: None } => format!("turned {} away", name(phone)),
+        gnb::Event::PhoneRejected {
+            phone,
+            wait: Some(wait),
+        } => format!(
+            "has no room for {}, which has to wait {wait} s",
+            name(phone)
+        ),
+        gnb::Event::Full => "has as many phones as it takes".to_owned(),
+        gnb::Event::Free => "has room for phones again".to_owned(),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
@@ -1066,6 +1110,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SlicesChanged(slices) => changed_slices(slices),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
+        ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),

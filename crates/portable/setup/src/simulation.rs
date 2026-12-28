@@ -36,6 +36,7 @@ use crate::{
         UPF, UPF_NAME,
     },
     home_network_key,
+    limits::{CellLimits, Limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Step, Timeline},
@@ -166,6 +167,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
                 inactivity_timer: gnb.inactivity_timer,
+                most_phones: None,
                 neighbors: neighbors.collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -201,8 +203,20 @@ impl Simulation {
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
+            ..Between::default()
         };
         Ok(simulation)
+    }
+
+    /// Limits what the cells of these gNBs carry and how many phones they take, before the run starts. A cell is full when it
+    /// drops something, or when something waits there for longer than `full_after`.
+    pub fn limit(&mut self, cells: &BTreeMap<NodeId, CellLimits>, full_after: Duration) {
+        self.sim.hook_mut().limits = Limits::new(cells, full_after);
+        for (&id, limits) in cells {
+            if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
+                gnb.set_most_phones(limits.phones);
+            }
+        }
     }
 
     /// Adds what makes the steps happen, unless there are none.

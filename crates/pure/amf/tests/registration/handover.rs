@@ -10,9 +10,9 @@ use rusty_core_codec::{
         self, AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
         DownlinkRanStatusTransfer, ErrorIndication, GlobalGnbId, HandoverCancel, HandoverFailure,
         HandoverNotify, HandoverRefusedTransfer, HandoverRequest, HandoverRequestAcknowledge,
-        HandoverRequired, HandoverTarget, HandoverType, IeDiagnostics, IeError, RanUeNgapId,
-        SessionItem, SessionToTakeOver, Transfer, UeContextReleaseComplete,
-        UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
+        HandoverRequired, HandoverTarget, HandoverType, IeDiagnostics, IeError,
+        NasNonDeliveryIndication, NasPdu, RanUeNgapId, SessionItem, SessionToTakeOver, Transfer,
+        UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
     },
     sbi::{
         Request,
@@ -589,6 +589,52 @@ fn what_an_smf_has_for_the_phone_waits_until_it_arrived() {
     assert_eq!((command.amf_ue_id, command.ran_ue_id), (id, NEW_RAN_ID));
     let answers = log.smf.iter().filter(|sent| matches!(sent, Sent::Namf(_)));
     assert!(answers.eq(&transferred(Ok(Transferred::Initiated))));
+}
+
+/// What a gNB says about a message that it could not give to the phone any more.
+pub(crate) fn not_delivered(network: &Network, octet: u8) -> NasNonDeliveryIndication {
+    let cause = CauseRadioNetwork::NgIntraSystemHandoverTriggered;
+    NasNonDeliveryIndication {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        nas: Some(NasPdu(vec![octet])),
+        cause: Some(Cause::RadioNetwork(cause)),
+    }
+}
+
+/// The messages for the phone, with the gNB that got them and its number there.
+pub(crate) fn repeated(log: &Log) -> Vec<(RanUeNgapId, u8)> {
+    let messages = log.n2.iter().filter_map(|message| match message {
+        ngap::Message::DownlinkNasTransport(it) => Some((it.ran_ue_id, it.nas.0[0])),
+        _ => None,
+    });
+    messages.collect()
+}
+
+/// TS 24.501 §5.4.2.7 e, for example.
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_after_the_handover() {
+    let (mut network, _) = with_sessions();
+    let id = commanded(&mut network);
+    for octet in [1, 2] {
+        let told = not_delivered(&network, octet);
+        network.n2(told).assert_silent();
+    }
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(repeated(&log), [(NEW_RAN_ID, 1), (NEW_RAN_ID, 2)]);
+
+    // The phone stays, so it gets it there.
+    let (mut network, _) = with_sessions();
+    commanded(&mut network);
+    let told = not_delivered(&network, 1);
+    network.n2(told).assert_silent();
+    let cancel = HandoverCancel {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        cause: Some(BETTER_CELL),
+    };
+    let ran_id = network.ran_id();
+    assert_eq!(repeated(&network.n2(cancel)), [(ran_id, 1)]);
 }
 
 /// TS 38.413 §8.4.5: before and after the new gNB is ready.
