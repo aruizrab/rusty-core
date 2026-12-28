@@ -294,8 +294,8 @@ impl File {
             (name.clone(), upf)
         });
         let upfs: BTreeMap<_, _> = upfs.collect();
-        let usual = upfs.get(UPF).filter(|_| upfs.len() == 1);
-        if usual.is_some_and(|upf| upf.gnbs == gnbs && upf.servers == servers) {
+        // A file without problems has a UPF for each gNB and server, so this one reaches everything.
+        if upfs.len() == 1 && upfs.keys().any(|name| name.as_str() == UPF) {
             return BTreeMap::new();
         }
         upfs

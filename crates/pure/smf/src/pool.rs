@@ -104,9 +104,8 @@ impl Pool {
         Some(address)
     }
 
-    /// Returns whether it was in use.
-    pub(crate) fn give_back(&mut self, address: Ipv4Addr) -> bool {
-        self.used.remove(&address)
+    pub(crate) fn give_back(&mut self, address: Ipv4Addr) {
+        self.used.remove(&address);
     }
 }
 

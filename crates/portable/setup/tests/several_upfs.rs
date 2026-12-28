@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
-use rusty_core_codec::nas::sm::PduAddress;
+use rusty_core_codec::{nas::sm::PduAddress, sbi::nsmf};
+use rusty_core_data_network as data_network;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -38,6 +39,10 @@ struct Run {
     answers: Vec<(String, Ipv4Addr)>,
     /// The phones that have an open session in the end.
     open: BTreeSet<String>,
+    /// Whether the AMF told the SMF each time at which gNB a phone is.
+    names_gnbs: BTreeSet<bool>,
+    /// The hosts that got packets for others.
+    dropped: BTreeSet<String>,
 }
 
 struct Watch<'a>(&'a BTreeMap<NodeId, String>, Run);
@@ -53,8 +58,14 @@ impl Observer<AnyNode> for Watch<'_> {
                     Message::N3(_) => run.n3.insert(between),
                     Message::N4(_) => run.n4.insert(between),
                     Message::N6(_) => run.n6.insert(between),
+                    Message::Nsmf(nsmf::Message::CreateSmContext(request)) => {
+                        run.names_gnbs.insert(request.operation.gnb.is_some())
+                    }
                     _ => false,
                 };
+            }
+            EventKind::Reported(Event::DataNetwork(data_network::Event::Dropped)) => {
+                run.dropped.insert(node);
             }
             EventKind::Reported(Event::Phone(report)) => match report {
                 ue::Event::SessionOpened { address, .. } => {
@@ -173,6 +184,14 @@ fn the_nearest_upf_is_taken() {
     assert_eq!(run.n3, both_ways(&[("west", "edge"), ("east", "central")]));
 }
 
+/// Otherwise the events of every run would change.
+#[test]
+fn the_smf_only_learns_the_gnb_if_it_needs_it() {
+    assert_eq!(run(EXAMPLE).names_gnbs, [true].into());
+    let usual = include_str!("../../../../scenarios/one-ping.yaml");
+    assert_eq!(run(usual).names_gnbs, [false].into());
+}
+
 /// The SMF never gets an answer from the one nearby.
 #[test]
 fn a_upf_that_does_not_work_is_not_taken() {
@@ -184,6 +203,21 @@ fn a_upf_that_does_not_work_is_not_taken() {
         both_ways(&[("west", "central"), ("east", "central")])
     );
     assert_eq!(run.open.len(), 15);
+}
+
+/// The core does not know that these phones want the server that only the other UPF reaches.
+#[test]
+fn a_packet_for_a_server_out_of_reach_goes_nowhere() {
+    let run = run(&edited(&[
+        ("servers: [cache, internet]", "servers: [internet]"),
+        (
+            "  servers:\n    cache:",
+            "    all: {}\n  servers:\n    cache:",
+        ),
+    ]));
+    assert!(run.n6.contains(&("edge".to_owned(), "internet".to_owned())));
+    assert!(!run.n6.iter().any(|(_, to)| to == "cache"));
+    assert_eq!(run.dropped, BTreeSet::new());
 }
 
 /// It is only connected to the others, for later.

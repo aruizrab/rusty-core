@@ -359,11 +359,9 @@ fn groups_send_to_a_server() {
     );
 }
 
-/// They can reach it somewhere, at least.
-#[test]
-fn moving_phones_need_a_way_from_one_gnb() {
-    let moving = |lines: &str| {
-        with_group(
+/// The network with a group that moves and exchanges traffic with the server `cache`.
+fn moving(lines: &str) -> String {
+    with_group(
             lines,
             "open_session_after: 1s, device: sensor, server: cache, mobility: {model: path, points: [{x: 0, y: 0}, {x: 500, y: 0}], speed: 5km/h}",
         )
@@ -379,7 +377,11 @@ fn moving_phones_need_a_way_from_one_gnb() {
             "\"000001\"}\nphones",
             "\"000001\", position: {x: 500, y: 0}}\nphones",
         )
-    };
+}
+
+/// They can reach it somewhere, at least.
+#[test]
+fn moving_phones_need_a_way_from_one_gnb() {
     parse(&moving(TWO));
     let nowhere = "upfs:
   a: {}
@@ -388,6 +390,16 @@ servers: {cache: {}}";
     let nowhere = nowhere.replace("a: {}", "a: {servers: [internet]}");
     let message = "no UPF reaches both cache and a gNB of these phones";
     rejects(&moving(&nowhere), &[("cache", message)]);
+}
+
+/// A missing gNB is one mistake, not also one of the server.
+#[test]
+fn a_mistake_with_gnbs_is_reported_once() {
+    let step = "p: {at: 2s, who: ann, do: ping, server: cache}";
+    let unknown = network(TWO, &[step]).replace("gnb: west", "gnb: north");
+    assert_eq!(problems(&unknown).len(), 1, "{:?}", problems(&unknown));
+    let none = moving(TWO).replace("gnbs: [west, east]", "gnbs: []");
+    assert_eq!(problems(&none).len(), 1, "{:?}", problems(&none));
 }
 
 #[test]
@@ -428,6 +440,11 @@ fn steps_name_upfs_and_servers() {
             link("interface: n4, to: upf"),
             "upf",
             "there is no node named upf",
+        ),
+        (
+            link("interface: n3, from: central, to: edge"),
+            "edge",
+            "no message goes from such a node to another one here",
         ),
         (
             link("interface: n6, to: west"),

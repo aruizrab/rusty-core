@@ -271,8 +271,8 @@ pub(crate) fn upf(
         let part = upf::DataNetwork {
             // The SMF names a data network by its DNN.
             name: NetworkInstance(INTERNET.into()),
-            // The one in the center leads to everything else.
-            hosts: (server.node != INTERNET_NODE).then(|| [server.address].into()),
+            // Alone, it stands for everything.
+            hosts: (servers.len() > 1).then(|| [server.address].into()),
         };
         (server.node, part)
     });

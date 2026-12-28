@@ -121,9 +121,9 @@ impl Core<'_> {
             epoch,
         );
         let hosts = servers.iter().map(|server| {
-            let reached_by = upfs.iter().filter(|upf| upf.servers.contains(&server.node));
             let host = DataNetwork::new(data_network::Config {
-                upfs: reached_by.map(|upf| upf.node).collect(),
+                // Each UPF knows itself which servers it reaches.
+                upfs: upfs.iter().map(|upf| upf.node).collect(),
                 host: server.address,
             });
             let host = AnyNode::DataNetwork(Box::new(host));

@@ -286,9 +286,7 @@ impl DataSessions {
         let pools = self.pools.get_mut(&slice).and_then(|of| of.get_mut(dnn));
         // The UPFs have different addresses, so it is in use in one of the pools at most.
         for pool in pools.into_iter().flat_map(BTreeMap::values_mut) {
-            if pool.give_back(address) {
-                return;
-            }
+            pool.give_back(address);
         }
     }
 }
