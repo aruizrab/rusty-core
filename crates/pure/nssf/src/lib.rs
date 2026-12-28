@@ -13,6 +13,7 @@
 //!  │── SelectSlices, for each phone ─────>│
 //!  │<── its slices, and why not others ───│
 //!  │<── Notify ───────────────────────────│ after Withdraw or Restore
+//!  │── DeleteAvailability ───────────────>│ when its last gNB is gone
 //! ```
 //!
 //! # Which slices a phone gets
@@ -29,13 +30,21 @@
 //! set of the AMF that asks, if it can. If no set supports all, the phone gets what the AMF that
 //! asks supports.
 //!
+//! # Requests that come late
+//!
+//! An AMF repeats what it says if it hears no answer, so an old request can arrive after a newer one.
+//! Each says when it was made, and the NSSF refuses one that is older than the last.
+//!
 //! # What it leaves out
 //!
 //! - It only serves its own network, without roaming.
 //! - It knows no instances of slices (NSI), groups of slices (NSSRG, NSAG) or load of a slice.
 //! - It does not look for AMFs in an NRF, and knows only those that told it what they support.
 //! - It never tells the phone a configured NSSAI.
-//! - A subscription does not expire and cannot be ended.
+//! - A subscription does not expire and cannot be ended. After an AMF deleted what it supports, there
+//!   is nothing that the NSSF would tell it.
+//! - It does not repeat a notice that is lost. The AMF learns of the change with the next one, or when
+//!   a gNB comes or goes (issue #904).
 
 #![no_std]
 
@@ -45,11 +54,14 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::fmt;
+use core::{fmt, time::Duration};
 
 use rusty_core_codec::sbi::{
     Request, RequestId,
-    nnssf::{self, AreaSlices, Error, Notify, SelectSlices, SelectedSlices, UpdateAvailability},
+    nnssf::{
+        self, AreaSlices, DeleteAvailability, Error, Notify, SelectSlices, SelectedSlices,
+        Subscribe, UpdateAvailability,
+    },
 };
 use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_types::{AmfSet, Plmn, Snssai, Tac, Tai};
@@ -124,6 +136,8 @@ pub enum Timer {}
 pub enum Event {
     /// An AMF said what it supports.
     AvailabilityUpdated(AmfSet),
+    /// An AMF of this set supports nothing any more.
+    AvailabilityDeleted(AmfSet),
     /// A slice went away.
     SliceWithdrawn {
         /// The slice.
@@ -166,12 +180,15 @@ struct Withdrawal {
 /// What the NSSF knows about an AMF.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct KnownAmf {
-    /// `None` until it says what it supports.
+    /// `None` until it says what it supports, and after it deleted that.
     set: Option<AmfSet>,
     /// What it supports in each area.
     supported: BTreeMap<Tac, BTreeSet<Snssai>>,
-    /// The areas for which it wants to know when that changes.
-    subscribed: BTreeSet<Tac>,
+    /// The areas for which it wants to know when that changes, and the number of the request that
+    /// said so.
+    subscription: Option<(RequestId, BTreeSet<Tac>)>,
+    /// When it made its last request about these things, and the number of that.
+    latest: Option<(Duration, RequestId)>,
 }
 
 impl Nssf {
@@ -235,13 +252,32 @@ impl Nssf {
         })
     }
 
+    /// Whether a request is not older than the last one of the AMF. A copy of the last one is fine.
+    fn check_order(
+        &mut self,
+        from: NodeId,
+        originated: Duration,
+        id: RequestId,
+    ) -> Result<(), Error> {
+        let latest = &mut self.amfs.entry(from).or_default().latest;
+        if *latest > Some((originated, id)) {
+            return Err(Error::LateOverlappingRequest);
+        }
+        *latest = Some((originated, id));
+        Ok(())
+    }
+
     /// Takes over what an AMF supports, and says what of it may be used (§5.3.2.2.1).
     fn update(
         &mut self,
         from: NodeId,
-        update: &UpdateAvailability,
+        Request {
+            id,
+            operation: update,
+        }: &Request<UpdateAvailability>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Vec<AreaSlices>, Error> {
+        self.check_order(from, update.originated, *id)?;
         let mut supported = BTreeMap::<_, BTreeSet<_>>::new();
         for area in &update.supported {
             let slices = supported.entry(self.area(area.area)?).or_default();
@@ -258,14 +294,35 @@ impl Nssf {
         Ok((self.amfs.get(&from)).map_or_default(|amf| self.authorized(amf, |_| true)))
     }
 
+    /// Forgets what an AMF supports (§5.3.2.6.1).
+    fn delete(
+        &mut self,
+        from: NodeId,
+        Request { id, operation }: &Request<DeleteAvailability>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<(), Error> {
+        self.check_order(from, operation.originated, *id)?;
+        let known = self.amfs.entry(from).or_default();
+        known.supported.clear();
+        let set = known.set.take().ok_or(Error::ResourceNotFound)?;
+        ctx.emit(|| Event::AvailabilityDeleted(set));
+        Ok(())
+    }
+
     /// Remembers in which areas an AMF wants to know about changes (§5.3.2.3.1).
-    fn subscribe(&mut self, from: NodeId, areas: &[Tai]) -> Result<Vec<AreaSlices>, Error> {
-        let areas = areas.iter().map(|area| self.area(*area));
+    fn subscribe(
+        &mut self,
+        from: NodeId,
+        Request { id, operation }: &Request<Subscribe>,
+    ) -> Result<Vec<AreaSlices>, Error> {
+        self.check_order(from, operation.originated, *id)?;
+        let areas = operation.areas.iter().map(|area| self.area(*area));
         let areas = areas.collect::<Result<BTreeSet<_>, _>>()?;
         // If it has not said yet what it supports, there is nothing to tell it before it does.
-        self.amfs.entry(from).or_default().subscribed = areas;
+        self.amfs.entry(from).or_default().subscription = Some((*id, areas));
         Ok((self.amfs.get(&from))
-            .map_or_default(|amf| self.authorized(amf, |area| amf.subscribed.contains(&area))))
+            .and_then(|amf| self.known_to(amf))
+            .map_or_default(|notice| notice.authorized))
     }
 
     /// The number of an area in the network that this function serves.
@@ -292,13 +349,19 @@ impl Nssf {
         areas.filter(|area| !area.slices.is_empty()).collect()
     }
 
-    /// What each AMF has to know: nothing if it did not subscribe.
-    fn known_to_amfs(&self) -> BTreeMap<NodeId, Vec<AreaSlices>> {
+    /// What an AMF has to know, if it subscribed.
+    fn known_to(&self, amf: &KnownAmf) -> Option<Notify> {
+        let (subscription, areas) = amf.subscription.as_ref()?;
+        Some(Notify {
+            subscription: *subscription,
+            authorized: self.authorized(amf, |area| areas.contains(&area)),
+        })
+    }
+
+    /// What each AMF that subscribed has to know.
+    fn known_to_amfs(&self) -> BTreeMap<NodeId, Notify> {
         (self.amfs.iter())
-            .map(|(id, amf)| {
-                let authorized = self.authorized(amf, |area| amf.subscribed.contains(&area));
-                (*id, authorized)
-            })
+            .filter_map(|(id, amf)| Some((*id, self.known_to(amf)?)))
             .collect()
     }
 
@@ -328,11 +391,10 @@ impl Nssf {
                 ctx.emit(|| Event::SliceRestored { slice, areas });
             }
         }
-        for (amf, authorized) in self.known_to_amfs() {
-            if before.get(&amf) != Some(&authorized) {
+        for (amf, operation) in self.known_to_amfs() {
+            if before.get(&amf) != Some(&operation) {
                 let id = RequestId(self.next_request);
                 self.next_request += 1;
-                let operation = Notify { authorized };
                 let message = nnssf::Message::Notify(Request { id, operation });
                 ctx.send(amf, Message::Nnssf(message));
             }
@@ -348,7 +410,7 @@ impl Nssf {
                 (nnssf::Message::SelectSlicesResponse(response), refused)
             }
             nnssf::Message::UpdateAvailability(request) => {
-                let result = self.update(from, &request.operation, ctx);
+                let result = self.update(from, &request, ctx);
                 let refused = result.as_ref().err().copied();
                 let response = request.respond(result);
                 (
@@ -356,8 +418,17 @@ impl Nssf {
                     refused,
                 )
             }
+            nnssf::Message::DeleteAvailability(request) => {
+                let result = self.delete(from, &request, ctx);
+                let refused = result.err();
+                let response = request.respond(result);
+                (
+                    nnssf::Message::DeleteAvailabilityResponse(response),
+                    refused,
+                )
+            }
             nnssf::Message::Subscribe(request) => {
-                let result = self.subscribe(from, &request.operation.areas);
+                let result = self.subscribe(from, &request);
                 let refused = result.as_ref().err().copied();
                 let response = request.respond(result);
                 (nnssf::Message::SubscribeResponse(response), refused)
@@ -366,6 +437,7 @@ impl Nssf {
             nnssf::Message::NotifyResponse(_) => return,
             nnssf::Message::SelectSlicesResponse(_)
             | nnssf::Message::UpdateAvailabilityResponse(_)
+            | nnssf::Message::DeleteAvailabilityResponse(_)
             | nnssf::Message::SubscribeResponse(_)
             | nnssf::Message::Notify(_) => {
                 ctx.emit(|| Event::Ignored);
