@@ -108,6 +108,8 @@ pub enum Message {
     NssfCommand(nssf::Command),
     /// What the operator of the PCF makes it do.
     PcfCommand(pcf::Command),
+    /// What the operator of a gNB makes it do.
+    GnbCommand(gnb::Command),
 }
 
 impl HideKeys for Message {
@@ -160,6 +162,12 @@ impl HideKeys for Message {
                         },
                 }
                 | pcf::Command::Revert { slice: _ },
+            )
+            | Self::GnbCommand(
+                gnb::Command::AddSecond { .. }
+                | gnb::Command::MoveSessions { .. }
+                | gnb::Command::ReleaseSecond { .. }
+                | gnb::Command::ReplaceSecond { .. },
             ) => self.clone(),
         }
     }
@@ -189,6 +197,7 @@ impl std::fmt::Debug for Message {
             Self::SmfCommand(command) => command.fmt(f),
             Self::NssfCommand(command) => command.fmt(f),
             Self::PcfCommand(command) => command.fmt(f),
+            Self::GnbCommand(command) => command.fmt(f),
         }
     }
 }
@@ -365,7 +374,8 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -390,7 +400,8 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -415,7 +426,8 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -440,7 +452,8 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -465,7 +478,8 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
-        | Message::NssfCommand(_) => None,
+        | Message::NssfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -490,7 +504,8 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -515,7 +530,8 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -540,7 +556,8 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -553,6 +570,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::XnU(datagram) => Some(gnb::Message::XnU(datagram)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
+        Message::GnbCommand(command) => Some(gnb::Message::Command(command)),
         Message::Namf(_)
         | Message::Nausf(_)
         | Message::Nnssf(_)
@@ -590,7 +608,8 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -697,6 +716,19 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         },
         Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
+        Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        } => ue::Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        },
+        Downlink::SecondServes(sessions) => ue::Downlink::SecondServes(sessions),
+        Downlink::LeaveSecond => ue::Downlink::LeaveSecond,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
         Downlink::NoConnection => ue::Downlink::NoConnection,
@@ -720,6 +752,19 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         },
         ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
+        ue::Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        } => Downlink::UseSecond {
+            gnb,
+            command,
+            counter,
+            sessions,
+        },
+        ue::Downlink::SecondServes(sessions) => Downlink::SecondServes(sessions),
+        ue::Downlink::LeaveSecond => Downlink::LeaveSecond,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
         ue::Downlink::NoConnection => Downlink::NoConnection,
@@ -843,6 +888,7 @@ impl From<gnb::Message> for Message {
             gnb::Message::XnU(datagram) => Self::XnU(datagram),
             gnb::Message::Uplink(uplink) => Self::Uplink(uplink),
             gnb::Message::Downlink(downlink) => Self::Downlink(downlink),
+            gnb::Message::Command(command) => Self::GnbCommand(command),
         }
     }
 }
@@ -867,6 +913,8 @@ impl From<ue::Message> for Message {
                 },
                 ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
                 ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
+                ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
+                ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
                 ue::Uplink::Listen(identity) => Uplink::Listen(identity),
                 ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
                 ue::Uplink::Release => Uplink::Release,

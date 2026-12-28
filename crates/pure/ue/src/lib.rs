@@ -119,6 +119,7 @@ mod ping;
 mod radio_keys;
 mod refusals;
 mod registration;
+mod second_gnb;
 mod service;
 mod session;
 mod sim_card;
@@ -551,21 +552,9 @@ impl Phone {
             self.receive_packet(session, &packet, ctx);
             return;
         }
-        if let Downlink::HandOver {
-            to,
-            command,
-            without,
-        } = downlink
-        {
-            self.hand_over(to, command, &without, ctx);
+        let Some(downlink) = self.obey_gnb(downlink, ctx) else {
             return;
-        }
-        if let Downlink::NewKey(count) = downlink {
-            return self.take_new_key(count, ctx);
-        }
-        if downlink == Downlink::Arrived {
-            return self.check_area(ctx);
-        }
+        };
         self.advance(ctx, |phone, state, ctx| match (state, downlink) {
             (State::Registering(registration), Downlink::Nas(NasPdu(octets))) => {
                 phone.continue_registration(registration, &octets, ctx)
@@ -643,6 +632,9 @@ impl Phone {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Data { .. },
             ) => {
                 let from = phone.gnb;
@@ -652,12 +644,39 @@ impl Phone {
         });
     }
 
+    /// Does what a gNB says about gNBs and the keys for them. Returns the message if it is about
+    /// something else.
+    fn obey_gnb(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) -> Option<Downlink> {
+        match downlink {
+            Downlink::HandOver {
+                to,
+                command,
+                without,
+            } => self.hand_over(to, command, &without, ctx),
+            Downlink::NewKey(count) => self.take_new_key(count, ctx),
+            Downlink::Arrived => self.check_area(ctx),
+            Downlink::UseSecond {
+                gnb,
+                command,
+                counter,
+                sessions,
+            } => self.use_second(gnb, command, counter, sessions, ctx),
+            Downlink::SecondServes(sessions) => self.second_serves(sessions, ctx),
+            Downlink::LeaveSecond => {
+                self.forget_second(ctx);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
     fn handle_timer(&mut self, timer: Timer, ctx: &mut Ctx<'_>) {
         match timer {
             Timer::PingAnswer(number) => return self.give_up_ping(number, ctx),
             Timer::SuciLifetime => return self.identity.forget_suci(ctx),
             Timer::Measurement => return self.measure_again(ctx),
             Timer::Arrival => return self.not_arrived(ctx),
+            Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             _ => {}
         }
@@ -934,6 +953,7 @@ impl Phone {
         }
         if matches!(uplink, Uplink::Connect { .. }) {
             self.stop_arriving(ctx);
+            self.forget_second(ctx);
             self.choose_gnb(ctx.now());
             self.tries_here();
         }
@@ -955,11 +975,15 @@ impl Node for Phone {
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
+                Message::Downlink(downlink) if self.is_second_gnb(from) => {
+                    self.hear_second(&downlink, ctx);
+                }
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });
                 }
             },
         }
+        self.forget_second_if_idle(ctx);
         self.open_wanted(ctx);
         self.send_waiting(ctx);
         self.listen_if_idle(ctx);

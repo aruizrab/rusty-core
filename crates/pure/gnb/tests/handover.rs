@@ -13,6 +13,7 @@ use common::{
     AMF, Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, arrive_with,
     config, connect, downlink_nas, good, neighbor, release, session, set_up, setup_response,
     uplink, wanted, with_unknown_element,
+    xn::{connected, guest_request, guest_session, radio, xn},
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
@@ -32,6 +33,7 @@ use rusty_core_codec::{
     rrc,
     session::{Ambr, BitRate},
     traffic::TunnelDatagram,
+    xnap,
 };
 use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
@@ -939,7 +941,7 @@ fn a_request_that_cannot_be_understood_is_a_refusal() {
 /// Each one needs an identity of 16 bits.
 #[test]
 fn only_so_many_phones_can_be_on_their_way() {
-    let mut bench = Bench::ready();
+    let mut bench = connected();
     let mut request = request(vec![to_take_over(5, &wanted())]);
     for number in 1..=65_536 {
         request.amf_ue_id = amf_id(number);
@@ -963,6 +965,14 @@ fn only_so_many_phones_can_be_on_their_way() {
         }),
     ];
     assert_eq!(bench.amf(request.clone()), refusal);
+    // The same holds if this would be the second gNB of the phone.
+    let done = xn(&mut bench, OTHER_GNB, guest_request(vec![guest_session(5)]));
+    let gnb = OTHER_GNB;
+    let cause = radio(xnap::CauseRadioNetwork::NoRadioResourcesAvailable);
+    assert_eq!(
+        done[1..],
+        [Did::Reported(Event::GuestNotTaken { gnb, cause })]
+    );
 
     // The first one arrives, which leaves room for another.
     bench.phone(PHONE, arrive(1));

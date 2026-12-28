@@ -148,31 +148,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
-        Message::Nausf(message) => match message {
-            nausf::Message::Authenticate(_) => "authentication request",
-            nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-                "authentication challenge"
-            }
-            nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-                "authentication error"
-            }
-            nausf::Message::Confirm(_) => "authentication confirmation request",
-            nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => {
-                "authentication result"
-            }
-            nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-                "authentication confirmation error"
-            }
-            nausf::Message::ContinueEap(_) => "EAP response",
-            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-                Ok(nausf::EapStep::Request(_)) => "EAP request",
-                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                    "authentication result"
-                }
-                Err(_) => "authentication error",
-            },
-        }
-        .to_owned(),
+        Message::Nausf(message) => nausf_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -195,6 +171,7 @@ fn message_name(message: &Message) -> String {
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
             format!("command to end session {session} of a phone: {cause:?}")
         }
+        Message::GnbCommand(command) => gnb_command_name(command).to_owned(),
         Message::PcfCommand(pcf::Command::Change { slice, change }) => {
             format!(
                 "command to change the policy for slice {slice}: {}",
@@ -216,6 +193,40 @@ fn message_name(message: &Message) -> String {
                 places(areas.as_ref())
             )
         }
+    }
+}
+
+const fn nausf_name(message: &nausf::Message) -> &'static str {
+    match message {
+        nausf::Message::Authenticate(_) => "authentication request",
+        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
+            "authentication challenge"
+        }
+        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
+            "authentication error"
+        }
+        nausf::Message::Confirm(_) => "authentication confirmation request",
+        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
+        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
+            "authentication confirmation error"
+        }
+        nausf::Message::ContinueEap(_) => "EAP response",
+        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+            Ok(nausf::EapStep::Request(_)) => "EAP request",
+            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                "authentication result"
+            }
+            Err(_) => "authentication error",
+        },
+    }
+}
+
+const fn gnb_command_name(command: &gnb::Command) -> &'static str {
+    match command {
+        gnb::Command::AddSecond { .. } => "command to use a second gNB",
+        gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
+        gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
+        gnb::Command::ReplaceSecond { .. } => "command to use another second gNB",
     }
 }
 
@@ -310,6 +321,8 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
         gnb::Uplink::Arrive { .. } => "arrival from another gNB",
+        gnb::Uplink::UsesSecond { .. } => "answer that it uses a second gNB",
+        gnb::Uplink::LostSecond { .. } => "loss of the second gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
         gnb::Uplink::Release => "loss of the radio connection",
@@ -326,6 +339,9 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
         gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
+        gnb::Downlink::UseSecond { .. } => "command to use a second gNB",
+        gnb::Downlink::SecondServes(_) => "sessions of the second gNB",
+        gnb::Downlink::LeaveSecond => "command to leave the second gNB",
         gnb::Downlink::Page(_) => "page",
         gnb::Downlink::Release => "radio connection release",
         gnb::Downlink::NoConnection => "missing connection",
@@ -886,6 +902,68 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         | gnb::Event::SessionModified { .. }
         | gnb::Event::SessionNotModified { .. }
         | gnb::Event::SessionReleased { .. } => radio_session_event(event, names),
+        gnb::Event::HandoverRequested { .. }
+        | gnb::Event::HandoverFailed { .. }
+        | gnb::Event::PhoneSentAway { .. }
+        | gnb::Event::PhoneExpected { .. }
+        | gnb::Event::PhoneNotTaken { .. }
+        | gnb::Event::PhoneArrived { .. }
+        | gnb::Event::PathSwitched { .. }
+        | gnb::Event::PhoneNotArrived { .. } => handover_event(event, names),
+        gnb::Event::PhoneReleased { phone, reason, .. } => {
+            format!("released {}: {reason:?}", name(phone))
+        }
+        gnb::Event::ReleaseNotAnswered { ran_ue_id } => format!(
+            "got no answer from the AMF about a lost phone with number {} and forgot it",
+            ran_ue_id.0
+        ),
+        gnb::Event::SecondGnbRequested { .. }
+        | gnb::Event::SecondGnbNotAdded { .. }
+        | gnb::Event::SecondGnbAdded { .. }
+        | gnb::Event::SecondGnbChanged { .. }
+        | gnb::Event::SecondGnbNotChanged { .. }
+        | gnb::Event::SecondGnbReleased { .. }
+        | gnb::Event::SecondGnbNotAnswered { .. }
+        | gnb::Event::CommandIgnored { .. }
+        | gnb::Event::GuestExpected { .. }
+        | gnb::Event::GuestNotTaken { .. }
+        | gnb::Event::GuestArrived { .. }
+        | gnb::Event::GuestChanged { .. }
+        | gnb::Event::GuestNotChanged { .. }
+        | gnb::Event::GuestLeft { .. } => two_gnbs_event(event, names),
+        gnb::Event::Unexpected { from } => {
+            format!("dropped an unexpected message from {}", name(from))
+        }
+        gnb::Event::ArrivalRefused { phone } => {
+            format!(
+                "refused {}, which does not have the key of the phone that it claims to be",
+                name(phone)
+            )
+        }
+        gnb::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
+        gnb::Event::WrongPhone(cause) => {
+            format!("got a message for a phone it does not know: {cause:?}")
+        }
+        gnb::Event::ReportedByAmf(cause) => {
+            format!("got an error from the AMF: {}", reason(*cause))
+        }
+        gnb::Event::Unsendable(error) => format!("could not send a message: {error}"),
+        gnb::Event::PacketDropped(reason) => format!("dropped a packet: {reason:?}"),
+        gnb::Event::UnreadableTunnelPacket(error) => {
+            format!("got a tunnel packet it cannot read: {error}")
+        }
+        gnb::Event::TunnelEnded(teid) => about_tunnel("learned that nothing more comes in", *teid),
+        gnb::Event::TunnelNotEnded(teid) => about_tunnel("waits no longer for the end of", *teid),
+        gnb::Event::TunnelLost(teid) => {
+            about_tunnel("learned that the other end does not know", *teid)
+        }
+    }
+}
+
+/// What happens to a phone that goes to another gNB, at one of them.
+fn handover_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let name = |id: &NodeId| name(names, *id);
+    match event {
         gnb::Event::HandoverRequested { phone, to, path } => {
             format!(
                 "wants to hand {} over to {} over {path:?}",
@@ -915,39 +993,72 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneNotArrived { ran_ue_id } => {
             format!("waited in vain for phone {}", ran_ue_id.0)
         }
-        gnb::Event::PhoneReleased { phone, reason, .. } => {
-            format!("released {}: {reason:?}", name(phone))
+        _ => format!("{event:?}"),
+    }
+}
+
+/// What happens to a phone that uses two gNBs, at one of them.
+fn two_gnbs_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let name = |id: &NodeId| name(names, *id);
+    let why = |cause: &Option<xnap::Cause>| {
+        let cause = cause.map(|cause| format!("{cause:?}"));
+        cause.unwrap_or_else(|| "no reason given".to_owned())
+    };
+    match event {
+        gnb::Event::SecondGnbRequested { phone, gnb } => {
+            format!("asks {} to serve {} too", name(gnb), name(phone))
         }
-        gnb::Event::ReleaseNotAnswered { ran_ue_id } => format!(
-            "got no answer from the AMF about a lost phone with number {} and forgot it",
-            ran_ue_id.0
+        gnb::Event::SecondGnbNotAdded { phone, gnb, cause } => format!(
+            "does not get {} as second gNB of {}: {}",
+            name(gnb),
+            name(phone),
+            why(cause)
         ),
-        gnb::Event::Unexpected { from } => {
-            format!("dropped an unexpected message from {}", name(from))
+        gnb::Event::SecondGnbAdded { phone, gnb } => {
+            format!("shares {} with {}", name(phone), name(gnb))
         }
-        gnb::Event::ArrivalRefused { phone } => {
+        gnb::Event::SecondGnbChanged { phone, gnb } => {
+            format!("changed what {} does for {}", name(gnb), name(phone))
+        }
+        gnb::Event::SecondGnbNotChanged { phone, gnb, cause } => format!(
+            "could not change all that {} does for {}: {}",
+            name(gnb),
+            name(phone),
+            why(cause)
+        ),
+        gnb::Event::SecondGnbReleased { phone, gnb } => {
+            format!("no longer shares {} with {}", name(phone), name(gnb))
+        }
+        gnb::Event::SecondGnbNotAnswered { gnb } => {
             format!(
-                "refused {}, which does not have the key of the phone that it claims to be",
-                name(phone)
+                "waited in vain for {} to end a second connection",
+                name(gnb)
             )
         }
-        gnb::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
-        gnb::Event::WrongPhone(cause) => {
-            format!("got a message for a phone it does not know: {cause:?}")
+        gnb::Event::CommandIgnored { phone } => {
+            format!("cannot do what the operator wants with {}", name(phone))
         }
-        gnb::Event::ReportedByAmf(cause) => {
-            format!("got an error from the AMF: {}", reason(*cause))
+        gnb::Event::GuestExpected { gnb } => format!("expects a phone of {}", name(gnb)),
+        gnb::Event::GuestNotTaken { gnb, cause } => {
+            format!("cannot serve a phone of {}: {cause:?}", name(gnb))
         }
-        gnb::Event::Unsendable(error) => format!("could not send a message: {error}"),
-        gnb::Event::PacketDropped(reason) => format!("dropped a packet: {reason:?}"),
-        gnb::Event::UnreadableTunnelPacket(error) => {
-            format!("got a tunnel packet it cannot read: {error}")
+        gnb::Event::GuestArrived { phone } => format!("is the second gNB of {}", name(phone)),
+        gnb::Event::GuestChanged { gnb } => {
+            format!("changed what it does for a phone of {}", name(gnb))
         }
-        gnb::Event::TunnelEnded(teid) => about_tunnel("learned that nothing more comes in", *teid),
-        gnb::Event::TunnelNotEnded(teid) => about_tunnel("waits no longer for the end of", *teid),
-        gnb::Event::TunnelLost(teid) => {
-            about_tunnel("learned that the other end does not know", *teid)
+        gnb::Event::GuestNotChanged { gnb, cause } => format!(
+            "goes on with a phone of {} as before: {}",
+            name(gnb),
+            why(cause)
+        ),
+        gnb::Event::GuestLeft { gnb, phone: None } => {
+            format!("no longer expects a phone of {}", name(gnb))
         }
+        gnb::Event::GuestLeft {
+            gnb,
+            phone: Some(phone),
+        } => format!("no longer serves {} for {}", name(phone), name(gnb)),
+        _ => format!("{event:?}"),
     }
 }
 
@@ -1124,15 +1235,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::ReportedBySmf { session, cause } => {
             format!("got an error from the core about data session {session}: {cause:?}")
         }
-        ue::Event::PingAnswered { session, by, after } => {
-            format!("got the answer of {by} to a ping in data session {session} after {after:?}")
-        }
-        ue::Event::PingNotAnswered { session, by } => {
-            format!("got no answer from {by} to a ping in data session {session}")
-        }
-        ue::Event::PingNotSent { session, reason } => {
-            format!("could not send a ping in data session {session}: {reason}")
-        }
+        ue::Event::PingAnswered { .. }
+        | ue::Event::PingNotAnswered { .. }
+        | ue::Event::PingNotSent { .. } => ping_event(event),
         ue::Event::BurstSent { session, amount } => {
             format!(
                 "sent {} of traffic in data session {session}",
@@ -1145,14 +1250,42 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::TrafficReceived { session, amount } => {
             format!("got {} of traffic in data session {session}", size(*amount))
         }
-        ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
-        ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
+        ue::Event::HandedOver { .. }
+        | ue::Event::NotArrived { .. }
+        | ue::Event::UsesSecondGnb { .. }
+        | ue::Event::LostSecondGnb => change_of_gnb(event, names),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }
     })
+}
+
+fn ping_event(event: &ue::Event) -> String {
+    match event {
+        ue::Event::PingAnswered { session, by, after } => {
+            format!("got the answer of {by} to a ping in data session {session} after {after:?}")
+        }
+        ue::Event::PingNotAnswered { session, by } => {
+            format!("got no answer from {by} to a ping in data session {session}")
+        }
+        ue::Event::PingNotSent { session, reason } => {
+            format!("could not send a ping in data session {session}: {reason}")
+        }
+        _ => format!("{event:?}"),
+    }
+}
+
+/// What a phone does with the gNBs around it.
+fn change_of_gnb(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
+        ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
+        ue::Event::UsesSecondGnb { gnb } => format!("uses {} too", name(names, *gnb)),
+        ue::Event::LostSecondGnb => "lost its second gNB".to_owned(),
+        _ => format!("{event:?}"),
+    }
 }
 
 fn refused_challenge(why: &str) -> String {

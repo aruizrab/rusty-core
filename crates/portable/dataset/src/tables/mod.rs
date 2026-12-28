@@ -466,6 +466,7 @@ impl Sent {
             Message::SmfCommand(command) => in_words("command", tagged(&command)?),
             Message::NssfCommand(command) => in_words("command", tagged(&command)?),
             Message::PcfCommand(command) => in_words("command", tagged(&command)?),
+            Message::GnbCommand(command) => in_words("command", tagged(&command)?),
             Message::Uplink(uplink) => match uplink {
                 Uplink::Connect { cause, s_tmsi, nas } => {
                     let mut content = on_n1(nas.0);
@@ -488,6 +489,8 @@ impl Sent {
                 }
                 uplink @ (Uplink::HearsBetter(_)
                 | Uplink::Arrive { .. }
+                | Uplink::UsesSecond { .. }
+                | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
                 | Uplink::Release) => in_words("radio", tagged(&uplink)?),
@@ -510,6 +513,9 @@ impl Sent {
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived
+                | Downlink::UseSecond { .. }
+                | Downlink::SecondServes(_)
+                | Downlink::LeaveSecond
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(&downlink)?),

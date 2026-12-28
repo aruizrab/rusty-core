@@ -1,6 +1,9 @@
 //! The phones that are connected, and the numbers that N2 has for them.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 
 use rusty_core_codec::ngap::{AmfUeNgapId, CauseRadioNetwork, RanUeNgapId};
 use rusty_core_node::{NodeId, Time, TimerId};
@@ -37,6 +40,8 @@ pub(crate) struct Lost {
 #[serde(from = "Saved", into = "Saved")]
 pub(crate) struct Connections {
     next_id: u32,
+    /// The numbers of phones without a connection, for which this gNB is the second one.
+    held: BTreeSet<RanUeNgapId>,
     by_ran_id: BTreeMap<RanUeNgapId, Connection>,
     by_amf_id: BTreeMap<AmfUeNgapId, RanUeNgapId>,
     by_phone: BTreeMap<NodeId, RanUeNgapId>,
@@ -68,12 +73,23 @@ impl Connections {
 
     /// Takes a number for a phone that may get no connection.
     pub(crate) fn reserve(&mut self) -> RanUeNgapId {
-        while self.by_ran_id.contains_key(&RanUeNgapId(self.next_id)) {
+        let is_used = |id| self.by_ran_id.contains_key(&id) || self.held.contains(&id);
+        while is_used(RanUeNgapId(self.next_id)) {
             self.next_id = self.next_id.wrapping_add(1);
         }
         let ran_id = RanUeNgapId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         ran_id
+    }
+
+    /// Keeps a number from [`Self::reserve`] in use for a phone without a connection.
+    pub(crate) fn hold(&mut self, ran_id: RanUeNgapId) {
+        self.held.insert(ran_id);
+    }
+
+    /// Ends [`Self::hold`].
+    pub(crate) fn let_go(&mut self, ran_id: RanUeNgapId) {
+        self.held.remove(&ran_id);
     }
 
     /// Adds a phone that is still at another gNB, with a number from [`Self::reserve`]. The AMF has
@@ -218,6 +234,8 @@ impl Connections {
 #[derive(Serialize, Deserialize)]
 struct Saved {
     next_id: u32,
+    #[serde(default)]
+    held: BTreeSet<RanUeNgapId>,
     connections: Vec<Connection>,
     lost: Vec<(RanUeNgapId, Lost)>,
     last_used: Vec<(RanUeNgapId, Time)>,
@@ -227,6 +245,7 @@ impl From<Connections> for Saved {
     fn from(all: Connections) -> Self {
         Self {
             next_id: all.next_id,
+            held: all.held,
             connections: all.by_ran_id.into_values().collect(),
             lost: all.lost.into_iter().collect(),
             last_used: all.last_used.into_iter().collect(),
@@ -238,6 +257,7 @@ impl From<Saved> for Connections {
     fn from(saved: Saved) -> Self {
         let mut all = Self {
             next_id: saved.next_id,
+            held: saved.held,
             lost: saved.lost.into_iter().collect(),
             last_used: saved.last_used.into_iter().collect(),
             ..Self::default()

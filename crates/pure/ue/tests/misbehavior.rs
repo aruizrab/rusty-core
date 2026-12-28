@@ -49,6 +49,8 @@ impl Log {
             Uplink::Nas(NasPdu(octets)) => Some((false, &octets[..])),
             Uplink::HearsBetter(_)
             | Uplink::Arrive { .. }
+            | Uplink::UsesSecond { .. }
+            | Uplink::LostSecond { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release

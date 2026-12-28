@@ -11,7 +11,7 @@ use core::time::Duration;
 
 use super::{
     Bench, Did, GNB, OTHER_GNB, PHONE, THIRD_GNB, amf_id, arrive_with, config, connect,
-    downlink_nas, good, handover_request, neighbor, session, set_up, setup_response,
+    downlink_nas, good, handover_request, neighbor, session, set_up, setup_response, wanted,
 };
 use rusty_core_codec::{
     ngap::{
@@ -21,10 +21,11 @@ use rusty_core_codec::{
         UserLocation,
     },
     rrc,
+    session::{Ambr, BitRate},
     xnap::{
-        self, AdmittedSession, AmfRegion, Cause, CauseRadioNetwork, Forwarding,
-        HandoverRequestAcknowledge, Sender, TrackingAreas, UeContextRelease, UeXnapId,
-        XnSetupResponse,
+        self, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, CauseRadioNetwork,
+        Forwarding, HandoverRequestAcknowledge, SNodeAdditionRequest, Sender, SessionToAdd,
+        SessionToSetUp, TrackingAreas, UeContextRelease, UeXnapId, XnSetupResponse,
     },
 };
 use rusty_core_crypto::key;
@@ -355,5 +356,37 @@ pub(crate) const fn done_there(source_id: u32) -> UeContextRelease {
     UeContextRelease {
         source_id: UeXnapId(source_id),
         target_id: THERE,
+    }
+}
+
+pub(crate) const GUEST_KEY: [u8; 32] = [0x11; 32];
+
+/// A session that this gNB can take for a phone of another one.
+pub(crate) fn guest_session(number: u8) -> SessionToAdd {
+    let wanted = wanted();
+    SessionToAdd(SessionToSetUp {
+        session: session(number),
+        slice: config().slices[0],
+        ambr: wanted.ambr,
+        uplink: wanted.uplink,
+        session_type: wanted.session_type,
+        flows: wanted.flows,
+        forwarding: vec![],
+    })
+}
+
+/// Another gNB wants this one to serve a phone too.
+pub(crate) fn guest_request(sessions: Vec<SessionToAdd>) -> SNodeAdditionRequest {
+    SNodeAdditionRequest {
+        first_id: UeXnapId(9),
+        algorithms: Algorithms(CAPABILITIES),
+        key: KGnb::from_bytes(GUEST_KEY),
+        ambr: Ambr {
+            downlink: BitRate::MAX,
+            uplink: BitRate::MAX,
+        },
+        sessions,
+        container: Transfer(rrc::SECOND_GNB_REQUEST.to_vec()),
+        bearers: Bearers(vec![1]),
     }
 }

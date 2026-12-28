@@ -289,6 +289,78 @@ impl Gnb {
                 self.phone_moved(gnb, &release, ctx);
                 report_ignored(gnb, ignored, ctx);
             }
+            message => self.handle_two_gnbs(gnb, message, ignored, ctx),
+        }
+    }
+
+    /// Handles a message about a phone that uses two gNBs.
+    fn handle_two_gnbs(
+        &mut self,
+        gnb: NodeId,
+        message: Xnap,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        match message {
+            Xnap::SNodeAdditionRequest(it) => self.expect_guest(gnb, it, ignored, ctx),
+            Xnap::SNodeModificationRequest(it) => self.change_guest(gnb, it, ignored, ctx),
+            Xnap::SNodeReleaseRequest(it) => self.release_guest(gnb, &it, ignored, ctx),
+            Xnap::SNodeReconfigurationComplete(it) => {
+                self.guest_told(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeModificationConfirm(it) => {
+                self.taken_back(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeModificationRefuse(it) => {
+                self.not_taken_back(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeReleaseConfirm(it) => {
+                self.may_stop(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeChangeConfirm(it) => {
+                self.succeeded(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeChangeRefuse(it) => {
+                self.not_succeeded(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeAdditionRequestAcknowledge(it) => {
+                self.second_joins(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeAdditionRequestReject(it) => {
+                self.second_refuses(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeModificationRequestAcknowledge(it) => {
+                self.second_changed(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeModificationRequestReject(it) => {
+                self.second_unchanged(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeModificationRequired(it) => {
+                self.second_gives_back(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeReleaseRequestAcknowledge(it) => {
+                self.second_stopped(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeReleaseRequired(it) => {
+                self.second_stops(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
+            Xnap::SNodeChangeRequired(it) => {
+                self.second_wants_successor(gnb, &it, ctx);
+                report_ignored(gnb, ignored, ctx);
+            }
             _ => ctx.emit(|| Event::Unexpected { from: gnb }),
         }
     }
@@ -346,6 +418,8 @@ impl Gnb {
             }
         }
         self.forget_those_from(gnb, ctx);
+        self.forget_guests_from(gnb, ctx);
+        self.forget_second_at(gnb, ctx);
         if is_new {
             ctx.emit(|| Event::XnSetUp { gnb });
         }
