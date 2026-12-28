@@ -3,12 +3,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::mem;
 
 use prost::Message as _;
 use rusty_core_dataset::{INTERFACES, KINDS, Row, Rows};
 use rusty_core_node::{NodeId, Observer, RunEvent};
-use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Antenna, AnyNode, Event, Message, Timer};
+use rusty_core_playback::Playback;
+use rusty_core_setup::{
+    AnyNode, Event, Message, Simulation, TIMELINE, TIMELINE_NAME, Timer, antennas,
+};
 
 use crate::words::Words;
 use crate::{Code, Error, v1alpha1 as api};
@@ -24,6 +27,8 @@ const MAX_OCTETS: usize = 256 << 10;
 #[derive(Clone)]
 pub(crate) struct Events {
     rows: Rows,
+    /// How many steps and nodes of the run have a name here.
+    known: [usize; 2],
     /// The names of the nodes of the run.
     names: BTreeMap<NodeId, String>,
     kept: VecDeque<api::Event>,
@@ -37,20 +42,32 @@ pub(crate) struct Events {
 }
 
 impl Events {
-    pub(crate) const fn new(
-        steps: Vec<NamedStep>,
-        antennas: BTreeMap<NodeId, Antenna>,
-        names: BTreeMap<NodeId, String>,
-        max_octets: usize,
-    ) -> Self {
+    pub(crate) fn new(run: &Playback, max_octets: usize) -> Self {
+        let simulation = run.simulation();
+        let mut names = simulation.names.clone();
+        // It can come later, and it is the first new node to be in an event.
+        names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         Self {
-            rows: Rows::new(steps, antennas),
+            rows: Rows::new(simulation.steps.clone(), antennas(run.scenario())),
+            known: sizes(simulation),
             names,
             kept: VecDeque::new(),
             dropped: 0,
             octets: 0,
             max_octets,
             problem: None,
+        }
+    }
+
+    /// Learns the names of what was added to the run.
+    pub(crate) fn learn(&mut self, simulation: &Simulation) {
+        let [steps, nodes] = mem::replace(&mut self.known, sizes(simulation));
+        let new = simulation.steps.iter().skip(steps).cloned();
+        self.rows.add_steps(new.collect());
+        // Only for speed: there can be a hundred thousand names, and steps alone add none.
+        if simulation.names.len() > nodes {
+            self.names.clone_from(&simulation.names);
+            self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
     }
 
@@ -107,6 +124,10 @@ impl Events {
             self.dropped += 1;
         }
     }
+}
+
+fn sizes(simulation: &Simulation) -> [usize; 2] {
+    [simulation.steps.len(), simulation.names.len()]
 }
 
 fn size(event: &api::Event) -> usize {

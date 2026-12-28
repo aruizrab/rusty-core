@@ -55,17 +55,19 @@ enum Effect {
 }
 
 impl Faults {
-    /// Prepares the steps of a scenario that strike messages.
+    /// Prepares the steps of a scenario that strike messages. The first step has the number
+    /// `first`.
     ///
     /// # Errors
     ///
     /// If a name belongs to no node.
     pub(crate) fn new(
         scenario: &Scenario,
+        first: u32,
         find: impl Fn(&Name) -> Result<NodeId, SetupError>,
     ) -> Result<Self, SetupError> {
         let mut all = Vec::new();
-        for ((name, step), number) in scenario.timeline.iter().zip(0..) {
+        for ((name, step), number) in scenario.timeline.iter().zip(first..) {
             let What::Messages(fault) = &step.what else {
                 continue;
             };
@@ -77,6 +79,11 @@ impl Faults {
             all.push(OnMessages::new(fault, number, time, [from?, to?], random));
         }
         Ok(Self(all))
+    }
+
+    /// Adds those of steps that are added while the run goes on.
+    pub(crate) fn add(&mut self, new: Self) {
+        self.0.extend(new.0);
     }
 
     /// What happens to this message.
@@ -206,7 +213,8 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => {
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => {
             return None;
         }
     })
@@ -254,6 +262,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }

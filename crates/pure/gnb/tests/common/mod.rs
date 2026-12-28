@@ -85,7 +85,10 @@ impl Observer<Gnb> for Recorder {
                     Did::ToGnb(to, received.message)
                 }
                 Message::XnU(datagram) => Did::Forwarded(to, datagram.clone()),
-                Message::N2Lost | Message::Uplink(_) | Message::NotSent(_) => {
+                Message::Command(_)
+                | Message::N2Lost
+                | Message::Uplink(_)
+                | Message::NotSent(_) => {
                     panic!("a gNB sent {message:?}")
                 }
             },
