@@ -213,6 +213,41 @@ fn runs_are_recorded_where_the_configuration_says() {
     }
 }
 
+/// A run that is restored makes the same changes again, and `restore` records that on its own.
+#[test]
+fn a_recording_has_what_was_added_to_the_run() {
+    const CHANGE: &str = "change={phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}, \
+        timeline: {late-joins: {at: 0s, who: late, do: register}}}";
+    let core = Core::start_with("call-record-change", "recordings: {directory: runs}\n");
+    let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scenarios/one-ping.yaml");
+    let scenario = scenario.to_str().unwrap();
+    core.call(&[
+        "create-run",
+        &format!("scenario=@{scenario}"),
+        "record=true",
+    ]);
+    core.call(&["step", "run=run-1", "steps=50"]);
+    core.call(&["change-run", "run=run-1", CHANGE]);
+    core.call(&["play", "run=run-1"]);
+    while core.call(&["get-run", "run=run-1"]).contains("PLAYING") {}
+    core.call(&["save-run", "run=run-1", "--to", "saved.json"]);
+
+    let (status, _, errors) = core.run(&["restore", "saved.json", "again"], "");
+    assert_eq!(status, 0, "{errors}");
+    let (name, files) = recordings(&core.directory.join("runs")).remove(0);
+    let read =
+        |directory: &str, file: &str| fs::read(core.directory.join(directory).join(file)).unwrap();
+    let recorded = format!("runs/{name}");
+    assert!(files.contains(&"snapshot.json".to_owned()), "{files:?}");
+    for file in files.iter().filter(|file| *file != "host.json") {
+        assert!(read(&recorded, file) == read("again", file), "{file}");
+    }
+    let manifest: Value = serde_json::from_slice(&read("again", "manifest.json")).unwrap();
+    assert_eq!(manifest["changes"], 1);
+    let keys: Value = serde_json::from_slice(&read("again", "keys.json")).unwrap();
+    assert!(keys["added_phones"]["late"].is_object(), "{keys}");
+}
+
 #[test]
 fn a_core_that_does_not_record_says_so() {
     let core = Core::with_ping("call-no-record");
