@@ -18,7 +18,7 @@ use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
     Problem, Scenario, Security, Stop, Subscription, TableFormat,
     faults::{DATA_NETWORK, UPF},
-    groups::LAST_ANSWERS,
+    groups::traffic_end,
 };
 
 mod groups;
@@ -27,9 +27,11 @@ mod old;
 mod open;
 mod order;
 mod radio;
+mod spread;
 mod timeline;
 mod user_plane;
 mod values;
+mod who;
 
 use groups::GroupFile;
 pub use growth::Growth;
@@ -95,6 +97,9 @@ pub(crate) struct File {
     /// What the UPFs reach, once somebody has asked.
     #[serde(skip)]
     reach: OnceCell<Reach>,
+    /// The numbers of the steps that a run has already, if something is added to one.
+    #[serde(skip)]
+    numbers: BTreeMap<Name, u32>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -422,7 +427,7 @@ pub(crate) fn parse(yaml: &str) -> Result<Scenario, Vec<Problem>> {
 fn checked(file: File) -> Result<Scenario, Vec<Problem>> {
     let mut problems = Problems::default();
     file.check(&mut problems);
-    file.check_order(&mut problems);
+    order::check(&file, &mut problems);
     problems.into_result()?;
     Ok(file.into_scenario())
 }
@@ -803,7 +808,7 @@ impl File {
 
     /// When the phones stop sending traffic.
     const fn traffic_end(&self) -> Duration {
-        self.stop.at.0.saturating_sub(LAST_ANSWERS)
+        traffic_end(self.stop.at.0)
     }
 
     fn into_scenario(self) -> Scenario {
