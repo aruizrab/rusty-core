@@ -497,24 +497,26 @@ fn warn_about_others(parsed: &Configuration, path: &Path) {
         ));
     }
     if let Some(reach) = what_phones_reach(parsed) {
-        warn(format_args!("phones can reach {reach}, see docs/run.md"));
+        warn(format_args!("{reach}"));
     }
 }
 
-/// What the configuration opens for phones, if anything.
+/// Says what the configuration opens for phones, if anything. It cannot say what an entry of the
+/// user opens: some addresses stay closed, and which ones changes with those of the machine.
 fn what_phones_reach(configuration: &Configuration) -> Option<String> {
     let n6 = &configuration.n6;
     if n6.access == Access::Simulated {
         return None;
     }
-    let mut reach = "every public address".to_owned();
-    let opening = n6.allow.iter().filter(|entry| n6::can_open(**entry));
-    let allow: Vec<_> = opening.map(ToString::to_string).collect();
-    if !allow.is_empty() {
-        reach += " and what n6.allow opens: ";
-        reach += &allow.join(", ");
+    let public = "phones can reach every public address";
+    if n6.allow.is_empty() {
+        return Some(format!("{public}, see docs/run.md"));
     }
-    Some(reach)
+    let allow: Vec<_> = n6.allow.iter().map(ToString::to_string).collect();
+    let allow = allow.join(", ");
+    Some(format!(
+        "{public}. These entries of n6.allow can open more, see docs/run.md: {allow}"
+    ))
 }
 
 /// Where others can read the measurements, if they can.
@@ -587,19 +589,19 @@ mod tests {
             what_phones_reach(&Configuration::parse(&yaml).unwrap())
         };
         assert_eq!(reach("{}"), None);
-        let public = "every public address";
-        assert_eq!(reach("{access: sockets}").as_deref(), Some(public));
+        let public = "phones can reach every public address";
+        let alone = format!("{public}, see docs/run.md");
+        assert_eq!(reach("{access: sockets}").as_ref(), Some(&alone));
         assert_eq!(
-            reach("{access: tun, device: rusty0}").as_deref(),
-            Some(public)
+            reach("{access: tun, device: rusty0}").as_ref(),
+            Some(&alone)
         );
         let more = "{access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}";
-        let expected = format!("{public} and what n6.allow opens: 192.168.1.0/24, 10.0.0.1/32");
+        let entries = "192.168.1.0/24, 10.0.0.1/32";
+        let expected = format!(
+            "{public}. These entries of n6.allow can open more, see docs/run.md: {entries}"
+        );
         assert_eq!(reach(more), Some(expected));
-        let too_wide = "{access: sockets, allow: [0.0.0.0/0, 192.0.0.0/8]}";
-        assert_eq!(reach(too_wide).as_deref(), Some(public));
-        let own = "{access: sockets, allow: [100.0.0.1]}";
-        assert!(reach(own).is_some_and(|it| it.ends_with(": 100.0.0.1/32")));
     }
 
     /// The table in JSON Lines grows with each event.

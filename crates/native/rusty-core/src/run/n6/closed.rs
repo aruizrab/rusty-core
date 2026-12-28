@@ -36,12 +36,6 @@ const SPECIAL: [Block; 16] = [
     block([168, 63, 129, 16], 32),
 ];
 
-/// Whether an entry of the user can open anything that is closed. An address alone can be one of
-/// this machine or of a gNB.
-pub(in crate::run) fn can_open(entry: Block) -> bool {
-    entry.is_one() || SPECIAL.iter().any(|range| entry.is_inside(*range))
-}
-
 /// Decides where phones can send packets.
 pub(super) struct Doorkeeper {
     /// What the user opened.
