@@ -44,6 +44,9 @@ answered, so both are costly to change.
   call in the definition, whose options (`google.api.http`) say how it looks in REST. It passes octets on for gRPC, with
   [tonic](https://crates.io/crates/tonic), and translates JSON for REST, with
   [prost-reflect](https://crates.io/crates/prost-reflect). A call to come needs no change there.
+- **The command `call` is a client of REST, made from the same definition** ([#786](https://github.com/aruizrab/rusty-core/issues/786)).
+  Its calls, their fields and even their explanations come from there, so a call to come needs no change in it. It has no action of its
+  own. REST and not gRPC, because the answers are JSON already, and it needs no library that the server does not have.
 - **JSON has the names of the definition**, such as `time_ns`, and not `timeNs`. They are those of the datasets, and
   every reader of protobuf's JSON takes both.
 - **One secret token for all, and nothing without it**, not even which calls exist. Listening beyond the machine needs
@@ -66,6 +69,11 @@ answered, so both are costly to change.
   and how often a phone turns. They are counted before the rest of the scenario is checked. What grows only while a run plays has a
   limit too: a run in which too many messages and timers wait fails.
 - The compiler does not check that every call in the definition is answered. A test has to.
+- Every way to a core offers the calls of the definition and has no action of its own: gRPC, REST, the commands `call` and
+  `play`, and the pages. `crates/native/rusty-core/tests/ways.rs` lists the ways, and what each leaves out with the reason.
+  It fails if one lacks a call without a reason or makes one that is not in the definition, if whoever only passes calls
+  on names one itself, or if a file that uses the API is in no way. It reads the source text, so it does not find
+  everything.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition
   together with the code that answers them.
 

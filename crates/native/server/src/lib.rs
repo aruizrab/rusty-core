@@ -2,9 +2,10 @@
 //!
 //! One thread owns the [`Control`] and lets its runs go on. The threads of the network only turn
 //! what clients send into the octets of its calls. Both gRPC and REST are made from the
-//! definition of the API, so a new call needs no change here.
+//! definition of the API, so a new call needs no change here. [`client`] is the other side.
 
 mod budget;
+pub mod client;
 mod core;
 mod grpc;
 mod guard;
