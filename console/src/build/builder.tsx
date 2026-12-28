@@ -12,6 +12,7 @@ import { Checker } from "../core/check.ts";
 import { type Draft, draft, runScenario } from "../state.ts";
 import { boardOf, gnbAt, keyOf, type Problem, positionAt, problemsIn, scaleOf } from "./board.ts";
 import { ElementCard } from "./element-card.tsx";
+import { Field } from "./field.tsx";
 import {
   addGnb,
   addGroup,
@@ -282,18 +283,12 @@ export function Builder({ name, history }: Draft) {
         </button>
         <span class="gap" />
         {!isLarge && (
-          <label title="The run ends then, such as 30s or 2min">
-            Ends at{" "}
-            <input
-              type="text"
-              class="time"
-              value={end}
-              onChange={({ currentTarget }) => {
-                const typed = currentTarget.value.trim();
-                if (typed !== end && !apply((now) => endAt(now, typed))) currentTarget.value = end;
-              }}
-            />
-          </label>
+          <Field
+            label="Ends at"
+            title="The run ends then, such as 30s or 2min"
+            value={end}
+            onDone={(typed) => apply((now) => endAt(now, typed))}
+          />
         )}
         <button type="button" onClick={() => saveFile(new Blob([text], { type: "application/yaml" }), fileName(name))}>
           Save the file
