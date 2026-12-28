@@ -1,12 +1,13 @@
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use core::fmt;
 
 use libm::{exp10, log10, sqrt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    field::{Field, chance_below},
-    propagation::{Environment, Path},
+    Area,
+    field::{Around, Corners, Field, Spot, chance_below},
+    propagation::{Environment, PathLoss},
 };
 
 /// Thermal noise at room temperature in dBm per Hz.
@@ -42,7 +43,9 @@ impl Position {
 }
 
 /// A power in dBm, or a ratio in dB, in hundredths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct Level(i32);
 
@@ -69,6 +72,11 @@ impl Level {
 
     fn decibels(self) -> f64 {
         f64::from(self.0) / 100.0
+    }
+
+    /// Of a power in dBm.
+    fn milliwatts(self) -> f64 {
+        milliwatts(self.decibels())
     }
 }
 
@@ -134,12 +142,63 @@ impl core::error::Error for InvalidCell {}
 /// All cells, and what is between them and the phones.
 ///
 /// A map that is read from a file is checked in the same way as a [new](Self::new) one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(try_from = "Unchecked")]
 pub struct RadioMap {
     seed: u64,
     environment: Environment,
     cells: Vec<Cell>,
+    /// The same cells, with what follows from the values above.
+    #[serde(skip)]
+    transmitters: Vec<Transmitter>,
+    #[serde(skip)]
+    sight: Sight,
+    /// One for each kind of [`Field`], if somebody [prepared](Self::prepare) it.
+    #[serde(skip)]
+    corners: [Option<Arc<Corners>>; FIELDS],
+    /// The [`milliwatts`] of each level from [`WEAKEST`] up to 0 dBm, if somebody prepared it.
+    #[serde(skip)]
+    milliwatts: Arc<[f64]>,
+}
+
+/// Phones hardly ever hear less than this from a cell, in hundredths of a dBm.
+const WEAKEST: i32 = -20_000;
+
+/// Each cell has one field for the line of sight, one shadow with it and another without.
+const FIELDS: usize = 3;
+const SIGHT: usize = 0;
+const CLEAR_SHADOW: usize = 1;
+const BLOCKED_SHADOW: usize = 2;
+
+/// What a cell sends, and what is around it.
+#[derive(Clone, Copy)]
+struct Transmitter {
+    /// In meters.
+    position: (f64, f64),
+    /// Power of one resource element in dBm.
+    power: f64,
+    loss: PathLoss,
+    fields: [Field; FIELDS],
+}
+
+/// Everything else follows from these three.
+impl PartialEq for RadioMap {
+    fn eq(&self, other: &Self) -> bool {
+        (self.seed, self.environment) == (other.seed, other.environment)
+            && self.cells == other.cells
+    }
+}
+
+impl Eq for RadioMap {}
+
+impl fmt::Debug for RadioMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RadioMap")
+            .field("seed", &self.seed)
+            .field("environment", &self.environment)
+            .field("cells", &self.cells)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A map as it is read, which can have cells that the model does not cover.
@@ -173,11 +232,54 @@ impl RadioMap {
         if ids.len() < cells.len() {
             return Err(InvalidCell::Id);
         }
+        let transmitters = cells.iter().map(|cell| Transmitter {
+            position: cell.position.meters(),
+            power: cell.element_power(),
+            loss: PathLoss::new(environment, f64::from(cell.height), cell.frequency()),
+            fields: [0, 1, 2].map(|part| Field::new(seed, [cell.id, part])),
+        });
         Ok(Self {
             seed,
             environment,
+            transmitters: transmitters.collect(),
+            sight: Sight::new(environment),
             cells,
+            corners: [const { None }; FIELDS],
+            milliwatts: Arc::new([]),
         })
+    }
+
+    /// Works out what phones in this area need again and again, so that [`rsrp`](Self::rsrp),
+    /// [`all_rsrp`](Self::all_rsrp) and [`sinr`](Self::sinr) take less time. Their results stay
+    /// the same.
+    ///
+    /// For the area, this keeps at most `limit` values of eight octets. What does not fit is left out.
+    pub fn prepare(&mut self, area: Area, limit: usize) {
+        let ends = (area.from.meters(), area.to.meters());
+        let levels = WEAKEST..=0;
+        self.milliwatts = levels.map(|value| Level(value).milliwatts()).collect();
+        let mut left = limit;
+        // Far from most cells there is no line of sight, so its shadow comes last.
+        for part in [SIGHT, BLOCKED_SHADOW, CLEAR_SHADOW] {
+            let fields: Vec<Field> = self
+                .transmitters
+                .iter()
+                .map(|cell| cell.fields[part])
+                .collect();
+            let corners = Corners::new(&fields, self.spacings()[part], ends, left);
+            left -= corners.as_ref().map_or(0, Corners::len);
+            self.corners[part] = corners.map(Arc::new);
+        }
+    }
+
+    /// The size of the squares of each kind of field, in meters.
+    const fn spacings(&self) -> [f64; FIELDS] {
+        let environment = self.environment;
+        [
+            environment.sight_correlation(),
+            environment.shadow_correlation(true),
+            environment.shadow_correlation(false),
+        ]
     }
 
     /// The cells, in the order of their numbers.
@@ -190,29 +292,21 @@ impl RadioMap {
     /// §5.1.1, or nothing if there is no such cell.
     #[must_use]
     pub fn rsrp(&self, number: usize, at: Position) -> Option<Level> {
-        let cell = self.cells.get(number)?;
-        let ((x, y), (cell_x, cell_y)) = (at.meters(), cell.position.meters());
-        let (east, north) = (x - cell_x, y - cell_y);
-        let path = Path {
-            ground: sqrt(east * east + north * north),
-            height: f64::from(cell.height),
-            frequency: cell.frequency(),
-        };
+        Some(View::new(self, at).rsrp(number, self.transmitters.get(number)?))
+    }
 
-        let environment = self.environment;
-        // One field for the line of sight, and one shadow with it and another without.
-        let field = |part, spacing| Field::new(self.seed, [cell.id, part], spacing).at(x, y);
-        let obstacle = chance_below(field(0, environment.sight_correlation()));
-        let clear = obstacle < environment.chance_of_sight(path.ground);
-        let shadow = field(
-            if clear { 1 } else { 2 },
-            environment.shadow_correlation(clear),
-        );
-        let loss = environment.loss(path, clear);
-        // A positive shadow means more power, TR 38.901 Table 7.5-6, Note 2.
-        Some(Level::round(
-            cell.element_power() - loss.path_loss + loss.shadow * shadow,
-        ))
+    /// The [`rsrp`](Self::rsrp) of all cells, in the order of their numbers.
+    pub fn all_rsrp(&self, at: Position) -> impl Iterator<Item = Level> {
+        let view = View::new(self, at);
+        let cells = self.transmitters.iter().enumerate();
+        cells.map(move |(number, cell)| view.rsrp(number, cell))
+    }
+
+    fn milliwatts(&self, level: Level) -> f64 {
+        let index = level.0.checked_sub(WEAKEST);
+        let index = index.and_then(|index| usize::try_from(index).ok());
+        let known = index.and_then(|index| self.milliwatts.get(index));
+        known.copied().unwrap_or_else(|| level.milliwatts())
     }
 
     /// How far from the cell with this number its level has fallen to this one, on average, in centimeters
@@ -222,7 +316,7 @@ impl RadioMap {
     /// stronger or weaker in any direction.
     #[must_use]
     pub fn reach(&self, number: usize, level: Level) -> Option<i32> {
-        let cell = self.cells.get(number)?;
+        let cell = self.transmitters.get(number)?;
         let is_reached = |meters: i32| self.average(cell, f64::from(meters)) >= level.decibels();
         // The average only falls with the distance, so this halves what is left each time.
         let (mut reached, mut beyond) = (0, FARTHEST + 1);
@@ -242,15 +336,10 @@ impl RadioMap {
 
     /// The level of a cell at this distance in meters on the ground, in dBm, averaged over all obstacles.
     /// The average of a shadow is zero, TR 38.901 §7.4.4.
-    fn average(&self, cell: &Cell, ground: f64) -> f64 {
-        let path = Path {
-            ground,
-            height: f64::from(cell.height),
-            frequency: cell.frequency(),
-        };
-        let loss = |clear| self.environment.loss(path, clear).path_loss;
+    fn average(&self, cell: &Transmitter, ground: f64) -> f64 {
+        let loss = |clear| cell.loss.at(ground, clear).path_loss;
         let sight = self.environment.chance_of_sight(ground);
-        cell.element_power() - sight * loss(true) - (1.0 - sight) * loss(false)
+        cell.power - sight * loss(true) - (1.0 - sight) * loss(false)
     }
 
     /// How much stronger the serving cell is than the noise and all other cells of its channel,
@@ -273,9 +362,85 @@ impl RadioMap {
                     .is_some_and(|other| other.arfcn == cell.arfcn)
             });
         let unwanted = others.fold(milliwatts(noise), |sum, (_, level)| {
-            sum + milliwatts(level.decibels())
+            sum + self.milliwatts(*level)
         });
         Some(Level::round(signal.decibels() - 10.0 * log10(unwanted)))
+    }
+}
+
+/// What all cells have in common for a phone at one place.
+struct View<'a> {
+    sight: Sight,
+    /// The place in meters.
+    at: (f64, f64),
+    /// Where that is in each kind of field, and the corners around it if they are known.
+    fields: [(Spot, Option<Around<'a>>); FIELDS],
+}
+
+impl<'a> View<'a> {
+    fn new(map: &'a RadioMap, at: Position) -> Self {
+        let (x, y) = at.meters();
+        let spacings = map.spacings();
+        Self {
+            sight: map.sight,
+            at: (x, y),
+            fields: [SIGHT, CLEAR_SHADOW, BLOCKED_SHADOW].map(|part| {
+                let spot = Spot::new(spacings[part], x, y);
+                let corners = map.corners[part].as_ref();
+                (spot, corners.and_then(|corners| corners.around(&spot)))
+            }),
+        }
+    }
+
+    fn rsrp(&self, number: usize, cell: &Transmitter) -> Level {
+        let ((x, y), (cell_x, cell_y)) = (self.at, cell.position);
+        let (east, north) = (x - cell_x, y - cell_y);
+        let ground = sqrt(east * east + north * north);
+
+        let field = |part: usize| {
+            let (spot, corners) = &self.fields[part];
+            let known = corners.and_then(|corners| corners.blend(spot, number));
+            known.unwrap_or_else(|| cell.fields[part].at(spot))
+        };
+        let clear = self.sight.is_clear(field(SIGHT), ground);
+        let shadow = field(if clear { CLEAR_SHADOW } else { BLOCKED_SHADOW });
+        let loss = cell.loss.at(ground, clear);
+        // A positive shadow means more power, TR 38.901 Table 7.5-6, Note 2.
+        Level::round(cell.power - loss.path_loss + loss.shadow * shadow)
+    }
+}
+
+/// Finds out whether cells are in line of sight.
+///
+/// The exact answer takes long, and most cells are so far away that it is clear without it.
+#[derive(Clone, Copy)]
+struct Sight {
+    environment: Environment,
+    /// Values of the field and distances in meters. A cell with at least one of these values and at
+    /// least the distance next to it is not in line of sight.
+    blocked: [(f64, u32); 3],
+}
+
+impl Sight {
+    fn new(environment: Environment) -> Self {
+        // The chance that a value is smaller than each of these is a little higher than the second
+        // number.
+        let blocked = [(0.0, 0.499), (-1.0, 0.158), (-2.0, 0.022)];
+        Self {
+            environment,
+            blocked: blocked.map(|(value, chance)| (value, environment.distance_of_chance(chance))),
+        }
+    }
+
+    /// `value` is that of the field at the place of the phone.
+    fn is_clear(&self, value: f64, ground: f64) -> bool {
+        let is_blocked =
+            |(least, distance): &(f64, u32)| value >= *least && ground >= f64::from(*distance);
+        !self.blocked.iter().any(is_blocked) && self.is_clear_exactly(value, ground)
+    }
+
+    fn is_clear_exactly(&self, value: f64, ground: f64) -> bool {
+        chance_below(value) < self.environment.chance_of_sight(ground)
     }
 }
 
@@ -383,6 +548,27 @@ mod tests {
         assert_eq!(check(urban, spacing), Some(InvalidCell::SubcarrierSpacing));
         let twice = RadioMap::new(1, urban, vec![CELL, CELL]);
         assert_eq!(twice, Err(InvalidCell::Id));
+    }
+
+    /// The shortcut must not change the answer.
+    #[test]
+    fn finds_the_line_of_sight_with_and_without_a_shortcut() {
+        for environment in [
+            Environment::RuralMacro,
+            Environment::UrbanMacro,
+            Environment::UrbanMicro,
+        ] {
+            let sight = Sight::new(environment);
+            for value in (-300..=300).map(|value| f64::from(value) / 100.0) {
+                for ground in (0..500).map(|step| f64::from(step * step) / 20.0) {
+                    let (found, expected) = (
+                        sight.is_clear(value, ground),
+                        sight.is_clear_exactly(value, ground),
+                    );
+                    assert_eq!(found, expected, "{environment:?}, {value}, {ground} m");
+                }
+            }
+        }
     }
 
     #[test]

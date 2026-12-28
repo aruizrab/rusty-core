@@ -267,6 +267,7 @@ impl Amf {
         if let Some(old) = self.phones.authenticated(id, supi) {
             self.replace(old, ctx);
         }
+        self.is_back(id, ctx);
         let mut new = Security {
             key_set: new_key_set(&request).id(),
             context: SecurityContext::new(Side::Network, &k_amf, self.config.ciphering),

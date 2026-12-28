@@ -3,7 +3,7 @@
 `rusty-core serve` offers simulated runs to programs: scripts, agents and, later, the web console. They create runs,
 let them play and pause, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
-**It can still change with every release.** So far, it plays, pauses and shows runs. Saving, forking and changing them
+**It can still change with every release.** So far, it plays, pauses, saves, forks and shows runs. Changing them
 [comes next](goals.md#a-live-core-runs-in-the-browser).
 
 ## Try it
@@ -49,10 +49,30 @@ comment for each call and field.
 | `DeleteRun` | `DELETE /v1alpha1/runs/{run}` | Ends a run and forgets it |
 | `Play` | `POST /v1alpha1/runs/{run}:play` | Lets it go on, at the `speed` that you want and until the time that you want |
 | `Pause` | `POST /v1alpha1/runs/{run}:pause` | Stops its time |
+| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps`, to the `next_message` or to an `event`, and pauses there |
+| `ForkRun` | `POST /v1alpha1/runs/{run}:fork` | Makes a copy of a run in the same place, which goes its own way |
+| `SaveRun` | `GET /v1alpha1/runs/{run}/snapshot` | Returns the content of a file from which the run can go on later |
+| `RestoreRun` | `POST /v1alpha1/runs:restore` | Makes a run from such a file |
 | `ListNodes` | `GET /v1alpha1/runs/{run}/nodes` | Shows the state of its functions, gNBs and phones, page by page |
 | `StreamEvents` | `GET /v1alpha1/runs/{run}/events` | Streams what happens, from the start or from a cursor on |
 
-An event has the columns of the [event tables](datasets.md) of a recording, with the same content.
+An event has the columns of the [event tables](datasets.md) of a recording, with the same content. `Step` takes the `id` of
+an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
+
+**Saving.** The file holds the scenario and a place in its run ([ADR 17](adr/0017-snapshots.md)). To restore it, the core
+plays the scenario again up to there, so the new run has all its events from the start. Until it is there, its state is
+`RUN_STATE_RESTORING`, and it can only be shown and deleted. Only the same version of the program can restore a file.
+Some damage only shows at the end. Then the state is `RUN_STATE_FAILED`, `problem` says why, and the run counts for the limit
+until somebody deletes it.
+
+```sh
+call "$api/runs/run-1/snapshot" >saved.json
+call --json @saved.json "$api/runs:restore"
+```
+
+`jq -j .snapshot saved.json >run.json` gives the same file as `save` in [`play`](playing.md#save-and-restore), so
+`rusty-core restore run.json` can go on with it, too. The `parent` of a fork is the name of
+the run that it comes from. A file knows no names, so in the file of a fork, `parent` has the hash of a snapshot of that run.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
 has a `cursor`. If the connection breaks, go on with `after=<cursor>`. A reader that is too slow misses events, and
@@ -120,14 +140,14 @@ Files are found from the directory of the configuration. Both kinds of files wit
 
 ## Who can use it
 
-**Whoever has the token can do everything that the API can do.** There are no roles yet
-([#195](https://github.com/aruizrab/rusty-core/issues/195)).
+**Whoever has the token can do everything that the API can do.** There are no roles.
 
 - By default, only programs on the same machine reach it, and they need the token too, because others can use the same machine.
 - It refuses to listen where other machines could reach it without TLS, because they could read the token on its way. It speaks TLS 1.3.
 - A website could try to reach the core through your browser. So requests are refused if they come from a page of
   another origin, or ask for a name that is not in `names`. If you see `403`, use the address or add the name.
-- No answer has a key of a phone. But the test keys of a simulation follow from its seed, which `GetRun` shows. So never use
+- No answer has a key of a phone. But the test keys of a simulation follow from its seed, which `GetRun` shows and
+  a saved run contains. So never use
   them for anything else.
 
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, and scenarios with more than 10,000
