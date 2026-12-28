@@ -12,6 +12,7 @@ import { openJsonl } from "./jsonl.ts";
 import { load, open } from "./load.ts";
 import { openParquet } from "./parquet.ts";
 import { type Column, little, pageOf, parquetFile, varint } from "./parquet-file.ts";
+import { siteOf } from "./radio.ts";
 import { Reader } from "./reader.ts";
 import { TableBuilder } from "./run.ts";
 import { decompress } from "./snappy.ts";
@@ -305,6 +306,36 @@ describe("a table with too much in it", () => {
     assert.equal(run.radio?.handovers.at(-1)?.why, "b".repeat(80));
     const grown = heap() - before;
     assert.ok(grown < 10_000_000, `${grown} octets are still in memory`);
+  });
+
+  test("has brackets in brackets, which take much more memory than their text", async () => {
+    const deep = "[".repeat(1_100_000);
+    const line = `{"id":0,"time_ns":0,"node":"amf","kind":"sent","data":${deep}\n`;
+    const lines = new File([line, `${JSON.stringify(event)}\n`], "events.jsonl");
+    await assert.rejects(read({ jsonl: lines }), /Line 1 of events.jsonl is not an event: it has too many values/);
+    assert.equal(siteOf(0, `{"antenna":{"position":{"x":1,"y":2}},"a":${deep}`), undefined);
+    const more = `{"antenna":{"position":{"x":1,"y":2}},"a":[${"0,".repeat(1_100_000)}0]}`;
+    assert.equal(siteOf(0, more), undefined);
+  });
+
+  test("ends with very many lines that are no events", async () => {
+    let tried = 0;
+    const parse = JSON.parse;
+    const counted = mock.method(JSON, "parse", (text: string) => {
+      tried += 1;
+      return parse(text);
+    });
+    try {
+      const first = `${JSON.stringify({ ...event, time_ns: 7 })}\n`;
+      const end = async (rest: string) => (await openJsonl(new File([first, rest], "events.jsonl"))).end;
+      assert.equal(await end("\n".repeat(50_000)), 7);
+      assert.equal(await end("{\n".repeat(999)), 7);
+      tried = 0;
+      assert.equal(await end("{\n".repeat(100_000)), 0);
+      assert.equal(tried, 1000);
+    } finally {
+      counted.mock.restore();
+    }
   });
 
   test("has its events in the wrong order", () => {

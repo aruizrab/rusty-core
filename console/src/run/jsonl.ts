@@ -1,4 +1,4 @@
-import { members } from "./json.ts";
+import { members, parsed } from "./json.ts";
 import type { Row } from "./run.ts";
 import { type Content, MOST_TEXT, type Source, TooMuchText } from "./source.ts";
 
@@ -6,6 +6,8 @@ const NEW_LINE = 10;
 const CHUNK = 1 << 22;
 /** No event is longer than this. Without a limit, a file without line ends would fill the memory. */
 const LONGEST = 1 << 26;
+/** So many lines at the end are tried for the time of the last event. Only the very last one can be cut short. */
+const MOST_TRIED = 1000;
 
 const decoder = new TextDecoder();
 
@@ -66,7 +68,7 @@ export async function openJsonl(file: File, mostText = MOST_TEXT): Promise<Sourc
 
 function parse(text: string, place: number): Row | string {
   try {
-    const event = JSON.parse(text);
+    const event = parsed(text);
     if (typeof event !== "object" || event === null || !("id" in event)) return "it has no id.";
     const { id, cause, label, time_ns: time, node, peer, kind, interface: on, name } = event;
     return { id, cause, label, time, node, peer, kind, interface: on, name, place };
@@ -112,12 +114,18 @@ async function lastTime(file: File): Promise<number> {
   for (let size = 1 << 16; ; size *= 4) {
     const from = Math.max(file.size - size, 0);
     const text = decoder.decode(await file.slice(from).arrayBuffer());
-    // The first line is only a part of one, unless this is the whole file.
-    const whole = text.split("\n").slice(from === 0 ? 0 : 1);
-    for (const line of whole.reverse()) {
-      const row = line === "" ? "" : parse(line, 0);
-      if (typeof row !== "string" && Number.isFinite(row.time)) return row.time;
+    let tried = 0;
+    // One by one, because a file can be nothing but line ends. What is only the end of a line is no JSON.
+    for (let to = text.length; to >= 0 && tried < MOST_TRIED; ) {
+      const before = to === 0 ? -1 : text.lastIndexOf("\n", to - 1);
+      if (to - before > 1) {
+        tried += 1;
+        const row = parse(text.slice(before + 1, to), 0);
+        if (typeof row !== "string" && Number.isFinite(row.time)) return row.time;
+      }
+      to = before;
     }
+    if (tried === MOST_TRIED) return 0;
     if (from === 0 || size > LONGEST) return 0;
   }
 }
