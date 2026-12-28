@@ -209,7 +209,8 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
   `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
   if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
-  packets with the reason `NoRoute`.
+  packets with the reason `NoRoute`. It also goes by the slice if the [group](#groups) has the key `slice`. The core
+  decides on the slice of other phones during the run, so only `sim` finds out that no UPF near them serves it.
 - **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no

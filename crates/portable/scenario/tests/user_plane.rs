@@ -579,11 +579,12 @@ upf_choice: weighted";
 }
 
 #[test]
-fn every_slice_needs_a_upf_with_a_server() {
-    let missing = "no UPF that reaches a server takes data sessions of slice 2";
+fn every_slice_needs_a_upf_with_a_gnb_and_a_server() {
+    let missing = "no UPF that reaches a gNB and a server takes data sessions of slice 2";
     for upfs in [
         "upfs: {a: {slices: [\"1\"]}}",
         "upfs: {a: {slices: [\"1\"]}, b: {servers: [], upfs: [a]}}",
+        "upfs: {a: {slices: [\"1\"]}, b: {slices: [\"2\"], gnbs: []}}",
     ] {
         rejects(&two_slices(upfs, &[]), &[("\"2\"]", missing)]);
     }

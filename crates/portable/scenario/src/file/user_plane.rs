@@ -279,11 +279,11 @@ impl File {
         }
         let Some(reach) = self.reach() else { return };
         self.check_ways_out(&written.value, reach, problems);
-        let to_server = reach.servers.of_any();
+        let useful = reach.servers.of_any().and(reach.gnbs.of_any());
         for slice in &self.network.slices.value {
-            if !reach.slices.of(&slice.value).overlaps(to_server) {
+            if !reach.slices.of(&slice.value).overlaps(useful) {
                 let message = format!(
-                    "no UPF that reaches a server takes data sessions of slice {}",
+                    "no UPF that reaches a gNB and a server takes data sessions of slice {}",
                     slice.value
                 );
                 problems.add(slice.referenced, message);
