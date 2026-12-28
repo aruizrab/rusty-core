@@ -451,7 +451,7 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
         ("gNBs", count(size.gnbs), limits.gnbs.into()),
         ("faults", count(size.faults), limits.faults.into()),
         (
-            "steps of phones",
+            "things to do in steps",
             size.phone_steps,
             limits.phone_steps.into(),
         ),

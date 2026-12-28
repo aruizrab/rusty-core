@@ -66,7 +66,8 @@ pub struct Site {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Movement {
-    /// Where it is at each time.
+    /// Where it is at each time after it has registered for the first time, as if that was at the
+    /// start of the run.
     pub route: Route,
     /// The gNBs that it may use: keys of [`Scenario::gnbs`]. All phones of a group share them.
     pub gnbs: Arc<[Name]>,

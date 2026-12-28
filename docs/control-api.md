@@ -83,9 +83,11 @@ jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq 
   follow the highest one of the run, unless `first_supi` says where they begin.
 - New phones do nothing by themselves, also those of a copy. They need a step such as
   `visitors-arrive: {at: 0s, who: visitors, do: register, over: 10s}`, in the same change or a later one.
-- Names of steps are new, too: the run cannot have a step with that name already.
-- Steps can be about every phone and group of the run. They are not checked for sense, because
-  nobody knows which state the phone will be in. So a phone that is not registered may be told to open a session.
+- Names of steps are new, too: the run cannot have a step with that name already. Steps at the same moment begin in the
+  order of their names, but those of the run come first, and then those of each change.
+- Steps can be about every phone and group of the run, and [choose people](scenarios.md#who-does-a-step) by a step of the
+  run, also one that is over. They are not checked for sense, because nobody knows which state the phone will be in. So a
+  phone that is not registered may be told to open a session.
 - The answer has the number of the event that stands for the change. Whatever follows from it goes back to it by its
   `cause`: the registration of a new phone, the restart of a function. A fault in messages is a row with the name of its step.
 - If anything is wrong in it, nothing changes, and the error says in which line of the change, counted from 1.
@@ -219,9 +221,10 @@ Files are found from the directory of the configuration. Both kinds of files wit
 
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, scenarios with more than 10,000
 phones, 200 gNBs, 50 steps that interfere with messages or nodes, or 200,000 things for phones to do, and more than 1000
-changes of a run. What changes add counts too. A run in which more than 200,000 messages and timers wait fails, and
-`problem` says so. `Hello` lists all limits of runs. What one phone does again and
-again, such as a `flood` with many `times`, counts once: it takes time, but the run can be paused and deleted meanwhile.
+changes of a run. What changes add counts too. Each round of a step that [repeats](scenarios.md#steps-that-repeat)
+counts, also if it is not for phones. A run in which more than 200,000 messages and timers wait fails, and `problem` says
+so. `Hello` lists all limits of runs. What one phone does again and again by itself, such as a `flood` with many `times`,
+counts once: it takes time, but the run can be paused and deleted meanwhile.
 All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
 them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.
