@@ -222,7 +222,9 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
     }
     let (flows, failed_flows) = without_rates(&request.flows);
-    if flows.is_empty() || request.ambr.is_none() {
+    // Only flows without a guaranteed rate need to know how much they may use together (§8.2.1.4).
+    let needs_ambr = flows.iter().any(|flow| flow.rates.is_none());
+    if flows.is_empty() || (needs_ambr && request.ambr.is_none()) {
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
     Ok(Accepted {
@@ -232,12 +234,17 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
     })
 }
 
+/// Whether a flow does not say its guaranteed rate, although it has one.
+const fn lacks_rate(flow: &QosFlow) -> bool {
+    flow.five_qi.has_guaranteed_rate() && flow.rates.is_none()
+}
+
 /// Splits flows into those that the gNB can serve, and those that it cannot and why. A flow
 /// with a guaranteed rate that does not say which cannot be served (§8.2.1.4 and §8.2.3.4).
-/// The codec does not understand those that say it.
 pub(crate) fn without_rates(flows: &[QosFlow]) -> (Vec<QosFlow>, Vec<(Qfi, Cause)>) {
-    let (failed, flows): (Vec<_>, Vec<_>) =
-        (flows.iter().copied()).partition(|flow| flow.five_qi.has_guaranteed_rate());
+    let (failed, mut flows): (Vec<_>, Vec<_>) = (flows.iter().copied()).partition(lacks_rate);
+    // The gNB keeps them for each phone. Most have one, and a vector makes room for four.
+    flows.shrink_to_fit();
     let cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
     (flows, failed.iter().map(|flow| (flow.id, cause)).collect())
 }

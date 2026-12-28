@@ -57,7 +57,8 @@
 //!   packets, and treats all flows alike.
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).
-//! - It has no flows with a guaranteed rate, and a change of a session cannot remove a flow.
+//! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
+//!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone.

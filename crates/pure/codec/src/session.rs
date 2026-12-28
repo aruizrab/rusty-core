@@ -116,6 +116,19 @@ pub struct Ambr {
     pub uplink: BitRate,
 }
 
+/// What a flow with a guaranteed rate may send, in each direction (TS 23.501 §5.7.2.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FlowRates {
+    /// What the network promises to the phone, if there is that much to send.
+    pub guaranteed_downlink: BitRate,
+    /// The same from the phone.
+    pub guaranteed_uplink: BitRate,
+    /// The most that the flow may carry to the phone.
+    pub maximum_downlink: BitRate,
+    /// The same from the phone.
+    pub maximum_uplink: BitRate,
+}
+
 /// Number that stands for how traffic is treated, from 1 to 254
 /// (TS 38.413 §9.3.1.28). NAS reserves 0 and 255 (TS 24.501 §9.11.4.12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -144,6 +157,13 @@ impl FiveQi {
     #[must_use]
     pub const fn has_guaranteed_rate(self) -> bool {
         matches!(self.0, 1..=4 | 65..=67 | 71..=76 | 82..=90)
+    }
+
+    /// Whether flows with this number never have a guaranteed rate (same table). `false` for a
+    /// number that is not in the table: such a flow has a guaranteed rate if it comes with one.
+    #[must_use]
+    pub const fn has_no_guaranteed_rate(self) -> bool {
+        matches!(self.0, 5..=10 | 69 | 70 | 79 | 80)
     }
 }
 

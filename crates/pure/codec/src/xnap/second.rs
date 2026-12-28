@@ -54,11 +54,16 @@ impl Aper for FlowToAdd {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [has_offer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp) = read_treatment(from, PRIORITIES)?;
+            let (five_qi, arp, rates) = read_treatment(from, PRIORITIES)?;
             if has_offer {
                 return Err(Unreadable::NotUnderstood);
             }
-            Ok(Self(QosFlow { id, five_qi, arp }))
+            Ok(Self(QosFlow {
+                id,
+                five_qi,
+                rates,
+                arp,
+            }))
         })
     }
 
@@ -398,8 +403,13 @@ impl Aper for FlowToChange {
             if !has_treatment || has_offer || has_mapping {
                 return Err(Unreadable::NotUnderstood);
             }
-            let (five_qi, arp) = read_treatment(from, PRIORITIES)?;
-            Ok(Self(QosFlow { id, five_qi, arp }))
+            let (five_qi, arp, rates) = read_treatment(from, PRIORITIES)?;
+            Ok(Self(QosFlow {
+                id,
+                five_qi,
+                rates,
+                arp,
+            }))
         })
     }
 
