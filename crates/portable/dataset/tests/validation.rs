@@ -382,3 +382,51 @@ fn the_end_of_the_run_may_cut_a_round_short() {
     let problems = report["checks"]["steps"]["problems"].to_string();
     assert!(!problems.contains("never ran"), "{report}");
 }
+
+/// The group of two phones, in a run that ends at 6 s, and what the report says of its steps.
+fn cut_short(step: &str, end: Option<Duration>) -> String {
+    let yaml = crowd(step).replace("  at: 30s\n", "  at: 6s\n");
+    let (_, report) = record(&yaml, end);
+    report["checks"]["steps"]["problems"].to_string()
+}
+
+#[test]
+fn a_step_that_does_not_repeat_has_to_reach_everyone() {
+    let problems = cut_short(
+        "  late: {at: 4500ms, who: {at_gnb: gnb-1}, do: open_session, session: 3, gap: 2s}",
+        None,
+    );
+
+    assert!(
+        problems.contains("the step `late` for m-1 at 6.500000000 s never ran"),
+        "{problems}"
+    );
+}
+
+#[test]
+fn a_run_stopped_in_a_round_names_those_whose_turn_had_not_come() {
+    let yaml =
+        crowd("  again: {at: 4500ms, who: m, do: open_session, session: 3, gap: 2s, every: 10s}");
+    let (_, report) = record(&yaml, Some(Duration::from_secs(5)));
+    let problems = report["checks"]["steps"]["problems"].to_string();
+
+    assert!(
+        problems.contains("the step `again` for m-2 at 6.500000000 s never ran"),
+        "{problems}"
+    );
+}
+
+#[test]
+fn a_step_with_nobody_in_any_stage_makes_a_run_invalid() {
+    let yaml = crowd(
+        "  parts: {at: 4500ms, who: m, do: deregister, \
+         stages: [{share: \"1%\"}, {share: \"2%\", wait: 1s}]}",
+    );
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["steps: the step `parts` had nobody to do it"]
+    );
+}

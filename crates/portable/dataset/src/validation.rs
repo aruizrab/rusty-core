@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, StepEvent, TIMELINE, Timer};
+use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
 use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
@@ -107,7 +107,7 @@ impl Seen {
         match &event.kind {
             EventKind::Sent { to, message } => match message.with_keys() {
                 Message::N2(_) => self.associated.extend([event.node, *to]),
-                Message::Command(ue::Command::Register) if event.node == TIMELINE => {
+                Message::Command(ue::Command::Register) => {
                     self.misbehaved.remove(to);
                 }
                 Message::Command(ue::Command::Misbehave { .. }) => {
