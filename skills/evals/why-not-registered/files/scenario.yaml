@@ -1,0 +1,25 @@
+format: 1
+seed: 11
+network:
+  plmn: 999-70
+  slices: ["1"]
+gnbs:
+  north: {id: 000001/24, tracking_area: "000001"}
+  south: {id: 000002/24, tracking_area: "000001"}
+phones: {}
+groups:
+  cams:
+    count: 30
+    first_supi: imsi-999700000002001
+    gnbs: [north, south]
+    arrival: {start: 1s, pattern: random, within: 20s}
+    open_session_after: 1s
+    traffic: {every: 4s, uplink: {packets: 3, octets: 400}}
+timeline: []
+faults:
+  weak-link: {at: 5s, for: 14s, do: drop, interface: n2, to: south, chance: "60%"}
+  slow-core: {at: 8s, for: 6s, do: delay, by: 300ms, interface: sbi, from: udm}
+capture:
+  interfaces: [n2, n4]
+stop:
+  at: 30s

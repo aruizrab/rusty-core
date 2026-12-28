@@ -78,6 +78,7 @@ jobs:
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-tables.sh
       - run: scripts/check-quick-start.sh
+      - run: scripts/check-skill.sh
       - name: Install promtool
         env:
           VERSION: 3.10.0

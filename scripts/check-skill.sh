@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Check the skill for AI agents that this commit makes: its format, its links, and that its
+# examples work with the program. Then check that skills/rusty-core is as a release made it.
+# Needs Python with duckdb.
+# Usage: scripts/check-skill.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fail() { echo "error: $1" >&2; exit 1; }
+cargo build --quiet --locked --package rusty-core
+core=${CARGO_TARGET_DIR:-$PWD/target}/debug/rusty-core
+scripts/build-skill.sh "$work/rusty-core"
+
+# What https://agentskills.io/specification asks for, the links, and the examples.
+python3 - "$work" "$core" <<'PYTHON'
+import re, subprocess, sys
+from pathlib import Path
+import duckdb
+
+work, core = Path(sys.argv[1]), sys.argv[2]
+skill = work / "rusty-core"
+text = (skill / "SKILL.md").read_text()
+problems = []
+
+front = re.match(r"---\n(.*?)\n---\n", text, re.S)[1]
+description = " ".join(re.search(r"^description: >-\n((?:  .*\n)+)", front + "\n", re.M)[1].split())
+if not re.search(r"^name: rusty-core$", front, re.M):
+    problems.append("the name is not that of the directory")
+if len(description) > 1024:
+    problems.append(f"the description has {len(description)} characters, and 1024 are allowed")
+if len(text.splitlines()) >= 500:
+    problems.append("SKILL.md has 500 lines or more")
+if "{version}" in text:
+    problems.append("SKILL.md does not say its version")
+
+# Paths in SKILL.md. In the table, they start in references/.
+paths = set(re.findall(r"references/[\w./-]*\w/?", text))
+table = text.split("## Where to look", 1)[1].split("\n## ", 1)[0]
+paths |= {"references/" + path for row in re.findall(r"^\|.*\|(.*)\|$", table, re.M)[1:] for path in re.findall(r"`([^`]+)`", row)}
+paths.discard("references/docs")  # From the pattern of the example with grep.
+for path in sorted(paths):
+    if not (skill / path).exists():
+        problems.append(f"SKILL.md names {path}, which does not exist")
+if len(paths) < 15:
+    problems.append("SKILL.md names hardly any reference, so this check may not find them")
+
+for page in sorted((skill / "references").rglob("*.md")):
+    for link in re.findall(r"\]\(([^)#\s]+)|src=\"([^\"]+)\"", page.read_text()):
+        link = link[0] or link[1]
+        if not re.match(r"https?:|mailto:", link) and not (page.parent / link).exists():
+            problems.append(f"{page.relative_to(skill)} links to {link}, which does not exist")
+
+def blocks(language):
+    return re.findall(rf"```{language}\n(.*?)```", text, re.S)
+
+(scenario,), (queries,) = blocks("yaml"), blocks("sql")
+(work / "my.yaml").write_text(scenario)
+subprocess.run([core, "validate", "my.yaml"], cwd=work, check=True)
+subprocess.run([core, "sim", "my.yaml", "runs/first"], cwd=work, check=True, stdout=subprocess.DEVNULL)
+queries = [query for query in queries.replace("runs/first", str(work / "runs/first")).split(";\n") if query.strip()]
+for query in queries:
+    if not duckdb.sql(query).fetchall():
+        problems.append(f"a query of SKILL.md finds nothing: {query}")
+print(f"{len(paths)} paths and {len(queries)} queries in SKILL.md")
+
+if problems:
+    sys.exit("\n".join(f"error: {problem}" for problem in problems))
+PYTHON
+
+# The published folder is that of the release that it names, or of the one that this commit makes.
+folder=skills/rusty-core
+version=$(sed -nE 's/^  version: "(.*)"$/\1/p' "$folder/SKILL.md" 2>/dev/null || true)
+[[ -n $version ]] || version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml)
+tag=refs/tags/v$version
+git rev-parse --verify --quiet "$tag" >/dev/null || git fetch --quiet --depth 1 origin "$tag:$tag" 2>/dev/null || true
+[[ -z $(git status --porcelain --ignored -- "$folder") ]] || fail "$folder has changes that are not committed"
+published=$(git rev-parse --verify --quiet "HEAD:$folder" || true)
+if git rev-parse --verify --quiet "$tag" >/dev/null; then
+  [[ $published == "$(git rev-parse --verify --quiet "$tag:$folder" || true)" ]] ||
+    fail "$folder is not that of v$version. Only a release changes it. Edit skills/rusty-core.md or docs/ instead"
+elif [[ -n $published ]]; then
+  diff --recursive "$work/rusty-core" "$folder" ||
+    fail "there is no v$version, and $folder is not what scripts/build-skill.sh makes. Only a release changes it"
+fi
+if [[ -n $published ]]; then
+  echo "the skill works, and the published one is that of v$version"
+else
+  echo "the skill works, and none is published yet"
+fi
