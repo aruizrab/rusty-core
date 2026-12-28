@@ -265,6 +265,8 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.received && kind[row] !== kinds.lost && kind[row] !== kinds.fault) continue;
     const from = cause[row] as number;
+    // A fault that strikes a node has no cause.
+    if (from === OUTSIDE && kind[row] === kinds.fault) message[row] = OUTSIDE;
     if (from < 0) continue;
     // Several faults can strike one message, one after the other.
     const sent = kind[from] === kinds.sent ? from : kind[from] === kinds.fault ? (message[from] as number) : NONE;
