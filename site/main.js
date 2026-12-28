@@ -75,6 +75,7 @@ async function loadRecording() {
 
 /** Waits for the scenario, with one request for all who need it. */
 function loadScenario() {
+  if (source !== undefined) return Promise.resolve();
   coming ??= load("./network.yaml", "text").then(
     (text) => {
       source = text;
@@ -464,7 +465,7 @@ async function record() {
   } catch (error) {
     if (signal.aborted) {
       // The next try asks for the scenario again.
-      if (source === undefined) coming = undefined;
+      coming = undefined;
       fill(signal.reason.message);
     } else fill(`The run could not be recorded: ${error.message}`);
   } finally {

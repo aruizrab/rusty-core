@@ -23,7 +23,7 @@ for (const [, target] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
       if (anchor && !anchors(content).includes(anchor)) throw new Error("no such heading");
     } else if (path === "") {
       if (!html.includes(`id="${anchor}"`)) throw new Error("no such element");
-    } else if (!path.startsWith("https://")) await access(join(site, path));
+    } else if (!path.startsWith("https://")) await access(join(site, path.replace(/\/(\?.*)?$/, "/index.html")));
   } catch (error) {
     problems.push(`the link ${target} leads nowhere: ${error.message}`);
   }
@@ -31,7 +31,7 @@ for (const [, target] of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
 
 /** Files that do not come until page.js says so, by the start of their path. */
 const LATE = {
-  "/late/": "network.yaml", "/later/": "network.yaml", "/refused/": "network.yaml", "/late-core/": "core/core.js",
+  "/late/": "network.yaml", "/later/": "network.yaml", "/stopped/": "network.yaml", "/refused/": "network.yaml", "/late-core/": "core/core.js",
   "/held-worker/": "core/worker.js",
 };
 const releases = new Map();
@@ -40,6 +40,7 @@ let requests = 0;
 
 let refusals = 0;
 let held = 0;
+let afterStop = 0;
 let workers = 0;
 const isMissing = new Set();
 const { error, failures = [] } = await openPage({
@@ -48,12 +49,14 @@ const { error, failures = [] } = await openPage({
     if (path === "/page.js") return readFile(join(here, "page.js"));
     // Below /without/ is the same page, but without a file of the core, or in a browser without
     // `Promise.withResolvers` or WebGL, or in one that asks to save data or for no motion.
-    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|held|held-worker|without\/([^/]+))\/(.*)$/) ?? [];
+    const [, missing, name] = path.match(/^\/(?:site|late|later|late-core|refused|stopped|held|held-worker|without\/([^/]+))\/(.*)$/) ?? [];
     const start = path.slice(0, path.indexOf("/", 1) + 1);
     // The first worker is the live core, and the second one records.
     const isFree = path === "/held-worker/core/worker.js" && workers++ === 0;
     if (path === start + LATE[start] && !isFree) await late.get(start);
     if (path === "/late/network.yaml") requests += 1;
+    // Only the first answer comes, and it comes late.
+    if (path === "/stopped/network.yaml" && afterStop++ > 0) await new Promise(() => {});
     // The first answer never comes.
     if (path === "/held/network.yaml" && held++ === 0) await new Promise(() => {});
     if (/^\/late(r|-core)\/core\/worker\.js$/.test(path)) problems.push(`${start} starts the core although nobody waits for it`);
@@ -61,7 +64,7 @@ const { error, failures = [] } = await openPage({
     if (missing === "resolvers" && name === "main.js") {
       return `delete Promise.withResolvers;\n${await readFile(join(site, name), "utf8")}`;
     }
-    if ((missing === "data" || start === "/held/") && name === "main.js") {
+    if ((missing === "data" || ["/held/", "/stopped/"].includes(start)) && name === "main.js") {
       return `Object.defineProperty(navigator, "connection", { value: { saveData: true } });\n${await readFile(join(site, name), "utf8")}`;
     }
     if (missing === "motion" && name === "main.js") {

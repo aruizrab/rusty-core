@@ -191,11 +191,19 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
   body { font-size: 16px; }
   .numbers { grid-template-columns: minmax(0, 1fr); }
   .hook .button { flex: 1 1 auto; }
+  .hook .main { flex-basis: 100%; }
 }
 @media (max-height: 720px) and (max-width: 899px) {
   .now { height: 84px; }
   .origin.usual { display: none; }
   .break button { padding: 6px; }
+}
+/* A phone on its side has no room for a third button, and scrolling leads to the same place. */
+@media (max-height: 480px) {
+  #try { display: none; }
+  .hook { padding-bottom: 12px; }
+  .hook .line { font-size: 1.3rem; }
+  #proof { min-height: 0; margin: 6px 0 12px; font-size: 15px; line-height: 1.4; }
 }
 /* Too low to stay on the screen as a whole. */
 @media (max-height: 639px) { #live { position: relative; } }

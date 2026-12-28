@@ -357,6 +357,18 @@ await open("/held/", 800, async (find) => {
   press(find, "record");
 });
 
+// If the scenario comes only after the visitor stopped, the next try has it already.
+await open("/stopped/", 800, async (find) => {
+  press(find, "record");
+  await until("no dataset was recorded after the scenario came late", () => find("dataset").querySelector("a"));
+}, async (find) => {
+  press(find, "record");
+  await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  find("dataset").querySelector("button").click();
+  await until("it does not say that it stopped", () => find("dataset").textContent.startsWith("Stopped"));
+  await fetch("/stopped/", { method: "POST" });
+});
+
 // Who breaks something while a recording waits can record again.
 await open("/held-worker/", 800, async (find) => {
   await play(find);
@@ -383,18 +395,27 @@ await open("/held-worker/", 800, async (find) => {
   check(find("dataset").querySelector("a"), "the dataset goes away after some seconds");
 });
 
+// On a phone on its side, the first screen shows all of its text.
+await open("/site/", 568, async (find, page) => {
+  await until("the core did not start", () => find("position").max > 0);
+  const { top } = page.querySelector(".hook .line").getBoundingClientRect();
+  check(top >= 0, `the first line is cut off by ${-top} px`);
+}, undefined, 320);
+
 // Whoever reads stays there, also if only the height of the window changes.
 await open("/site/", 1280, async (find, page) => {
   await until("the core did not start", () => find("position").max > 0);
   const frame = page.defaultView.frameElement;
-  const node = page.querySelector(".files");
-  const topNow = () => node.getBoundingClientRect().top;
-  page.defaultView.scrollBy(0, topNow() - 100);
-  for (const height of [600, 900, 800]) {
-    await pause(300);
-    frame.height = height;
-    await pause(300);
-    check(Math.abs(topNow() - 100) < 3, `in a window ${height} px high, the text goes from 100 to ${topNow()} px`);
+  // Just below the end of the first screen is where the network fills the window.
+  for (const [part, from] of [[".files", 100], ["#top", -1]]) {
+    const placeOf = () => page.querySelector(part).getBoundingClientRect()[part === "#top" ? "bottom" : "top"];
+    for (const height of [600, 900, 800]) {
+      page.defaultView.scrollBy(0, placeOf() - from);
+      await pause(300);
+      frame.height = height;
+      await pause(300);
+      check(Math.abs(placeOf() - from) < 3, `in a window ${height} px high, ${part} goes from ${from} to ${placeOf()} px`);
+    }
   }
 });
 
