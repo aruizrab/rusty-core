@@ -36,6 +36,8 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - The second one keeps the phone as a guest, apart from its own phones. A guest has sessions and
   tunnels like any phone, but no connection to the AMF. The same gNB can be the first of one phone
   and the second of another.
+- A guest takes a place in the cell, as a connected phone does (ADR 22). A full cell takes no guest. So
+  it also refuses to become the first gNB of its own guest, which then stays as it is.
 - Each try to add a second gNB has a new number at the first one, as each handover has. So an answer
   that comes late is never taken for that to another try.
 
