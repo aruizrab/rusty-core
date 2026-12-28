@@ -7,7 +7,11 @@ process: fix it on the spot.
 ## Issues
 
 Every change starts from an issue, except Dependabot updates. Search for an
-existing one first. An issue has:
+existing one first. Report a security problem [privately](../SECURITY.md), never in an issue.
+
+An issue says what the fields of the matching [form](../.github/ISSUE_TEMPLATE) ask for, with acceptance criteria
+that somebody can check without having seen your conversation, and the clause of the specification where it follows
+one. It also has:
 
 | | Labels | Rule |
 |---|---|---|
@@ -31,8 +35,9 @@ A priority says how soon an issue should be done, whether or not it has a milest
 | `medium` | Worth doing when there is room |
 | `low` | Can wait, such as a small bug, a chore or a rare 3GPP feature |
 
-At the same priority, bugs come before missing features, and missing features before chores. Between work for two
-goals, their order counts first. A priority can change, for example when a `low` issue starts to block something.
+At the same priority, bugs come before missing features, and missing features before chores. Within step 3 below, the
+order of the goals counts first, then the priority. A priority can change, for example when a `low` issue starts to
+block something.
 
 `high` without a goal stays rare, and such an issue says whom it hurts or what it blocks.
 
@@ -90,6 +95,10 @@ mechanical parts:
 - a pull request copies the type, area, priority and milestone of its issue.
 
 It cannot do this for pull requests from forks, so a maintainer does.
+
+When an issue past triage lacks a type, a priority or an area, has two types or priorities, or has a label that
+`labels.json` lacks, a comment there says so, and goes away once that is put right. The tracking workflow and
+[the label workflow](../.github/workflows/issue-labels.yml) keep it.
 
 ## Nothing only elsewhere
 
