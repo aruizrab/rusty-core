@@ -245,7 +245,7 @@ fn a_recording_has_what_was_added_to_the_run() {
     let manifest: Value = serde_json::from_slice(&read("again", "manifest.json")).unwrap();
     assert_eq!(manifest["changes"], 1);
     let keys: Value = serde_json::from_slice(&read("again", "keys.json")).unwrap();
-    assert!(keys["added_phones"]["late"].is_object(), "{keys}");
+    assert!(keys["added_phones"]["late"].is_object());
 }
 
 #[test]
