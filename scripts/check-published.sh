@@ -37,6 +37,7 @@ follow() { # file, heading, option for each verification...
 # Does what docs/control-api.md shows with a server that is starting, and calls it over gRPC too.
 control() { # file with the output of the server, name of the server
   local token block
+  rm -f "$work/headers" # Of the server before.
   for _ in {1..100}; do
     token=$(sed -n 's/^token //p' "$1")
     [[ -z $token ]] || break
