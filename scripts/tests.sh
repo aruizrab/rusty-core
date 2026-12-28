@@ -308,28 +308,32 @@ for line in '```' 'Do this' 'SECRET!'; do
   expect "a report with the line $line is refused" "" "$(announce '[]' 2>/dev/null || true)"
 done
 
-# An apt-get whose first mirror is too slow, or fails, for the command in $broken.
+# An apt-get whose mirrors in the pattern $bad are too slow for the command $broken, or do $how.
 printf '#!/bin/sh\nexec "$@"\n' >bin/sudo
 cat >bin/apt-get <<'EOF'
 #!/usr/bin/env bash
 mirror=$(head -n 1 "$APT_MIRRORS" | cut -f 1)
 echo "$mirror $*" | sed 's/ -o APT.*//' >>calls
-if [[ $mirror == slow && " $* " == *" $broken "* ]]; then ${how:-sleep 60}; fi
+if [[ $mirror == $bad && " $* " == *" $broken "* ]]; then eval "$how"; fi
 EOF
 chmod +x bin/sudo bin/apt-get
-packages() { # command that is broken, what it does instead
+packages() { # pattern of bad mirrors, command that is broken, what it does then, arguments
   printf 'slow\tpriority:1\ngood\tpriority:2\nlast\tpriority:3\n' >mirrors
   : >calls
-  PATH=$repo/bin:$PATH APT_MIRRORS=$repo/mirrors APT_SECONDS=1 broken=$1 how=${2:-} \
-    scripts/apt-get.sh "${@:3}" 2>log || echo failed
+  PATH=$repo/bin:$PATH APT_MIRRORS=$repo/mirrors APT_SECONDS=1 bad=$1 broken=$2 how=$3 \
+    scripts/apt-get.sh "${@:4}" 2>log || echo failed
   cut -d ' ' -f 1,2 calls | paste -sd ,
 }
-expect "a good mirror is kept" "slow update,slow install,slow install" "$(packages none "" install x)"
+expect "a good mirror is kept" "slow update,slow install,slow install" "$(packages none update "" install x)"
 expect "a slow update goes to the next mirror" "slow update,good update,good install,good install" \
-  "$(packages update "" install x)"
+  "$(packages slow update "sleep 60" install x)"
 expect "so does a slow download, before anything is installed" "slow update,slow install,good install,good install" \
-  "$(packages --download-only "" install x)"
-expect "so does a mirror that fails" "slow download,good download" "$(packages download "exit 100" download x)"
+  "$(packages slow --download-only "sleep 60" install x)"
+expect "so does a mirror that fails" "slow download,good download" "$(packages slow download "exit 100" download x)"
 expect "the slow mirror comes last then" "good last slow" "$(cut -f 1 mirrors | paste -sd ' ')"
-sed -i 's|.mirror == slow && ||' bin/apt-get # Now every mirror is broken.
-expect "a package that no mirror has is an error" failed "$(packages install "exit 100" install x | head -n 1)"
+# shellcheck disable=SC2016 # The apt-get above reads it.
+expect "so does an update that fails and says so only when asked" "slow update,good update,good install,good install" \
+  "$(packages slow update '[[ $* != *" -o APT::Update::Error-Mode=any"* ]] || exit 100' install x)"
+expect "the last mirror gets the time it needs" "slow download,good download,last download" \
+  "$(packages "*" download "sleep 2" download x)"
+expect "a package that no mirror has is an error" failed "$(packages "*" download "exit 100" download x | head -n 1)"

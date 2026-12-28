@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or download Ubuntu packages in CI, also when a mirror is slow. apt leaves a mirror only after an
-# error, but one that sent 35 kB/s ended whole jobs. So each mirror gets 30 seconds, and then the next one goes on
-# with what is still missing. The last try has no limit but that of the job.
+# error, but one that sent 35 kB/s ended whole jobs. So a mirror gets 30 seconds, and then the next one goes on
+# with the packages that are still missing. The last one has no limit but that of the job.
 # Usage: scripts/apt-get.sh install PACKAGE...
 #        scripts/apt-get.sh download PACKAGE...   into the current directory, without root
 set -euo pipefail
@@ -12,7 +12,7 @@ seconds=${APT_SECONDS:-30}
 fetch() { # command
   local count=0 try
   [[ ! -f $mirrors ]] || count=$(grep -c . "$mirrors")
-  for ((try = 1; try <= count; try++)); do
+  for ((try = 1; try < count; try++)); do
     # Without the option, apt-get calls an update a success that failed.
     if "${as[@]}" timeout --kill-after=5 "$seconds" "$@" -o APT::Update::Error-Mode=any; then return; fi
     echo "warning: $(awk 'NF { print $1; exit }' "$mirrors") failed or was too slow, trying the next mirror" >&2
