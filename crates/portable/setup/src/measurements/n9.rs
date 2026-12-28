@@ -50,17 +50,15 @@ impl Paths {
         }
     }
 
-    pub(super) fn got(&mut self, message: Message, now: Now) {
+    /// The UPF does something because of this message, or for another reason.
+    pub(super) fn handles(&mut self, message: Option<Message>, now: Now) {
         self.now = match message {
-            Message::N9(datagram) if is_from_phone(&datagram) => Handling::FromUpf(datagram, now),
-            Message::N6(_) => Handling::FromNetwork,
+            Some(Message::N9(datagram)) if is_from_phone(&datagram) => {
+                Handling::FromUpf(datagram, now)
+            }
+            Some(Message::N6(_)) => Handling::FromNetwork,
             _ => Handling::Other,
         };
-    }
-
-    /// The UPF does something for another reason than a message.
-    pub(super) fn got_nothing(&mut self) {
-        self.now = Handling::Other;
     }
 
     pub(super) fn sent(&mut self, message: &Message, now: Now) {
@@ -113,5 +111,88 @@ impl Paths {
                 add(what, Part::Whole, mean);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusty_core_codec::{
+        gtpu::{Downlink, Packet, Uplink},
+        traffic::{Amount, IpPacket},
+    };
+    use rusty_core_types::{Qfi, Teid};
+    use rusty_core_upf::DropReason;
+
+    use super::*;
+
+    fn now() -> Now {
+        let event = serde_json::from_value(1.into()).unwrap();
+        Now { time: 0, event }
+    }
+
+    /// A user packet between two UPFs.
+    fn packet(container: PduSessionContainer) -> Message {
+        let packet = Packet {
+            teid: Teid(1),
+            sequence: None,
+            container: Some(container),
+            message: gtpu::Message::Data(&[0; 40]),
+        };
+        Message::N9(TunnelDatagram::new(packet.encode().unwrap()))
+    }
+
+    /// How many packets of others count as received and as sent.
+    fn counts(paths: &mut Paths) -> [u64; 2] {
+        let mut counts = [0; 2];
+        paths.close(&mut |what, _, (value, _)| match what {
+            Measurement::N9PacketsIn => counts[0] = value,
+            Measurement::N9PacketsOut => counts[1] = value,
+            _ => {}
+        });
+        counts
+    }
+
+    #[test]
+    fn only_packets_of_an_anchor_count() {
+        let flow = Qfi::new(1).unwrap();
+        let up = || packet(PduSessionContainer::Uplink(Uplink::new(flow)));
+        let down = || packet(PduSessionContainer::Downlink(Downlink::new(flow)));
+        let network = || {
+            Message::N6(IpPacket {
+                octets: vec![0; 40],
+                stands_for: None,
+            })
+        };
+        let dropped = upf::Event::Dropped {
+            session: None,
+            reason: DropReason::NoRoute,
+            amount: Amount {
+                packets: 1,
+                octets: 40,
+            },
+        };
+
+        for (can_be_anchor, expected) in [(true, [1, 0]), (false, [0, 0])] {
+            let mut paths = Paths::new(can_be_anchor);
+            paths.handles(Some(up()), now());
+            paths.reported(&dropped, now());
+            assert_eq!(counts(&mut paths), expected);
+        }
+
+        let mut paths = Paths::new(true);
+        paths.handles(Some(up()), now());
+        paths.sent(&network(), now());
+        assert_eq!(counts(&mut paths), [1, 0]);
+        paths.handles(Some(network()), now());
+        paths.sent(&down(), now());
+        assert_eq!(counts(&mut paths), [0, 1]);
+        // It passes these on, and drops another one later.
+        paths.handles(Some(up()), now());
+        paths.sent(&up(), now());
+        paths.handles(None, now());
+        paths.reported(&dropped, now());
+        paths.handles(Some(down()), now());
+        paths.sent(&down(), now());
+        assert_eq!(counts(&mut paths), [0, 0]);
     }
 }

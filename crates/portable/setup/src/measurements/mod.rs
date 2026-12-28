@@ -337,10 +337,13 @@ impl Measurements {
         };
         if let Some(paths) = self.paths.get_mut(&event.node) {
             match &event.kind {
-                EventKind::Input(Input::Message { message, .. }) => {
-                    paths.got(message.without_keys(), now);
+                EventKind::Input(input) => {
+                    let message = match input {
+                        Input::Message { message, .. } => Some(message.without_keys()),
+                        _ => None,
+                    };
+                    paths.handles(message, now);
                 }
-                EventKind::Input(_) => paths.got_nothing(),
                 EventKind::Sent { message, .. } => paths.sent(&message.without_keys(), now),
                 EventKind::Reported(Event::Upf(report)) => paths.reported(report, now),
                 _ => {}

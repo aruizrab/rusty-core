@@ -771,6 +771,25 @@ servers:
         let message = "no UPF for slice 1 brings packets from west to cache";
         rejects(&group("1"), &[("cache", message)]);
     }
+    // Of two groups, only one has no way, whichever comes first.
+    for (first, second) in [("1", "2"), ("2", "1")] {
+        let others = format!(
+            "groups:\n  others: {{count: 1, slice: \"{second}\", first_supi: \
+             imsi-999700000000031, gnbs: [west]}}"
+        );
+        let yaml = |who: &str| {
+            let step = format!("p: {{at: 2s, who: {who}, do: ping, server: cache}}");
+            two_slices(upfs, &[&step])
+                .replacen("gnbs: [west, east]}", "gnbs: [west]}", 1)
+                .replacen("count: 4", &format!("count: 4, slice: \"{first}\""), 1)
+                .replacen("groups:", &others, 1)
+        };
+        let message = "no UPF for slice 1 brings packets from west to cache";
+        rejects(&yaml("[many, others]"), &[("cache", message)]);
+        // Here, the other one can do it.
+        parse(&yaml("{of: [many, others], count: 1}"));
+        parse(&yaml("{of: [many, others], at_gnb: west}"));
+    }
     // Phones of the slice are elsewhere.
     let step = "p: {at: 2s, who: {of: WHO, at_gnb: east}, do: ping, server: cache}";
     let yaml = |who| {
