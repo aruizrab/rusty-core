@@ -364,6 +364,69 @@ fn phones_that_move_take_along_what_waits() {
     assert!(phones.all(|is_registered| is_registered));
 }
 
+/// Two moves later, a copy of the first message says nothing about where the phone is.
+#[test]
+fn an_old_copy_takes_nothing_back() {
+    let traffic = "speed: 120km/h
+    traffic:
+      every: 500ms
+      timing: steady
+      uplink: {packets: 50, octets: 1000}
+      downlink: {packets: 100, octets: 1300}
+    real_packets: \"40%\"";
+    let copies = "timeline:\n  twice: {at: 0s, do: duplicate, by: 20s, \
+                  who: {interface: radio, to: middle}}";
+    let yaml = MOVING.replace("speed: 50km/h", traffic);
+    let yaml = yaml
+        .replace("timeline:", copies)
+        .replace("at: 30s", "at: 60s");
+    let limits = CellLimits {
+        downlink: megabits(20),
+        uplink: megabits(8),
+        delay: Duration::from_millis(4),
+        queue: Some(1_000_000),
+        phones: None,
+    };
+    let mut simulation = of_scenario(&yaml, Some(limits));
+    let mut whereabouts = Whereabouts::default();
+    simulation
+        .sim
+        .run_until(Time::from_nanos(60_000_000_000), &mut whereabouts);
+    assert!(whereabouts.returned > 0);
+    assert_eq!(whereabouts.too_early, 0);
+}
+
+/// Looks for messages that come back from the cell where the phone still is.
+#[derive(Default)]
+struct Whereabouts {
+    /// The gNB to which each phone went last, until that one tells it to leave.
+    at: BTreeMap<NodeId, NodeId>,
+    returned: u32,
+    too_early: u32,
+}
+
+impl Observer<AnyNode> for Whereabouts {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match &event.kind {
+            EventKind::Sent { to, message } => match message.with_keys() {
+                Message::Uplink(Uplink::Arrive { .. }) => {
+                    self.at.insert(event.node, *to);
+                }
+                // It has to leave.
+                Message::Downlink(Downlink::HandOver { .. } | Downlink::Release) => {
+                    self.at.remove(to);
+                }
+                _ => {}
+            },
+            EventKind::Reported(Event::Limit(LimitEvent::Returned { peer, .. })) => {
+                self.returned += 1;
+                self.too_early += u32::from(self.at.get(peer) == Some(&event.node));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// A gNB that starts again knows nothing of what it had not sent yet.
 #[test]
 fn a_gnb_that_restarts_loses_what_waits_in_its_cell() {

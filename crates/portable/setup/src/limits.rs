@@ -111,6 +111,8 @@ pub(crate) struct Limits {
     /// The gNBs that have just told a phone that it has no connection, and since when. What the phone sends next
     /// comes after that.
     let_go: Vec<(Time, NodeId, NodeId)>,
+    /// Which message brought each phone to the gNB where it is. An old copy of an earlier one moves nobody.
+    arrived_with: BTreeMap<NodeId, EventId>,
     /// The last signal that each phone measured, in dB.
     signals: BTreeMap<NodeId, i8>,
     full_after: Duration,
@@ -342,14 +344,21 @@ impl Limits {
         reports: &mut Reports<'_, Event>,
     ) {
         let phone = carried.from;
-        let Some(has_left) = cells_left(carried) else {
+        let has_left = cells_left(carried).filter(|_| !self.cells.is_empty());
+        let Some(has_left) = has_left else {
             return;
         };
+        let mut is_old = false;
+        if !matches!(carried.message, Message::Uplink(Uplink::Release)) {
+            let newest = self.arrived_with.entry(phone).or_insert(carried.cause);
+            is_old = carried.cause < *newest;
+            *newest = carried.cause.max(*newest);
+        }
         // Only cells in which something waits have to act.
         let left = self
             .wakes
             .iter()
-            .filter(|&&(_, gnb, _)| has_left(gnb, carried.to));
+            .filter(|&&(_, gnb, _)| has_left(gnb, carried.to) && (!is_old || gnb == carried.to));
         let mut left: Vec<_> = left.map(|&(_, gnb, direction)| (gnb, direction)).collect();
         left.sort_unstable();
         for (gnb, direction) in left {

@@ -379,7 +379,7 @@ impl Phone {
     }
 
     /// Whether the phone has a connection, or is about to.
-    fn has_radio(&self) -> bool {
+    pub(crate) fn has_radio(&self) -> bool {
         match &self.state {
             State::Registered(registered) => registered.has_radio(),
             State::Deregistered(deregistered) => deregistered.waits_for_release(),

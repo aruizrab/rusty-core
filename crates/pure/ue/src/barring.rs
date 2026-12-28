@@ -23,8 +23,9 @@ impl Phone {
                 self.wait_for_room(*wait, ctx);
                 true
             }
-            // The phone has a connection, so there was room (TS 38.331 §5.3.3.4).
-            (Downlink::Nas(_), _) => {
+            // The phone has a connection, so there was room (TS 38.331 §5.3.3.4). Without one, the message is late
+            // and says nothing about that.
+            (Downlink::Nas(_), _) if self.has_radio() => {
                 self.stop_waiting_for_room(ctx);
                 false
             }

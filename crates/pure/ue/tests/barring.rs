@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use common::{Bench, Did, guti};
 use online::{HOST, id};
-use rusty_core_codec::ngap::RrcEstablishmentCause;
+use rusty_core_codec::ngap::{NasPdu, RrcEstablishmentCause};
 use rusty_core_ue::{Command, Departure, Downlink, Event};
 
 const NOTHING: [Did; 0] = [];
@@ -109,6 +109,45 @@ fn answers_a_call_at_once() {
         cause(&bench.wait(5 * SECOND)),
         RrcEstablishmentCause::MoData
     );
+}
+
+/// What the gNB sent earlier can arrive late. The phone still does what it wants when the time is over.
+#[test]
+fn a_late_message_does_not_end_the_wait_for_good() {
+    let late = [
+        Downlink::Nas(NasPdu(vec![0x7e, 0, 0x54])),
+        Downlink::Nas(NasPdu(Vec::new())),
+        Downlink::Release,
+        Downlink::NoConnection,
+        Downlink::Reject { wait: None },
+        Downlink::Reject { wait: Some(3) },
+        Downlink::SessionReady { session: id(1) },
+        Downlink::Arrived,
+        Downlink::Page(guti().s_tmsi()),
+    ];
+    let connects = |did: &[Did]| did.iter().any(|did| matches!(did, Did::Connected(..)));
+    for message in late {
+        let mut bench = Bench::registering();
+        bench.radio(FULL);
+        bench.wait(SECOND);
+        let did = bench.radio(message.clone());
+        assert!(!connects(&did), "{message:?}");
+        assert!(!connects(&bench.wait(3 * SECOND)), "{message:?}");
+        assert!(connects(&bench.wait(SECOND)), "{message:?}");
+
+        let mut bench = Bench::online();
+        bench.radio(Downlink::Release);
+        bench.tell(ping());
+        bench.radio(FULL);
+        bench.wait(SECOND);
+        // Only a call lets it connect at once.
+        let is_called = matches!(message, Downlink::Page(_));
+        assert_eq!(connects(&bench.radio(message.clone())), is_called);
+        if !is_called {
+            assert!(!connects(&bench.wait(3 * SECOND)), "{message:?}");
+            assert!(connects(&bench.wait(SECOND)), "{message:?}");
+        }
+    }
 }
 
 /// The phone does not have to say that it leaves (TS 24.501 §5.5.2.2.6 b).
