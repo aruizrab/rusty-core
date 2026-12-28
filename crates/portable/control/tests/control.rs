@@ -161,7 +161,7 @@ fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
     let mut simulation = Simulation::new(&scenario).unwrap();
     let (names, addresses) = (simulation.names.clone(), simulation.addresses.clone());
     let new = |_: &str| io::Result::Ok(Vec::new());
-    let mut recorder = Recorder::new(&scenario, yaml, &names, &addresses, new).unwrap();
+    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, new).unwrap();
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut recorder);
     recorder.finish().unwrap().files.remove(name).unwrap()

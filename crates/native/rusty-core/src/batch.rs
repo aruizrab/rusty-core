@@ -19,10 +19,7 @@ use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::Simulation;
 
-use crate::{cannot_write_output, problems_in, record, sim};
-
-/// The stack of each thread. The main thread, on which `sim` runs, usually has as much.
-const STACK: usize = 8 << 20;
+use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
 /// What to run, as the command line says it.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,7 +115,7 @@ impl Batch {
         let threads = side_by_side(
             count,
             jobs,
-            |index| self.run_one(&sources, index),
+            |index| self.run_one(&sources, index, jobs.min(count)),
             |index, result| {
                 let name = self.name(&sources, index);
                 let (text, is_right) = match result {
@@ -199,7 +196,7 @@ impl Batch {
         }
     }
 
-    fn run_one(&self, sources: &[Source], index: usize) -> Result<Ended, String> {
+    fn run_one(&self, sources: &[Source], index: usize, jobs: usize) -> Result<Ended, String> {
         let (source, seed) = self.find(sources, index);
         let yaml = source.yaml.as_ref().map_err(Clone::clone)?;
         let parsed = match seed {
@@ -216,10 +213,16 @@ impl Batch {
             }
             Some(directory) => {
                 let directory = directory.join(self.name(sources, index));
-                let ((), checksum) =
-                    record::record(&directory, &scenario, &yaml, &mut simulation, |it, seen| {
+                let ((), checksum) = record::record(
+                    &directory,
+                    &scenario,
+                    &yaml,
+                    jobs,
+                    &mut simulation,
+                    |it, seen| {
                         it.sim.run_until(end, &mut seen.observer());
-                    })?;
+                    },
+                )?;
                 Some(checksum)
             }
         };
