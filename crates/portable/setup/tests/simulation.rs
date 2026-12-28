@@ -27,8 +27,8 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventKind, HideKeys, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Between, Event, Message, SetupError, SimKeys, Simulation, Timer, home_network_key,
-    subscribers,
+    AnyNode, Between, Event, Expected, Message, SimKeys, Simulation, StepEvent, StepName, Timer,
+    home_network_key, subscribers,
 };
 use rusty_core_sim::Sim;
 use rusty_core_smf as smf;
@@ -157,9 +157,11 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         gnbs: None,
         limits: None,
         ciphering: NasAlgorithm::Aes,
+        periodic_update: amf::PERIODIC_UPDATE,
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),
         nssf: None,
+        pcf: None,
         smfs: [].into(),
     });
     let mut sim = Sim::with_hook(1, Between::default());
@@ -304,7 +306,6 @@ fn nodes_drop_what_is_not_for_them() {
         ("ausf", &command),
         ("udm", &command),
         ("gnb-1", &command),
-        ("timeline", &command),
     ] {
         let to = node(&simulation, name);
         let sim = &mut simulation.sim;
@@ -332,22 +333,6 @@ fn a_saved_run_continues_as_if_nothing_happened() {
             original.step(&mut ());
         }
     }
-}
-
-#[test]
-fn refuses_two_nodes_with_one_name() {
-    for name in [
-        "amf", "ausf", "udm", "smf", "upf", "internet", "timeline", "phone-1",
-    ] {
-        let yaml = ONE_REGISTRATION.replace("gnb-1", name);
-        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
-        let error = SetupError::NameInUse(name.parse().unwrap());
-        assert_eq!(Simulation::new(&scenario).err(), Some(error));
-    }
-    let yaml = ONE_REGISTRATION.replace("phone-1", "udm");
-    let scenario = Scenario::parse(&yaml).expect("a valid scenario");
-    let error = SetupError::NameInUse("udm".parse().unwrap());
-    assert_eq!(Simulation::new(&scenario).err(), Some(error));
 }
 
 /// The test speaks for the AMF, so that it knows the key.
@@ -527,7 +512,6 @@ fn a_phone_registers_when_the_timeline_says_so() {
     ] {
         let mut simulation = simulation(yaml);
         let phone = node(&simulation, "phone-1");
-        assert_eq!(simulation.registered_at_end, [phone].into());
         let sim = &mut simulation.sim;
 
         let mut log = Log::default();
@@ -547,14 +531,16 @@ fn a_phone_registers_when_the_timeline_says_so() {
         let guti = Some(registration.expect("the core knows the phone").guti);
         let registered = Event::Phone(ue::Event::Registered { guti });
         assert!(reports.contains(&registered), "{reports:?}");
+        assert_eq!(simulation.expected().registered, [phone].into());
     }
 }
 
 /// `ONE_REGISTRATION` with these steps after the registration.
 fn with_steps(steps: &[&str]) -> String {
-    let steps = steps.iter();
+    // They are in this order if they are at the same time.
+    let steps = (100..).zip(steps);
     let steps: Vec<_> = steps
-        .map(|step| format!("  - {{phone: phone-1, {step}}}\n"))
+        .map(|(number, step)| format!("  s{number}: {{who: phone-1, {step}}}\n"))
         .collect();
     ONE_REGISTRATION.replace("\ncapture:", &format!("{}\ncapture:", steps.concat()))
 }
@@ -590,13 +576,13 @@ fn a_phone_asks_for_data_sessions_when_the_timeline_says_so() {
         "at: 1600ms, do: close_session, session: 2",
     ]));
     let phone = node(&simulation, "phone-1");
-    let expected = [1, 3, 4, 5].map(|session| (phone, id(session)));
-    assert_eq!(simulation.sessions_at_end, expected.into());
 
     let mut commands = Commands::default();
     let end = Time::from_nanos(2_000_000_000);
     simulation.sim.run_until(end, &mut commands);
 
+    let expected = [1, 3, 4, 5].map(|session| (phone, id(session)));
+    assert_eq!(simulation.expected().sessions, expected.into());
     let expected = [
         (1000, Command::Register),
         (1100, open(1, SessionType::Ipv4, None)),
@@ -610,48 +596,53 @@ fn a_phone_asks_for_data_sessions_when_the_timeline_says_so() {
     assert_eq!(commands.0, expected);
 }
 
+/// What should come out of this scenario after two seconds.
+fn expected(yaml: &str) -> Expected {
+    let mut simulation = simulation(yaml);
+    run(&mut simulation.sim);
+    simulation.expected().clone()
+}
+
 #[test]
 fn knows_which_data_sessions_should_be_open_at_the_end() {
     let open = "at: 1500ms, do: open_session";
     for step in ["register", "deregister", "switch_off", "network_deregister"] {
-        let ended = simulation(&with_steps(&[open, &format!("at: 1600ms, do: {step}")]));
-        assert_eq!(ended.sessions_at_end, [].into(), "{step}");
-        assert_eq!(
-            ended.registered_at_end.len(),
-            usize::from(step == "register")
-        );
+        let ended = expected(&with_steps(&[open, &format!("at: 1600ms, do: {step}")]));
+        assert_eq!(ended.sessions, [].into(), "{step}");
+        assert_eq!(ended.registered.len(), usize::from(step == "register"));
     }
     // The phone may not have noticed yet, which `validate` accepts.
     let late = with_steps(&[
         "at: 1500ms, do: network_deregister",
         "at: 1500ms, do: open_session",
     ]);
-    assert_eq!(simulation(&late).sessions_at_end, [].into());
+    assert_eq!(expected(&late).sessions, [].into());
     // The other phones keep theirs, whether they come before or after it.
     let phones = "phones:
   phone-0: {supi: imsi-999700000000000, gnb: gnb-1}
   phone-2: {supi: imsi-999700000000002, gnb: gnb-1}";
     let steps = "timeline:
-  - {at: 100ms, phone: phone-0, do: register}
-  - {at: 100ms, phone: phone-2, do: register}
-  - {at: 200ms, phone: phone-0, do: open_session, session: 15}
-  - {at: 200ms, phone: phone-2, do: open_session}";
+  o1: {at: 100ms, who: phone-0, do: register}
+  o2: {at: 100ms, who: phone-2, do: register}
+  o3: {at: 200ms, who: phone-0, do: open_session, session: 15}
+  o4: {at: 200ms, who: phone-2, do: open_session}";
     let several = with_steps(&[
         open,
         "at: 1500ms, do: open_session, session: 15",
         "at: 1600ms, do: register",
     ]);
-    let several = simulation(
+    let mut several = simulation(
         &several
             .replace("phones:", phones)
             .replace("timeline:", steps),
     );
-    let expected = [("phone-0", 15), ("phone-2", 1)]
+    run(&mut several.sim);
+    let open = [("phone-0", 15), ("phone-2", 1)]
         .map(|(phone, session)| (node(&several, phone), PduSessionId::new(session).unwrap()));
-    assert_eq!(several.sessions_at_end, expected.into());
-    let yaml = with_steps(&[open]);
+    assert_eq!(several.expected().sessions, open.into());
+    let yaml = with_steps(&["at: 1500ms, do: open_session"]);
     let refused = yaml.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
-    assert_eq!(simulation(&refused).sessions_at_end, [].into());
+    assert_eq!(expected(&refused).sessions, [].into());
 }
 
 /// Every order of up to `length` of these steps.
@@ -701,7 +692,7 @@ fn knows_what_steps_at_the_same_time_do_to_a_data_session() {
                 .data_sessions()
                 .map(|(number, _)| (id, number))
                 .collect();
-            assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            assert_eq!(simulation.expected().sessions, open, "{steps:?}");
             assert!(phone.is_registered(), "{steps:?}");
             outcomes[open.len()] += 1;
         }
@@ -720,7 +711,7 @@ fn knows_what_a_phone_that_misbehaved_at_the_same_time_does_with_a_data_session(
         "network_deregister",
     ];
     let mut outcomes = [0; 2];
-    for how in ["replay", "flood", "malformed", "wrong_keys"] {
+    for how in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
         for order in orders(&STEPS, 3) {
             let first = ["at: 1500ms, do: open_session".to_owned()].into_iter();
             let steps = [how, "register"].into_iter().chain(order);
@@ -742,7 +733,7 @@ fn knows_what_a_phone_that_misbehaved_at_the_same_time_does_with_a_data_session(
                 .data_sessions()
                 .map(|(number, _)| (id, number))
                 .collect();
-            assert_eq!(simulation.sessions_at_end, open, "{steps:?}");
+            assert_eq!(simulation.expected().sessions, open, "{steps:?}");
             assert!(phone.is_registered(), "{steps:?}");
             outcomes[open.len()] += 1;
         }
@@ -763,7 +754,6 @@ fn pings() -> String {
 fn a_ping_goes_through_the_core_and_back() {
     let mut simulation = simulation(&pings());
     let phone = node(&simulation, "phone-1");
-    assert_eq!(simulation.answered_pings, [(phone, 2)].into());
 
     let mut log = Log::default();
     let sim = &mut simulation.sim;
@@ -771,7 +761,15 @@ fn a_ping_goes_through_the_core_and_back() {
     sim.run_until(Time::from_nanos(1_200_000_000), &mut log);
 
     let from = Ipv4Addr::new(10, 0, 0, 1);
+    let step = StepName {
+        step: "s101".to_owned(),
+        fault: false,
+    };
     let answered = [
+        Event::Step(StepEvent::Began {
+            step,
+            members: Some(1),
+        }),
         Event::DataNetwork(data_network::Event::PingAnswered { from }),
         Event::Phone(ue::Event::PingAnswered {
             session: PduSessionId::new(1).unwrap(),
@@ -781,7 +779,9 @@ fn a_ping_goes_through_the_core_and_back() {
     ];
     assert_eq!(log.reports, answered);
     run(sim);
-    let Some(AnyNode::Phone(phone)) = sim.node(phone) else {
+    let expected = &simulation.expected().answered_pings;
+    assert_eq!(*expected, [(phone, 2)].into());
+    let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone) else {
         panic!("no phone");
     };
     assert_eq!(phone.answered_pings(), 2);
@@ -800,9 +800,10 @@ fn a_phone_without_a_data_session_gets_no_answer() {
         "at: 1600ms, do: ping",
     ]));
     let phone = node(&simulation, "phone-1");
-    assert_eq!(simulation.answered_pings, [(phone, 1)].into());
 
     let reports = run(&mut simulation.sim).reports;
+    let expected = &simulation.expected().answered_pings;
+    assert_eq!(*expected, [(phone, 1)].into());
 
     let count = |wanted: fn(&ue::Event) -> bool| {
         let events = reports.iter();
@@ -853,9 +854,13 @@ fn knows_what_steps_at_the_same_time_do_to_a_ping() {
                 panic!("no phone");
             };
             let answers = phone.answered_pings();
-            let expected = simulation.answered_pings.get(&id).copied();
+            let expected = simulation.expected().answered_pings.get(&id).copied();
             assert_eq!(expected.unwrap_or(0), answers, "{steps:?}");
-            assert_eq!(simulation.uncounted_pings, [].into(), "{steps:?}");
+            assert_eq!(
+                simulation.expected().uncounted_pings,
+                [].into(),
+                "{steps:?}"
+            );
             outcomes[usize::try_from(answers).unwrap()] += 1;
         }
     }
@@ -865,7 +870,7 @@ fn knows_what_steps_at_the_same_time_do_to_a_ping() {
 #[test]
 fn expects_answers_only_for_phones_that_the_core_accepts() {
     let refused = pings().replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
-    assert_eq!(simulation(&refused).answered_pings, [].into());
+    assert_eq!(expected(&refused).answered_pings, [].into());
 }
 
 #[test]
@@ -932,9 +937,9 @@ fn a_phone_that_the_core_refuses_learns_why() {
             );
             let mut simulation = simulation(&ONE_REGISTRATION.replace("gnb: gnb-1", &line));
             let phone = node(&simulation, "phone-1");
-            assert_eq!(simulation.registered_at_end, [].into());
 
             let reports = run(&mut simulation.sim).reports;
+            assert_eq!(simulation.expected().registered, [].into());
 
             assert!(!is_registered(&simulation.sim, phone));
             assert_eq!(amf(&simulation).connected_phones(), 0);
@@ -949,15 +954,16 @@ fn a_phone_that_the_core_refuses_learns_why() {
 fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
     let wrong = ONE_REGISTRATION.replace("gnb: gnb-1", "gnb: gnb-1\n    subscription: wrong_key");
     let refused = ue::Event::ChallengeRefused(GmmCause::MacFailure);
-    for (yaml, expected) in [
+    for (yaml, expected_event) in [
         (ONE_REGISTRATION, ue::Event::NetworkAuthenticated),
         (&wrong, refused),
     ] {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
         let simulation = Simulation::new(&scenario).expect("a scenario that can run");
         let (gnb, phone) = (node(&simulation, "gnb-1"), node(&simulation, "phone-1"));
-        let is_valid = expected == ue::Event::NetworkAuthenticated;
-        assert_eq!(simulation.registered_at_end.contains(&phone), is_valid);
+        let is_valid = expected_event == ue::Event::NetworkAuthenticated;
+        let expected = self::expected(yaml);
+        assert_eq!(expected.registered.contains(&phone), is_valid);
 
         // The phone alone, so that the test can speak for the network.
         let mut sim = Sim::with_hook(1, Between::default());
@@ -972,7 +978,7 @@ fn a_phone_believes_the_core_only_if_both_have_the_same_key() {
         let mut log = Log::default();
         sim.run_until(Time::ZERO, &mut log);
 
-        assert_eq!(log.reports, [Event::Phone(expected)]);
+        assert_eq!(log.reports, [Event::Phone(expected_event)]);
     }
 }
 
@@ -1069,7 +1075,7 @@ fn every_phone_is_a_node_of_its_own() {
         }
         let start = ONE_REGISTRATION.find("  phone-1:").unwrap();
         let yaml = format!(
-            "{}{text}timeline: []\n{}",
+            "{}{text}timeline: {{}}\n{}",
             &ONE_REGISTRATION[..start],
             &ONE_REGISTRATION[ONE_REGISTRATION.find("capture:").unwrap()..]
         );
@@ -1107,12 +1113,13 @@ impl Observer<AnyNode> for CommandsByPhone {
 #[test]
 fn the_phones_of_groups_register_and_open_sessions() {
     let mut original = simulation(TWO_GROUPS);
-    assert_eq!(original.registered_at_end.len(), 50);
-    assert_eq!(original.sessions_at_end.len(), 50);
     let end = Time::from_nanos(10_000_000_000);
     let mut commands = CommandsByPhone::default();
 
     original.sim.run_until(end, &mut commands);
+    let expected = original.expected();
+    assert_eq!(expected.registered.len(), 50);
+    assert_eq!(expected.sessions.len(), 50);
 
     let phones = original.sim.nodes().filter_map(|(id, node)| match node {
         AnyNode::Phone(phone) => Some((id, phone)),
@@ -1123,7 +1130,7 @@ fn the_phones_of_groups_register_and_open_sessions() {
         assert!(phone.is_registered());
         open.extend(phone.data_sessions().map(|(session, _)| (id, session)));
     }
-    assert_eq!(open, original.sessions_at_end);
+    assert_eq!(open, expected.sessions);
 
     // Phones of one group get the same commands, whatever the other one does.
     let mut changed = simulation(&TWO_GROUPS.replace("count: 30", "count: 5"));
@@ -1143,8 +1150,6 @@ fn a_group_can_open_its_sessions_right_after_it_registers() {
         .replace("open_session_after: 1s", "open_session_after: 1ns");
     assert_eq!(yaml.matches("after: 1ns").count(), 2);
     let mut simulation = simulation(&yaml);
-    assert_eq!(simulation.sessions_at_end.len(), 50);
-
     let end = Time::from_nanos(10_000_000_000);
     simulation.sim.run_until(end, &mut ());
 
@@ -1155,16 +1160,71 @@ fn a_group_can_open_its_sessions_right_after_it_registers() {
     let open: BTreeSet<_> = phones
         .flat_map(|(id, phone)| phone.data_sessions().map(move |(session, _)| (id, session)))
         .collect();
-    assert_eq!(open, simulation.sessions_at_end);
+    assert_eq!(open.len(), 50);
+    assert_eq!(open, simulation.expected().sessions);
 }
 
+/// Otherwise the gNB would turn the phone away. What is wrong with a link is so before that.
 #[test]
-fn checks_groups_like_phones() {
-    let error = |from, to| {
-        let yaml = TWO_GROUPS.replace(from, to);
-        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
-        Simulation::new(&scenario).err()
+fn steps_at_the_start_find_a_network_that_works() {
+    let steps = [
+        "at: 0s, do: register",
+        "at: 100ms, do: open_session",
+        "at: 200ms, do: ping",
+    ];
+    let mut works = simulation(&with_steps(&steps));
+    run(&mut works.sim);
+    let phone = node(&works, "phone-1");
+    assert!(is_registered(&works.sim, phone));
+    let Some(AnyNode::Phone(node)) = works.sim.node(phone) else {
+        panic!("no phone");
     };
-    let taken = SetupError::NameInUse("people-1".parse().unwrap());
-    assert_eq!(error("gnb-1", "people-1"), Some(taken));
+    assert_eq!(node.answered_pings(), 1);
+
+    let lossy = with_steps(&[steps[0], "at: 0s, do: drop, for: 1s"]).replace(
+        "who: phone-1, at: 0s, do: drop",
+        "who: {interface: n2}, at: 0s, do: drop",
+    );
+    let mut lossy = simulation(&lossy);
+    let mut log = Log::default();
+    lossy.sim.run_until(Time::ZERO, &mut log);
+    assert!(!is_ready(&lossy.sim, self::node(&lossy, "gnb-1")));
+    let began = log.reports.iter().filter_map(|report| match report {
+        Event::Step(StepEvent::Began { step, .. }) => Some(step.step.as_str()),
+        _ => None,
+    });
+    assert_eq!(began.collect::<Vec<_>>(), ["s101", "s100"]);
+}
+
+/// Also for links. What would only be undone when the run stops is not.
+#[test]
+fn steps_at_the_same_moment_go_in_the_order_of_their_names() {
+    let link = "at: 1500ms, do: delay, by: 1ms";
+    let yaml = with_steps(&[
+        "at: 1500ms, do: open_session",
+        &format!("{link}, for: 100ms"),
+        "at: 1600ms, do: close_session",
+        &format!("{link}, for: 500ms"),
+    ]);
+    let yaml = yaml.replace(
+        &format!("who: phone-1, {link}"),
+        &format!("who: {{interface: n4}}, {link}"),
+    );
+    assert!(yaml.contains("stop:\n  at: 2s"), "{yaml}");
+    let mut simulation = simulation(&yaml);
+    let log = run(&mut simulation.sim);
+    let said = log.reports.iter().filter_map(|report| match report {
+        Event::Step(StepEvent::Began { step, .. }) => Some(format!("{} begins", step.step)),
+        Event::Step(StepEvent::Undone(step)) => Some(format!("{} is undone", step.step)),
+        _ => None,
+    });
+    let expected = [
+        "join begins",
+        "s100 begins",
+        "s101 begins",
+        "s103 begins",
+        "s101 is undone",
+        "s102 begins",
+    ];
+    assert_eq!(said.collect::<Vec<_>>(), expected);
 }

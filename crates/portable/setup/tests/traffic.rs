@@ -57,6 +57,8 @@ type Phone<'a> = (&'a String, &'a Vec<(u64, ue::Event)>, &'a TrafficCounts);
 struct Run {
     log: Log,
     phones: BTreeMap<String, TrafficCounts>,
+    /// The phones whose traffic may get lost.
+    uncounted: Vec<String>,
     /// Uplink, downlink and what was dropped, for all sessions in the UPF.
     upf: [Amount; 3],
 }
@@ -68,9 +70,12 @@ impl Run {
         let mut sim = simulation.sim.clone();
         let mut watch = Watch(&simulation, Log::default());
         sim.run_until(Time::ZERO.after(scenario.stop.at), &mut watch);
+        let uncounted = sim.hook().expected.uncounted_traffic.iter();
+        let uncounted = uncounted.map(|id| simulation.names[id].clone());
         let mut run = Self {
             log: watch.1,
             phones: BTreeMap::new(),
+            uncounted: uncounted.collect(),
             upf: [Amount::default(); 3],
         };
         for (id, node) in sim.nodes() {
@@ -152,7 +157,7 @@ fn a_group_sends_the_same_whatever_the_others_do() {
         ("count: 30", "count: 60"),
         ("device: camera", "device: smartphone"),
         ("every: 5s", "every: 700ms"),
-        ("  cameras:", "  aliens:"),
+        ("cameras", "aliens"),
         ("\"0%\"", "\"100%\""),
     ] {
         let changed = Run::new(&edited(&[change]));
@@ -191,4 +196,52 @@ fn a_saved_run_goes_on_with_its_traffic() {
         serde_json::to_string(&restored).unwrap(),
         serde_json::to_string(&sim).unwrap()
     );
+}
+
+/// It opens its data session again each time, and its traffic goes on with it.
+#[test]
+fn traffic_goes_on_after_each_registration() {
+    let steps = "timeline:
+  again: {at: 10500ms, who: cameras-1, do: register}
+  leave: {at: 10500ms, who: cameras-2, do: switch_off}
+  return: {at: 20500ms, who: cameras-2, do: register}
+  gone: {at: 20500ms, who: cameras-3, do: deregister}
+  other: {at: 20500ms, who: cameras-4, do: open_session, session: 2}
+  other-ends: {at: 22500ms, who: cameras-4, do: close_session, session: 2}
+";
+    let yaml = edited(&[("timeline:\n", steps)]);
+    let run = Run::new(&yaml);
+    let sent = |phone: &str| {
+        let events = run.log.phones[phone].iter();
+        let sent = events.filter(|(_, event)| matches!(event, ue::Event::BurstSent { .. }));
+        let seconds = sent.map(|(time, _)| time / 1_000_000_000);
+        seconds.collect::<Vec<_>>()
+    };
+    // Each has its session a second after it registers, and sends for the first time a second
+    // later.
+    let seconds = |ranges: &[std::ops::RangeInclusive<u64>]| {
+        let seconds = ranges.iter().cloned().flatten();
+        seconds.collect::<Vec<_>>()
+    };
+    assert_eq!(sent("cameras-1"), seconds(&[3..=10, 12..=28]));
+    assert_eq!(sent("cameras-2"), seconds(&[3..=10, 22..=28]));
+    assert_eq!(sent("cameras-3"), (3..=20).collect::<Vec<_>>());
+    assert_eq!(sent("cameras-4"), (3..=28).collect::<Vec<_>>());
+
+    // What was under way when a phone let go of its session may be lost.
+    assert_eq!(run.uncounted, ["cameras-1", "cameras-2", "cameras-3"]);
+}
+
+/// Nobody can say what a phone gets that misbehaves, no matter whether it began before its
+/// traffic. After its next registration it is like others, unless traffic was under way.
+#[test]
+fn traffic_of_phones_that_misbehave_is_not_checked() {
+    let steps = "timeline:
+  before: {at: 1500ms, who: cameras-1, do: replay, every: 200ms, times: 7}
+  after: {at: 2500ms, who: cameras-2, do: replay, every: 200ms, times: 7}
+  in-time: {at: 1500ms, who: cameras-3, do: replay}
+  in-time-again: {at: 1700ms, who: cameras-3, do: register}
+";
+    let run = Run::new(&edited(&[("timeline:\n", steps)]));
+    assert_eq!(run.uncounted, ["cameras-1", "cameras-2"]);
 }

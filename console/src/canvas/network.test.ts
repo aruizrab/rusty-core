@@ -89,6 +89,36 @@ describe("the network", () => {
     );
   });
 
+  test("puts more UPFs and servers below the first ones", () => {
+    const table = new TableBuilder();
+    const at = { time: 0, kind: "sent", name: "Data", place: 0 };
+    for (const [id, [node, peer, on]] of [
+      ["smf", "edge", "n4"],
+      ["smf", "central", "n4"],
+      ["west", "edge", "n3"],
+      ["edge", "cache", "n6"],
+      ["edge", "internet", "n6"],
+      ["amf", "west", "n2"],
+      ["west", "amf", "n2"],
+    ].entries()) {
+      table.add({ ...at, id, node: node as string, peer: peer as string, interface: on as string });
+    }
+    table.add({ ...at, id: 7, node: "west", peer: "amf", interface: "n2", name: "NgSetupRequest" });
+    const several = derive(table.finish());
+    const { marks } = network(several, plan(several), new Set());
+    const of = (name: string) => marks.find((mark) => mark.name === name);
+    assert.ok(marks.every(({ role, name }) => role === (name === "west" ? "gnb" : "function")));
+    assert.deepEqual([of("edge")?.x, of("edge")?.y, of("central")?.x, of("central")?.y], [480, 365, 480, 483]);
+    assert.deepEqual([of("cache")?.x, of("cache")?.y, of("internet")?.x, of("internet")?.y], [670, 365, 670, 483]);
+    assert.deepEqual(several.nodes.map((name, node) => [name, several.parts[node]]).slice(0, 5), [
+      ["smf", "smf"],
+      ["edge", "upf"],
+      ["central", "upf"],
+      ["west", "upf"],
+      ["cache", "internet"],
+    ]);
+  });
+
   test("draws functions of any name", () => {
     for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty", ""]) {
       const table = new TableBuilder();
@@ -213,10 +243,13 @@ describe("what nodes are doing", () => {
     past.seek(NONE);
     assert.equal(stateOf(past, part.nodes.indexOf("bus-1")), "unknown");
     const group = { key: "", role: "phone", name: "all", nodes: run.phones.map(({ node: at }) => at), isGroup: true };
-    assert.equal(statusOf(past, { ...group, role: "phone", x: 0, y: 0 }).words, "0 or more registered");
+    assert.equal(
+      statusOf(past, { ...group, role: "phone", isPlaced: false, x: 0, y: 0 }).words,
+      "0 or more registered",
+    );
     const whole = new Past(run, changes, net, undefined);
     whole.seek(rowAt(30));
-    assert.equal(statusOf(whole, { ...group, role: "phone", x: 0, y: 0 }).words, "3 registered");
+    assert.equal(statusOf(whole, { ...group, role: "phone", isPlaced: false, x: 0, y: 0 }).words, "3 registered");
   });
 
   describe("in a run made for it", () => {
@@ -276,7 +309,16 @@ describe("what nodes are doing", () => {
         ["phone-1", "Registered"],
         ["phone-2", "RegistrationFailed"],
       ]);
-      const group = { key: "", role: "phone", name: "phone", nodes, isGroup: true, x: 0, y: 0 } as const;
+      const group = {
+        key: "",
+        role: "phone",
+        name: "phone",
+        nodes,
+        isGroup: true,
+        isPlaced: false,
+        x: 0,
+        y: 0,
+      } as const;
       assert.deepEqual(statusOf(past, group), { is: "bad", words: "✕ 1 refused" });
     });
   });

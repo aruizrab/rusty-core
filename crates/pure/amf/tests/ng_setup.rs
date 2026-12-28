@@ -5,7 +5,9 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use rusty_core_amf::{Amf, Config, Event, Gnb, Message as Sent};
+use std::time::Duration;
+
+use rusty_core_amf::{Amf, Config, Event, Gnb, Message as Sent, PERIODIC_UPDATE};
 use rusty_core_codec::ngap::{
     Cause, CauseMisc, CauseProtocol, Criticality, EncodeError, ErrorIndication, Fault, GlobalGnbId,
     IeDiagnostics, IeError, Message, NgSetupFailure, NgSetupRequest, NgSetupResponse, PagingDrx,
@@ -31,9 +33,11 @@ fn config() -> Config {
         gnbs: None,
         limits: None,
         ciphering: NasAlgorithm::Aes,
+        periodic_update: PERIODIC_UPDATE,
         ausf: NodeId::new(3, 0),
         udm: NodeId::new(4, 0),
         nssf: None,
+        pcf: None,
         smfs: [].into(),
     }
 }
@@ -364,6 +368,27 @@ fn needs_a_slice_to_serve() {
         ..config()
     };
     assert!(matches!(Amf::new(config), Err(EncodeError::Invalid(_))));
+}
+
+/// TS 24.008 §10.5.7.4a.
+#[test]
+fn phones_can_be_told_only_some_times() {
+    let with = |periodic_update| {
+        Amf::new(Config {
+            periodic_update,
+            ..config()
+        })
+    };
+    let seconds = Duration::from_secs;
+    for time in [seconds(2), seconds(30), PERIODIC_UPDATE] {
+        assert!(with(time).is_ok(), "{time:?}");
+    }
+    for time in [seconds(0), seconds(3), Duration::from_millis(2500)] {
+        assert!(
+            matches!(with(time), Err(EncodeError::Invalid(_))),
+            "{time:?}"
+        );
+    }
 }
 
 #[test]

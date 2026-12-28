@@ -1,6 +1,6 @@
 # In a container
 
-The [Dockerfile](../Dockerfile) packs the program into an image of less than 20 MB: one static binary, the example
+The [Dockerfile](../Dockerfile) packs the program into an image of about 25 MB: one static binary, the example
 scenarios and nothing else that runs, not even a shell. It needs no kernel module, no device and no preparation of the
 machine.
 
@@ -51,6 +51,28 @@ the files are yours. The name of a recording has to begin with `runs/`. A scenar
 mkdir -p runs
 docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "$PWD/scenarios:/mine:ro" \
   rusty-core sim /mine/traffic.yaml runs/first
+```
+
+## A program for each recording
+
+[`batch --then`](scenarios.md#a-program-of-your-own) starts a program of yours, which has to be in the image too. This one
+has no shell, so it only runs a program without libraries. For a script, take an image that has what the script needs,
+and add the core to it:
+
+```dockerfile
+FROM debian:trixie-slim
+COPY --from=rusty-core /rusty-core /usr/local/bin/
+COPY --chmod=755 send.sh /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["rusty-core"]
+```
+
+With a static program instead, `FROM rusty-core` and one `COPY` are enough.
+
+```sh
+docker build --tag my-batch .
+docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "$PWD/archive:/archive" --env ARCHIVE=/archive \
+  --volume "$PWD/scenarios:/scenarios:ro" my-batch batch --seeds 1-100 --record /runs/many --then send.sh --then-delete /scenarios/one-ping.yaml
 ```
 
 ## Connect simulators

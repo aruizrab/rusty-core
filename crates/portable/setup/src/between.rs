@@ -1,14 +1,20 @@
 //! What stands between the nodes of a run.
 
-use rusty_core_node::{RunEvent, Time};
-use rusty_core_sim::{Action, Hook, Interference, Report, Sending};
+use rusty_core_node::{EventKind, RunEvent, Time};
+use rusty_core_sim::{Action, Hook, Interference, Nodes, Report, Sending};
 use serde::{Deserialize, Serialize};
 
-use crate::{AnyNode, Event, Faults, Message, Timer, measurements::Measurements};
+use crate::{
+    AnyNode, Event, Expected, Faults, Message, Timer, measurements::Measurements,
+    timeline::Timeline,
+};
 
-/// Makes faults happen and measures the nodes. It is saved with the run.
+/// Makes the steps of a scenario happen and measures the nodes. It is saved with the run.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Between {
+    /// What should come out of what the phones were told so far.
+    pub expected: Expected,
+    pub(crate) timeline: Timeline,
     pub(crate) faults: Faults,
     pub(crate) measurements: Measurements,
 }
@@ -19,11 +25,16 @@ impl Hook<AnyNode> for Between {
     }
 
     fn next_time(&self) -> Option<Time> {
-        self.faults.next_time()
+        self.timeline.next_time()
     }
 
-    fn act(&mut self, now: Time) -> Option<Action<AnyNode>> {
-        self.faults.act(now)
+    fn gives_way(&self) -> bool {
+        self.timeline.gives_way()
+    }
+
+    fn act(&mut self, now: Time, nodes: &dyn Nodes<AnyNode>) -> Option<Action<AnyNode>> {
+        self.timeline
+            .act(now, nodes, &mut self.faults, &mut self.expected)
     }
 
     fn observes(&self) -> bool {
@@ -31,6 +42,9 @@ impl Hook<AnyNode> for Between {
     }
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if matches!(event.kind, EventKind::Reported(Event::Step(_))) {
+            self.timeline.said(event.id);
+        }
         self.measurements.add(event);
     }
 

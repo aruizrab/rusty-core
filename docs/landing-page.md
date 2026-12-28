@@ -2,13 +2,13 @@
 
 `site/` is the page that presents Rusty Core. A visitor can run a small network in it, because the page has the
 [core for a browser](browser.md). It is plain HTML, CSS and JavaScript without packages from npm, and it asks no other
-server for anything.
+server for anything. The [web console](console.md) is part of the same website, in `console/`, and uses the same files of the core.
 
 ## Build and open it
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130 --locked # The version of wasm-bindgen in Cargo.lock.
-scripts/build-site.sh target/site                         # Needs Node.js, and an empty or new directory.
+scripts/build-site.sh target/site                         # Needs Node.js 22.18 with npm, and an empty or new directory.
 python3 -m http.server 8123 --bind 127.0.0.1 --directory target/site
 ```
 
@@ -28,7 +28,8 @@ tests all of it.
 
 - **Nothing depends on the 3D scene.** Without WebGL 2, the page has a picture at the top, and the parts of the
   network are buttons in a row. The same happens if the device takes the graphics card away for more than three
-  seconds. It draws only while something of it can be seen, and not while it measures how fast the core is.
+  seconds, but the page then keeps its length, with empty space where the scene was, so that visitors keep their
+  place. It draws only while something of it can be seen, and not while it measures how fast the core is.
 - **The core starts by itself**, but not if the browser asks to save data. Then it starts with the first press of play.
 
 | File | Does |
@@ -51,7 +52,14 @@ goals that are complete. Change both when they change.
 
 ## Publish it
 
-The workflow [`pages.yml`](../.github/workflows/pages.yml) publishes the page after every change of `main`, to
+The workflow [`pages.yml`](../.github/workflows/pages.yml) publishes the page and the console after every change of `main`, to
 <https://aruizrab.github.io/rusty-core/>. It does nothing until the maintainer turns GitHub Pages on: in the settings of the
 repository, under Pages, choose *GitHub Actions* as the source. Then start the workflow once by hand, or wait for the
 next change.
+
+After that, the workflow opens the published page and the console in a browser, on a screen as small as a phone's, and fails if the core does not
+run there. Its run has the pictures as an artifact. To do that with a page that you serve yourself:
+
+```sh
+node site/tests/published.mjs http://127.0.0.1:8123/ "$(git rev-parse HEAD)" target/pictures # Needs Node.js 22.
+```

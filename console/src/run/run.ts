@@ -1,5 +1,6 @@
 // A run in memory: one typed array for each column, because one object for each event would take
 // gigabytes (ADR 19). Rows are in the order of the table, so a cause is always an earlier row.
+import type { Radio } from "./radio.ts";
 
 /** More events than this do not open at once. */
 export const LIMIT = 4_000_000;
@@ -23,6 +24,7 @@ export const KINDS = [
   "reported",
   "fault",
   "measured",
+  "step",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;
@@ -64,6 +66,8 @@ export interface Phone {
 export interface Run extends Table {
   /** What each node is. */
   roles: Role[];
+  /** What each function is, by its usual name, such as `upf` for a UPF of any name. Means nothing for other nodes. */
+  parts: string[];
   /** Nodes that never do anything in the table, because they are not a part of the program. */
   outside: boolean[];
   /** The phones, sorted by name. */
@@ -81,6 +85,8 @@ export interface Run extends Table {
   content: Float64Array;
   /** 1 for messages that arrived and led to nothing. */
   idle: Uint8Array;
+  /** Where everybody is, if the scenario says what the radio is like. */
+  radio?: Radio;
   /** If there is more of the run after the last row. */
   goesOn: boolean;
   /** The phones whose events are all here, if the others were left out. */

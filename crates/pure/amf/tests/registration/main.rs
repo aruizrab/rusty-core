@@ -17,8 +17,11 @@ mod limits;
 mod network;
 mod paging;
 mod path_switch;
+mod policy;
+mod reachability;
 mod recovery;
 mod reset;
+mod restart;
 mod service;
 mod sessions;
 mod slice_changes;
@@ -516,7 +519,10 @@ fn a_slice_that_the_amf_does_not_have_is_not_in_the_network() {
     let asked = network.uplink(phone.protect(&complete.into()).unwrap());
     let asked = network.answer_registration(&asked, Ok(()));
     let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["7"])).unwrap();
-    let data = AccessData { slices: subscribed };
+    let data = AccessData {
+        slices: subscribed,
+        ue_ambr: None,
+    };
     let log = network.answer_access_data_with(&asked, Ok(data));
     let refused = RefusedSlice {
         slice: "7".parse().unwrap(),
@@ -875,16 +881,15 @@ fn a_new_authentication_replaces_the_keys_of_a_phone_that_left() {
 
 #[test]
 fn a_known_phone_is_rejected_under_protection() {
-    let update = RegistrationKind::PeriodicUpdate;
     let (mut network, mut phone) = Network::registered();
     let request = returning(&network);
     network.leave();
     let faulty = RegistrationRequest {
-        kind: update,
+        kind: RegistrationKind::Emergency,
         ..request.clone()
     };
     let log = network.connect_in(1, phone.protect_initial(faulty.clone()).unwrap());
-    let cause = GmmCause::UeIdentityCannotBeDerived;
+    let cause = GmmCause::ProtocolErrorUnspecified;
     let reject = RegistrationReject::new(cause).into();
     assert_eq!(phone.open(log.nas()), Ok(reject));
     network.assert_released();

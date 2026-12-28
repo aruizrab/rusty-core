@@ -46,7 +46,7 @@ use alloc::{
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
-    AnsweredRequests, Arrival, Request, RequestId, SupiOrSuci,
+    AnsweredRequests, Arrival, RecoveryTime, Request, RequestId, SupiOrSuci,
     nausf::{
         self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation, ContinueEap,
         EapStep, Method,
@@ -87,8 +87,8 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ausf {
     config: Config,
-    /// The number of the next request to the UDM.
-    next_request: u64,
+    /// The number of the next request. `None` before the first input.
+    next_request: Option<u64>,
     /// Requests of AMFs for which the UDM was asked.
     waiting: BTreeMap<RequestId, Waiting>,
     /// Authentications that wait for the phone's answer.
@@ -124,7 +124,7 @@ impl Ausf {
     pub fn new(config: Config) -> Self {
         Self {
             config,
-            next_request: 0,
+            next_request: None,
             waiting: BTreeMap::new(),
             contexts: Contexts::default(),
             answered: AnsweredRequests::default(),
@@ -137,9 +137,12 @@ impl Ausf {
         self.waiting.is_empty() && self.contexts.is_empty()
     }
 
+    /// Names a request, and the context that comes from it. An AUSF that restarted uses none of
+    /// its former life again, which others still know.
     fn next_request(&mut self) -> RequestId {
-        let id = RequestId(self.next_request);
-        self.next_request += 1;
+        let next = self.next_request.get_or_insert_default();
+        let id = RequestId(*next);
+        *next += 1;
         id
     }
 
@@ -155,7 +158,7 @@ impl Ausf {
                 return;
             }
         };
-        match self.answered.receive(from, id, &message, ctx.now()) {
+        match self.answered.receive(from, id, ctx.now()) {
             Arrival::New => {}
             Arrival::Open => {
                 ctx.emit(|| Event::Ignored);
@@ -591,6 +594,8 @@ impl Node for Ausf {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_, Self>) {
+        let first = RecoveryTime::at(ctx.now()).first_number();
+        self.next_request.get_or_insert(first);
         match input {
             Input::Start => {}
             Input::Message { from, message } => match message {

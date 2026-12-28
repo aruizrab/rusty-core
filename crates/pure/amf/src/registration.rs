@@ -29,6 +29,7 @@ use crate::{
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
     phones::{Question, Registration, Repaired, Request, Step},
+    reachability::for_phones,
     refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
 };
@@ -159,6 +160,7 @@ impl Amf {
         // Before the phone has the new connection, so that nothing of the old one gets there.
         let messages = old.map(|old| self.leave_connection(old, ctx));
         self.phones.resume(id, tmsi?);
+        self.is_back(id, ctx);
         ctx.emit(|| Event::Recognized(id));
         for message in messages.into_iter().flatten() {
             self.hold(id, message, ctx);
@@ -175,7 +177,10 @@ impl Amf {
         key_set: u8,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        if request.kind == RegistrationKind::MobilityUpdate {
+        if matches!(
+            request.kind,
+            RegistrationKind::MobilityUpdate | RegistrationKind::PeriodicUpdate
+        ) {
             return self.update_registration(id, request, key_set, ctx);
         }
         let request = match self.accept_request(request, Some(key_set), false) {
@@ -519,6 +524,7 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
+                        self.keep_subscribed_limit(id, data.ue_ambr);
                         let slices = data.slices;
                         if let Some(nssf) = self.config.nssf {
                             return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
@@ -593,6 +599,7 @@ impl Amf {
         let operation = RegisterAmf {
             supi,
             guami: self.config.guami,
+            recovery_time: self.recovery_time,
         };
         let question = |id| nudm::Message::RegisterAmf(sbi::Request { id, operation }).into();
         self.ask(id, self.config.udm, question, ctx);
@@ -733,6 +740,7 @@ impl Amf {
         }
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
+        self.ask_policy(id, &registration.allowed_slices, ctx);
         let step = Step::Accepted {
             request,
             registration,
@@ -802,8 +810,7 @@ impl Amf {
             allowed_slices: Some(registration.allowed_slices.clone()),
             refused_slices: request.refused_slices.clone(),
             sessions: supi.map(|supi| self.sessions.of(supi).into_iter().collect()),
-            // The AMF does not watch whether phones are still there, so they need not say so.
-            periodic_update_timer: Some(nas::Timer::Deactivated),
+            periodic_update_timer: Some(for_phones(self.config.periodic_update)),
         })
     }
 
@@ -827,8 +834,8 @@ impl Amf {
 pub(crate) fn registration_asked_for(request: &RegistrationRequest) -> Result<(), GmmCause> {
     match request.kind {
         RegistrationKind::Initial => Ok(()),
-        // The AMF does not know the phone, or periodic updates, which are not implemented. With
-        // this cause, the phone registers from the start (§5.5.1.3.5).
+        // The AMF does not know the phone. With this cause, it registers from the start
+        // (§5.5.1.3.5).
         RegistrationKind::MobilityUpdate | RegistrationKind::PeriodicUpdate => {
             Err(GmmCause::UeIdentityCannotBeDerived)
         }

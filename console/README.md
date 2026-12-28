@@ -1,11 +1,11 @@
 # Web console
 
-A page that shows what happened in a run, and later also operates a live core. [How to use it](../docs/console.md) is on another page.
+A page that shows what happened in a run, and runs scenarios on a core in the browser. [How to use it](../docs/console.md) is on another page.
 [ADR 19](../docs/adr/0019-web-console.md) says how it is built and why, and [Style](../docs/style/README.md) how it looks.
 
 ## Work on it
 
-You need [Node.js](https://nodejs.org) 22.18 or newer, but not Rust.
+You need [Node.js](https://nodejs.org) 22.18 or newer, and Rust only for the core in the browser.
 
 ```sh
 npm ci            # Install the packages in package-lock.json.
@@ -15,13 +15,17 @@ npm run check     # What CI checks: format, lints, types, no HTML set directly, 
 npm run build     # Write the page to dist/.
 ```
 
-`dist/` is all that a server needs. Its addresses are relative, so it works in any directory.
+`dist/` is all that a server needs. Its addresses are relative, so it works in any directory. To run scenarios, it also needs the
+[core for a browser](../docs/browser.md) in `core/`. Each build and each start of `npm run dev` empties `dist/`, so add it afterwards:
+`../scripts/build-browser.sh dist/core`. [`build-site.sh`](../scripts/build-site.sh) builds the whole website, with both.
 
 - `src/run` reads a run and answers questions about it. It knows nothing of the page. `src/state.ts` holds what is on the screen, and `src/ui`
   draws it. The files are read in a worker, which hands the columns over to the page.
+- `src/core` speaks the [control API](../docs/control-api.md) with a core. `browser.ts` reaches the one in the page. `live.ts` keeps it a little ahead of
+  the playback, and hands its events in pieces to the worker, which reads them as it does a recorded run.
 - `src/canvas` is the network with its playback. It takes only a run, so another page can show it alone: `showNetwork` in
   `network.js`, with `network.css`, `worker.js` and the tokens of [Style](../docs/style/README.md). It takes the element,
-  the files as `{ name, parquet }` or `{ name, jsonl }`, and the name of the phone to follow first.
+  the files as `{ name, parquet }` or `{ name, jsonl }` with a `File` each, and the name of the phone to follow first.
 - `example` is a small run that the page offers and the tests read. After a change of the tables, record it again and copy
   `events.parquet`, `events.jsonl` and `manifest.json`: `cargo run -- sim console/example/scenario.yaml runs/example`.
 - `src/generated` has the messages of the [control API](../crates/portable/control/proto), made from its definition by

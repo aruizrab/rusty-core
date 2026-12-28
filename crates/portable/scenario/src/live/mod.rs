@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
-    self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_slices, check_tables,
-    present, table_formats, word,
+    self, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update, check_slices,
+    check_tables, other_than_usual, present, table_formats, word,
 };
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
 
@@ -40,6 +40,9 @@ pub struct Configuration {
     pub slices: Vec<Snssai>,
     /// Encryption of NAS signaling.
     pub ciphering: Ciphering,
+    /// How often a phone without a connection says that it is still there, if not as often as
+    /// usual.
+    pub periodic_update: Option<Duration>,
     /// Where gNBs connect to the AMF.
     pub n2: N2,
     /// The address at which the UPF gets the packets of gNBs.
@@ -133,6 +136,9 @@ pub struct LiveCapture {
     pub user_packets: bool,
     /// How many octets the files of a recording may have. It ends there.
     pub size_limit: u64,
+    /// Whether events may be missing if they come faster than they are recorded. Otherwise the core
+    /// waits.
+    pub allow_gaps: bool,
 }
 
 /// A size in a configuration.
@@ -176,6 +182,8 @@ struct NetworkFile {
     slices: Spanned<Vec<Spanned<Snssai>>>,
     #[serde(default, deserialize_with = "word")]
     ciphering: Ciphering,
+    #[serde(default, deserialize_with = "present")]
+    periodic_update: Option<Spanned<Time>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -235,6 +243,8 @@ struct CaptureFile {
     user_packets: bool,
     #[serde(default, deserialize_with = "present")]
     size_limit_mib: Option<Spanned<Mebibytes>>,
+    #[serde(default)]
+    allow_gaps: bool,
 }
 
 impl Configuration {
@@ -260,7 +270,7 @@ impl Configuration {
             problems.repeats(
                 each.map(|address| (address.referenced, address.value.to_canonical()))
                     .collect(),
-                |address, line| format!("the address {address} is already on line {line}"),
+                |address, place| format!("the address {address} is already {place}"),
             );
         }
         if let Some(address) = &file.n3.address {
@@ -280,7 +290,7 @@ impl Configuration {
                 .clone()
                 .map(|interface| (interface.referenced, interface.value.0))
                 .collect(),
-            |_, line| format!("this interface is already on line {line}"),
+            |_, place| format!("this interface is already {place}"),
         );
         for interface in interfaces {
             if interface.value.0 == Interface::N1 {
@@ -305,13 +315,17 @@ impl Configuration {
             let message = "`size_limit_mib` has to be at least 1".to_owned();
             problems.add(limit.referenced, message);
         }
+        check_periodic_update(file.network.periodic_update.as_ref(), &mut problems);
         problems.into_result()?;
         Ok(file.into_configuration())
     }
 }
 
+/// The version of the format of these files, which is not the one of scenarios.
+const FORMAT: u32 = 1;
+
 /// Reports a version of the file format that this program does not know.
-fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
+pub(crate) fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
     let found = format.value;
     if found != FORMAT {
         let message =
@@ -342,7 +356,7 @@ fn check_gnbs(gnbs: &Spanned<Vec<GnbFile>>, core: Ipv4Addr, problems: &mut Probl
     let ids = gnbs.value.iter();
     problems.repeats(
         ids.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
-        |id, line| format!("gNB {id} is already on line {line}"),
+        |id, place| format!("gNB {id} is already {place}"),
     );
     for gnb in &gnbs.value {
         for address in &gnb.addresses.value {
@@ -411,6 +425,7 @@ impl File {
             plmn: self.network.plmn,
             slices,
             ciphering: self.network.ciphering,
+            periodic_update: other_than_usual(self.network.periodic_update),
             n2: N2 {
                 addresses: addresses.unwrap_or_else(|| vec![LOCAL.into()]),
                 sctp: self.n2.sctp,
@@ -430,6 +445,7 @@ impl File {
                 real_identities: self.capture.real_identities,
                 user_packets: self.capture.user_packets,
                 size_limit: u64::from(limit.map_or(SIZE_LIMIT_MIB, |limit| limit.value.0)) << 20,
+                allow_gaps: self.capture.allow_gaps,
             },
         }
     }

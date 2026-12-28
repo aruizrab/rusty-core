@@ -20,12 +20,19 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     /// answer is nothing.
     fn sending(&mut self, sending: &Sending<'_, N::Message>) -> Vec<Interference<N::Message>>;
 
-    /// When it wants to act next. That comes before every input at the same time.
+    /// When it wants to act next. That comes before every input at the same time, unless
+    /// [`Hook::gives_way`].
     fn next_time(&self) -> Option<Time>;
 
+    /// Whether what it wants to do next comes after every input at the same time, also those
+    /// that only come up then.
+    fn gives_way(&self) -> bool {
+        false
+    }
+
     /// It is time to act. [`Hook::next_time`] must move on with each call, or the run stands
-    /// still.
-    fn act(&mut self, now: Time) -> Option<Action<N>>;
+    /// still. What it does can depend on the state of the nodes.
+    fn act(&mut self, now: Time, nodes: &dyn Nodes<N>) -> Option<Action<N>>;
 
     /// Whether it wants to see every event. This answer must never change, because nodes only
     /// report to somebody who listens.
@@ -33,7 +40,8 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
         false
     }
 
-    /// Something happened. This includes what the hook did, but not its own reports.
+    /// Something happened. This includes what the hook did, but not what it says in
+    /// [`Hook::report`].
     fn observe(&mut self, _event: &RunEvent<'_, N::Message, N::Timer, N::Event>) {}
 
     /// The next moment for [`Hook::report`].
@@ -50,6 +58,12 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
     fn report(&mut self) -> Vec<Report<N::Event>> {
         Vec::new()
     }
+}
+
+/// The nodes of a simulation, for those who only look at them.
+pub trait Nodes<N> {
+    /// The state of a node, if there is one with this number.
+    fn node(&self, id: NodeId) -> Option<&N>;
 }
 
 /// What a hook says about a node.
@@ -100,15 +114,34 @@ pub enum Tampering<M> {
     Duplicate(Duration),
 }
 
-/// Something that happens to a node, and not to a message.
+/// Something that a hook does at a moment of its own.
 #[derive(Clone)]
-pub struct Action<N: Node> {
-    /// The number of the fault, for whoever watches.
-    pub fault: u32,
-    /// The node.
-    pub node: NodeId,
-    /// What happens to it.
-    pub event: Incident<N>,
+pub enum Action<N: Node> {
+    /// It does something to a node.
+    Strike {
+        /// The number of the fault, for whoever watches.
+        fault: u32,
+        /// The event that led to it, if there is one.
+        cause: Option<EventId>,
+        /// The node.
+        node: NodeId,
+        /// What happens to it.
+        event: Incident<N>,
+    },
+    /// It says something. Unlike those of [`Hook::report`], it sees this event itself, and so
+    /// learns its number.
+    Report(Report<N::Event>),
+    /// It sends a message in the name of a node, which need not exist.
+    Send {
+        /// The event that led to it, if there is one.
+        cause: Option<EventId>,
+        /// The sender.
+        from: NodeId,
+        /// The receiver.
+        to: NodeId,
+        /// The message.
+        message: N::Message,
+    },
 }
 
 /// What a fault does to a node.
@@ -140,7 +173,7 @@ impl<N: Node> Hook<N> for () {
         None
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<N>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<N>) -> Option<Action<N>> {
         None
     }
 }

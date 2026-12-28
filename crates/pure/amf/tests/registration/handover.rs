@@ -15,7 +15,7 @@ use rusty_core_codec::{
         UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
     },
     sbi::{
-        Request,
+        RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
             self, Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
@@ -118,6 +118,7 @@ fn stays() -> Result<Updated, UpdateError> {
         error: Error::HandoverRefused,
         nas: None,
         gnb: Some(ToGnb::DoNotHandOver(Transfer(vec![9]))),
+        recovery_time: RecoveryTime::ZERO,
     })
 }
 
@@ -706,7 +707,7 @@ fn a_phone_with_new_keys_moves_with_a_key_from_them() {
     let mut new = offer_new_keys(&mut network, &mut old, &asked);
     network.uplink(protected(&mut new, SecurityModeComplete::default()));
 
-    let k_gnb = KGnb::derive(&k_amf(), 0);
+    let k_gnb = KGnb::derive(&new_k_amf(), 0);
     // While the phone stays, its gNB still has the old key.
     for _ in 0..2 {
         let request = prepare(&mut network);
@@ -731,7 +732,7 @@ fn a_phone_with_new_keys_moves_with_a_key_from_them() {
         panic!("unexpected {:?}", log.n2);
     };
     assert!(!request.has_new_key);
-    let next_hop = NextHop::first(&k_amf(), &k_gnb).next(&k_amf());
+    let next_hop = NextHop::first(&new_k_amf(), &k_gnb).next(&new_k_amf());
     let security = &request.security_context;
     assert_eq!(security.chaining_count.get(), 2);
     assert_eq!(security.next_hop.as_bytes(), next_hop.as_bytes());
@@ -911,6 +912,7 @@ fn a_handover_copes_with_changes() {
         error: Error::ContextNotFound,
         nas: None,
         gnb: None,
+        recovery_time: RecoveryTime::ZERO,
     });
     let answers = [gone, for_gnb(ToGnb::SetUp(Transfer(vec![2])))];
     let log = answer_all(&mut network, &asked, answers);

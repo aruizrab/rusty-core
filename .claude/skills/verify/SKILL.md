@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Check a change to Rusty Core by running the program and trying to break it: sim, validate, scenarios and recorded datasets. Use for any change to what the program does, prints or records, but not for docs, tests or CI alone. For the command run use verify-run, for pages in a browser verify-web."
+description: "Check a change to Rusty Core by running the program and trying to break it: sim, validate, scenarios and recorded datasets. Use for any change to what the program does, prints or records, but not for docs, tests or CI alone. For the command run use verify-run, for the command serve verify-serve, for pages in a browser verify-web."
 ---
 
 Tests show that the code does what its author thought of. This is about the rest: use the program as a stranger would.
@@ -16,7 +16,7 @@ core=$PWD/target/release/rusty-core
 out=$(mktemp -d)
 "$core" sim scenarios/one-ping.yaml "$out/ping" | tail -n 5
 "$core" validate scenarios/one-ping.yaml                                 # Says that it is valid, and exits with 0.
-sed 's/^format: 1/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
+sed 's/^format: 2/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
 "$core" validate "$out/bad.yaml"                                         # Says what is wrong and where, and exits with 1.
 ```
 
@@ -53,12 +53,12 @@ Start with what the change is about, and take what fits:
 - **Files:** empty, binary, a directory, missing, a directory for the recording that exists or cannot be written.
 - **Timing:** two things at the same moment, the opposite order, something again while it still goes on, an end in the
   middle of it.
-- **Faults:** lose, delay or repeat each message that the change needs, with `faults:`. Restart a node halfway. To hit
-  one message, take its time from a run without faults, and write `at: 10400ms, for: 1ms` with `interface`, `from` and
-  `to`. gNBs and the core do not repeat or reorder messages on N2 by themselves, so say so if a problem needs that.
+- **Faults:** lose, delay or repeat each message that the change needs, with steps of the timeline. Restart a node halfway. To hit
+  one message, take its time from a run without faults, and write `at: 10400ms, for: 1ms` and `interface`, `from` and
+  `to` in `who`. gNBs and the core do not repeat or reorder messages on N2 by themselves, so say so if a problem needs that.
 - **Together:** the change with groups, traffic, moving phones and misbehaving phones, as in
-  `scenarios/first-dataset.yaml` and `scenarios/moving-phones.yaml`. The timeline cannot name a phone of a group, but
-  a group with `count: 1` is one phone.
+  `scenarios/first-dataset.yaml` and `scenarios/moving-phones.yaml`. A step can name
+  a group or one of its phones, such as `meters-3`.
 - **Off:** without the new option, everything is as before.
 - **Interrupted:** `timeout --preserve-status -s INT 0.1 "$core" sim ...` with a run that takes longer, and output
   into a closed pipe, such as `| head -n 1`.

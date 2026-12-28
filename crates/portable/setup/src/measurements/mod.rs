@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Message, Timer,
-    core::{AMF, SMF, UPF},
+    core::{AMF, SMF},
 };
 use count::{Counter, Gauge, Now, Times};
 use handovers::Handovers;
@@ -202,7 +202,8 @@ pub(crate) struct Measurements {
     clock: Clock,
     amf: Registrations,
     smf: Sessions,
-    upf: Traffic,
+    /// For each UPF.
+    upfs: BTreeMap<NodeId, Traffic>,
     gnbs: Handovers,
 }
 
@@ -230,9 +231,14 @@ impl Clock {
 
 impl Measurements {
     /// Measures each interval of `every`. The last one ends at `stop`, if that is planned.
-    pub(crate) fn new(slices: &[Snssai], every: Duration, stop: Option<Duration>) -> Self {
+    pub(crate) fn new(
+        slices: &[Snssai],
+        upfs: impl Iterator<Item = NodeId>,
+        every: Duration,
+        stop: Option<Duration>,
+    ) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
-        // Slices that nobody asks for have values too, all of them 0.
+        // Slices that nobody asks for and UPFs that nobody uses have values too, all of them 0.
         Self {
             clock: Clock {
                 every: nanos(every),
@@ -243,6 +249,7 @@ impl Measurements {
                 slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).collect(),
                 ..Sessions::default()
             },
+            upfs: upfs.map(|upf| (upf, Traffic::default())).collect(),
             ..Self::default()
         }
     }
@@ -277,8 +284,9 @@ impl Measurements {
         self.smf.close(start, end, &mut |what, part, value| {
             add(SMF, what, part, value);
         });
-        self.upf
-            .close(&mut |what, part, value| add(UPF, what, part, value));
+        for (upf, traffic) in &mut self.upfs {
+            traffic.close(&mut |what, part, value| add(*upf, what, part, value));
+        }
         self.gnbs.close(&mut add);
         reports
     }
@@ -304,13 +312,14 @@ impl Measurements {
                 if let Message::Nsmf(nsmf::Message::CreateSmContextResponse(answer)) =
                     message.without_keys()
                 {
-                    let result = answer.result.map_err(|refusal| refusal.error);
+                    let created = answer.result.map(|created| created.context);
+                    let result = created.map_err(|refusal| refusal.error);
                     self.smf.answered(answer.id, result, now);
                 }
             }
-            (EventKind::Sent { message, .. }, UPF) => {
+            (EventKind::Sent { message, .. }, node) if let Some(upf) = self.upfs.get_mut(&node) => {
                 if let Message::N3(datagram) = message.without_keys() {
-                    self.upf.sent.add(&datagram, now);
+                    upf.sent.add(&datagram, now);
                 }
             }
             (EventKind::Input(Input::Message { message, .. }), SMF) => {
@@ -318,9 +327,11 @@ impl Measurements {
                     self.smf.received(&message, now);
                 }
             }
-            (EventKind::Input(Input::Message { message, .. }), UPF) => {
+            (EventKind::Input(Input::Message { message, .. }), node)
+                if let Some(upf) = self.upfs.get_mut(&node) =>
+            {
                 if let Message::N3(datagram) = message.without_keys() {
-                    self.upf.received.add(&datagram, now);
+                    upf.received.add(&datagram, now);
                 }
             }
             // What the node counted goes on in the measurements, but what it had is gone.

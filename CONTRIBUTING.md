@@ -9,14 +9,27 @@ an approach in an issue before writing a large change.
    [Tracking](docs/tracking.md) explains labels, status and when to comment.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
-   say `Closes #N`.
-4. Get the checks green.
+   say `Closes #N`. A draft gets only the quick checks.
+4. Get the checks green. All of them run once the pull request is ready for review.
 5. If the change alters what the program does, run it and try to break it. Then an
    agent that did not write it does the same. [Trying a change](docs/trying.md) says how.
 6. An independent reviewer that did not work on the change
    [reviews it](docs/review.md). Resolve every comment.
 7. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
    pushes to `main` directly.
+
+## Build and run
+
+You need Git, [rustup](https://rustup.rs) and a C linker, such as the one in `build-essential` on Ubuntu. Rustup
+installs the right version of Rust on first use. With that, the first build takes a minute or more and about 3 GB.
+
+```sh
+git clone https://github.com/aruizrab/rusty-core.git
+cd rusty-core
+cargo run -- sim scenarios/one-ping.yaml runs/first
+```
+
+In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo run --release --` for large runs.
 
 ## What a change needs
 
@@ -69,17 +82,20 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
+scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
 scripts/check-repeatable.sh   # Needs Node.js and wasm-bindgen-cli.
 scripts/check-browser.sh      # The same, and Chrome or Chromium.
-scripts/check-site.sh         # After changing the landing page. Needs the same.
+scripts/check-site.sh         # After changing the landing page or the console. Needs the same, and npm.
 scripts/check-wireshark.sh    # After changing the codec. Needs tshark.
 scripts/check-capture.sh      # After changing what a run records. Needs tshark.
 scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
+scripts/check-skill.sh        # After changing user documentation or the skill. Needs Python with duckdb.
 scripts/fuzz.sh               # After changing the codec, SCTP, the AMF or the UPF. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
 scripts/build-release-image.sh # After changing the Dockerfile or the script. Needs Docker, skopeo and archives of a release.
@@ -136,6 +152,9 @@ allowed in [`deny.toml`](deny.toml) and have no open advisory. Versions are
 locked in `Cargo.lock`, GitHub Actions are pinned by commit, and Dependabot
 proposes updates weekly. Packages from npm follow the same rules, with
 `console/package-lock.json` and [checks of their own](console/README.md#packages).
+
+The code of a dependency runs with your rights when you build. So let a new or updated one run first in CI or
+with `scripts/isolated.sh`, as [Running the code of dependencies](docs/dependencies.md) says.
 
 If the license is not on that list, the maintainer decides. Before you ask, add the
 dependency on your branch and run `cargo deny --all-features check licenses`, so that

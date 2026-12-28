@@ -11,7 +11,7 @@ use rusty_core_codec::{
         SessionToModify, SessionToSetUp, Transfer, UeContextReleaseRequest,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, Error, N1N2MessageTransfer, Transferred},
         nausf,
         nsmf::{self, NotifySmContextStatus, ToGnb},
@@ -66,6 +66,7 @@ fn with_nas(gnb: impl Into<Option<ToGnb>>) -> N1N2MessageTransfer {
         gnb: gnb.into(),
         skip_if_idle: false,
         notify: None,
+        recovery_time: RecoveryTime::ZERO,
     }
 }
 

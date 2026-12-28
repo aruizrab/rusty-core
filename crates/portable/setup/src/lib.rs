@@ -2,7 +2,8 @@
 //!
 //! [`Simulation::new`] turns a scenario into nodes that are ready to run. All
 //! of them are of the type [`AnyNode`], which joins the state machines of the
-//! core, the radio and the phones. A [`Timeline`] tells the phones what to do.
+//! core, the radio and the phones. [`Between`] tells the phones what to do.
+//! [`Simulation::change`] adds phones and steps while it runs.
 //!
 //! A scenario does not contain keys, only the seed from which both sides get
 //! them: the simulated phone through [`SimKeys::derive`], and the core through
@@ -13,23 +14,28 @@
 //! [`LiveCore::new`] builds the same core for radios outside, from a configuration and a file
 //! with keys. Nothing in it follows from a seed.
 
+mod antennas;
 mod between;
 mod ciphering;
 mod core;
+mod expected;
 mod faults;
 mod home_network;
 mod keys;
 mod live;
 mod measurements;
 mod nodes;
+mod pairs;
 mod simulation;
 mod subscribers;
 mod timeline;
 mod user_plane;
 
+pub use antennas::{Antenna, Reach, antennas};
 pub use between::Between;
 pub use ciphering::nas_ciphering;
 pub use core::{AMF, INTERNET, UPF};
+pub use expected::Expected;
 use faults::Faults;
 pub use home_network::home_network_key;
 pub use keys::SimKeys;
@@ -38,4 +44,4 @@ pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
 pub use simulation::{SetupError, Simulation, signaling_address};
 pub use subscribers::subscribers;
-pub use timeline::{NoEvent, StepDue, Timeline};
+pub use timeline::{Change, StepEvent, StepName, TIMELINE, TIMELINE_NAME};

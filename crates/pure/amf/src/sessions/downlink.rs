@@ -45,10 +45,14 @@ impl Amf {
             gnb,
             skip_if_idle,
             notify,
+            recovery_time,
         } = request.operation;
+        let is_former = self.is_from_former_life(smf, recovery_time, ctx);
         // This is checked now and not when the message is sent, because the SMF may give
         // the session up while the message waits, such as one that refuses the session.
         let owner = match self.phones.reach(supi) {
+            // It means a session that is gone, and not the one that now has its number.
+            _ if is_former => Err(namf::Error::ContextNotFound),
             Reach::Unknown => Err(namf::Error::ContextNotFound),
             Reach::Registering(_) | Reach::Accepted(_) => Err(namf::Error::RegistrationOngoing),
             Reach::Idle | Reach::ChangingKeys(_) | Reach::HandingOver(_) | Reach::Registered(_) => {
@@ -93,8 +97,8 @@ impl Amf {
         let route = self.sessions.route(supi, session);
         let waiting = route.filter(|route| route.state == State::Asked(id));
         match (waiting, result) {
-            (Some(mut route), Ok(context)) => {
-                route.state = State::Known(context);
+            (Some(mut route), Ok(created)) => {
+                route.state = State::Known(created.context);
                 self.sessions.insert(supi, session, route);
                 // The phone can have lost the slice while the SMF made the context.
                 if let Some(id) = self.phones.id_of(supi) {
@@ -112,7 +116,10 @@ impl Amf {
                 }
             }
             // The phone does not want this session any more.
-            (None, Ok(context)) => self.release_context(Owner { smf, context }, ctx),
+            (None, Ok(created)) => {
+                let context = created.context;
+                self.release_context(Owner { smf, context }, ctx);
+            }
             (None, Err(_)) => {}
         }
     }
@@ -139,8 +146,7 @@ impl Amf {
         let id = self.phones.id_of(supi);
         if let Some(id) = id.filter(|id| self.phones.is_waiting_to_move(*id, response.id)) {
             if is_gone && self.sessions.is_current(supi, session, owner) {
-                self.sessions.remove(supi, session);
-                ctx.emit(|| Event::SessionReleased { supi, session });
+                self.session_lost(supi, session, ctx);
             }
             let about = (response.id, session);
             if self.phones.path_switch(id).is_some() {
@@ -177,11 +183,12 @@ impl Amf {
         };
         let (Updated { nas, gnb }, error) = match result {
             Ok(updated) => (updated, None),
-            Err(UpdateError { error, nas, gnb }) => (Updated { nas, gnb }, Some(error)),
+            Err(UpdateError {
+                error, nas, gnb, ..
+            }) => (Updated { nas, gnb }, Some(error)),
         };
         if error == Some(nsmf::Error::ContextNotFound) {
-            self.sessions.remove(supi, session);
-            ctx.emit(|| Event::SessionReleased { supi, session });
+            self.session_lost(supi, session, ctx);
         }
         if nas.is_some() || gnb.is_some() {
             let gnb = gnb.map(|command| GnbPart {
@@ -426,8 +433,7 @@ impl Amf {
                         slice: *slice,
                         transfer: transfer.clone(),
                     }],
-                    // The subscription does not say how much a phone may send.
-                    ue_ambr: None,
+                    ue_ambr: self.limit_for_session(id),
                 };
                 (Task::SetUp, request.into())
             }

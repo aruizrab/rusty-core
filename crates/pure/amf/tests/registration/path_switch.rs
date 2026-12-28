@@ -12,7 +12,7 @@ use rusty_core_codec::{
         UeSecurityCapabilities,
     },
     sbi::{
-        Request,
+        RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
             Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
@@ -81,6 +81,7 @@ const fn failed(gnb: Option<ToGnb>) -> Result<Updated, UpdateError> {
         error: Error::SystemFailure,
         nas: None,
         gnb,
+        recovery_time: RecoveryTime::ZERO,
     })
 }
 
@@ -348,7 +349,7 @@ fn a_phone_with_new_keys_gets_a_key_from_them() {
     let mut new = offer_new_keys(&mut network, &mut old, &asked);
     network.uplink(protected(&mut new, SecurityModeComplete::default()));
 
-    let k_gnb = KGnb::derive(&k_amf(), 0);
+    let k_gnb = KGnb::derive(&new_k_amf(), 0);
     let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
     let log = answer_all(&mut network, &log, [done(1), done(2)]);
     let answer = acknowledged(&log);
@@ -364,6 +365,11 @@ fn a_phone_with_new_keys_gets_a_key_from_them() {
     let answer = acknowledged(&log);
     assert!(!answer.has_new_key);
     assert_eq!(answer.security_context.chaining_count.get(), 2);
+    let next_hop = NextHop::first(&new_k_amf(), &k_gnb).next(&new_k_amf());
+    assert_eq!(
+        answer.security_context.next_hop.as_bytes(),
+        next_hop.as_bytes()
+    );
 }
 
 /// What an SMF has for the phone waits until the new gNB has its answer.

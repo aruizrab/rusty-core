@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use rusty_core_node::{EventId, Time};
+use rusty_core_node::{EventId, HideKeys, RunEvent, Time};
 use rusty_core_scenario::{LiveCapture, Scenario, TableFormat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,46 @@ pub struct Parent {
     pub snapshot: String,
     /// Up to when the two are the same.
     pub until: Moment,
+}
+
+/// Events in a row that were not recorded, because the run did not wait for that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Missing {
+    /// The first of them.
+    first_event: EventId,
+    last_event: EventId,
+    /// How many there are. Those between the first and the last that have measurements are recorded.
+    events: u64,
+    /// When the first and the last happened, in nanoseconds.
+    from_ns: Time,
+    until_ns: Time,
+}
+
+impl Missing {
+    /// Only this event is missing.
+    #[must_use]
+    pub const fn new<M: HideKeys, T, E>(event: &RunEvent<'_, M, T, E>) -> Self {
+        Self {
+            first_event: event.id,
+            last_event: event.id,
+            events: 1,
+            from_ns: event.time,
+            until_ns: event.time,
+        }
+    }
+
+    /// The last of them.
+    #[must_use]
+    pub const fn last_event(&self) -> EventId {
+        self.last_event
+    }
+
+    /// This event is missing too. It came after those before.
+    pub const fn add<M: HideKeys, T, E>(&mut self, event: &RunEvent<'_, M, T, E>) {
+        self.last_event = event.id;
+        self.until_ns = event.time;
+        self.events += 1;
+    }
 }
 
 /// The content of `manifest.json`. Nothing in it may depend on where or when the
@@ -65,6 +105,9 @@ pub(crate) struct Manifest {
     /// Where somebody stopped it, if that was before the scenario ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stopped: Option<Moment>,
+    /// Which events are missing, if any are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) missing: Vec<Missing>,
     tables: Tables,
     /// Every other file of the dataset, by name.
     files: BTreeMap<&'static str, FileEntry>,
@@ -119,6 +162,7 @@ impl Manifest {
             hidden_user_packets: false,
             parent: None,
             stopped: None,
+            missing: Vec::new(),
             tables: Tables {
                 schema: tables::SCHEMA,
                 parquet_writer: (formats.contains(&TableFormat::Parquet))

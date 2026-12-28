@@ -1,0 +1,48 @@
+# Format 2, planned in docs/adr/0020-one-timeline.md and 0021-phone-profiles.md. No version reads this file yet.
+#
+# One phone registers, rests, streams, changes its gNB while it streams, browses a little and leaves.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 500, y: 0}
+
+phones:
+  anna:
+    supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 1s # And no traffic yet.
+    mobility: {model: still}
+    area: {from: {x: 50, y: 30}, to: {x: 50, y: 30}}
+
+timeline:
+  join:   {at: 1s, who: anna, do: register}
+  stream: {after: join, wait: 1min, who: anna, do: change_traffic, traffic: {video: {every: 1s, uplink: {packets: 5, octets: 60}, downlink: {packets: 200, octets: 1358}}}}
+  walk:   {after: stream, wait: 10s, who: anna, do: move, to: {x: 450, y: 30}, speed: 5km/h} # 400 m, almost 5 minutes.
+  browse: {after: walk, wait: 6min, who: anna, do: change_traffic, traffic: {pages: {every: {each_time: {average: 20s}}, uplink: {size: 2kB}, downlink: {size: 135kB}}}}
+  leave:  {after: browse, wait: 2min, who: anna, do: switch_off}
+
+expect:
+  moves: {after: walk, within: 6min, event: {kind: reported, node: anna, name: HandedOver}}
+  leaves: {who: anna, is: away}
+
+capture:
+  interfaces: [n1, n2, n3, xn]
+  export_keys: true
+
+stop:
+  at: 10min

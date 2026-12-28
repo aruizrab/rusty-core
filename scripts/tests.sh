@@ -45,7 +45,7 @@ milestones() { # text below the heading
 expect "milestones end at the next chapter" $'One: Text\nTwo: More' "$(milestones 'Intro\n\n### One\n\nText\n\n### Two\n\nMore\n')"
 expect "a relative link in a milestone is refused" refused "$(milestones '\n### One\n\n[here](x.md)\n')"
 expect "a file without milestones is refused" refused "$(milestones 'Intro\n')"
-expect "the milestones in the goals can be copied" 15 "$(scripts/sync-milestones.sh --print | wc -l)"
+expect "the milestones in the goals can be copied" 28 "$(scripts/sync-milestones.sh --print | wc -l)"
 # shellcheck disable=SC2317,SC2329 # The script under test calls it.
 gh() { # stands in for GitHub, which has the first milestone and one that is not in the file
   if [[ $* == *per_page* ]]; then
@@ -60,10 +60,20 @@ export calls
 export -f gh
 synced=$(GH_REPO=a/b scripts/sync-milestones.sh)
 unset -f gh
-expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,14 -X POST repos/a/b/milestones" \
+expect "a milestone is updated if it exists and created if not" "1 -X PATCH repos/a/b/milestones/7,27 -X POST repos/a/b/milestones" \
   "$(sort "$calls" | uniq -c | sed 's/^ *//' | paste -sd ,)"
 expect "a milestone that is not in the file is reported" "::warning::Old is not in docs/goals.md. Was it renamed there?" "$(grep :: <<<"$synced")"
 rm "$goals" "$calls"
+
+# scripts/prepare-release.sh changes it in all of them.
+named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
+version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)
+expect "the pages that say how to get a release name the same one" "docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
+  "$(named docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
+# prepare-release.sh changes the address of such a link, but not its text.
+expect "no link to the documentation of a release has the version in its text" "" \
+  "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
+expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks

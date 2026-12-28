@@ -90,7 +90,8 @@ fn run(yaml: &str) -> (Log, BTreeMap<String, NodeId>, [usize; 2]) {
     simulation.sim.run_until(end, &mut log);
     let names = simulation.names.iter();
     let names = names.map(|(node, name)| (name.clone(), *node)).collect();
-    let expected = [&simulation.registered_at_end, &simulation.unpredictable];
+    let expected = simulation.expected();
+    let expected = [&expected.registered, &expected.unpredictable];
     (log, names, expected.map(BTreeSet::len))
 }
 
@@ -132,8 +133,8 @@ fn phones_follow_the_slices_that_go_away_and_come_back() {
 /// The operator's decisions outlive the program.
 #[test]
 fn slices_stay_away_when_the_nssf_restarts() {
-    let crash = "faults:\n  crash: {at: 3500ms, do: restart, node: nssf}\n";
-    let (log, ..) = run(&format!("{OUTAGES}{crash}"));
+    let crash = "timeline:\n  crash: {at: 3500ms, do: restart, who: nssf}";
+    let (log, ..) = run(&OUTAGES.replacen("timeline:", crash, 1));
     let (undisturbed, ..) = run(OUTAGES);
     assert_eq!(log.refused, undisturbed.refused);
     assert_eq!(log.registered, undisturbed.registered);
@@ -142,9 +143,8 @@ fn slices_stay_away_when_the_nssf_restarts() {
 /// The NSSF still chooses slices for an AMF whose reports got lost, but cannot say which there are.
 #[test]
 fn a_lost_report_ends_no_registration() {
-    let lost =
-        "faults:\n  lost: {at: 0s, do: drop, interface: sbi, from: amf, to: nssf, count: 3}\n";
-    let (log, ..) = run(&format!("{OUTAGES}{lost}"));
+    let lost = "timeline:\n  lost: {at: 0s, do: drop, who: {interface: sbi, from: amf, to: nssf}, count: 3}";
+    let (log, ..) = run(&OUTAGES.replacen("timeline:", lost, 1));
     assert_eq!((log.registered, log.rejected), (10, 0));
     assert_eq!((log.changes, log.lost_sessions), Default::default());
 }
@@ -167,7 +167,7 @@ fn a_phone_whose_slices_are_all_away_is_not_registered() {
 #[test]
 fn a_run_expects_nothing_if_the_slice_of_the_sessions_goes_away() {
     let requested = "requested_slices: [\"1\", \"2\", \"3\"]";
-    let everywhere = "{slice: \"3\", from: 0s, tracking_areas: [\"000002\"]}";
+    let only_there = "slice: \"3\", tracking_areas: [\"000002\"]";
     for (asks_for, also_away, is_certain) in [
         ("[\"2\"]", "\"3\"", false),
         ("[\"1\", \"2\"]", "\"3\"", true),
@@ -176,7 +176,7 @@ fn a_run_expects_nothing_if_the_slice_of_the_sessions_goes_away() {
         ("[\"3\", \"2\"]", "\"1\"", false),
     ] {
         let yaml = (OUTAGES.replace(requested, &format!("requested_slices: {asks_for}")))
-            .replace(everywhere, &format!("{{slice: {also_away}, from: 0s}}"));
+            .replace(only_there, &format!("slice: {also_away}"));
         let (log, _, expectations) = run(&yaml);
         let expected = if is_certain { [8, 2] } else { [0, 10] };
         assert_eq!(expectations, expected, "{asks_for}, {also_away}");
@@ -188,7 +188,7 @@ fn a_run_expects_nothing_if_the_slice_of_the_sessions_goes_away() {
 }
 
 #[test]
-fn an_nssf_without_outages_changes_nothing_for_phones() {
+fn an_nssf_that_withdraws_nothing_changes_nothing_for_phones() {
     let with = EXAMPLE.replace("  security:", "  nssf: {}\n  security:");
     let logs = [EXAMPLE, &with].map(|yaml| {
         let scenario = Scenario::parse(yaml).unwrap();

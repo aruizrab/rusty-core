@@ -1,12 +1,15 @@
 // What is on the canvas: marks, lines, faults, and what moves right now.
+import { useSignal } from "@preact/signals";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, duration, nameOf } from "../text.ts";
+import { namesOf } from "./between.ts";
 import type { Link, Mark } from "./network.ts";
 import type { Status } from "./past.ts";
 import type { Play } from "./play.ts";
 
-const STILL = matchMedia("(prefers-reduced-motion: reduce)");
+/** For people who do not want things to move. */
+export const STILL = matchMedia("(prefers-reduced-motion: reduce)");
 
 export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean; isLit: boolean }) {
   const { link, from, to, isLive, isLit } = props;
@@ -27,9 +30,65 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
   );
 }
 
+/**
+ * Wide lines that nobody sees, for the pointer and the keys. They are one place in the order of tabs, and the arrow
+ * keys go from one to the next.
+ */
+export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link, event?: MouseEvent) => void }) {
+  const { links, marks, onOpen } = props;
+  const current = useSignal<string | undefined>(undefined);
+  const at = Math.max(
+    links.findIndex(({ key }) => key === current.value),
+    0,
+  );
+  const onKeyDown = (event: KeyboardEvent & { currentTarget: SVGGElement }) => {
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const isOpening = event.key === "Enter" || event.key === " ";
+    if (by === undefined && !isOpening) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isOpening) return onOpen(links[at] as Link);
+    const next = links[(at + (by as number) + links.length) % links.length] as Link;
+    current.value = next.key;
+    event.currentTarget.querySelector<SVGElement>(`[data-line="${next.key}"]`)?.focus();
+  };
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: The lines in it have the focus and pass their keys on.
+    <g onKeyDown={onKeyDown}>
+      {links.map((link, nth) => {
+        const [from, to] = [marks[link.a] as Mark, marks[link.b] as Mark];
+        const on = link.on.length > 0 ? ` on ${link.on.join(", ")}` : "";
+        return (
+          // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
+          <line
+            key={link.key}
+            class="grip"
+            data-line={link.key}
+            role="button"
+            tabindex={nth === at ? 0 : -1}
+            aria-label={`Messages between ${namesOf(from, to).join(" and ")}${on}`}
+            x1={from.x}
+            y1={from.y}
+            x2={to.x}
+            y2={to.y}
+            onFocus={() => {
+              current.value = link.key;
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpen(link, event);
+            }}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
 /** Phones are circles, gNBs squares on a corner, and core functions hexagons, as in docs/style. */
-function Body({ role, name }: { role: Mark["role"]; name?: string }) {
-  if (role === "phone") return <circle class={name} r="20" />;
+function Body({ role, name, isSmall }: { role: Mark["role"]; name?: string; isSmall?: boolean }) {
+  if (role === "phone") return <circle class={name} r={isSmall ? 12 : 20} />;
   if (role === "gnb") return <path class={name} d="M0-27 27 0 0 27-27 0Z" />;
   return <path class={name} d="M0-36 31.2-18V18L0 36-31.2 18V-18Z" />;
 }
@@ -47,9 +106,15 @@ export function MarkOf(props: {
   const { mark, status, isSelected, isLive, isLit, isFar, onSelect } = props;
   const { role, name, nodes, isGroup } = mark;
   const isCore = role === "function";
+  // On the map, a phone can stand at its gNB, whose name is below.
+  const isOnMap = mark.isPlaced && role === "phone";
   const isInside = isCore && !isGroup && name.length < 7;
   const short = name.length > 14 ? `${name.slice(0, 13)}…` : name;
-  const label = isGroup ? `${name}, ${count(nodes.length, "node")}` : name;
+  const label = isGroup
+    ? `${name}, ${count(nodes.length, "node")}`
+    : mark.site
+      ? `${name}, drawn beside its place`
+      : name;
   return (
     // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
     <g
@@ -63,7 +128,11 @@ export function MarkOf(props: {
       onClick={onSelect}
     >
       <title>{label}</title>
-      <rect class="grab" x="-40" y="-36" width="80" height={isCore ? 72 : 96} />
+      {isOnMap ? (
+        <circle class="grab" r="20" />
+      ) : (
+        <rect class="grab" x="-40" y="-36" width="80" height={isCore ? 72 : 96} />
+      )}
       {isGroup && !isCore && (
         <>
           <g transform="translate(9 -9)">
@@ -74,8 +143,12 @@ export function MarkOf(props: {
           </g>
         </>
       )}
-      <Body role={role} name="body" />
-      <text class={isInside ? "name inside" : "name"} y={isInside ? 0 : isCore ? 50 : role === "gnb" ? 41 : 34}>
+      <Body role={role} name="body" isSmall={isOnMap} />
+      <text
+        class={isInside ? "name inside" : "name"}
+        y={isInside ? 0 : isCore ? 50 : isOnMap ? -24 : role === "gnb" ? 41 : 34}
+        dy={isOnMap && status.words && !isFar ? "-1.25em" : undefined}
+      >
         {short}
         {isGroup && (
           <tspan class="amount" {...(isFar ? { x: 0, dy: "1.1em" } : {})}>
@@ -84,7 +157,11 @@ export function MarkOf(props: {
         )}
       </text>
       {status.words && (
-        <text class={`status ${status.is}`} y={role === "gnb" ? 41 : 34} dy="1.25em">
+        <text
+          class={`status ${status.is}`}
+          y={isOnMap ? -24 : role === "gnb" ? 41 : 34}
+          dy={isOnMap ? undefined : "1.25em"}
+        >
           {status.words}
         </text>
       )}

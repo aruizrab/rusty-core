@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "version": "0.2.0+54d8f5bbac76",
-  "commit": "54d8f5bbac763da9e21a1295b90adf71c4c5c5c8",
-  "scenario": "ebcf9f85e33e224cfa7f6ad41b5df817e5ae95568179e3eb6e19ec8edaeb3763",
+  "version": "0.2.0+76eb1a3ef011",
+  "commit": "76eb1a3ef011ac3bc8fbf7444a55c137c844fe69",
+  "scenario": "e222dbb79135fc847966d2fc9cec28e9e5a88eb8c9fd043ec6ffbfd64679d144",
   "seed": 7,
   "tables": {
     "schema": 2,
@@ -10,20 +10,20 @@
   },
   "files": {
     "events.jsonl": {
-      "octets": 578158,
-      "sha256": "199e3fdd0bd7ba591b8b21c4f531b9b7a85f2dc7e20bbbf1eeeb9ecc6c8e8eb9"
+      "octets": 582740,
+      "sha256": "6c8ee3d1ed26b42dc6692dc82cbab78c827c0c5986c0feaadbddda2740d4d1b1"
     },
     "events.parquet": {
-      "octets": 36407,
-      "sha256": "27a2f191f3cfd483aff62467d1d5d0ea742a7e8d3c05215dc6bbc547253fed04"
+      "octets": 36248,
+      "sha256": "3e78c6763e4e639deec4ffa68226ad91eeb38fdcde28e0770ea293d03d54c641"
     },
     "metrics.txt": {
       "octets": 76388,
       "sha256": "dcd9811604e9dd8ab6edd737284fb8674f6e005a54bd8c705f134c8e9b6597a8"
     },
     "scenario.yaml": {
-      "octets": 1574,
-      "sha256": "eb629bba73d84c89ecd5889b90b44c6c1284618fc73ea2d96cee3aebb8e14af3"
+      "octets": 1606,
+      "sha256": "545e018cc28ea556dd5f66ea7ff81b5fa7a43a6fdc0be8b6aba204da670930f3"
     }
   }
 }

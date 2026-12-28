@@ -10,13 +10,13 @@ use core::time::Duration;
 use rusty_core_codec::{
     ngap::{self, HandoverCommandTransfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
-    sbi::nsmf::{Error, SmContextRef, ToGnb, UpdateError, Updated},
+    sbi::nsmf::{Error, SmContextRef, ToGnb, Updated},
 };
 use rusty_core_node::{Ctx, TimerId};
 use rusty_core_types::Qfi;
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, answer_update, handover::refused};
+use super::{Asker, DataSession, NotUpdated, handover::refused};
 use crate::{Event, NotForwarded, Smf, Timer, rules};
 
 /// How long a handover waits for the UPF. Our choice: longer than it takes to repeat a lost request
@@ -50,7 +50,7 @@ enum RelayStage {
 }
 
 /// The answer with what the old gNB is told. Encoding it never fails with what a gNB listed.
-pub(super) fn commanded(command: &HandoverCommandTransfer) -> Result<Updated, UpdateError> {
+pub(super) fn commanded(command: &HandoverCommandTransfer) -> Result<Updated, NotUpdated> {
     let command = command
         .encode()
         .map_err(|_| refused(Error::SystemFailure))?;
@@ -60,21 +60,22 @@ pub(super) fn commanded(command: &HandoverCommandTransfer) -> Result<Updated, Up
     })
 }
 
-/// Tells the AMF how the phone can move.
-fn answer(
-    (update, flows): (Asker, Vec<Qfi>),
-    tunnel: Option<ngap::Tunnel>,
-    ctx: &mut Ctx<'_, Smf>,
-) {
-    let command = HandoverCommandTransfer {
-        forwarding: tunnel,
-        flows: tunnel.map_or_default(|_| flows),
-        bearers: Vec::new(),
-    };
-    answer_update(update, commanded(&command), ctx);
-}
-
 impl Smf {
+    /// Tells the AMF how the phone can move.
+    fn answer_with_tunnel(
+        &self,
+        (update, flows): (Asker, Vec<Qfi>),
+        tunnel: Option<ngap::Tunnel>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let command = HandoverCommandTransfer {
+            forwarding: tunnel,
+            flows: tunnel.map_or_default(|_| flows),
+            bearers: Vec::new(),
+        };
+        self.answer_update(update, commanded(&command), ctx);
+    }
+
     /// Asks the UPF for a tunnel to that one of the new gNB. The AMF gets its answer once the UPF
     /// has answered, or after a while. Returns whether that is possible.
     pub(super) fn relay(
@@ -118,7 +119,12 @@ impl Smf {
     }
 
     /// The phone moves without the packets that it left behind.
-    fn does_not_forward(&self, id: SmContextRef, reason: NotForwarded, ctx: &mut Ctx<'_, Self>) {
+    pub(super) fn does_not_forward(
+        &self,
+        id: SmContextRef,
+        reason: NotForwarded,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         if let Some(data) = self.data_sessions.contexts.get(&id) {
             let (supi, session) = (data.supi, data.session);
             ctx.emit(|| Event::NotForwarded {
@@ -171,10 +177,15 @@ impl Smf {
         });
         self.set_relay(id, ready, ctx);
         if let Some(waiting) = waiting {
-            if created.is_none() {
-                self.does_not_forward(id, NotForwarded::Refused, ctx);
+            let tunnel = created.and_then(rules::relay_tunnel);
+            if tunnel.is_none() {
+                let reason = match created {
+                    None => NotForwarded::Refused,
+                    Some(_) => NotForwarded::Unusable,
+                };
+                self.does_not_forward(id, reason, ctx);
             }
-            answer(waiting, created.and_then(rules::relay_tunnel), ctx);
+            self.answer_with_tunnel(waiting, tunnel, ctx);
         }
         if is_late {
             self.relay_not_needed(id, ctx);
@@ -205,7 +216,7 @@ impl Smf {
                     ctx.cancel_timer(timer);
                 }
                 if let Some(waiting) = waiting {
-                    answer(waiting, None, ctx);
+                    self.answer_with_tunnel(waiting, None, ctx);
                 }
             }
             RelayStage::Ready => self.remove_relay(id, ctx),
@@ -228,21 +239,28 @@ impl Smf {
     }
 }
 
+impl Smf {
+    /// Forgets the tunnel between the gNBs of a session. If a handover waits for it, it fails.
+    pub(super) fn relay_lost(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        if let Some(update) = session.and_then(|session| session.end_relay(ctx)) {
+            self.answer_update(update, Err(refused(Error::UpfNotResponding)), ctx);
+        }
+    }
+}
+
 impl DataSession {
     /// Forgets the tunnel between the gNBs, because the UPF has nothing of the session any more.
-    pub(super) fn end_relay(&mut self, ctx: &mut Ctx<'_, Smf>) {
-        let Some(relay) = self.relay.take() else {
-            return;
-        };
+    /// Returns the update that waited for it.
+    #[must_use]
+    fn end_relay(&mut self, ctx: &mut Ctx<'_, Smf>) -> Option<Asker> {
+        let relay = self.relay.take()?;
         if let Some(timer) = relay.timer {
             ctx.cancel_timer(timer);
         }
-        if let RelayStage::Creating {
-            waiting: Some((update, _)),
-            ..
-        } = relay.stage
-        {
-            answer_update(update, Err(refused(Error::UpfNotResponding)), ctx);
+        match relay.stage {
+            RelayStage::Creating { waiting, .. } => waiting.map(|(update, _)| update),
+            RelayStage::Ready | RelayStage::Removing => None,
         }
     }
 }

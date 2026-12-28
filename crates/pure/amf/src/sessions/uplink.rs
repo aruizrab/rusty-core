@@ -16,7 +16,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{GnbId, PduSessionId, Supi};
 
 use super::{
     Delivery,
@@ -62,9 +62,14 @@ impl Amf {
                 // The phone may not know yet that the slice went away.
                 let is_there = is_allowed && !self.is_slice_away(id, slice);
                 let choice = self.config.smfs.get(&slice).filter(|_| is_there);
-                let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
+                let Some(choice) = choice.cloned() else {
                     return self.send_back(id, supi, session, payload, ctx);
                 };
+                let SmfChoice {
+                    smf,
+                    default_dnn,
+                    needs_gnb,
+                } = choice;
                 let operation = CreateSmContext {
                     supi,
                     guami: self.config.guami,
@@ -72,6 +77,8 @@ impl Amf {
                     slice,
                     dnn: dnn.unwrap_or(default_dnn),
                     nas: payload,
+                    gnb: self.gnb_of(id).filter(|_| needs_gnb),
+                    recovery_time: self.recovery_time,
                 };
                 let question = Question {
                     smf,
@@ -97,6 +104,12 @@ impl Amf {
             // one over several accesses, or an emergency.
             _ => self.send_back(id, supi, session, payload, ctx),
         }
+    }
+
+    /// The gNB that a phone is connected to.
+    fn gnb_of(&self, id: AmfUeNgapId) -> Option<GnbId> {
+        let connection = self.phones.connection(id)?;
+        self.gnb(connection.gnb).map(|gnb| gnb.id)
     }
 
     /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e).

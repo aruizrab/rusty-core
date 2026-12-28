@@ -12,12 +12,13 @@ use rusty_core_codec::{
 use rusty_core_node::Ctx;
 
 use crate::{
-    Amf, Event, Failure, Timer, handover, paging,
+    Amf, Config, Event, Failure, Timer, handover, paging,
     phones::{Question, Step},
+    reachability,
 };
 
 /// T3522, T3550, T3555, T3560 and T3570 (TS 24.501 §10.2).
-const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) const PHONE_TIMEOUT: Duration = Duration::from_secs(6);
 /// At this expiry the AMF gives up, instead of sending its message again
 /// (TS 24.501 §5.4.1.3.7 b, §5.4.2.7 b, §5.4.3.6 b, §5.4.4.6 a, §5.5.1.2.8 c and
 /// §5.5.2.3.5 a). For what it tells a gNB or asks another function, this is our choice.
@@ -47,7 +48,7 @@ impl Timer {
         })
     }
 
-    pub(crate) const fn duration(self) -> Duration {
+    pub(crate) fn duration(self, config: &Config) -> Duration {
         match self {
             Self::Identity(_) | Self::Authentication(_) | Self::Accept(_) | Self::Removal(_) => {
                 PHONE_TIMEOUT
@@ -56,6 +57,7 @@ impl Timer {
             Self::Function(_) => FUNCTION_TIMEOUT,
             Self::Release(_) => RELEASE_TIMEOUT,
             Self::Paging(_) => paging::ANSWER_TIMEOUT,
+            Self::Reachability(_) => config.periodic_update + reachability::LONGER,
             Self::Handover(_) => handover::TIMEOUT,
         }
     }
@@ -94,7 +96,8 @@ impl Amf {
     }
 
     pub(crate) fn start_timer(&mut self, id: AmfUeNgapId, step: &Step, ctx: &mut Ctx<'_, Self>) {
-        let timer = Timer::of(step, id).map(|timer| ctx.set_timer(timer.duration(), timer));
+        let timer =
+            Timer::of(step, id).map(|timer| ctx.set_timer(timer.duration(&self.config), timer));
         if let Some(old) = self.phones.set_deadline(id, timer) {
             ctx.cancel_timer(old);
         }
@@ -102,7 +105,7 @@ impl Amf {
 
     /// Waits as long as before for the same thing. The expiries so far still count.
     pub(crate) fn wait_again(&mut self, id: AmfUeNgapId, timer: Timer, ctx: &mut Ctx<'_, Self>) {
-        let timer = ctx.set_timer(timer.duration(), timer);
+        let timer = ctx.set_timer(timer.duration(&self.config), timer);
         if let Some(old) = self.phones.extend_deadline(id, timer) {
             ctx.cancel_timer(old);
         }
@@ -112,6 +115,7 @@ impl Amf {
         let id = match timer {
             Timer::Configuration(id) => return self.configuration_expired(id, ctx),
             Timer::Paging(supi) => return self.not_answered(supi, ctx),
+            Timer::Reachability(supi) => return self.still_silent(supi, ctx),
             Timer::Handover(id) => return self.handover_expired(id, ctx),
             Timer::Identity(id)
             | Timer::Authentication(id)
@@ -161,7 +165,10 @@ impl Amf {
                 _ => self.forget(id, ctx),
             },
             // The connection does not wait for these.
-            Timer::Paging(_) | Timer::Handover(_) | Timer::Configuration(_) => {}
+            Timer::Paging(_)
+            | Timer::Reachability(_)
+            | Timer::Handover(_)
+            | Timer::Configuration(_) => {}
         }
     }
 

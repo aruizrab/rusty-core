@@ -6,6 +6,11 @@
 //! remembers which AMF serves it, and which SMF each of its data sessions (§5.3).
 //! It tells an SMF which data sessions a phone may have (§5.2).
 //!
+//! An AMF or an SMF that registers for a phone, or ends that, says when it started. If that is later than before, it
+//! restarted, and the UDM forgets everything that it served in its former life (TS 23.527 §6.4.2).
+//! After a restart of its own, the UDM does not learn again who serves a phone until somebody
+//! registers for it (issue #686).
+//!
 //! A phone can conceal its identity in a SUCI. The UDM reveals it with a
 //! [`HomeNetworkKey`], the function that TS 33.501 §6.12.5 calls SIDF. It also takes an
 //! identity that is not concealed, even if it has such keys.
@@ -28,7 +33,7 @@ use alloc::collections::BTreeMap;
 use core::num::NonZeroU8;
 
 use rusty_core_codec::sbi::{
-    AnsweredRequests, Arrival, SupiOrSuci,
+    AnsweredRequests, Arrival, Life, Peers, SupiOrSuci,
     nudm::{
         AccessData, AuthData, AuthEvent, DeregisterAmf, DeregisterSmf, Error, GenerateAuthData,
         GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
@@ -63,6 +68,8 @@ pub struct Udm {
     /// How AMFs registered, because a late copy would undo that one has left a phone. A copy of
     /// anything else that is repeated does no harm.
     amf_requests: AnsweredRequests<Message>,
+    /// When these AMFs and SMFs started.
+    peers: Peers,
 }
 
 /// An SMF that serves a data session, and what it said about that.
@@ -117,6 +124,8 @@ pub enum Event {
         /// The session.
         session: PduSessionId,
     },
+    /// An AMF or an SMF restarted, and does not serve what it served before.
+    PeerRestarted(NodeId),
     /// It refused a request.
     Refused(Error),
     /// It dropped a message that a UDM does not expect.
@@ -140,7 +149,13 @@ impl Udm {
             serving_amfs: BTreeMap::new(),
             serving_smfs: BTreeMap::new(),
             amf_requests: AnsweredRequests::default(),
+            peers: Peers::default(),
         }
+    }
+
+    /// Adds subscribers, or replaces what is stored about them.
+    pub fn add_subscribers(&mut self, subscribers: BTreeMap<Supi, Subscriber>) {
+        self.subscribers.extend(subscribers);
     }
 
     /// What is stored about a phone.
@@ -220,16 +235,54 @@ impl Udm {
     /// before is not told, because there is only one so far.
     fn register_amf(
         &mut self,
+        amf: NodeId,
         request: &RegisterAmf,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
-        let RegisterAmf { supi, guami } = *request;
+        let RegisterAmf {
+            supi,
+            guami,
+            recovery_time,
+        } = *request;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
+        }
+        match self.peers.heard(amf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_amf(amf, guami, ctx),
+            Life::Former => return Err(Error::SystemFailure),
         }
         self.serving_amfs.insert(supi, guami);
         ctx.emit(|| Event::AmfRegistered { supi, guami });
         Ok(())
+    }
+
+    /// An AMF restarted, and does not know the phones of its former life any more (TS 23.527
+    /// §6.4.2).
+    fn forget_former_amf(&mut self, amf: NodeId, guami: Guami, ctx: &mut Ctx<'_, Self>) {
+        ctx.emit(|| Event::PeerRestarted(amf));
+        self.serving_amfs.retain(|supi, known| {
+            let is_served = *known != guami;
+            if !is_served {
+                ctx.emit(|| Event::AmfDeregistered(*supi));
+            }
+            is_served
+        });
+    }
+
+    /// The same for an SMF and its sessions.
+    fn forget_former_smf(&mut self, smf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        ctx.emit(|| Event::PeerRestarted(smf));
+        self.serving_smfs.retain(|&supi, of_phone| {
+            of_phone.retain(|&session, known| {
+                let is_served = known.smf != smf;
+                if !is_served {
+                    ctx.emit(|| Event::SmfDeregistered { supi, session });
+                }
+                is_served
+            });
+            !of_phone.is_empty()
+        });
     }
 
     /// Forgets which AMF serves a phone (TS 29.503 §5.3.2.4.2). Only that AMF can ask for
@@ -237,12 +290,23 @@ impl Udm {
     /// does not count there (§6.2.6.2.7).
     fn deregister_amf(
         &mut self,
+        amf: NodeId,
         request: &DeregisterAmf,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
-        let DeregisterAmf { supi, guami } = *request;
+        let DeregisterAmf {
+            supi,
+            guami,
+            recovery_time,
+        } = *request;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
+        }
+        match self.peers.heard(amf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_amf(amf, guami, ctx),
+            // The one that serves the phone now may be the same AMF, after its restart.
+            Life::Former => return Err(Error::ContextNotFound),
         }
         let known = self.serving_amfs.get(&supi).ok_or(Error::ContextNotFound)?;
         let set = |guami: Guami| (guami.plmn, guami.amf.region(), guami.amf.set());
@@ -267,10 +331,16 @@ impl Udm {
             slice,
             ref dnn,
             plmn,
+            recovery_time,
         } = *request;
         let subscriber = self.subscribers.get(&supi).ok_or(Error::UserNotFound)?;
         if subscriber.sessions(slice, dnn).is_none() {
             return Err(Error::DnnNotAllowed);
+        }
+        match self.peers.heard(smf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_smf(smf, ctx),
+            Life::Former => return Err(Error::SystemFailure),
         }
         let serving = ServingSmf {
             smf,
@@ -292,9 +362,18 @@ impl Udm {
         request: &DeregisterSmf,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
-        let DeregisterSmf { supi, session } = *request;
+        let DeregisterSmf {
+            supi,
+            session,
+            recovery_time,
+        } = *request;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
+        }
+        match self.peers.heard(smf, recovery_time) {
+            Life::Current => {}
+            Life::New => self.forget_former_smf(smf, ctx),
+            Life::Former => return Err(Error::ContextNotFound),
         }
         let of_phone = (self.serving_smfs.get_mut(&supi)).ok_or(Error::ContextNotFound)?;
         if of_phone.get(&session).is_none_or(|known| known.smf != smf) {
@@ -313,6 +392,7 @@ impl Udm {
         let subscriber = subscriber.ok_or(Error::UserNotFound)?;
         Ok(AccessData {
             slices: subscriber.slices.clone(),
+            ue_ambr: subscriber.ue_ambr,
         })
     }
 
@@ -351,13 +431,11 @@ impl Node for Udm {
             }
             Message::RegisterAmf(request) => {
                 let id = request.id;
-                let question = Message::RegisterAmf(request.clone());
-                let arrival = self.amf_requests.receive(from, id, &question, ctx.now());
-                if let Arrival::Answered(answer) = arrival {
+                if let Arrival::Answered(answer) = self.amf_requests.receive(from, id, ctx.now()) {
                     ctx.send(from, answer);
                     return;
                 }
-                let result = self.register_amf(&request.operation, ctx);
+                let result = self.register_amf(from, &request.operation, ctx);
                 let response = request.respond(result);
                 let response = Message::RegisterAmfResponse(response);
                 self.amf_requests.answer(from, id, &response);
@@ -365,7 +443,7 @@ impl Node for Udm {
                 result.err()
             }
             Message::DeregisterAmf(request) => {
-                let result = self.deregister_amf(&request.operation, ctx);
+                let result = self.deregister_amf(from, &request.operation, ctx);
                 let response = request.respond(result);
                 ctx.send(from, Message::DeregisterAmfResponse(response));
                 result.err()

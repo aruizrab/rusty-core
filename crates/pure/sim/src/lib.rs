@@ -37,9 +37,9 @@
 //! # Interference
 //!
 //! A [`Hook`] can lose, delay, change or copy each message between sending and delivery, and
-//! restart nodes or cut their connections. Without one, nothing of that happens. Everything it
-//! does is an event ([`FaultEffect`]), and whatever follows from it names that event as its
-//! cause. A delayed message arrives in the order of its new time.
+//! restart nodes or cut their connections. It can also tell nodes something at a moment of its
+//! choice. Without one, nothing of that happens. Everything it does is an event, and whatever
+//! follows from it names that event as its cause. A delayed message arrives in the order of its new time.
 //!
 //! # Measuring
 //!
@@ -75,7 +75,7 @@ use rusty_core_node::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use hook::{Action, Hook, Incident, Interference, Report, Sending, Tampering};
+pub use hook::{Action, Hook, Incident, Interference, Nodes, Report, Sending, Tampering};
 pub use random::{RandomStream, Randomness, Seed};
 
 /// A simulation of nodes of type `N`, with a hook of type `H` between them. `R` says where they
@@ -108,14 +108,20 @@ type Queue<N> = BTreeMap<(Time, EventId), Pending<<N as Node>::Message, <N as No
 struct Slot<N: Node, R: Randomness> {
     node: N,
     random: R::Stream,
-    /// Whether a fault restarted it, which then is the cause of its start.
-    restarted: bool,
+    /// The event that led to its start, if there is one.
+    start_cause: Option<EventId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Pending<M, T> {
     to: NodeId,
     input: Input<M, T>,
+}
+
+impl<N: Node, R: Randomness> Nodes<N> for BTreeMap<NodeId, Slot<N, R>> {
+    fn node(&self, id: NodeId) -> Option<&N> {
+        self.get(&id).map(|slot| &slot.node)
+    }
 }
 
 /// A message to a node outside.
@@ -223,6 +229,12 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.nodes.get(&id).map(|slot| &slot.node)
     }
 
+    /// The state of a node, to change what somebody configured in it. What a node does by itself
+    /// needs an input.
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut N> {
+        self.nodes.get_mut(&id).map(|slot| &mut slot.node)
+    }
+
     /// All nodes, ordered by identifier.
     pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &N)> {
         self.nodes.iter().map(|(&id, slot)| (id, &slot.node))
@@ -235,6 +247,25 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
     ///
     /// Fails if the identifier is taken, and changes nothing.
     pub fn insert(&mut self, id: NodeId, node: N, start: Time) -> Result<(), DuplicateNode> {
+        self.insert_because(id, node, start, None)
+    }
+
+    /// Adds a node that receives [`Input::Start`] now, because of an event.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the identifier is taken, and changes nothing.
+    pub fn join(&mut self, id: NodeId, node: N, cause: EventId) -> Result<(), DuplicateNode> {
+        self.insert_because(id, node, self.now, Some(cause))
+    }
+
+    fn insert_because(
+        &mut self,
+        id: NodeId,
+        node: N,
+        start: Time,
+        start_cause: Option<EventId>,
+    ) -> Result<(), DuplicateNode> {
         if self.nodes.contains_key(&id) {
             return Err(DuplicateNode(id));
         }
@@ -243,7 +274,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             Slot {
                 node,
                 random: self.randomness.stream(id),
-                restarted: false,
+                start_cause,
             },
         );
         let key = (start.max(self.now), self.next_id.take_next());
@@ -280,8 +311,30 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         message: N::Message,
         observer: &mut (impl Observer<N> + ?Sized),
     ) -> EventId {
+        self.send_because(None, [from, to], message, observer)
+    }
+
+    /// The same, because of an event if there is one.
+    pub fn send_because(
+        &mut self,
+        cause: Option<EventId>,
+        [from, to]: [NodeId; 2],
+        message: N::Message,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) -> EventId {
         let id = self.next_id.take_next();
-        self.apply(from, None, Effect::Send { id, to, message }, observer);
+        self.apply(from, cause, Effect::Send { id, to, message }, observer);
+        id
+    }
+
+    /// Says something about a node from outside the simulation. The node need not exist.
+    pub fn announce(
+        &mut self,
+        Report { node, cause, event }: Report<N::Event>,
+        observer: &mut (impl Observer<N> + ?Sized),
+    ) -> EventId {
+        let id = self.next_id.take_next();
+        self.apply(node, cause, Effect::Emit { id, event }, observer);
         id
     }
 
@@ -294,11 +347,13 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             }
         }
         if let Some(time) = self.hook.next_time()
-            && self.next_input().is_none_or(|input| time <= input)
+            && self
+                .next_input()
+                .is_none_or(|input| time < input || (time == input && !self.hook.gives_way()))
         {
             self.now = self.now.max(time);
-            if let Some(action) = self.hook.act(self.now) {
-                self.strike(action, observer);
+            if let Some(action) = self.hook.act(self.now, &self.nodes) {
+                self.act(action, observer);
             }
             return true;
         }
@@ -308,10 +363,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         self.now = time;
         let id = self.next_id.take_next();
         let cause = match input {
-            Input::Start => {
-                let restarted = self.nodes.get(&to).is_some_and(|slot| slot.restarted);
-                restarted.then_some(request)
-            }
+            Input::Start => self.nodes.get(&to).and_then(|slot| slot.start_cause),
             Input::Message { .. } | Input::Timer(_) => Some(request),
         };
         let event = |kind| RunEvent {
@@ -520,17 +572,42 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
         }
     }
 
-    /// Does what the hook wants with a node, and publishes it.
+    /// Does what the hook wants, and publishes it.
+    fn act(&mut self, action: Action<N>, observer: &mut (impl Observer<N> + ?Sized)) {
+        match action {
+            Action::Strike {
+                fault,
+                cause,
+                node,
+                event,
+            } => self.strike((fault, cause), node, event, observer),
+            Action::Report(report) => {
+                self.announce(report, observer);
+            }
+            Action::Send {
+                cause,
+                from,
+                to,
+                message,
+            } => {
+                self.send_because(cause, [from, to], message, observer);
+            }
+        }
+    }
+
+    /// Does something to a node, and publishes it.
     fn strike(
         &mut self,
-        Action { fault, node, event }: Action<N>,
+        (fault, cause): (u32, Option<EventId>),
+        node: NodeId,
+        event: Incident<N>,
         observer: &mut (impl Observer<N> + ?Sized),
     ) {
         let fault_id = self.next_id.take_next();
         let mut happened = |effect| {
             let event = RunEvent {
                 id: fault_id,
-                cause: None,
+                cause,
                 time: self.now,
                 node,
                 kind: EventKind::Fault { fault, effect },
@@ -545,7 +622,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 happened(FaultEffect::Restarted);
                 state.restart_after(&slot.node);
                 slot.node = state;
-                slot.restarted = true;
+                slot.start_cause = Some(fault_id);
                 self.queue.retain(|_, pending| {
                     pending.to != node || matches!(pending.input, Input::Message { .. })
                 });

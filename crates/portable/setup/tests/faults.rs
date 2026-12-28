@@ -61,13 +61,14 @@ fn scenario(seed: u64, faults: &str) -> Scenario {
             (220_000, "ping"),
         ] {
             let at = at + phone * 10;
-            let step = format!("  - {{at: {at}ms, phone: phone-{phone}, do: {action}}}\n");
+            let step =
+                format!("  s-{phone}-{at}: {{at: {at}ms, who: phone-{phone}, do: {action}}}\n");
             steps.insert((at, phone), step);
         }
     }
     let steps: String = steps.into_values().collect();
     let yaml = format!(
-        "format: 1
+        "format: 2
 seed: {seed}
 network: {{plmn: 999-70, slices: [\"1\"]}}
 gnbs:
@@ -77,7 +78,6 @@ phones:
 {phones}
 timeline:
 {steps}
-faults:
 {faults}
 capture: {{interfaces: []}}
 stop: {{at: 240s}}
@@ -201,7 +201,7 @@ fn strikes(interface: &str) {
                 // Not during the setup of the gNBs, in which a changed message can give them
                 // another identity for good.
                 let fault = format!(
-                    "  fault: {{at: 500ms, for: {CALM}s, do: {effect}, interface: {interface}, \
+                    "  fault: {{at: 500ms, for: {CALM}s, do: {effect}, who: {{interface: {interface}}}, \
                      chance: \"{chance}\"}}\n"
                 );
                 let log = recovers(seed, &fault);
@@ -243,21 +243,20 @@ fn faults_on_the_sbi_pass() {
     strikes("sbi");
 }
 
-/// When one phone is registered with a fault in one message between the core functions, and
-/// whether the fault struck. There is an NSSF, so that the AMF asks all that it can.
-fn registered_despite(method: &str, seed: u64, fault: &str) -> (Option<Time>, bool) {
+/// When one phone is registered from then on, despite faults, and whether one struck. There is
+/// an NSSF, so that the AMF asks all that it can.
+fn registered_despite(method: &str, faults: &str) -> (Option<Time>, bool) {
     let yaml = format!(
-        "format: 1
-seed: {seed}
+        "format: 2
+seed: 1
 network: {{plmn: 999-70, slices: [\"1\"], nssf: {{}}}}
 gnbs:
   gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}
 phones:
   phone-1: {{supi: imsi-999700000000001, gnb: gnb-1, authentication: {method}}}
 timeline:
-  - {{at: 1s, phone: phone-1, do: register}}
-faults:
-  fault: {{at: 1s, interface: sbi, count: 1, {fault}}}
+  start: {{at: 1s, who: phone-1, do: register}}
+{faults}
 capture: {{interfaces: []}}
 stop: {{at: 100s}}
 "
@@ -299,8 +298,10 @@ fn one_fault_between_core_functions_does_not_keep_a_phone_away() {
                 } else {
                     String::new()
                 };
-                let fault = format!("{skip}{effect}");
-                let (registered, struck) = registered_despite(method, 1, &fault);
+                let fault = format!(
+                    "  fault: {{at: 1s, who: {{interface: sbi}}, count: 1, {skip}{effect}}}"
+                );
+                let (registered, struck) = registered_despite(method, &fault);
                 if !struck {
                     break;
                 }
@@ -318,11 +319,27 @@ fn one_fault_between_core_functions_does_not_keep_a_phone_away() {
     }
 }
 
+/// The AMF counts its requests anew after a restart. No function may take them for copies of
+/// those from before, when the phone uses the same encrypted identity again.
+#[test]
+fn requests_after_a_restart_are_not_taken_for_copies() {
+    for method in ["5g_aka", "eap_aka_prime"] {
+        for restart in (1050..2000).step_by(50) {
+            let faults = format!(
+                "  slow: {{at: 1s, do: delay, by: 100ms, who: {{interface: sbi}}}}
+  crash: {{at: {restart}ms, do: restart, who: amf}}"
+            );
+            let (registered, _) = registered_despite(method, &faults);
+            assert!(registered.is_some(), "{method}, {restart} ms");
+        }
+    }
+}
+
 /// The first try of every phone to register is lost, so they are told to open their data
 /// sessions long before they can.
 #[test]
 fn phones_of_a_group_open_their_sessions_after_a_late_registration() {
-    let yaml = "format: 1
+    let yaml = "format: 2
 seed: 1
 network: {plmn: 999-70, slices: [\"1\"]}
 gnbs:
@@ -333,11 +350,10 @@ groups:
     count: 10
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 1s
-timeline: []
-faults:
-  lost: {at: 1s, for: 1s, do: drop, interface: n2}
+timeline:
+  start: {at: 1s, who: meters, do: register}
+  lost: {at: 1s, for: 1s, do: drop, who: {interface: n2}}
 capture: {interfaces: []}
 stop: {at: 60s}
 ";
@@ -355,7 +371,7 @@ stop: {at: 60s}
 fn restarts_pass() {
     for node in NODES {
         for at in [0, 500, 1010, 3020, 4030, 5000, 6010, 8040, 9500] {
-            let fault = format!("  crash: {{at: {at}ms, do: restart, node: {node}}}\n");
+            let fault = format!("  crash: {{at: {at}ms, do: restart, who: {node}}}\n");
             let log = recovers(1, &fault);
             // The associations of the AMF are lost before.
             let struck = log.struck.last().expect("the restart");
@@ -396,8 +412,8 @@ impl Observer<AnyNode> for Notices {
 /// Its associations ended with its old life. The gNBs still learn that they are lost.
 #[test]
 fn a_restarted_amf_hears_nothing_of_its_old_associations() {
-    let crash = "  crash: {at: 5s, do: restart, node: amf}\n";
-    let cut = |name, at| format!("  {name}: {{at: {at}s, do: disconnect, node: gnb-2}}\n");
+    let crash = "  crash: {at: 5s, do: restart, who: amf}\n";
+    let cut = |name, at| format!("  {name}: {{at: {at}s, do: disconnect, who: gnb-2}}\n");
     // Also if another fault cuts one at the same time, before or after the restart. Cuts at
     // other times concern the AMF.
     for (faults, told) in [
@@ -441,7 +457,7 @@ fn many_faults_pass() {
                 writeln!(
                     faults,
                     "  {interface}-{number}: {{at: 500ms, for: {lasts}s, do: {effect}, \
-                     interface: {interface}, chance: \"5%\"}}"
+                     who: {{interface: {interface}}}, chance: \"5%\"}}"
                 )
                 .unwrap();
             }
@@ -450,12 +466,12 @@ fn many_faults_pass() {
     for (number, node) in NODES.into_iter().enumerate() {
         writeln!(
             faults,
-            "  crash-{node}: {{at: {}s, do: restart, node: {node}}}",
+            "  crash-{node}: {{at: {}s, do: restart, who: {node}}}",
             2 * number + 3
         )
         .unwrap();
     }
-    faults += "  cut: {at: 8s, do: disconnect, node: gnb-2}\n";
+    faults += "  cut: {at: 8s, do: disconnect, who: gnb-2}\n";
     for seed in 0..20 {
         recovers(seed, &faults);
     }
@@ -475,13 +491,14 @@ fn id(simulation: &Simulation, name: &str) -> NodeId {
 fn a_fault_strikes_only_what_it_says() {
     let (simulation, log) = run(&scenario(
         1,
-        "  a: {at: 1015ms, for: 2s, do: drop, interface: n2, from: amf, to: gnb-1}
-  b: {at: 3s, do: delay, by: 5ms, interface: n4, to: upf, count: 2}
-  c: {at: 4s, do: duplicate, interface: radio, from: phone-2}
-  d: {at: 5s, do: disconnect, node: gnb-1}
+        "  a: {at: 1015ms, for: 2s, do: drop, who: {interface: n2, from: amf, to: gnb-1}}
+  b: {at: 3s, do: delay, by: 5ms, who: {interface: n4, to: upf}, count: 2}
+  c: {at: 4s, do: duplicate, who: {interface: radio, from: phone-2}}
+  d: {at: 5s, do: disconnect, who: gnb-1}
 ",
     ));
-    assert_eq!(simulation.faults, ["a", "b", "c", "d"]);
+    let steps = simulation.steps.iter().map(|step| step.name.as_str());
+    assert_eq!(steps.take(4).collect::<Vec<_>>(), ["a", "b", "c", "d"]);
     let node = |name| id(&simulation, name);
     let of = |fault: u32| {
         let struck = log.struck.iter();
@@ -515,8 +532,8 @@ fn a_fault_lets_as_many_messages_pass_as_it_says() {
     // Both duplicate, so neither changes what the other one meets.
     let (_, log) = run(&scenario(
         1,
-        "  a: {at: 1s, do: duplicate, interface: n4}
-  b: {at: 1s, do: duplicate, interface: n4, skip: 2, count: 3}
+        "  a: {at: 1s, do: duplicate, who: {interface: n4}}
+  b: {at: 1s, do: duplicate, who: {interface: n4}, skip: 2, count: 3}
 ",
     ));
     let of = |fault: u32| -> Vec<_> {
@@ -532,10 +549,12 @@ fn a_fault_lets_as_many_messages_pass_as_it_says() {
 #[test]
 fn about_as_many_messages_are_struck_as_the_chance_says() {
     let yaml = include_str!("../../../../scenarios/traffic.yaml");
-    let fault = "faults:\n  a: {at: 1s, do: duplicate, interface: n3, chance: \"30%\"}";
+    let fault = "timeline:\n  a: {at: 1s, do: duplicate, who: {interface: n3}, chance: \"30%\"}";
     let (mut struck, mut sent) = (0, 0);
     for seed in 1..=10 {
-        let yaml = yaml.replace("seed: 1\n", &format!("seed: {seed}\n{fault}\n"));
+        let yaml = yaml
+            .replace("seed: 1\n", &format!("seed: {seed}\n"))
+            .replace("timeline:", fault);
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let mut log = (Log::default(), Counter::default());
         simulation.sim.run_until(millis(20_000), &mut log);
@@ -564,13 +583,13 @@ impl Observer<AnyNode> for Counter {
 /// Everyone sees the same messages struck, whatever else goes wrong elsewhere.
 #[test]
 fn a_fault_does_not_change_with_others() {
-    let fault = "  n6: {at: 4s, do: drop, interface: n6, chance: \"50%\"}\n";
-    let others = "  a: {at: 100s, do: restart, node: ausf}
-  z: {at: 1s, do: duplicate, interface: n4, chance: \"50%\"}
+    let fault = "  n6: {at: 4s, do: drop, who: {interface: n6}, chance: \"50%\"}\n";
+    let others = "  a: {at: 100s, do: restart, who: ausf}
+  z: {at: 1s, do: duplicate, who: {interface: n4}, chance: \"50%\"}
 ";
     let times = |faults: &str| {
         let (simulation, log) = run(&scenario(5, faults));
-        let number = simulation.faults.iter().position(|name| name == "n6");
+        let number = simulation.steps.iter().position(|step| step.name == "n6");
         let struck = log.struck.into_iter();
         let ours = struck.filter(|struck| usize::try_from(struck.fault).ok() == number);
         ours.map(|struck| (struck.time, struck.ends))
@@ -584,10 +603,12 @@ fn a_fault_does_not_change_with_others() {
 /// Which of many packets on N3 the fault `z` strikes, by their places. Packets that another fault
 /// dropped before are in the second list.
 fn struck_by_z(others: &str) -> [BTreeSet<u32>; 2] {
-    let ours = "  z: {at: 0s, do: change, interface: n3, chance: \"40%\", count: 200}\n";
-    let simulation = Simulation::new(&scenario(1, &format!("{ours}{others}"))).unwrap();
+    let ours = "  z: {at: 0s, do: change, who: {interface: n3}, chance: \"40%\", count: 200}\n";
+    let mut simulation = Simulation::new(&scenario(1, &format!("{ours}{others}"))).unwrap();
     let ends = ["upf", "gnb-1"].map(|name| id(&simulation, name));
-    let z = simulation.faults.iter().position(|name| name == "z");
+    let z = simulation.steps.iter().position(|step| step.name == "z");
+    // The steps begin at once.
+    simulation.sim.run_until(Time::ZERO, &mut ());
     let mut faults = simulation.sim.hook().clone();
     let mut places = [BTreeSet::new(), BTreeSet::new()];
     for place in 0..1000 {
@@ -620,10 +641,10 @@ fn a_fault_does_not_change_with_others_on_the_same_messages() {
     let [alone, _] = struck_by_z("");
     assert_eq!(alone.len(), 200);
     for others in [
-        "  a: {at: 0s, do: change, interface: n3, chance: \"60%\"}\n",
-        "  a: {at: 0s, do: drop, interface: n3, chance: \"30%\"}\n",
-        "  a: {at: 0s, do: change, interface: n3, chance: \"60%\"}
-  b: {at: 0s, do: drop, interface: n3, chance: \"30%\"}\n",
+        "  a: {at: 0s, do: change, who: {interface: n3}, chance: \"60%\"}\n",
+        "  a: {at: 0s, do: drop, who: {interface: n3}, chance: \"30%\"}\n",
+        "  a: {at: 0s, do: change, who: {interface: n3}, chance: \"60%\"}
+  b: {at: 0s, do: drop, who: {interface: n3}, chance: \"30%\"}\n",
     ] {
         let [struck, dropped] = struck_by_z(others);
         assert_eq!(struck, &alone - &dropped, "{others}");
@@ -634,9 +655,9 @@ fn a_fault_does_not_change_with_others_on_the_same_messages() {
 fn a_saved_run_goes_on_with_its_faults() {
     let scenario = scenario(
         3,
-        "  a: {at: 1s, do: change, interface: n2, chance: \"20%\", for: 9s}
-  b: {at: 1s, do: delay, by: 30ms, interface: radio, chance: \"50%\", count: 40}
-  c: {at: 5s, do: restart, node: amf}
+        "  a: {at: 1s, do: change, who: {interface: n2}, chance: \"20%\", for: 9s}
+  b: {at: 1s, do: delay, by: 30ms, who: {interface: radio}, chance: \"50%\", count: 40}
+  c: {at: 5s, do: restart, who: amf}
 ",
     );
     let mut simulation = Simulation::new(&scenario).unwrap();
@@ -660,7 +681,7 @@ fn a_saved_run_goes_on_with_its_faults() {
 /// Also a change that hides from the decoder where the key is.
 #[test]
 fn changed_messages_show_no_keys() {
-    let fault = "  a: {at: 500ms, for: 20s, do: change, interface: n2}\n";
+    let fault = "  a: {at: 500ms, for: 20s, do: change, who: {interface: n2}}\n";
     let mut seen = 0;
     for seed in 0..40 {
         let (_, log) = run(&scenario(seed, fault));

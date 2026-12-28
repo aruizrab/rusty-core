@@ -18,6 +18,7 @@ mod play;
 mod record;
 #[cfg(target_os = "linux")]
 mod run;
+mod serve;
 mod sim;
 
 use batch::Batch;
@@ -44,16 +45,23 @@ macro_rules! usage_of_run {
     };
 }
 
+/// The stack of each thread that runs or records a simulation. The main thread usually has as much.
+const STACK: usize = 8 << 20;
+
 const USAGE: &str = concat!(
     "\
 Usage:
   rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
                                        it in a new directory
   rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
-                   [--record <directory>] <file>...
+                   [--part <index>/<count>] [--record <directory>]
+                   [--then <program> [--then-delete]] <file>...
                                        Run many scenarios side by side, each with
                                        every seed, and record each in a directory
-                                       of its own
+                                       of its own. With --part, do only one of
+                                       several parts, counted from 0. With --then,
+                                       start a program with each directory, and
+                                       with --then-delete, delete it afterwards
 ",
     usage_of_run!(),
     "  rusty-core play <file> [<directory>] Run a scenario step by step or in real time,
@@ -63,7 +71,9 @@ Usage:
   rusty-core fork <snapshot> [<directory>]
                                        The same, as a new run that names the saved one
 ",
-    "  rusty-core validate <file>           Check a scenario without running it
+    "  rusty-core serve [<configuration>]   Offer the control API, with which programs
+                                       create and watch runs, until it is interrupted
+  rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
 );
@@ -76,8 +86,9 @@ see https://github.com/aruizrab/rusty-core/blob/main/docs/run.md";
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+    // The two that are left out end in order by themselves.
     #[cfg(target_os = "linux")]
-    if words.first() != Some(&Some("run")) {
+    if !matches!(words.first(), Some(Some("run" | "serve"))) {
         end_on_signals();
     }
     let result = match words[..] {
@@ -100,6 +111,8 @@ fn main() -> ExitCode {
         }
         #[cfg(not(target_os = "linux"))]
         [Some("run"), ..] => Err(NO_RUN.to_owned()),
+        [Some("serve")] => serve::serve(None),
+        [Some("serve"), _] => serve::serve(Some(Path::new(&args[1]))),
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(),
             Err(message) => {
@@ -152,10 +165,10 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     };
 
     // A run that did not end as it should is worth keeping too.
-    let run = |simulation: &mut _, recording: &mut record::Recording<'_>| {
+    let run = |simulation: &mut _, recording: &mut record::Recording| {
         print_run(path, &scenario, simulation, recording.observer())
     };
-    let (result, checksum) = record::record(directory, &scenario, &yaml, &mut simulation, run)?;
+    let (result, checksum) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
     let place = directory.display();
     let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
     result.and(printed)
@@ -205,6 +218,41 @@ fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), Stri
     ))
 }
 
+/// What is wrong with a file, one problem per line.
+fn explain(path: &Path, problems: &[Problem]) -> String {
+    problems_in(problems, &format!("{}:", path.display()), "\n")
+}
+
+/// Reads a text file, or says why not.
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Warns if other users of this machine can read a file that `holds` a secret.
+fn warn_if_others_can_read(path: &Path, holds: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if fs::metadata(path).is_ok_and(|data| data.permissions().mode() & 0o077 != 0) {
+            warn(format_args!(
+                "other users of this machine can read {0}, which holds {holds}. \
+                 To solve it, run chmod 600 {0}",
+                path.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, holds);
+}
+
+fn warn(text: fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the core matters more than a warning that nobody can read"
+    )]
+    let _ = writeln!(io::stderr(), "warning: {text}");
+}
+
 /// Unlike `println!`, this does not panic if nobody reads the output any more.
 fn print(text: fmt::Arguments<'_>) -> Result<(), String> {
     let mut out = io::stdout().lock();
@@ -236,10 +284,8 @@ fn identity(scenario: &Scenario) -> String {
 /// Reads a scenario and its text, or says what is wrong with it, one problem per
 /// line.
 fn load(path: &Path) -> Result<(String, Scenario), String> {
-    let file = path.display();
-    let yaml = fs::read_to_string(path).map_err(|error| format!("{file}: {error}"))?;
-    let scenario = Scenario::parse(&yaml)
-        .map_err(|problems| problems_in(&problems, &format!("{file}:"), "\n"))?;
+    let yaml = read(path)?;
+    let scenario = Scenario::parse(&yaml).map_err(|problems| explain(path, &problems))?;
     Ok((yaml, scenario))
 }
 
