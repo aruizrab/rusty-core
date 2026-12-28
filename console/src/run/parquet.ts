@@ -92,10 +92,10 @@ async function open(file: File, mostText: number): Promise<Source> {
           ];
           for (let at = 0; at < group.rows; at++) {
             const row = {
-              id: Number(id[at]),
+              id: id[at] ?? Number.NaN,
               cause: cause[at] as number | null,
               label: label[at] as number | null,
-              time: Number(time[at]),
+              time: time[at] ?? Number.NaN,
               ...glimpse(at),
             };
             if (row.time > span.to) return { isCutShort: false };

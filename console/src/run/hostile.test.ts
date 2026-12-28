@@ -10,7 +10,7 @@ import type { Dataset } from "./files.ts";
 import { openJsonl } from "./jsonl.ts";
 import { load, open } from "./load.ts";
 import { openParquet } from "./parquet.ts";
-import { type Column, parquetFile, varint } from "./parquet-file.ts";
+import { type Column, little, pageOf, parquetFile, varint } from "./parquet-file.ts";
 import { Reader } from "./reader.ts";
 import { TableBuilder } from "./run.ts";
 import { decompress } from "./snappy.ts";
@@ -137,6 +137,22 @@ test("a table without times or without events says so", async () => {
       read({ jsonl: jsonl({ ...event, time_ns }) }),
       /^Error: Event 0 does not say when it happened\.$/,
     );
+  }
+  const column = (name: string, values: number[] | string[]) => ({ name, values });
+  for (const [lacks, why] of [
+    ["time_ns", /^Error: Event 1 does not say when it happened\.$/],
+    ["id", /^Error: An event has no number\.$/],
+  ] as const) {
+    const texts = ["node", "peer", "kind", "interface", "name"].map((name) => column(name, ["a", "a"]));
+    const numbers = ["id", "cause", "label", "time_ns"].map((name) => column(name, [1, 2]));
+    // The first value is missing, so only the second one is in the page.
+    const levels = [2, 0, 2, 1];
+    const page = pageOf({ values: 2, octets: [...little(levels.length, 4), ...levels, ...little(2, 8)] });
+    // The last one says when the run ends.
+    const columns = [...texts, ...numbers].map((it) =>
+      it.name === lacks ? { ...it, pages: [page], repetition: 1 } : it,
+    );
+    await assert.rejects(read({ parquet: parquetFile(columns) }), why);
   }
   const blank = new File(["\n\n\n"], "events.jsonl");
   await assert.rejects(read({ jsonl: blank }), /^Error: There is no event in this run\.$/);

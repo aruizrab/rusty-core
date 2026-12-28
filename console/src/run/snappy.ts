@@ -6,12 +6,15 @@ export class Damage extends Error {}
 
 /** Three octets become 64 at the most, so whoever promises more than this only wants the memory. */
 const MOST_FROM_ONE = 22;
+/** Usual pages have a million octets. */
+const LARGEST_PAGE = 1_000_000_000;
 
 /** The octets that `input` stands for, which have to be `length`. */
 export function decompress(input: Uint8Array, length: number): Uint8Array {
   if (length < 0 || length > input.length * MOST_FROM_ONE) {
     throw new Damage(`a page of it cannot have ${length} octets`);
   }
+  if (length > LARGEST_PAGE) throw new Damage("a page of it is too large");
   const output = new Uint8Array(length);
   let from = 0;
   let to = 0;

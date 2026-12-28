@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { openJsonl } from "./jsonl.ts";
-import { Budget, type Kinds, readColumn, readIndex } from "./pages.ts";
+import { Budget, type Kinds, MOST_ENTRIES, readColumn, readIndex } from "./pages.ts";
 import { openParquet } from "./parquet.ts";
 import { type Column, ENCODINGS, list, little, octetsOf, pageOf, parquetFile, struct, varint } from "./parquet-file.ts";
 
@@ -230,6 +230,53 @@ describe("a column that lies", () => {
     await fails({ pages: [pageOf({ values: -1, octets: [] })] }, 3, /a page of it has more values than rows/);
   });
 
+  test("has more values than rows because one stands for many", async () => {
+    // Whether a value is there is one bit, but a repeated one has a whole octet.
+    const levels = (level: number) => {
+      const octets = [...varint(2 * 3), level];
+      return [...little(octets.length, 4), ...octets];
+    };
+    const page = (level: number, encoding: number, octets: number[]) => ({
+      pages: [
+        pageOf({ type: 2, values: 1, octets: longs(7) }),
+        pageOf({ values: 3, encoding, octets: [...levels(level), ...octets] }),
+      ],
+      repetition: 1,
+    });
+    assert.deepEqual(await valuesOf("number", page(1, RLE_DICTIONARY, [0]), 3), [7, 7, 7]);
+    for (const level of [2, 255]) {
+      const count = 3 * level;
+      await fails(page(level, RLE_DICTIONARY, [1, ...varint(2 * count), 0]), 3, /a number in it is too long/);
+      const differences = [...varint(2 ** 30), 1, ...varint(count), 0, 0, 0];
+      await fails(page(level, DELTA_BINARY_PACKED, differences), 3, /a number in it is too long/);
+    }
+  });
+
+  test("has a dictionary with more values than any part has rows", async () => {
+    const page = pageOf({ values: 1, encoding: RLE_DICTIONARY, octets: [0] });
+    const [most, tooMany] = [4_000_000, 4_000_001].map((values) => pageOf({ type: 2, values, octets: [] }));
+    for (const kind of ["text", "octets", "number"] as const) {
+      await fails({ pages: [tooMany as number[], page] }, 1, /a dictionary of it has too many values/, kind);
+      await fails({ pages: [most as number[], page] }, 1, /longer than the file says/, kind);
+    }
+  });
+
+  test("has a page that would be too large", async () => {
+    // As many octets as Snappy could make so much of. Nobody looks at them.
+    const length = 1_000_000_001;
+    const octets = new Uint8Array(length / 22 + 1);
+    for (const type of [0, 2]) {
+      const [about] = [pageOf({ type, values: 1, octets: [], unpacked: length, size: octets.length })];
+      const file = parquetFile([{ name: "it", values: [1], codec: 1 }], 1);
+      const index = await readIndex(file);
+      const all = Uint8Array.from([...about, ...octets]);
+      const group = { rows: 1, chunks: new Map([["it", { start: 0, size: all.length, isCompressed: true }]]) };
+      const part = () => Promise.resolve(all);
+      const read = readColumn(file, { ...index, part }, group, "it", "number", { from: 0, to: 1 }, new Budget("it"));
+      await assert.rejects(read, /a page of it is too large/);
+    }
+  });
+
   test("has fewer values than its part has rows", async () => {
     await fails({ pages: [pageOf({ values: 2, octets: longs(1, 2) })] }, 3, /rows are missing/);
     await fails({ pages: [pageOf({ values: 3, octets: longs(1, 2) })] }, 3, /longer than the file says/);
@@ -372,6 +419,29 @@ describe("an index that lies", () => {
     }
     const deep = new Array(1000).fill((9 << 4) | STRUCT);
     await assert.rejects(readIndex(fileOf(deep)), /its index is too deep/);
+  });
+
+  test("lists far more than a recording has", async () => {
+    const BINARY = 8;
+    const inList = (type: number, value: number[], count: number) => [
+      0xf0 | type,
+      ...varint(count),
+      ...new Array(count).fill(value).flat(),
+    ];
+    const inGroup = (chunks: number[]) => list(STRUCT, [struct([1, LIST, chunks], [3, 6, [0]])]);
+    const inChunk = (path: number[]) => inGroup(list(STRUCT, [struct([3, STRUCT, struct([3, LIST, path])])]));
+    // Each with what is around it in the count.
+    const lists: [around: number, index: (count: number) => number[]][] = [
+      [0, (count) => struct([2, LIST, inList(STRUCT, [0], count)])],
+      [0, (count) => struct([4, LIST, inList(STRUCT, struct([3, 6, [0]]), count)])],
+      [1, (count) => struct([4, LIST, inGroup(inList(STRUCT, struct([3, STRUCT, struct()]), count))])],
+      [2, (count) => struct([4, LIST, inChunk(inList(BINARY, [0], count))])],
+      [0, (count) => struct([5, LIST, inList(STRUCT, [0], count)])],
+    ];
+    for (const [around, index] of lists) {
+      await readIndex(fileOf(index(MOST_ENTRIES - around)));
+      await assert.rejects(readIndex(fileOf(index(MOST_ENTRIES - around + 1))), /has too many parts for the console/);
+    }
   });
 
   test("has a list of yes and no without an end", async () => {

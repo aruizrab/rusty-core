@@ -1,16 +1,20 @@
 // Reads the columns of a Parquet file, as far as a table of events needs it: columns that are not nested,
 // with whole numbers, text or octets. The format is on https://parquet.apache.org/docs/file-format/.
 //
-// The file can come from a stranger, so nothing here takes memory because the file says that it is needed.
-// A column has as many values as its group has rows, and each text or message counts against a limit
-// before it is made.
+// The file can come from a stranger, so nothing here takes memory because the file says that it is needed:
+// - What the end of the file lists has a limit for its octets and one for its entries.
+// - A column has no more values than its group has rows, and a dictionary no more than any group can have.
+// - A page has a limit, and each text or message counts against one before it is made.
 import { Octets } from "./octets.ts";
+import { LIMIT } from "./run.ts";
 import { Damage, decompress } from "./snappy.ts";
 import { MOST_TEXT, TooMuchText } from "./source.ts";
 import { readStruct } from "./thrift.ts";
 
 /** Rusty Core needs 1,500 octets for each 20,000 rows. */
 const LARGEST_INDEX = 1 << 26;
+/** Everything that it lists. Rusty Core needs 27 for each 32,768 rows, and an entry can have one octet in the file. */
+export const MOST_ENTRIES = 2_000_000;
 /** What is read at once if less is needed. */
 const BLOCK = 1 << 20;
 const MAGIC = "PAR1";
@@ -53,11 +57,18 @@ export async function readIndex(file: File): Promise<Index> {
   const end = new Octets(await part(file.size - 8, 8));
   const size = end.int();
   if (new TextDecoder().decode(end.take(4)) !== MAGIC) throw new Damage("it does not end like a Parquet file");
-  if (size > LARGEST_INDEX) throw new Foreign(`${file.name} has too many parts for the console.`);
+  const tooMany = new Foreign(`${file.name} has too many parts for the console.`);
+  if (size > LARGEST_INDEX) throw tooMany;
+  let entries = 0;
+  const count = () => {
+    entries += 1;
+    if (entries > MOST_ENTRIES) throw tooMany;
+  };
   const index: Index = { rows: 0, groups: [], columns: new Map(), notes: new Map(), part };
   readStruct(new Octets(await part(file.size - 8 - size, size)), (id, field) => {
     if (id === 2) {
       field.list((element) => {
+        count();
         let [name, type, repetition] = ["", -1, -1];
         element.struct((id, field) => {
           if (id === 1) type = field.number();
@@ -70,10 +81,11 @@ export async function readIndex(file: File): Promise<Index> {
     } else if (id === 3) index.rows = field.number();
     else if (id === 4) {
       field.list((element) => {
+        count();
         const group: Group = { rows: Number.NaN, chunks: new Map() };
         element.struct((id, field) => {
           if (id === 1)
-            field.list((chunk) => chunk.struct((id, field) => id === 3 && readChunk(file, field, group.chunks)));
+            field.list((chunk) => chunk.struct((id, field) => id === 3 && readChunk(file, field, group.chunks, count)));
           else if (id === 3) group.rows = field.number();
         });
         if (Number.isNaN(group.rows)) throw new Damage("a part of it does not say how many rows it has");
@@ -81,6 +93,7 @@ export async function readIndex(file: File): Promise<Index> {
       });
     } else if (id === 5) {
       field.list((note) => {
+        count();
         let [key, value] = ["", ""];
         note.struct((id, field) => {
           if (id === 1) key = field.text();
@@ -95,14 +108,19 @@ export async function readIndex(file: File): Promise<Index> {
 
 type StructField = Parameters<Parameters<typeof readStruct>[1]>[1];
 
-function readChunk(file: File, about: StructField, chunks: Group["chunks"]): void {
+function readChunk(file: File, about: StructField, chunks: Group["chunks"], count: () => void): void {
+  count();
   const path: string[] = [];
   let [compression, size, values, dictionary] = [0, 0, 0, 0];
   let least: number | undefined;
   let most: number | undefined;
   about.struct((id, field) => {
-    if (id === 3) field.list((name) => path.push(name.text()));
-    else if (id === 4) compression = field.number();
+    if (id === 3) {
+      field.list((name) => {
+        count();
+        path.push(name.text());
+      });
+    } else if (id === 4) compression = field.number();
     else if (id === 7) size = field.number();
     else if (id === 9) values = field.number();
     else if (id === 11) dictionary = field.number();
@@ -225,6 +243,8 @@ export async function readColumn<K extends keyof Kinds>(
     if (page.type === INDEX_PAGE) continue;
     if (page.type === DICTIONARY_PAGE) {
       if (dictionary) throw new Damage("a column has two dictionaries");
+      // Some writers put in words that no row of this part uses, so there can be more than rows.
+      if (page.values > LIMIT) throw new Damage("a dictionary of it has too many values");
       const next = plain(new Octets(chunk.isCompressed ? decompress(body, page.unpacked) : body));
       dictionary = [];
       for (let at = 0; at < page.values; at++) dictionary.push(next(true));
@@ -331,6 +351,8 @@ function unpack(octets: Octets, width: number, count: number): Uint32Array {
     if (head % 2 === 0) {
       let value = 0;
       for (let shift = 0; shift < width; shift += 8) value += octets.byte() * 2 ** shift;
+      // It has whole octets, but no more bits than the others.
+      if (value >= 2 ** width) throw new Damage("a number in it is too long");
       found.fill(value, at, at + head / 2);
       at += head / 2;
       continue;

@@ -173,6 +173,7 @@ export class TableBuilder {
     const at = this.count;
     if (at === this.#id.length) this.#grow();
     // The file can come from a stranger. Everything else relies on causes that lead backwards.
+    if (Number.isNaN(row.id)) throw new Error("An event has no number.");
     if (!Number.isSafeInteger(row.id) || row.id < 0) throw new Error(`${row.id} is not the number of an event.`);
     if (!Number.isFinite(row.time)) throw new Error(`Event ${row.id} does not say when it happened.`);
     if (!(row.time >= (at === 0 ? 0 : (this.#time[at - 1] as number)))) {
