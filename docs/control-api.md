@@ -125,6 +125,7 @@ event, play in steps with `until_ns`, and after each read on from the last `curs
 export RUSTY_CORE_TOKEN_FILE=token
 rusty-core call create-run scenario=@scenarios/one-ping.yaml    # With @, the content of a file.
 rusty-core call play run=run-1 speed=2
+rusty-core call change-run run=run-1 change=@change.yaml        # The file from "Changing" above.
 rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE
 rusty-core call stream-events run=run-1 stop_at_newest=true filter.kinds=sent filter.interfaces=n1
 rusty-core call --json get-run run=run-1 | jq -r .state

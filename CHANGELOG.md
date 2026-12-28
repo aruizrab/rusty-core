@@ -21,6 +21,8 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
+  one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 
 ## [0.3.0] - 2026-12-28
 
@@ -66,8 +68,6 @@ Everything that is new or different:
   it runs. It listens on this machine only, unless it has a TLS certificate, and every call needs
   a token. See
   [The control API](docs/control-api.md).
-- The new command `call` makes every call of that API from the command line, one at a time for scripts or as a
-  prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge of 5G-AKA in
   `GenerateAuthDataResponse` and `AuthenticateResponse`, and what is expected as its answer, are now inside of `FiveGAka`.
