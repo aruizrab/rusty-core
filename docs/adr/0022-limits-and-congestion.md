@@ -21,7 +21,9 @@ builds on its form. A run of 100,000 phones also has [little time and memory lef
   the other: that of the cell or link that carries it, and then that of the function that it reaches.
 - **What a message waits is how much later it goes on than if it had the limit for itself.** So a smaller share of a
   cell is waiting too, and so is the time until it is sent again. What it takes alone is not: the `delay` of a link,
-  being sent at full speed, also with a weak signal, and being handled by a function.
+  being sent at full speed, also with a weak signal, and being handled by a function. Packets that come together wait
+  for each other, so [a message that stands for many](#one-message-for-many-packets) waits as long as the last of
+  them.
 - **Without a limit in the file, nothing of this exists.** The bytes stay the same, and it costs [next to
   nothing](#what-it-costs).
 
@@ -164,14 +166,16 @@ A cell is a gNB, and its two directions do not disturb each other.
 
 Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic).
 
-- **It counts as all its packets**, also with the headers of each, and goes on when the last of them would.
+- **It counts as all its packets**, also with the headers of each, and goes on when the last of them would. It waits
+  as long as that one: all of this time, but for what a single packet takes alone. So one burst on an empty link can
+  make it full, as its real packets do.
 - **If only some fit, the message goes on for these**, with a smaller `stands_for`, and the others are dropped and
   counted. It keeps the first packet, as a queue does that fills up. If none fits, the message is lost.
 - [#168](https://github.com/aruizrab/rusty-core/issues/168) uses the same rule for the rates of sessions.
 
-So a burst waits as long and loses as much as its real packets. One thing differs: a host answers a burst when all of
-it is there, and not its first packet. In a cell that is full in both directions, answers come later than with real
-packets.
+So a burst waits as long and loses as much as its real packets, and limits are full at the same times. It has one
+`received` row, with what its last packet waited. One thing differs: a host answers a burst when all of it is there,
+and not its first packet. In a cell that is full in both directions, answers come later than with real packets.
 
 ## In the dataset
 
@@ -189,11 +193,11 @@ packets.
   `node` is the gNB, the sender on a link, or the function. `peer` is the other end.
 - **A message that waited says so where it arrives.** Its `received` row has in `data` how long it waited for which
   limit. Its cause is the last row that is about this message, as with faults.
-- **A limit is full** from when it drops something, or something has waited there for longer than `full_after`, until
-  nothing there has to [wait](#decision) for anything else: a cell has no more than one message, a link the same and
-  none to send again, and a function no more than it handles at the same time. For `phones`, it is from the first
-  refusal until there is room. `full_after` is a key of the section, 100 ms if absent, which is our choice. There is
-  no row for each short wait.
+- **A limit is full** from when it drops something, or something has [waited](#decision) there for longer than
+  `full_after`, until it is over: a cell, a link or the queue for user packets is empty, with nothing to send again,
+  and a function has no more messages than it handles at the same time. For `phones`, it is from the first refusal
+  until there is room. `full_after` is a key of the section, 100 ms if absent, which is our choice. There is no row
+  for each short wait.
 - **Refusals are reported by the node that refuses**, with the limit that made it do so.
 - **`when` and `expect` can also name rows of the kind `limit`**, next to the kinds of [ADR
   20](0020-one-timeline.md#when). So a step can begin when a cell is full.
@@ -259,9 +263,10 @@ three programs ran side by side:
   [performance.md](../performance.md) then says what holds with limits.
 - **A full queue of real packets needs memory.** 200 cameras in cells that are too small needed 0.5 GB, and 13 MB in
   cells with room. A message that stands for many packets needs no more than one packet.
-- 30 phones with real packets, and the same ones with one message for each burst, had the same longest wait, to the
-  nanosecond, in a busy cell. With queues that overflow in one direction, both lost the same 49,744 packets. With both
-  directions full, one lost 38,915 and the other 33,193, for the reason [above](#one-message-for-many-packets).
+- 30 phones with real packets, and the same ones with one message for each burst, needed the same longest time to get
+  through a busy cell, waiting and being sent together, to the nanosecond. The prototype did not count waits alone.
+  With queues that overflow in one direction, both lost the same 49,744 packets. With both directions full, one lost
+  38,915 and the other 33,193, for the reason [above](#one-message-for-many-packets).
 
 Instructions are from Valgrind with 1,000 phones, and the times from a shared cloud machine with 4 processors, on 28
 December 2026.
