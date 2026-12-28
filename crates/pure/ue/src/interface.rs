@@ -1,7 +1,7 @@
 //! What a phone exchanges with others and reports about itself.
 
 use alloc::vec::Vec;
-use core::{fmt, net::Ipv4Addr, time::Duration};
+use core::{fmt, net::Ipv4Addr, ops::Not, time::Duration};
 
 use rusty_core_codec::{
     load::Burst,
@@ -257,6 +257,7 @@ pub enum Uplink {
         code: [u8; 4],
         /// Whether it keeps its first gNB, for which this one is the second. Only the radio needs to know,
         /// because the gNB finds that by the identity.
+        #[serde(default, skip_serializing_if = "Not::not")]
         stays: bool,
     },
     /// The phone uses the second gNB that it was told about. It stands for the
