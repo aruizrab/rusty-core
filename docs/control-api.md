@@ -131,7 +131,7 @@ Files are found from the directory of the configuration. Both kinds of files wit
   them for anything else.
 
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, and scenarios with more than 10,000
-phones, 200 gNBs or 50 faults. A run in which more than 200,000 messages and timers wait fails, and `problem` says so.
+phones, 200 gNBs, 50 steps that interfere with messages or nodes, or 200,000 things for phones to do. A run in which more than 200,000 messages and timers wait fails, and `problem` says so.
 `Hello` lists all limits of runs.
 All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
 them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the

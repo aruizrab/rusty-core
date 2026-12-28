@@ -361,7 +361,7 @@ fn what_cannot_run_is_refused_and_leaves_nothing_behind() {
         ..Limits::default()
     };
     let mut control = Control::new(limits);
-    let error = create(&mut control, "format: 1\nseed: x\n").unwrap_err();
+    let error = create(&mut control, "format: 2\nseed: x\n").unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
     assert!(error.message.contains("\n2:7: "), "{error}");
     let taken = PING.replace("gnb-1", "amf");
@@ -405,11 +405,11 @@ fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
         )
     });
     format!(
-        "format: 1\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
-         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\ntimeline: []\n\
+        "format: 2\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
+         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\n\
          capture: {{interfaces: []}}\nstop: {{at: 1h}}\ngroups:\n  walkers:\n    count: 100\n    \
          first_supi: imsi-999700000000001\n    gnbs: [{}]\n    \
-         arrival: {{start: 0s, pattern: together}}\n    mobility: {{{mobility}}}\n{more}",
+         mobility: {{{mobility}}}\ntimeline:\n  start: {{at: 0s, who: walkers, do: register}}\n{more}",
         lines.collect::<String>(),
         names.join(", ")
     )
@@ -435,8 +435,8 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     };
     let faults = |count: usize| {
         let faults =
-            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, node: amf}}\n"));
-        format!("faults:\n{}", faults.collect::<String>())
+            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, who: amf}}\n"));
+        faults.collect::<String>()
     };
     let mut control = Control::new(limits);
     create(&mut control, &moving(3, &path(4), &faults(2))).unwrap();
@@ -466,8 +466,29 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         assert!(error.message.contains(problem), "{error}");
     }
 
+    // A step of a group counts once for each phone.
+    let phone_steps = 20;
+    let limits = Limits {
+        phone_steps,
+        ..Limits::default()
+    };
+    let group = |count: u32| {
+        let group = format!(
+            "groups:\n  a: {{count: {count}, first_supi: imsi-999700000000901, gnbs: [gnb-1]}}\n"
+        );
+        let steps = "timeline:\n  a: {at: 1s, who: a, do: register}\n";
+        PING.replace("timeline:\n", &format!("{group}{steps}"))
+    };
+    let mut other = Control::new(limits);
+    create(&mut other, &group(16)).unwrap();
+    let error = create(&mut other, &group(17)).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted, "{error}");
+    let problem = "21 steps of phones, and the limit is 20";
+    assert!(error.message.contains(problem), "{error}");
+
     // Also what is wrong in it does not get longer and longer.
-    let steps = "  - {at: 0s, phone: x, do: ping}\n".repeat(150);
+    let steps = (0..150).map(|number| format!("  s{number}: {{at: 0s, who: x, do: ping}}\n"));
+    let steps = steps.collect::<String>();
     let wrong = PING.replace("timeline:\n", &format!("timeline:\n{steps}"));
     let error = create(&mut control, &wrong).unwrap_err();
     assert_eq!(error.message.lines().count(), 52, "{error}");
@@ -502,9 +523,14 @@ fn a_run_with_too_much_under_way_fails() {
     };
     // Every message on N2 becomes several, and so do all that they lead to.
     let faults = (0..5).map(|number| {
-        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
+        format!(
+            "  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, who: {{interface: n2}}}}\n"
+        )
     });
-    let scenario = format!("{PING}faults:\n{}", faults.collect::<String>());
+    let scenario = PING.replace(
+        "timeline:\n",
+        &format!("timeline:\n{}", faults.collect::<String>()),
+    );
     let mut control = Control::new(limits);
     create(&mut control, &scenario).unwrap();
     play(&mut control, "run-1", None, None).unwrap();
@@ -536,9 +562,9 @@ fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
     let groups = format!(
         "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
-         arrival: {{start: 0s, pattern: together}}, open_session_after: 100ms, {traffic}}}\n"
+         open_session_after: 100ms, {traffic}}}\ntimeline:\n  a: {{at: 0s, who: a, do: register}}\n"
     );
-    create(&mut control, &format!("{PING}{groups}")).unwrap();
+    create(&mut control, &PING.replace("timeline:\n", &groups)).unwrap();
     play(&mut control, "run-1", None, Some(2 * SECOND)).unwrap();
     let mut most = 0;
     let mut before = 0;
@@ -853,7 +879,7 @@ fn nodes_show_their_state_page_by_page() {
     let all = list(&mut control, &request).unwrap();
     assert_eq!(all.next_page_token, "");
     let nodes: BTreeMap<_, _> = all.nodes.iter().map(|it| (&*it.name, it)).collect();
-    assert_eq!(nodes.len(), 9, "{nodes:?}");
+    assert_eq!(nodes.len(), 8, "{nodes:?}");
     let amf = AmfState {
         registered_phones: 1,
         connected_phones: 1,

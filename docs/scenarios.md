@@ -32,12 +32,6 @@ A run fails if, at the end:
 With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
 and its last line names what would be wrong without faults.
 
-**Not everything can be simulated so far.** `sim` refuses the following, rather
-than leave it out:
-
-- a gNB or phone named `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or `timeline`, or `nssf` or `pcf` if there is
-  one, or a gNB and a phone with the same name. The output could not tell them apart.
-
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
@@ -124,15 +118,14 @@ that support JSON Schema use it for completion when the file starts with:
 
 | Section | Says |
 |---|---|
-| `format` | Version of the file format, always 1 for now |
+| `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
 | `network` | Identity of the network, its slices and how it protects signaling |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
 | `groups` | [Groups](#groups) of phones that are alike. Can be absent |
-| `timeline` | What each phone in `phones` does and when |
-| `faults` | What goes [wrong](#faults) on purpose, by name. Can be absent |
+| `timeline` | What happens and when, as [steps](#steps) with names: what phones do, what goes [wrong](#faults) on purpose, and what the operator of the network changes |
 | `capture` | Interfaces to record, whether to export the test keys, whether to add a [decrypted copy](datasets.md#encrypted-messages) of N1, how often to [measure](datasets.md#measurements), and in which [formats](datasets.md#events) to write the events |
 | `stop` | When the run ends |
 
@@ -140,8 +133,12 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `groups` and `faults` is required, and unknown keys are errors, so a file never relies
+Every section but `radio` and `groups` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
+
+Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
+phone and a group cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf`,
+`internet` or `timeline`, or like a phone of a group, such as `sensors-1`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
@@ -174,32 +171,32 @@ session goes to the default slice if it got that one, and otherwise to the lowes
 ### Slices that go away
 
 By default, the AMF decides which slices a phone gets. With `nssf` in the section `network`, it asks a network slice
-selection function (NSSF, TS 29.531), and slices can go away and come back during the run:
+selection function (NSSF, TS 29.531), and [steps](#steps) can take slices away during the run:
 
 ```yaml
 network:
   plmn: 999-70
   slices: ["1", "2", "3"]
-  nssf:
-    outages:
-      - {slice: "2", from: 3s, until: 7s}
-      - {slice: "3", from: 0s, tracking_areas: ["000002"]}
+  nssf: {}
+# and so on
+timeline:
+  no-slice-2: {at: 3s, for: 4s, who: nssf, do: withdraw_slice, slice: "2"}
+  no-slice-3: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
 ```
 
-| Key of an outage | Says | If absent |
+| Key of `withdraw_slice` | Says | If absent |
 |---|---|---|
 | `slice` | The slice that goes away, one of the network | Required |
-| `from` | When it goes away | Required |
-| `until` | When it comes back | It stays away |
+| `for` | After how long it comes back | It stays away |
 | `tracking_areas` | Where it goes away | Everywhere |
 
-Outages of one slice may overlap only if they are in different tracking areas. `nssf: {}` is an NSSF without outages.
-Phones then get the same slices as without one.
+A slice can only go away again while it is away if that is in other tracking areas. Without such a step, phones get
+the same slices as without an NSSF.
 
-The core says that a slice with an outage is not available in the area of the phone, so the phone may ask again in
+The core says that a slice that went away is not available in the area of the phone, so the phone may ask again in
 another one. This is what happens to phones:
 
-- A phone that registers during an outage gets the slices that are left. If it finds none, it is not registered, and
+- A phone that registers while a slice is away gets the slices that are left. If it finds none, it is not registered, and
   does not try again by itself.
 - A registered phone with a connection learns at once that a slice goes away or comes back, and its data sessions in
   a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
@@ -213,40 +210,40 @@ another one. This is what happens to phones:
   registered at the end of the run, also with the data sessions that the core ended. The rejection does not tell it
   more (TS 24.501 §5.5.1.3.5, cause 62).
 
-Each outage is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
+Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
 A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
-If this slice has an outage at any time, a run does not fail because the phone is not registered, has no data session,
+If this slice goes away at any time, a run does not fail because the phone is not registered, has no data session,
 or gets no answer to a ping. [`slice-outages.yaml`](../scenarios/slice-outages.yaml) shows phones that register before,
-during and after an outage.
+while a slice is away and after it is back.
 
 ### Policies that change
 
 By default, a data session may do what the `subscriber` or its slice says. With `pcf` in the section `network`, the
-SMF asks a policy control function (PCF, TS 29.512) about each data session. Its operator can change the answer for a
+SMF asks a policy control function (PCF, TS 29.512) about each data session. A [step](#steps) can change the answer for a
 slice during the run, also for the data sessions that are open:
 
 ```yaml
 network:
   plmn: 999-70
   slices: ["1", "2"]
-  pcf:
-    changes:
-      - {slice: "2", from: 3s, until: 7s, uplink: 1Mbps, downlink: 5Mbps}
-      - {slice: "1", from: 5s, five_qi: 8}
+  pcf: {}
+# and so on
+timeline:
+  limit: {at: 3s, for: 4s, who: pcf, do: change_policy, slice: "2", uplink: 1Mbps, downlink: 5Mbps}
+  urgent: {at: 5s, who: pcf, do: change_policy, slice: "1", five_qi: 8}
 ```
 
-| Key of a change | Says | If absent |
+| Key of `change_policy` | Says | If absent |
 |---|---|---|
 | `slice` | The slice whose data sessions change, one of the network | Required |
-| `from` | When the change starts | Required |
-| `until` | When it ends | It stays |
+| `for` | After how long the change ends | It stays |
 | `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `downlink` | The most that it may receive | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
 A change needs at least one of the last three. The changes of one slice may not overlap, but one can start when another
-ends. `pcf: {}` is a PCF without changes. Data sessions then may do the same as without one.
+ends. Without such a step, data sessions may do the same as without a PCF.
 
 - A data session that opens during a change has it from the start.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
@@ -261,7 +258,43 @@ ends. `pcf: {}` is a PCF without changes. Data sessions then may do the same as 
 
 ## Steps
 
-Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`):
+Everything that happens in a run by plan is a step of the `timeline`. Each one has a name of your choice, which the
+output and the [event tables](datasets.md#events) show:
+
+```yaml
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  crowd: {at: 5s, who: sensors, do: register, over: 30s}
+  lossy: {at: 20s, for: 10s, who: {interface: n2}, do: drop, chance: "10%"}
+  crash: {at: 40s, who: amf, do: restart}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `at` | When it begins, from the start of the run | Required |
+| `who` | Who does it, or to whom it happens | Required |
+| `do` | What happens | Required |
+| `for` | After how long it is undone. Only for messages, slices and policies | At the end of the run |
+| `over`, `gap` | How the phones of a group [spread](#many-phones-in-one-step) | All at once |
+| `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
+
+What `do` can say depends on `who`:
+
+| `who` | `do` |
+|---|---|
+| A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
+| A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
+| A core function or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
+| `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
+
+- **The order in the file means nothing.** Steps at the same moment happen in the alphabetical order of their names. If
+  one has to come first, give it an earlier time.
+- **What is undone at a moment comes before what begins then.**
+- **At `0s`, the network starts first**, so a phone can register then. Only what is wrong with links is so from the start.
+- **A step does not wait** for what the one before leads to, so leave some time in between.
+
+### What phones do
 
 | `do` | The phone |
 |---|---|
@@ -275,7 +308,7 @@ Each step of the `timeline` has a time (`at`), a `phone` and what it does (`do`)
 | `ping` | sends one ping to a host in the data network |
 | `replay`, `flood`, `malformed`, `wrong_keys` | [misbehaves](#misbehaving-phones) |
 
-Those about a data session have more keys, all optional:
+A step about a data session has more keys, all optional:
 
 | Key | Says | If absent |
 |---|---|---|
@@ -285,13 +318,13 @@ Those about a data session have more keys, all optional:
 
 ```yaml
 timeline:
-  - {at: 1s, phone: phone-1, do: register}
-  - {at: 2s, phone: phone-1, do: open_session, session: 2, dnn: internet}
-  - {at: 5s, phone: phone-1, do: close_session, session: 2}
+  join: {at: 1s, who: phone-1, do: register}
+  connect: {at: 2s, who: phone-1, do: open_session, session: 2, dnn: internet}
+  finish: {at: 5s, who: phone-1, do: close_session, session: 2}
 ```
 
 A `ping` is a real packet, which goes through the gNB and the UPF. The phone waits ten
-seconds for the answer. A step does not wait for the one before, so leave some time
+seconds for the answer. Leave some time
 between `open_session` and `ping`, and between `ping` and a step that ends the session,
 because a phone drops the answer once it gives up the session. If such steps come at the same
 moment, the ping has to stay without an answer. So does one without a data session, which a phone
@@ -314,6 +347,17 @@ that it could not. The same happens if the session is in use already, or if the 
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
 
+### Many phones in one step
+
+If `who` is a group, each of its phones does the step. Without another key, all do it at once:
+
+| Key | Says |
+|---|---|
+| `gap` | They do it one after the other, in the order of their numbers, with this time in between |
+| `over` | Each does it at a random time of its own, before this much has passed. The seed decides |
+
+`gap` and `over` exclude each other, and the last phone has to be done before the end of the run.
+
 ### Misbehaving phones
 
 A phone can also do what no honest one does. Try
@@ -328,14 +372,14 @@ A phone can also do what no honest one does. Try
 
 | Key | Says | If absent |
 |---|---|---|
-| `count` | How many messages it sends | 1 |
-| `every` | The time between two of them. More than zero | `100ms` |
+| `every` | The time from one message to the next | It sends only one |
+| `times` | How many it sends. Needs `every` | Until the end of the run |
 
 ```yaml
 timeline:
-  - {at: 1s, phone: phone-1, do: register}
-  - {at: 5s, phone: phone-1, do: malformed, count: 500, every: 20ms}
-  - {at: 20s, phone: phone-1, do: register}
+  join: {at: 1s, who: phone-1, do: register}
+  break: {at: 5s, who: phone-1, do: malformed, every: 20ms, times: 500}
+  join-again: {at: 20s, who: phone-1, do: register}
 ```
 
 A phone can misbehave at any time, also before it registers. It stops early when it has to
@@ -383,8 +427,10 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [gnb-1, gnb-2]
     slice: "3"
-    arrival: {start: 1s, pattern: random, within: 30s}
     open_session_after: 1s
+
+timeline:
+  sensors-start: {at: 1s, who: sensors, do: register, over: 30s}
 ```
 
 | Key | Says | If absent |
@@ -396,22 +442,15 @@ groups:
 | `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
-| `arrival` | When they register: from `start` on, in a `pattern` | Required |
-| `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4. More than zero. If it is not registered by then, it opens the session as soon as it is | No data session |
+| `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
 | `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
-| `pattern` | The phones register |
-|---|---|
-| `together` | all at `start` |
-| `steady` | one after the other, with the time `every` in between |
-| `random` | each at a random time of its own, before the time `within` has passed |
-
-The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on.
-The `timeline` cannot name them yet. They register once, open the data session, and then
-only exchange traffic.
+The phones have the name of the group and a number: `sensors-1`, `sensors-2` and so on. They do nothing before the
+timeline tells them to `register`, all of them with one [step](#many-phones-in-one-step) or each with one of its own. All
+steps of phones work for them too.
 
 Large groups need memory: a release build used about 4.9 GB for 500,000 phones with a data
 session each, and nothing recorded. [Speed and memory](performance.md) has more numbers.
@@ -469,7 +508,7 @@ An antenna is 35 m high by default for `rural_macro`, 25 m for `urban_macro` and
 | `random_waypoint` | each go to a random place in the `area`, wait for the time `pause` (zero if absent), and go to the next one | `area`, `speed` |
 
 A `speed` is a whole number of `m/s` or `km/h`, up to 500 km/h. A phone starts to move when it
-registers. So with `path`, the arrival decides the distance between two phones.
+registers for the first time. So with `path`, the `gap` or `over` of that step decides the distance between two phones.
 
 Signals follow the model of 3GPP TR 38.901, with obstacles that depend on the seed and stay the same during
 the run. It is a statistical model of a typical place, not of a real one. Each gNB has one cell that sends
@@ -577,18 +616,17 @@ its last line says how many there were.
 
 ## Faults
 
-A fault makes something go wrong on purpose, for example to see how the core copes. Try
+Some steps make something go wrong on purpose, for example to see how the core copes. Try
 [`faults.yaml`](../scenarios/faults.yaml).
 
 ```yaml
-faults:
-  lossy-n2: {at: 5s, for: 10s, do: drop, interface: n2, chance: "10%"}
-  slow-n4: {at: 5s, do: delay, by: 50ms, interface: n4, to: upf}
-  crash: {at: 30s, do: restart, node: amf}
+timeline:
+  lossy-n2: {at: 5s, for: 10s, who: {interface: n2}, do: drop, chance: "10%"}
+  slow-n4: {at: 5s, who: {interface: n4, to: upf}, do: delay, by: 50ms}
+  crash: {at: 30s, who: amf, do: restart}
 ```
 
-Each one has a name of your choice, which the output shows with everything that it does. It
-has a time (`at`) and says what goes wrong (`do`):
+The output shows the name of the step with everything that it does. This can go wrong (`do`):
 
 | `do` | What happens |
 |---|---|
@@ -599,15 +637,19 @@ has a time (`at`) and says what goes wrong (`do`):
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-`restart` and `disconnect` only need a `node`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB for
-`restart`, and a gNB for `disconnect`. If the AMF restarts, all its N2 associations are lost
-too, which only the gNBs learn. The other four have these keys:
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB, and for `disconnect` a gNB. If the
+AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
 
-| Key | Says | If absent |
+| Key of `who` | Says | If absent |
 |---|---|---|
 | `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
 | `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
 | `to` | Only messages to this node | Any node |
+
+These four also have more keys of their own:
+
+| Key | Says | If absent |
+|---|---|---|
 | `for` | How long it strikes messages | Until the end |
 | `chance` | The chance of each message, in whole percent | `"100%"` |
 | `skip` | How many messages that it would strike pass first | None |
@@ -624,16 +666,39 @@ A few things to know:
   example, `skip: 2, count: 1` strikes only the third.
 - `drop` on `n2` or `xn` also drops what SCTP would send again, so it stands for a worse failure
   than a lost packet. On `xn` it also drops packets that one gNB sends after a phone to the next.
-- If several faults strike one message, they do so in alphabetical order of their names. What
+- If several steps strike one message, they do so in alphabetical order of their names. What
   strikes it after `duplicate` does not strike the copy, so a later `delay` can put the original
   behind its copy.
 - Which messages a fault strikes depends on the seed and its name. Adding or removing other faults
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers the outages. The PCF also remembers the changes and which data sessions are open. Messages that
+  The NSSF also remembers which slices are away. The PCF also remembers the changes and which data sessions are open. Messages that
   were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
   connection the next time.
+
+- A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
+  a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
+  `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.
+
+## Files in format 1
+
+This version does not run files in format 1. `validate` names each place that has to change, and what to write there. In
+short:
+
+| Format 1 | Format 2 |
+|---|---|
+| `- {at: 1s, phone: phone-1, do: register}` in a list | A name for each step, and `who`: `join: {at: 1s, who: phone-1, do: register}` |
+| `faults` with `node`, or with `interface`, `from` and `to` | Steps with `who: amf`, or `who: {interface: n2, from: amf}` |
+| `arrival: {start: 1s, pattern: together}` | `{at: 1s, who: sensors, do: register}` |
+| `arrival: {start: 1s, pattern: steady, every: 2s}` | `{at: 1s, who: sensors, do: register, gap: 2s}` |
+| `arrival: {start: 1s, pattern: random, within: 9s}` | `{at: 1s, who: sensors, do: register, over: 9s}` |
+| `outages` of `nssf`, `changes` of `pcf` | `nssf: {}` or `pcf: {}`, and steps with `withdraw_slice` or `change_policy` |
+| `from` and `until` | `at` and `for`, which is the time in between |
+| `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
+
+Steps at the same moment were in the order of the list and are now in that of their names. A recorded run has other
+bytes than before, because the steps have events of their own.
 
 ## Protection of signaling
 

@@ -86,7 +86,7 @@ fn count_from(argument: &str) -> Result<NonZeroU32> {
 fn scenario(phones: NonZeroU32, concealment: &str, capture: bool) -> String {
     let mut yaml = format!(
         "\
-format: 1
+format: 2
 seed: 1
 network:
   plmn: 999-70
@@ -115,9 +115,9 @@ groups:
     count: {phones}
     first_supi: imsi-999700000000001
     gnbs: [{names}]
-    arrival: {{start: 1s, pattern: random, within: {arrivals}s}}
     open_session_after: 500ms
-timeline: []
+timeline:
+  arrive: {{at: 1s, who: phones, do: register, over: {arrivals}s}}
 capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [parquet, jsonl]}}
 stop: {{at: {SECONDS}s}}
 "

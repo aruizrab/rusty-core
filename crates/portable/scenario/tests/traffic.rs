@@ -174,9 +174,10 @@ fn changing_one_group_leaves_the_traffic_of_the_others() {
         ("device: camera", "device: sensor"),
         ("\"0%\"", "\"50%\""),
         ("every: 5s", "every: 1ms"),
-        ("  cameras:", "  aliens:"),
+        ("cameras", "aliens"),
     ] {
-        let changed = parse(&edited(from, to));
+        assert!(EXAMPLE.contains(from), "{from}");
+        let changed = parse(&EXAMPLE.replace(from, to));
         assert_eq!(of_group(&changed, "people"), original, "{to}");
     }
 }
@@ -267,7 +268,7 @@ fn traffic_needs_a_data_session() {
         "device: camera",
         "`device` needs the key `open_session_after`",
     );
-    let meters = EXAMPLE.replace("every: 100ms\n    open_session_after: 1s", "every: 100ms");
+    let meters = EXAMPLE.replace("slice: \"3\"\n    open_session_after: 1s", "slice: \"3\"");
     let message = "`traffic` needs the key `open_session_after`";
     rejects(&meters, "every: 5s", message);
     rejects(
@@ -283,10 +284,10 @@ fn traffic_needs_a_data_session() {
 fn traffic_needs_time() {
     let message = "not all of these phones can send traffic";
     let quick = |stop: &str| {
-        let yaml = edited("within: 5s", "within: 1s");
+        let yaml = edited("over: 5s", "over: 1s");
         yaml.replace("at: 30s", &format!("at: {stop}"))
     };
-    rejects(&quick("6900ms"), "start: 2s", message);
+    rejects(&quick("6900ms"), "meters-start:", message);
     assert!(Scenario::parse(&quick("6900001us")).is_ok());
-    rejects(&quick("5900ms"), "start: 2s", "the run stops before");
+    rejects(&quick("5900ms"), "meters-start:", "the run stops before");
 }

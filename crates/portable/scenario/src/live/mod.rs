@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
-    self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_slices, check_tables,
-    present, table_formats, word,
+    self, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_slices, check_tables, present,
+    table_formats, word,
 };
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
 
@@ -309,6 +309,9 @@ impl Configuration {
         Ok(file.into_configuration())
     }
 }
+
+/// The version of the format of these files, which is not the one of scenarios.
+const FORMAT: u32 = 1;
 
 /// Reports a version of the file format that this program does not know.
 pub(crate) fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
