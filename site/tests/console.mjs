@@ -62,6 +62,16 @@ async function visit() {
     page.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
     const opened = () => page.querySelector(".window");
     await until("a line does not open its messages", () => opened()?.querySelector(".row"));
+    // Its list follows what happens now, but not while somebody reads above it.
+    const list = () => opened().querySelector(".rows");
+    await until("the messages of a line do not start at the newest", () => list().scrollTop > 0);
+    list().scrollTop = 0;
+    const seen = now();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    press("ArrowLeft");
+    await until("the left arrow does nothing next to a window", () => now() !== seen);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (list().scrollTop !== 0) failures.push("the messages of a line do not stay where somebody reads");
     button("Messages").click();
     await until("the canvas is still there", () => !page.querySelector(".canvas"));
     button("Both").click();
