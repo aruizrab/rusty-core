@@ -46,13 +46,11 @@ impl Entitlement {
         let in_network = slices::in_network(&self.subscribed, of_network);
         let could_ask = |slice: &Snssai| had.contains(slice) && !self.is_in_doubt;
         let could_not_ask = |slice: &Snssai| in_network.contains(slice) && !could_ask(slice);
-        let is_substitute = |slice: &Snssai| {
-            self.subscribed.default().contains(slice) && !self.wanted.contains(slice)
-        };
+        let is_default = |slice: &Snssai| self.subscribed.default().contains(slice);
         // A phone that was refused all that it wants asks for the default slices that it got instead.
         // If it asks for nothing, it wants the default ones.
         if !requested.is_empty()
-            && requested.iter().all(is_substitute)
+            && requested.iter().all(is_default)
             && self.wanted.iter().any(could_not_ask)
             && !self.wanted.iter().any(could_ask)
         {

@@ -1330,7 +1330,7 @@ impl Phones {
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
         phone.numbers = numbers;
-        // Its old slices are only of use with that.
+        // Without an NSSF, nobody would take the old slices out again when the phone is accepted.
         phone.profile = profile.filter(|_| entitlement.is_some());
         phone.entitlement = entitlement;
         old
