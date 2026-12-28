@@ -15,7 +15,7 @@ use rusty_core_codec::{
         UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
     },
     sbi::{
-        Request,
+        RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
             self, Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
@@ -118,6 +118,7 @@ fn stays() -> Result<Updated, UpdateError> {
         error: Error::HandoverRefused,
         nas: None,
         gnb: Some(ToGnb::DoNotHandOver(Transfer(vec![9]))),
+        recovery_time: RecoveryTime::ZERO,
     })
 }
 
@@ -911,6 +912,7 @@ fn a_handover_copes_with_changes() {
         error: Error::ContextNotFound,
         nas: None,
         gnb: None,
+        recovery_time: RecoveryTime::ZERO,
     });
     let answers = [gone, for_gnb(ToGnb::SetUp(Transfer(vec![2])))];
     let log = answer_all(&mut network, &asked, answers);
