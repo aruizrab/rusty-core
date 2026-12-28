@@ -20,7 +20,8 @@ allow = [
 ]
 unused-allowed-license = "allow"
 # libFuzzer itself, whose license is permissive too. Only fuzz/ uses it, and
-# nothing of that is shipped. The maintainer allowed NCSA for this one library on 2026-12-28.
+# nothing of that is shipped. The maintainer allowed NCSA for this one library on 2026-12-28,
+# see https://github.com/aruizrab/rusty-core/issues/856.
 exceptions = [
   { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
