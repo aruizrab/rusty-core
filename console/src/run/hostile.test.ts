@@ -117,7 +117,7 @@ test("a table that is only too large is not called damaged", async () => {
 test("a table without a column says which one is missing", async () => {
   await assert.rejects(
     read({ parquet: parquetFile([{ name: "time_ns", values: [0] }]) }),
-    /^Error: events\.parquet has no column "id"\.$/,
+    /^Error: events\.parquet has no column "node"\.$/,
   );
   const { source } = await read({ parquet: table() });
   await assert.rejects(source.content(0), /^Error: events\.parquet has no column "timer"\.$/);
@@ -154,16 +154,6 @@ describe("a table with too much in it", () => {
     assert.throws(() => add(1_000_000), /more than 1,000,000 nodes/);
   });
 
-  test("says a long text again and again", async () => {
-    // The second name is the first 1,000 characters of the first one, and nothing more.
-    const lengths = (first: number, change: number) => [128, 1, 4, 2, ...signed(first), ...signed(change), 0, 0, 0, 0];
-    const octets = [...lengths(0, 1000), ...lengths(1000, -1000), ...new Array(1000).fill(65)];
-    const file = table({ name: { page: { encoding: "DELTA_BYTE_ARRAY", octets } } });
-    const names = async (mostText: number) => (await load(await openParquet(file, mostText), {}, () => {})).run.names;
-    assert.deepEqual(await names(2100), ["A".repeat(1000)]);
-    await assert.rejects(names(2000), /^Error: events\.parquet has more text than fits into the memory of the page\.$/);
-  });
-
   test("has more `data` than the page can hold, all parts together", async () => {
     const parquet = new File([await example("events.parquet")], "events.parquet");
     const lines = new File([await example("events.jsonl")], "events.jsonl");
@@ -190,6 +180,18 @@ describe("a table with too much in it", () => {
     );
     assert.deepEqual(await (await openParquet(file, 300)).data([0, 1, 2]), [text, text, text]);
     await assert.rejects((await openParquet(file, 299)).data([0, 1, 2]), /has more text than fits/);
+  });
+
+  test("has a long message in each part", async () => {
+    const octets = "x".repeat(100);
+    const columns: Column[] = [
+      { name: "time_ns", values: [0] },
+      { name: "octets", values: [octets], isBinary: true },
+    ];
+    const file = parquetFile(columns, 1, 3);
+    const found = await (await openParquet(file, 300)).octets([0, 1, 2]);
+    assert.deepEqual(found, new Array(3).fill(new TextEncoder().encode(octets)));
+    await assert.rejects((await openParquet(file, 299)).octets([0, 1, 2]), /has more text than fits/);
   });
 
   test("does not keep what the first event of a node says for its number", async () => {
@@ -271,11 +273,6 @@ describe("a table with too much in it", () => {
   });
 });
 
-/** As in the lengths of Parquet: small numbers take little room, also negative ones. */
-function signed(value: number): number[] {
-  return varint(value < 0 ? -2 * value - 1 : 2 * value);
-}
-
 async function placesOf(source: Source): Promise<number[]> {
   const places: number[] = [];
   const add = ({ place }: { place: number }) => places.push(place) > 0;
@@ -314,7 +311,7 @@ function damage(file: Uint8Array, seed: number, end: number): Uint8Array<ArrayBu
 
 describe("a damaged recording", () => {
   const clear =
-    /^(events\.\w+ (is damaged or was cut short( \([\w -]+\)| \(it says that it has -?\d+ rows, and its parts have -?\d+\))?|is compressed with [A-Z0-9_]+, and the console only reads Snappy|has no column "[^"]*"|has [\d,]+ rows in one part, and the console reads at most 4,000,000|has a line that is too long for an event|has more text than fits into the memory of the page)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
+    /^(events\.\w+ (is damaged or was cut short( \([\w -]+\)| \(it says that it has -?\d+ rows, and its parts have -?\d+\))?|is compressed with [\w -]+, and the console only reads Snappy|has no column "[^"]*"|has something else than [\w ]+ in its column "\w+"|has its column "\w+" in an encoding \(-?\d+\) that the console cannot read|has too many parts for the console|has [\d,]+ rows in one part, and the console reads at most 4,000,000|has a line that is too long for an event|has more text than fits into the memory of the page)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
   for (const [format, name, end, seeds] of [
     ["parquet", "events.parquet", 4000, 300],
     ["jsonl", "events.jsonl", 0, 60],

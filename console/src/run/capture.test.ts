@@ -126,6 +126,17 @@ describe("a capture file", () => {
     assert.deepEqual(shares, [0.4, 0.8, 1]);
   });
 
+  test("does not fill the disk", async () => {
+    const run = (await load((await open({ name: "a", jsonl })).source, {}, () => {})).run;
+    const messages = messagesOf(run, sent(run));
+    const source = { octets: async (places: number[]) => places.map(() => new Uint8Array(4)) };
+    const { file } = await capture(source, messages);
+    const { size } = (await capture(source, { ...messages, places: [] })).file;
+    // What stands before the packets does not count.
+    await capture(source, messages, undefined, file.size - size);
+    await assert.rejects(capture(source, messages, undefined, file.size - size - 1), /need more than 4 GB/);
+  });
+
   test("keeps only the start of a message that is too long for Wireshark", async () => {
     const octets = async () => [new Uint8Array(1_000_000).fill(7)];
     const one = { places: [0], times: [5], ids: [1], from: [0], to: [1], interfaces: ["n2"], nodes: ["gnb", "amf"] };

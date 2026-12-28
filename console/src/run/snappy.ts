@@ -1,6 +1,5 @@
 // Decompresses the pages of a Parquet file, in the format of
-// https://github.com/google/snappy/blob/main/format_description.txt. Hyparquet has its own, which
-// never ends on some damaged files, because it takes a large length for a negative one.
+// https://github.com/google/snappy/blob/main/format_description.txt.
 
 /** What is wrong with a damaged file, in words for people. */
 export class Damage extends Error {}

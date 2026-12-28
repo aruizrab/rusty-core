@@ -76,14 +76,19 @@ const LONGEST_PACKET = 262_144;
 /** So many messages are read at once, so that the memory never holds all of them twice. */
 const AT_ONCE = 20_000;
 
+/** Four gigabytes, because a small recording can say the same long message a million times. */
+const LARGEST = 2 ** 32;
+
 export async function capture(
   source: Pick<Source, "octets">,
   messages: Messages,
   progress: (share: number) => void = () => {},
+  largest = LARGEST,
 ): Promise<Capture> {
   const { places, times, ids, from, to, interfaces, nodes } = messages;
   const parts: Blob[] = [new Blob([...start(), ...nodes.map(nameBlock)])];
   let written = 0;
+  let size = 0;
   for (let first = 0; first < places.length; first += AT_ONCE) {
     const found = await source.octets(places.slice(first, first + AT_ONCE));
     const blocks: Uint8Array<ArrayBuffer>[] = [];
@@ -96,7 +101,10 @@ export async function capture(
     }
     written += blocks.length;
     // The browser can keep a blob on the disk.
-    parts.push(new Blob(blocks));
+    const part = new Blob(blocks);
+    size += part.size;
+    if (size > largest) throw new Error("These messages need more than 4 GB. Open a shorter part of the run.");
+    parts.push(part);
     progress(Math.min((first + AT_ONCE) / places.length, 1));
   }
   return { file: new Blob(parts, { type: "application/x-pcapng" }), messages: written };
