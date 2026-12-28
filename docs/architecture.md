@@ -1,6 +1,7 @@
 # Architecture
 
-This is the intended design, and much of it is not built yet. The issues of the [milestones](goals.md#milestones) say what is.
+Most of this design is built. Not built yet are the mode `distributed` with HTTP/2 between functions, the NRF, the NWDAF
+subset, the MCP server, and the profiles for Release 18 and 19. The [milestones](goals.md#milestones) say what comes when.
 The reasons behind the main choices are in the [decision records](adr/).
 [ADR 6](adr/0006-crate-layers.md) and [CONTRIBUTING.md](../CONTRIBUTING.md#where-code-goes) say which crate and layer code
 belongs in.
