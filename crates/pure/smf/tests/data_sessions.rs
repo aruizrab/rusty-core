@@ -3752,18 +3752,39 @@ fn a_tunnel_that_cannot_follow_stays() {
     assert_suspended(&core);
 }
 
-/// The new gNB does not have the session, but the phone does (TS 29.502 §5.2.2.3.3).
+/// The new gNB does not have the session, but the phone does (TS 29.502 §5.2.2.3.3). Or its gNB
+/// let it go by itself, although the UPF has it (§5.2.2.3.2.3).
 #[test]
-fn a_session_that_did_not_move_is_suspended() {
+fn a_session_that_the_gnb_does_not_have_is_suspended() {
+    for said in [FromGnb::NoPathSwitch, FromGnb::LetGo] {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        core.gnb_says(context, gnb_is_ready()).0.unwrap();
+        let said = said(Transfer(vec![]));
+        assert_eq!(core.gnb_says(context, said), (DONE, vec![]));
+        assert_suspended(&core);
+        core.activate(context);
+        assert_eq!(core.updated().0, Ok(again(&transfer)));
+    }
+}
+
+/// TS 23.527 §5.3.3.1. The SMF does not know yet that the UPF restarted, and asks it now.
+#[test]
+fn a_session_that_the_upf_lost_ends_when_the_gnb_lets_it_go() {
     let mut core = Core::new();
-    let (context, transfer) = core.offered(1);
-    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
-    core.gnb_says(context, gnb_is_ready()).0.unwrap();
-    let said = FromGnb::NoPathSwitch(Transfer(vec![]));
-    assert_eq!(core.gnb_says(context, said), (DONE, vec![]));
-    assert_suspended(&core);
-    core.activate(context);
-    assert_eq!(core.updated().0, Ok(again(&transfer)));
+    let context = core.opened(1);
+    core.network.restart_upf(SECONDS);
+    core.reported();
+    let (answer, sent) = core.gnb_says(context, FromGnb::LetGo(Transfer(vec![])));
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::UpfNotResponding);
+    // The phone is told, and no gNB has anything to release.
+    let transfer = transfer_in(sent.into_iter().next().unwrap());
+    assert_eq!(
+        (transfer.operation.supi, transfer.operation.gnb),
+        (supi(1), None)
+    );
+    assert!(transfer.operation.nas.is_some());
 }
 
 /// The phones and addresses of all sessions that the SMF knows.
