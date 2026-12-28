@@ -407,7 +407,7 @@ stop: {at: 200s}
     await page.until("it runs", () => document.querySelector(".player") && document.querySelector("[data-mark='node phone-1']"));
     await press(page, "Change it");
     await page.until("it can be changed again", () => document.querySelector(".build [data-mark='phones phone-1']"));
-    assert.ok(await page.do(() => ![...document.querySelectorAll("button")].find((one) => one.innerText === "Undo").disabled));
+    assert.ok(await page.do(() => ![...document.querySelectorAll("button")].find((one) => one.ariaLabel === "Undo").disabled));
     assert.deepEqual(page.problems, []);
   });
 
@@ -438,6 +438,22 @@ stop: {at: 200s}
     await tabTo(page, /^SELECT/);
     await page.press("ArrowUp");
     await page.until("the phone uses the other gNB", () => /phone-1:\n.*\n {4}gnb: gnb-1\n/.test(document.querySelector("textarea").value));
+    // Pings without a data session would fail, so the core must see both, in this order.
+    await tabTo(page, /^SELECT.*What else/);
+    await page.press("ArrowDown");
+    await tabTo(page, /^BUTTON.*Add/);
+    await page.press("Enter");
+    await page.until("it opens a data session", () => /phone-1-connects: {at: 2s, /.test(document.querySelector("textarea").value));
+    await page.press("Tab", { shift: true });
+    await page.press("ArrowDown");
+    await page.press("Tab");
+    await page.press("Enter");
+    await page.until("it pings", () => /phone-1-pings: {at: 3s, /.test(document.querySelector("textarea").value));
+    assert.doesNotMatch(await file(page), /registers-2/, "the arrow keys add nothing by themselves");
+    await page.do(() => document.querySelector("[aria-label='When: Send a ping']").select());
+    await page.type("5");
+    await page.press("Enter");
+    await page.until("it pings later", () => /phone-1-pings: {at: 5s, /.test(document.querySelector("textarea").value));
     await canRun(page);
     assert.deepEqual(page.problems, []);
   });
