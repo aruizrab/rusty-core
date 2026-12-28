@@ -25,7 +25,9 @@ use super::{
     contexts::{Owner, Question, Route, State},
     radio::{Client, Task},
 };
-use crate::{Amf, Event, Message, SmfChoice, n2::send_ngap, phones::Registration};
+use crate::{
+    Amf, Event, Message, SmfChoice, handover::NOT_NOW, n2::send_ngap, phones::Registration,
+};
 
 /// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.2 e) has #91 for
 /// the case that the subscription or the slice does not have the data network, but here
@@ -188,9 +190,9 @@ impl Amf {
             .phones
             .radio(id)
             .is_some_and(|radio| (released.iter()).any(|item| radio.can_let_go(item.session)));
-        if is_news {
+        if is_news && self.phones.handover(id).is_some() {
             // What was prepared at the other gNB would have the session.
-            self.stop_moving(id, ctx);
+            self.cancel_handover(id, NOT_NOW, ctx);
         }
         for SessionItem { session, transfer } in released {
             let is_news = self
@@ -285,16 +287,21 @@ impl Amf {
     /// Has the SMFs take down the user plane of a phone whose connection ends (TS 23.502
     /// §4.2.6, step 5). The sessions stay. The AMF goes by what it told the gNB, so it does
     /// not matter which sessions the gNB lists.
-    pub(crate) fn suspend_sessions(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn suspend_sessions(
+        &mut self,
+        id: AmfUeNgapId,
+        held: &[Delivery],
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let (Some(supi), Some(radio)) = (self.phones.supi(id), self.phones.radio(id)) else {
             return;
         };
         let mut sessions = radio.take();
         let activation = self.phones.activation(id).and_then(Option::take);
-        for session in activation
+        let activated = activation
             .iter()
-            .flat_map(|activation| activation.waiting())
-        {
+            .flat_map(|activation| activation.waiting());
+        for session in activated.chain(held.iter().filter_map(Delivery::follows_release)) {
             if !sessions.contains(&session) {
                 sessions.push(session);
             }

@@ -1,7 +1,10 @@
 //! A phone moves to another gNB over N2 (TS 23.502 §4.9.1.3). What gNBs and SMFs say about a
 //! session is made up here, because the AMF does not read it.
 
-use std::time::Duration;
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::Duration,
+};
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
@@ -15,8 +18,8 @@ use rusty_core_codec::{
         UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
     },
     sbi::{
-        RecoveryTime, Request,
-        namf::Transferred,
+        RecoveryTime, Request, Response,
+        namf::{self, Transferred},
         nsmf::{
             self, Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
             Updated, UserPlaneState,
@@ -934,7 +937,7 @@ fn a_handover_copes_with_changes() {
 }
 
 /// The gNB of the phone let sessions go by itself.
-fn let_go(network: &Network, released: Option<Vec<SessionItem>>) -> ngap::Message {
+pub(crate) fn let_go(network: &Network, released: Option<Vec<SessionItem>>) -> ngap::Message {
     let notify = ngap::PduSessionResourceNotify {
         amf_ue_id: network.id,
         ran_ue_id: network.ran_id(),
@@ -995,27 +998,222 @@ fn a_notice_that_changes_nothing_stops_no_handover() {
 /// The gNB has let the session go to get it anew, and the SMF does not know that it had it.
 #[test]
 fn an_smf_learns_that_a_session_that_waits_for_a_handover_is_not_set_up() {
-    for has_late_notice in [false, true] {
-        let (mut network, _) = with_sessions();
+    let ask = |network: &mut Network| {
+        transfer(network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+    };
+    // With a notice before, one that comes late, and more than one release.
+    for (has_early, has_late, releases) in [
+        (false, false, 1),
+        (true, false, 1),
+        (false, true, 1),
+        (false, false, 2),
+    ] {
+        let (mut network, mut phone) = with_sessions();
+        open(&mut network, &mut phone, 7, SmContextRef(3));
         gnb_set_up(&mut network, &[6], &[]);
-        transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+        if has_early {
+            network.n2(let_go(&network, items(&[5])));
+            // The gNB does not answer this one.
+            ask(&mut network);
+        }
+        for _ in 0..releases {
+            ask(&mut network);
+        }
         network.n2(required(&network));
-        let released = ngap::PduSessionResourceReleaseResponse {
-            amf_ue_id: network.id,
-            ran_ue_id: network.ran_id(),
-            released: items(&[5]),
-            location: None,
-            diagnostics: None,
-        };
-        network.n2(released).assert_silent();
-        if has_late_notice {
+        for _ in 0..releases {
+            let released = ngap::PduSessionResourceReleaseResponse {
+                amf_ue_id: network.id,
+                ran_ue_id: network.ran_id(),
+                released: items(&[5]),
+                location: None,
+                diagnostics: None,
+            };
+            network.n2(released).assert_silent();
+        }
+        if has_late {
             let log = network.n2(let_go(&network, items(&[5])));
             assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
         }
-        let log = network.disconnect();
+        // This one fails for the SMF in the answer to its request.
+        transfer(&mut network, SMF, 7, ToGnb::SetUp(Transfer(vec![7]))).assert_silent();
+        let mut log = network.disconnect();
+        let refused = transferred(Err(namf::Error::UeNotReachable));
+        assert_eq!(log.smf.pop().as_slice(), refused);
         let told = updates(&log.smf).into_iter().map(|sent| sent.operation);
         let suspended = told.filter(|told| told.user_plane == Some(UserPlaneState::Deactivated));
-        let contexts: Vec<_> = suspended.map(|told| told.context).collect();
-        assert_eq!(contexts, [FIRST, SECOND], "{has_late_notice}");
+        let contexts: BTreeSet<_> = suspended.map(|told| told.context.0).collect();
+        let expected = [FIRST.0, SECOND.0].into();
+        assert_eq!(contexts, expected, "{has_early} {has_late} {releases}");
     }
+}
+
+/// The SMF and two gNBs, one of which has the phone, seen from the lines between them and the AMF.
+/// The lines keep the order, apart from copies of what the gNB says about a session that it let go.
+#[derive(Default)]
+struct Around {
+    /// Whether the gNB has the session.
+    is_there: bool,
+    to_gnb: VecDeque<ngap::Message>,
+    to_amf: VecDeque<ngap::Message>,
+    copies: Vec<ngap::Message>,
+    /// Whether the SMF believes that the gNB has the session, or waits to hear whether it does.
+    is_active: bool,
+    is_moving: bool,
+}
+
+impl Around {
+    fn read(&mut self, log: Log) {
+        for sent in log.smf {
+            let told = match sent {
+                Sent::Nsmf(nsmf::Message::UpdateSmContext(request))
+                    if request.operation.context == FIRST =>
+                {
+                    request.operation
+                }
+                Sent::Namf(
+                    namf::Message::NotifyTransferFailure(_)
+                    | namf::Message::N1N2MessageTransferResponse(Response { result: Err(_), .. }),
+                ) => {
+                    self.is_active = false;
+                    continue;
+                }
+                _ => continue,
+            };
+            match told.gnb {
+                Some(FromGnb::SetUp(_)) => self.is_active = true,
+                Some(FromGnb::NotSetUp(_) | FromGnb::LetGo(_)) => self.is_active = false,
+                _ if told.user_plane == Some(UserPlaneState::Deactivated) => self.is_active = false,
+                _ => {}
+            }
+        }
+        self.to_gnb.extend(log.n2.into_iter().filter(|message| {
+            matches!(
+                message,
+                ngap::Message::PduSessionResourceSetupRequest(_)
+                    | ngap::Message::PduSessionResourceReleaseCommand(_)
+            )
+        }));
+    }
+
+    fn ask(&mut self, network: &mut Network) {
+        self.is_active = true;
+        self.read(transfer(network, SMF, 5, ToGnb::SetUp(Transfer(vec![5]))));
+    }
+
+    fn work(&mut self, network: &Network) {
+        let (amf_ue_id, ran_ue_id) = (network.id, network.ran_id());
+        let answer = match self.to_gnb.pop_front() {
+            Some(ngap::Message::PduSessionResourceSetupRequest(_)) => {
+                let (set_up, failed) = if self.is_there {
+                    (None, items(&[5]))
+                } else {
+                    (items(&[5]), None)
+                };
+                self.is_there = true;
+                ngap::PduSessionResourceSetupResponse {
+                    amf_ue_id,
+                    ran_ue_id,
+                    set_up,
+                    failed,
+                    diagnostics: None,
+                }
+                .into()
+            }
+            Some(_) => {
+                self.is_there = false;
+                ngap::PduSessionResourceReleaseResponse {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released: items(&[5]),
+                    location: None,
+                    diagnostics: None,
+                }
+                .into()
+            }
+            None => return,
+        };
+        self.to_amf.push_back(answer);
+    }
+
+    fn deliver(&mut self, network: &mut Network) {
+        if let Some(message) = self.to_amf.pop_front() {
+            self.read(network.n2(message));
+        }
+    }
+
+    fn move_or_stay(&mut self, network: &mut Network) {
+        let log = if self.is_moving {
+            network.n2(HandoverCancel {
+                amf_ue_id: network.id,
+                ran_ue_id: network.ran_id(),
+                cause: Some(BETTER_CELL),
+            })
+        } else {
+            network.n2(required(network))
+        };
+        self.is_moving = !self.is_moving;
+        self.read(log);
+    }
+}
+
+/// Whatever is late, lost or repeated, the SMF hears it when the gNB does not have a session any more
+/// that the SMF wants there, and a session that it wants again comes back.
+#[test]
+fn a_notice_never_leaves_an_smf_waiting() {
+    let mut random: u32 = 1;
+    let mut seen = [0, 0];
+    for run in 0..3_000 {
+        let (mut network, _) = with_sessions();
+        let mut around = Around {
+            is_there: true,
+            is_active: true,
+            ..Around::default()
+        };
+        for _ in 0..25 {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let number = random >> 16;
+            match number % 12 {
+                0 => around.ask(&mut network),
+                1 | 2 if around.is_there => {
+                    around.is_there = false;
+                    let notice = let_go(&network, items(&[5]));
+                    around.copies.push(notice.clone());
+                    around.to_amf.push_back(notice);
+                }
+                3 => {
+                    if let Some(notice) = around.copies.pop() {
+                        around.read(network.n2(notice));
+                    }
+                }
+                4 => around.move_or_stay(&mut network),
+                5 if number.is_multiple_of(5) => drop(around.to_gnb.pop_front()),
+                6 if number.is_multiple_of(5) => drop(around.to_amf.pop_front()),
+                7 => around.read(network.wait(Duration::from_secs(1))),
+                8 | 9 => around.work(&network),
+                _ => around.deliver(&mut network),
+            }
+        }
+        if random.is_multiple_of(2) {
+            around.read(network.disconnect());
+            assert!(!around.is_active, "{run}");
+            seen[0] += 1;
+            continue;
+        }
+        // It goes well in the end. The first time can show that the gNB still has the session.
+        around.read(network.wait(Duration::from_secs(30)));
+        if around.is_moving {
+            around.move_or_stay(&mut network);
+        }
+        (around.to_gnb, around.to_amf) = Default::default();
+        for _ in 0..2 {
+            around.ask(&mut network);
+            for _ in 0..4 {
+                around.work(&network);
+                around.deliver(&mut network);
+            }
+        }
+        assert!(around.is_active && around.is_there, "{run}");
+        seen[1] += 1;
+    }
+    assert!(seen.iter().all(|count| *count > 500), "{seen:?}");
 }
