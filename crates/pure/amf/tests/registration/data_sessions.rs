@@ -1586,3 +1586,15 @@ fn a_gnb_can_let_a_session_go_that_it_has_to_release() {
     // Nothing of it is left.
     assert_eq!(network.n2(let_go(&network, &[5])).smf, []);
 }
+
+#[test]
+fn a_gnb_cannot_let_sessions_of_another_gnb_go() {
+    let (mut network, _) = with_sessions();
+    let log = network.n2_from(OTHER_GNB, let_go(&network, &[5]));
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
+    assert_eq!(
+        (log.smf, log.reported),
+        (vec![], vec![Event::WrongPhone(cause)])
+    );
+    assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
+}
