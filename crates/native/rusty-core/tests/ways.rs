@@ -65,7 +65,10 @@ const WAYS: &[Way] = &[
     },
     Way {
         name: "the command `call`",
-        files: &["crates/native/rusty-core/src/call.rs"],
+        files: &[
+            "crates/native/rusty-core/src/call.rs",
+            "crates/native/server/src/client.rs",
+        ],
         offers: Offers::WhatItIsAsked,
     },
     Way {
@@ -209,10 +212,12 @@ fn code_of(file: &str) -> String {
     let text = String::from_utf8_lossy(&octets);
     let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
     let mut code = String::new();
+    // In a shell script, `/*)` is a case.
+    let has_blocks = Path::new(file).extension().is_some_and(|it| it != "sh");
     let mut is_comment = false;
     for line in text.lines() {
         let mut rest = line.trim_start();
-        is_comment |= rest.starts_with("/*");
+        is_comment |= has_blocks && rest.starts_with("/*");
         if is_comment {
             let Some((_, after)) = rest.split_once("*/") else {
                 continue;
@@ -289,28 +294,34 @@ fn quoted(text: &str) -> Option<&str> {
     (is_name && text[1 + name.len()..].starts_with(quote)).then_some(name)
 }
 
-/// The calls that are arguments, as in `call("GetRun"`, or `method.getRun`.
+/// The names of calls in code such as `method.getRun`.
+fn methods(text: &str) -> impl Iterator<Item = String> {
+    after(text, &["method"]).into_iter().filter_map(|rest| {
+        let (first, rest) = word(rest.strip_prefix('.')?).split_at_checked(1)?;
+        Some(format!("{}{rest}", first.to_uppercase()))
+    })
+}
+
+/// The calls that are arguments, as in `call("GetRun"` or `call(method.getRun`.
 fn made_by(text: &str) -> BTreeSet<String> {
     let places = after(text, &["call", "stream", "go", "new"]);
-    let names = places.into_iter().filter_map(|it| quoted(argument(it)?));
-    let mut made: BTreeSet<_> = names.map(str::to_owned).collect();
-    for rest in after(text, &["method"]) {
-        let name = rest.strip_prefix('.').map_or_default(word);
-        if let Some((first, rest)) = name.split_at_checked(1) {
-            made.insert(format!("{}{rest}", first.to_uppercase()));
-        }
-    }
-    made
+    let names = places.into_iter().filter_map(|rest| {
+        let argument = argument(rest)?;
+        let method = argument.starts_with("method.").then(|| methods(argument));
+        method.map_or_else(
+            || quoted(argument).map(str::to_owned),
+            |mut names| names.next(),
+        )
+    });
+    names.collect()
 }
 
 /// The calls that a file names anywhere as a text or as `method.getRun`.
 fn named_in(text: &str, calls: &BTreeSet<String>) -> BTreeSet<String> {
     let quotes = text.char_indices().filter(|(_, it)| "\"'`".contains(*it));
-    let names = quotes.filter_map(|(at, _)| quoted(&text[at..]));
-    let mut all = made_by(text);
-    all.extend(names.map(str::to_owned));
-    all.retain(|name| calls.contains(name));
-    all
+    let texts = quotes.filter_map(|(at, _)| quoted(&text[at..]));
+    let all = texts.map(str::to_owned).chain(methods(text));
+    all.filter(|name| calls.contains(name)).collect()
 }
 
 /// Whether a file of the program uses a command that reaches a core.
@@ -356,9 +367,13 @@ fn whoever_reaches_a_core_is_in_the_list() {
         }
         let text = code_of(&file);
         let is_way = if is_rust(&file) {
-            // Pages also show words such as `Play`.
+            // Elsewhere, and in pages, words such as `Play` can mean anything.
             let is_program = file.starts_with("crates/native/rusty-core/");
-            !named_in(&text, &calls).is_empty() || is_program && uses_a_command(&text)
+            let can_call = is_program
+                || ["crates/native/server/", "crates/portable/browser/"]
+                    .iter()
+                    .any(|it| file.starts_with(it));
+            can_call && !named_in(&text, &calls).is_empty() || is_program && uses_a_command(&text)
         } else {
             !page_calls(&text).is_empty()
         };
@@ -381,8 +396,8 @@ fn whoever_reaches_a_core_is_in_the_list() {
     );
 }
 
-/// Whoever passes calls on can reach a core only by the name of a call. So an action of its own
-/// would have to name one.
+/// Whoever passes calls on can reach a core only by the name of a call, or its path in REST or gRPC.
+/// So an action of its own would have to have one.
 #[test]
 fn whoever_passes_calls_on_names_none() {
     let calls = calls();
@@ -403,6 +418,14 @@ fn whoever_passes_calls_on_names_none() {
             "{file} makes {named:?} itself, but should only pass on what it is asked. An action \
              that the others lack belongs into {DEFINITION}"
         );
+        let mut paths = calls.iter().map(|call| format!("/{call}"));
+        assert!(
+            !text.contains("/runs")
+                && !text.contains("v1alpha1/")
+                && !paths.any(|path| text.contains(&path)),
+            "{file} has the path of a call, but should only pass on what it is asked. An action \
+             that the others lack belongs into {DEFINITION}"
+        );
     }
 }
 
@@ -410,16 +433,32 @@ fn whoever_passes_calls_on_names_none() {
 /// a look: what somebody can do to a run belongs into the definition.
 #[test]
 fn runs_change_only_through_calls() {
-    let library = code_of("crates/portable/control/src/lib.rs");
-    let changes = library.split("pub fn ").skip(1).filter_map(|function| {
-        let (head, _) = function.split_once('{')?;
-        head.contains("&mut self").then(|| word(function))
-    });
-    let changes: Vec<_> = changes.collect();
-    // The first two take the name of a call. The others let time pass for runs that play.
+    let mut files = Vec::new();
+    add_sources("crates/portable/control/src", &mut files);
+    files.sort();
+    let mut changes = Vec::new();
+    for file in files {
+        let code = code_of(&file);
+        assert!(
+            !code.contains(" for Control"),
+            "{file}: the functions of a trait have no `pub`, so this test would not see them"
+        );
+        for (at, _) in code.match_indices("fn ") {
+            let line = code[..at].lines().next_back().unwrap_or_default();
+            let function = &code[at + "fn ".len()..];
+            let head = function.split(['{', ';']).next().unwrap_or_default();
+            // It can also stand below other words, such as `const`, but not `pub(crate)`.
+            if line.starts_with("pub ") && head.contains("&mut ") {
+                changes.push(word(function).to_owned());
+            }
+        }
+    }
+    // The first two take the name of a call, `next` reads a stream, and the others let time pass for
+    // runs that play.
     let known = [
         "call",
         "call_watched",
+        "next",
         "advance",
         "advance_watched",
         "keep_up",
