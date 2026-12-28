@@ -52,8 +52,12 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - Each request that is not answered ends by a timer at the side that sent it. The second gNB also
   has a timer until the phone has arrived. So either gNB forgets the phone without the help of the
   other.
-- If the two do not agree, for example because a message came twice, the first one ends it. Nothing
-  tries to repair it.
+- No message says which request it answers, and a repeated request to change sessions looks like a new
+  one. So if a gNB gets an answer about sessions that it does not wait for, the two may not agree any
+  more, and it ends the second gNB for that phone. Nothing tries to repair it.
+- One lost, repeated or late message about sessions never leaves the two with different sessions. Two
+  about the same change can, until the second gNB is ended. SCTP delivers each message once and in
+  order (RFC 9260 §1), so only faults that a scenario asks for can do that.
 
 **Keys**
 

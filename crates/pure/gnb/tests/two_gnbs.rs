@@ -112,12 +112,22 @@ fn serve(number: u64, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
     vec![context.into(), sessions.into()]
 }
 
+/// What can happen to a message, with times in milliseconds.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Fault {
+    Lost,
+    Twice(u64),
+    Late(u64),
+}
+
 /// What happens to messages on their way.
 #[derive(Clone, Serialize, Deserialize)]
 struct Way {
     random: RandomStream,
     /// Of 100 messages between gNBs, how many are lost, and how many come twice.
     faults: u64,
+    /// What happens to one message between gNBs, after this many others.
+    one: Option<(usize, Fault)>,
 }
 
 impl Hook<Any> for Way {
@@ -129,6 +139,17 @@ impl Hook<Any> for Way {
                 tampering,
             });
         };
+        if matches!(sending.message, Message::Xn(_)) {
+            match self.one.take() {
+                Some((0, Fault::Lost)) => add(Tampering::Drop),
+                Some((0, Fault::Twice(after))) => {
+                    add(Tampering::Duplicate(Duration::from_millis(after)));
+                }
+                Some((0, Fault::Late(by))) => add(Tampering::Delay(Duration::from_millis(by))),
+                Some((others, fault)) => self.one = Some((others - 1, fault)),
+                None => {}
+            }
+        }
         let mut delay = Duration::from_millis(10);
         if self.faults > 0 && matches!(sending.message, Message::Xn(_)) {
             if self.random.below(100) < self.faults {
@@ -176,6 +197,7 @@ fn world(seed: u64) -> World {
     let way = Way {
         random: RandomStream::new(seed, AMF),
         faults: 0,
+        one: None,
     };
     let mut sim = Sim::with_hook(seed, way);
     sim.insert(AMF, Any::Amf(vec![]), Time::ZERO).unwrap();
@@ -405,4 +427,76 @@ fn gnbs_agree_after_faults() {
     let mut events = Seen::default();
     let pairs: usize = (100..160).map(|seed| run(seed, 6, &mut events)).sum();
     assert!(pairs > 40, "{pairs}");
+}
+
+/// One phone, whose sessions move in quick succession, while something happens to one of the messages.
+/// Returns whether the phone still has two gNBs at the end, or `None` if they do not agree.
+fn move_quickly(seed: u64, fault: Option<(usize, Fault)>) -> Option<bool> {
+    let mut sim = world(seed);
+    let mut events = Seen::default();
+    wait(&mut sim, 3000, &mut events);
+    let (own, other, phone) = (GNBS[0], GNBS[1], phone(0));
+    sim.send(phone, own, Message::Uplink(connect()), &mut events);
+    wait(&mut sim, 100, &mut events);
+    let sessions = SESSIONS.map(session).to_vec();
+    let add = Command::AddSecond {
+        phone,
+        gnb: other,
+        sessions,
+    };
+    sim.send(own, own, Message::Command(add), &mut events);
+    wait(&mut sim, 200, &mut events);
+    sim.hook_mut().one = fault;
+    let mut random = RandomStream::new(seed, GNB);
+    for _ in 0..8 {
+        let one = session(SESSIONS[usize::try_from(random.below(3)).unwrap()]);
+        let there = gnb(&sim, own).second_of(phone);
+        let is_there = there.is_some_and(|(_, mut there)| there.any(|it| it == one));
+        let (at, to_second, to_first) = if !is_there {
+            (own, vec![one], vec![])
+        } else if random.below(2) == 0 {
+            (own, vec![], vec![one])
+        } else {
+            (other, vec![], vec![one])
+        };
+        let command = Command::MoveSessions {
+            phone,
+            to_second,
+            to_first,
+        };
+        sim.send(at, at, Message::Command(command), &mut events);
+        wait(&mut sim, 40 + random.below(60), &mut events);
+    }
+    sim.hook_mut().faults = 0;
+    wait(&mut sim, 120_000, &mut events);
+    let first = gnb(&sim, own)
+        .second_of(phone)
+        .map(|(_, it)| it.collect::<Vec<_>>());
+    let guest = gnb(&sim, other).guests().any(|it| it == (phone, own));
+    let second = guest.then(|| gnb(&sim, other).guest_sessions(phone).collect::<Vec<_>>());
+    (first == second).then_some(first.is_some())
+}
+
+/// One message that is lost, repeated or late is never enough for them to disagree. Two can be, because
+/// no message says which request it answers.
+#[test]
+fn gnbs_agree_after_quick_changes() {
+    let faults = [
+        Fault::Lost,
+        Fault::Twice(1),
+        Fault::Twice(150),
+        Fault::Twice(3000),
+        Fault::Late(30),
+        Fault::Late(120),
+        Fault::Late(3000),
+    ];
+    let mut kept = 0;
+    for seed in 0..40 {
+        kept += usize::from(move_quickly(seed, None) == Some(true));
+        for (number, fault) in (0..30).flat_map(|number| faults.map(|fault| (number, fault))) {
+            let agreed = move_quickly(seed, Some((number, fault)));
+            assert!(agreed.is_some(), "seed {seed}, message {number}: {fault:?}");
+        }
+    }
+    assert!(kept > 10, "{kept}");
 }

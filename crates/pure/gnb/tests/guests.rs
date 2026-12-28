@@ -661,13 +661,6 @@ fn the_gnb_gives_sessions_back() {
     bench.save_and_load();
     let done = xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
     assert_eq!(done, [not_changed(WRONG_STATE)]);
-    for answer in [
-        xnap::Message::from(NOT_TAKEN_BACK),
-        xnap::Message::from(TAKEN_BACK),
-    ] {
-        let done = xn(&mut bench, OTHER_GNB, answer);
-        assert_eq!(done, [unexpected(OTHER_GNB)]);
-    }
     assert_serves(&bench, &[5, 6]);
     give_back(&mut bench, &[6]);
     let done = xn(&mut bench, OTHER_GNB, TAKEN_BACK);
@@ -678,6 +671,54 @@ fn the_gnb_gives_sessions_back() {
     // None, and one that is not here.
     assert_eq!(give_back(&mut bench, &[]), [IGNORED]);
     assert_eq!(give_back(&mut bench, &[5, 6]), [IGNORED]);
+}
+
+fn in_doubt() -> [Did; 3] {
+    let unspecified = CauseRadioNetwork::Unspecified;
+    [unexpected(OTHER_GNB), LEFT, to_first(stops(unspecified))]
+}
+
+/// Then a message was lost or came twice, and the two may not mean the same sessions.
+#[test]
+fn an_answer_that_nobody_waits_for_ends_it() {
+    let answers = [
+        xnap::Message::from(NOT_TAKEN_BACK),
+        xnap::Message::from(TAKEN_BACK),
+    ];
+    for answer in answers {
+        let mut bench = serving();
+        let done = xn(&mut bench, OTHER_GNB, answer.clone());
+        assert_eq!(done, in_doubt());
+        // Now it has nothing to do with that any more.
+        let done = xn(&mut bench, OTHER_GNB, answer);
+        assert_eq!(done, [unexpected(OTHER_GNB)]);
+    }
+}
+
+/// The confirmation is late or lost, so what the first gNB asks for next did not cross anything.
+#[test]
+fn a_confirmation_that_comes_after_the_next_change_ends_it() {
+    let request = || {
+        change(PhoneChange {
+            to_release: vec![to_release(5)],
+            ..PhoneChange::default()
+        })
+    };
+    let mut bench = serving();
+    give_back(&mut bench, &[6]);
+    xn(&mut bench, OTHER_GNB, request());
+    bench.save_and_load();
+    let done = xn(&mut bench, OTHER_GNB, TAKEN_BACK);
+    assert_eq!(done, in_doubt());
+
+    let mut bench = serving();
+    give_back(&mut bench, &[6]);
+    xn(&mut bench, OTHER_GNB, request());
+    // It cannot want anything else before it knows.
+    assert_eq!(give_back(&mut bench, &[6]), [IGNORED]);
+    let done = bench.run_until(after(15));
+    let overall = CauseRadioNetwork::TxnDcOverallExpiry;
+    assert_eq!(done, [LEFT, to_first(stops(overall))]);
 }
 
 /// TS 38.423 §8.3.4.4.
@@ -692,7 +733,7 @@ fn a_change_by_the_first_gnb_comes_first() {
     xn(&mut bench, OTHER_GNB, request);
     // The first gNB refuses, because it was busy itself.
     let done = xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
-    assert_eq!(done, [unexpected(OTHER_GNB)]);
+    assert_eq!(done, [not_changed(WRONG_STATE)]);
     assert_serves(&bench, &[6]);
     assert_eq!(bench.run_until(after(60)), []);
 
@@ -754,8 +795,6 @@ fn the_gnb_wants_another_one_in_its_place() {
     assert_serves(&bench, &[5, 6]);
 
     replace(&mut bench, THIRD_GNB);
-    // An answer to something else changes nothing about that.
-    xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
     assert_eq!(xn(&mut bench, OTHER_GNB, REPLACED), [LEFT]);
     assert_eq!(xn(&mut bench, OTHER_GNB, REPLACED), [unexpected(OTHER_GNB)]);
     assert_eq!(xn(&mut bench, OTHER_GNB, MAY_FORGET), []);

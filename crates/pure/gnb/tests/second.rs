@@ -604,11 +604,13 @@ fn is_changed(
     }
 }
 
+const NO_SLICE: Cause = Cause::RadioNetwork(CauseRadioNetwork::SliceNotSupportedByNgRan);
+
 fn is_not_changed() -> SNodeModificationRequestReject {
     SNodeModificationRequestReject {
         first_id: id(1),
         second_id: THERE,
-        cause: Some(WRONG_STATE),
+        cause: Some(NO_SLICE),
         diagnostics: None,
     }
 }
@@ -632,8 +634,6 @@ fn sessions_move_between_the_two_gnbs() {
     let done = xn(&mut bench, OTHER_GNB, is_changed(&[6], &[5], &[]));
     assert_eq!(done, [serves(&[6]), changed(OTHER_GNB)]);
     assert_shared(&bench, OTHER_GNB, &[6]);
-    let done = xn(&mut bench, OTHER_GNB, is_changed(&[6], &[5], &[]));
-    assert_eq!(done, [unexpected(OTHER_GNB)]);
     assert_eq!(bench.run_until(after(60)), []);
 
     // Without a session, there is nothing left to do for the second gNB.
@@ -658,9 +658,16 @@ fn only_sessions_that_are_there_can_move() {
     }
 }
 
-/// The messages do not say to which request they belong.
+fn in_doubt() -> Vec<Did> {
+    let mut all = vec![unexpected(OTHER_GNB)];
+    all.extend(ends(CauseRadioNetwork::Unspecified));
+    all
+}
+
+/// The messages do not say to which request they belong, so nobody knows any more which sessions the
+/// other gNB has.
 #[test]
-fn an_answer_to_another_request_does_not_count() {
+fn an_answer_to_another_request_ends_it() {
     let wrong = [
         is_changed(&[], &[5], &[]),
         is_changed(&[6], &[], &[]),
@@ -670,21 +677,22 @@ fn an_answer_to_another_request_does_not_count() {
             container: Some(command()),
             ..is_changed(&[6], &[5], &[])
         },
-        SNodeModificationRequestAcknowledge {
-            second_id: id(41),
-            ..is_changed(&[6], &[5], &[])
-        },
     ];
     for answer in wrong {
         let mut bench = shared(&[5]);
         move_sessions(&mut bench, &[6], &[5]);
-        let done = xn(&mut bench, OTHER_GNB, answer);
-        assert_eq!(done, [unexpected(OTHER_GNB)]);
         let right = is_changed(&[6], &[5], &[]);
-        assert_eq!(xn(&mut bench, THIRD_GNB, right), [unexpected(THIRD_GNB)]);
-        // Nobody knows any more which sessions the other gNB has.
-        let done = bench.run_until(after(5));
-        assert_eq!(done, ends(CauseRadioNetwork::TxnDcPrepExpiry));
+        assert_eq!(
+            xn(&mut bench, THIRD_GNB, right.clone()),
+            [unexpected(THIRD_GNB)]
+        );
+        // This is about another phone.
+        let other = SNodeModificationRequestAcknowledge {
+            second_id: id(41),
+            ..right
+        };
+        assert_eq!(xn(&mut bench, OTHER_GNB, other), [unexpected(OTHER_GNB)]);
+        assert_eq!(xn(&mut bench, OTHER_GNB, answer), in_doubt());
     }
 }
 
@@ -701,12 +709,20 @@ fn a_second_gnb_that_takes_no_more_keeps_what_it_has() {
 
     move_sessions(&mut bench, &[6], &[]);
     let done = xn(&mut bench, OTHER_GNB, is_not_changed());
-    assert_eq!(done, [not_changed(Some(WRONG_STATE))]);
+    assert_eq!(done, [not_changed(Some(NO_SLICE))]);
     assert_shared(&bench, OTHER_GNB, &[5]);
-    let done = xn(&mut bench, OTHER_GNB, is_not_changed());
-    assert_eq!(done, [unexpected(OTHER_GNB)]);
     // Nothing waits for an answer any more.
     assert_eq!(bench.run_until(after(60)), []);
+
+    // This one does not serve the phone at all.
+    move_sessions(&mut bench, &[6], &[]);
+    let refusal = SNodeModificationRequestReject {
+        cause: Some(WRONG_STATE),
+        ..is_not_changed()
+    };
+    let done = xn(&mut bench, OTHER_GNB, refusal);
+    assert_eq!(done[0], not_changed(Some(WRONG_STATE)));
+    assert_eq!(done[1..], ends(CauseRadioNetwork::Unspecified));
 }
 
 fn modify(number: u8) -> ngap::PduSessionResourceModifyRequest {
@@ -762,7 +778,7 @@ fn the_second_gnb_hears_what_the_core_changes() {
 
     // A second gNB that does not follow the core cannot stay.
     bench.amf(modify(5));
-    let (phone, gnb, cause) = (PHONE, OTHER_GNB, Some(WRONG_STATE));
+    let (phone, gnb, cause) = (PHONE, OTHER_GNB, Some(NO_SLICE));
     let done = xn(&mut bench, OTHER_GNB, is_not_changed());
     let not_changed = Did::Reported(Event::SecondGnbNotChanged { phone, gnb, cause });
     assert_eq!(done[0], not_changed);
@@ -1255,12 +1271,21 @@ fn a_phone_without_a_connection_has_no_second_gnb() {
     assert!(done.contains(&Did::Reported(gone)));
 }
 
+/// The second gNB may have carried out a request that came twice, or a refusal came twice and the
+/// first gNB took it for the answer to something else.
 #[test]
-fn a_change_that_the_gnb_did_not_ask_for_does_not_count() {
+fn an_answer_about_sessions_that_nobody_waits_for_ends_it() {
     let mut bench = shared(&[5]);
     let done = xn(&mut bench, OTHER_GNB, is_changed(&[6], &[], &[]));
-    assert_eq!(done, [unexpected(OTHER_GNB)]);
+    assert_eq!(done, in_doubt());
+
+    let mut bench = shared(&[5]);
+    for _ in 0..2 {
+        move_sessions(&mut bench, &[6], &[]);
+        xn(&mut bench, OTHER_GNB, is_not_changed());
+    }
+    let done = xn(&mut bench, OTHER_GNB, is_changed(&[6], &[], &[]));
+    assert_eq!(done, in_doubt());
     let done = xn(&mut bench, OTHER_GNB, is_not_changed());
     assert_eq!(done, [unexpected(OTHER_GNB)]);
-    assert_shared(&bench, OTHER_GNB, &[5]);
 }

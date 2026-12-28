@@ -80,6 +80,9 @@ enum Stage {
     Served,
     /// The gNB wants to give these sessions back.
     GivingBack(Vec<PduSessionId>),
+    /// The gNB wanted to give sessions back, but the first one wants something else at the same time.
+    /// It is about to refuse.
+    Crossed,
     /// The gNB wants another one to take its place.
     Replacing,
     /// The gNB has said this many times that it stops.
@@ -356,8 +359,8 @@ impl Gnb {
         ctx.emit(|| Event::GuestArrived { phone });
     }
 
-    /// The first gNB changes something (§8.3.3.2). If this gNB has asked for a change, that has failed
-    /// (§8.3.4.4).
+    /// The first gNB changes something (§8.3.3.2). If this gNB has asked for a change, that one refuses
+    /// it (§8.3.4.4).
     pub(crate) fn change_guest(
         &mut self,
         gnb: NodeId,
@@ -390,7 +393,7 @@ impl Gnb {
             return;
         }
         if matches!(guest.stage, Stage::GivingBack(_)) {
-            guest.enter(id, Stage::Served, ctx);
+            guest.enter(id, Stage::Crossed, ctx);
         }
         let PhoneChange {
             key: _,
@@ -495,14 +498,15 @@ impl Gnb {
         let named = self
             .guests
             .find(gnb, answer.first_id, Some(answer.second_id));
-        let asked = named.and_then(|(id, guest)| match &guest.stage {
-            Stage::GivingBack(sessions) => Some((id, sessions.clone(), guest)),
-            _ => None,
-        });
-        let Some((id, sessions, guest)) = asked else {
+        let Some((id, guest)) = named.filter(|(_, guest)| guest.is_served()) else {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         };
+        let Stage::GivingBack(sessions) = &guest.stage else {
+            self.leave_in_doubt(id, gnb, ctx);
+            return;
+        };
+        let sessions = sessions.clone();
         guest.enter(id, Stage::Served, ctx);
         for session in sessions {
             self.remove_session(id, session, ctx);
@@ -520,9 +524,22 @@ impl Gnb {
         let named = self
             .guests
             .find(gnb, answer.first_id, Some(answer.second_id));
-        let asked = named.filter(|(_, guest)| matches!(guest.stage, Stage::GivingBack(_)));
-        let id = asked.map(|(id, _)| id);
-        self.goes_on(gnb, id, answer.cause, ctx);
+        let Some((id, guest)) = named.filter(|(_, guest)| guest.is_served()) else {
+            ctx.emit(|| Event::Unexpected { from: gnb });
+            return;
+        };
+        if matches!(guest.stage, Stage::GivingBack(_) | Stage::Crossed) {
+            self.goes_on(gnb, Some(id), answer.cause, ctx);
+        } else {
+            self.leave_in_doubt(id, gnb, ctx);
+        }
+    }
+
+    /// The first gNB answers something that this one does not wait for. Then a message was lost, came
+    /// twice or came too late, and nobody knows whether both mean the same sessions.
+    fn leave_in_doubt(&mut self, id: RanUeNgapId, gnb: NodeId, ctx: &mut Ctx<'_>) {
+        ctx.emit(|| Event::Unexpected { from: gnb });
+        self.leave_guest(id, CauseRadioNetwork::Unspecified, ctx);
     }
 
     /// A guest stays as it is, although the gNB wanted something else. That is no news if the first
@@ -730,7 +747,7 @@ impl Gnb {
         let gnb = guest.first;
         let cause = CauseRadioNetwork::TxnDcOverallExpiry;
         match guest.stage {
-            Stage::Expected { .. } | Stage::GivingBack(_) | Stage::Replacing => {
+            Stage::Expected { .. } | Stage::GivingBack(_) | Stage::Crossed | Stage::Replacing => {
                 self.leave_guest(id, cause, ctx);
             }
             Stage::Leaving(tries) if tries < RELEASE_TRIES => {

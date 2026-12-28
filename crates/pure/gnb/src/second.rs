@@ -379,7 +379,8 @@ impl Gnb {
         let command = SecondGnbCommand::decode(&answer.container.0);
         let added = answer.added.as_deref().unwrap_or_default();
         let sessions: Sessions = added.iter().map(|added| added.session).collect();
-        // One that it takes twice or does not take either is not clear (§8.3.1.4).
+        // One that it takes twice or does not take either is not clear. Only its setup would have
+        // failed (§8.3.1.4). Our choice is to do without this gNB, because the two would not agree.
         let refused = answer.not_added.iter().flat_map(|it| &it.0);
         let is_clear = sessions.len() == added.len()
             && sessions.is_subset(&next.sessions)
@@ -674,7 +675,7 @@ impl Gnb {
             Some((change, pair.now.as_mut()?))
         });
         let (Some(id), Some(phone), Some((change, second))) = (id, phone, parts) else {
-            ctx.emit(|| Event::Unexpected { from: gnb });
+            self.end_disagreement(peer, ctx);
             return;
         };
         ctx.cancel_timer(change.timer);
@@ -709,7 +710,7 @@ impl Gnb {
         let pair = id.and_then(|id| Some((id, self.seconds.phones.get_mut(&id)?)));
         let change = pair.and_then(|(id, pair)| Some((id, pair.change.take()?)));
         let Some((id, change)) = change else {
-            ctx.emit(|| Event::Unexpected { from: gnb });
+            self.end_disagreement(peer, ctx);
             return;
         };
         ctx.cancel_timer(change.timer);
@@ -717,10 +718,21 @@ impl Gnb {
             let cause = answer.cause;
             ctx.emit(|| Event::SecondGnbNotChanged { phone, gnb, cause });
         }
-        if change.to_add.is_empty() {
+        // Our gNBs say the latter if they do not serve the phone.
+        if change.to_add.is_empty() || answer.cause == Some(WRONG_STATE) {
             self.end_second(id, CauseRadioNetwork::Unspecified, ctx);
         } else {
             self.go_on(id, ctx);
+        }
+    }
+
+    /// The second gNB answers something that this one does not wait for. Then a message was lost, came
+    /// twice or came too late. No message says which request it answers, and a request that comes twice
+    /// is carried out twice, so nobody knows whether both gNBs mean the same sessions.
+    fn end_disagreement(&mut self, peer: Peer, ctx: &mut Ctx<'_>) {
+        ctx.emit(|| Event::Unexpected { from: peer.gnb });
+        if let Some((id, _)) = self.seconds.named_by(peer) {
+            self.end_second(id, CauseRadioNetwork::Unspecified, ctx);
         }
     }
 
