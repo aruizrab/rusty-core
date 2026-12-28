@@ -114,6 +114,9 @@ impl Expected {
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
             Order::Phone(Command::StartTraffic { session, .. }) => {
                 self.traffic.insert(node, *session);
+                if self.unpredictable.contains(&node) {
+                    self.uncounted_traffic.insert(node);
+                }
             }
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);

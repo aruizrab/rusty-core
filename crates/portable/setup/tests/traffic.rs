@@ -231,3 +231,17 @@ fn traffic_goes_on_after_each_registration() {
     // What was under way when a phone let go of its session may be lost.
     assert_eq!(run.uncounted, ["cameras-1", "cameras-2", "cameras-3"]);
 }
+
+/// Nobody can say what a phone gets that misbehaves, no matter whether it began before its
+/// traffic. After its next registration it is like others, unless traffic was under way.
+#[test]
+fn traffic_of_phones_that_misbehave_is_not_checked() {
+    let steps = "timeline:
+  before: {at: 1500ms, who: cameras-1, do: replay, every: 200ms, times: 7}
+  after: {at: 2500ms, who: cameras-2, do: replay, every: 200ms, times: 7}
+  in-time: {at: 1500ms, who: cameras-3, do: replay}
+  in-time-again: {at: 1700ms, who: cameras-3, do: register}
+";
+    let run = Run::new(&edited(&[("timeline:\n", steps)]));
+    assert_eq!(run.uncounted, ["cameras-1", "cameras-2"]);
+}

@@ -1,8 +1,9 @@
-import { useComputed, useSignal } from "@preact/signals";
+import { useSignal } from "@preact/signals";
 import { useEffect, useMemo } from "preact/hooks";
 import { NONE, type Run } from "../run/run.ts";
 import { neverArrived } from "../run/view.ts";
 import { duration, seconds, sentence } from "../text.ts";
+import { useFrom } from "./follow.ts";
 import { FASTEST, isTrouble, type Play, SLOWEST, type Until } from "./play.ts";
 import { Sign } from "./sign.tsx";
 
@@ -11,7 +12,7 @@ const PARTS = 240;
 
 /** Lets time pass for a playback as long as something moves. */
 export function useClock(play: Play): void {
-  const isMoving = useComputed(() => play.moving.value !== undefined).value;
+  const isMoving = useFrom(play, ({ moving }) => moving.value !== undefined);
   useEffect(() => {
     if (!isMoving) return;
     let last = performance.now();
@@ -54,10 +55,11 @@ export function Player({ play }: { play: Play }) {
   const steps = play.steps.value;
   const until = useSignal<Until & string>("trouble");
   const isPlaying = play.isPlaying.value;
-  const moving = useComputed(() => play.moving.value?.row).value;
+  const moving = useFrom(play, (from) => from.moving.value?.row);
   const isMoving = moving !== undefined;
   const at = play.at.value;
   const row = moving ?? play.row.value;
+  const isWaiting = play.isLive && !isMoving && (play.wanted.value !== undefined || (isPlaying && play.isAtEnd.value));
   const isLast = play.isAtEnd.value && !isMoving;
   const now = row === NONE ? "Before the first event" : `${sentence(run, row)}${ending(run, row)}`;
   const position = isMoving ? at + 1 : at;
@@ -77,7 +79,7 @@ export function Player({ play }: { play: Play }) {
           type="button"
           class={isPlaying ? "play running" : "play"}
           title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-          disabled={steps.length === 0}
+          disabled={steps.length === 0 && !play.isLive}
           onClick={() => (isPlaying ? play.pause() : play.play())}
         >
           <Sign isFull d={isPlaying ? "M5 3V13M11 3V13" : "M5 3 12 8 5 13Z"} /> {isPlaying ? "Pause" : "Play"}
@@ -86,7 +88,7 @@ export function Player({ play }: { play: Play }) {
           type="button"
           aria-label="One step on"
           title="One step on (→)"
-          disabled={isLast}
+          disabled={isLast && !play.isLive}
           onClick={() => play.stepOn()}
         >
           <Sign isFull d="M6 3 12 8 6 13ZM13 3V13" />
@@ -124,11 +126,13 @@ export function Player({ play }: { play: Play }) {
             until.value = UNTIL.find(([value]) => value === currentTarget.value)?.[0] ?? "trouble";
           }}
         >
-          {UNTIL.filter(([value]) => value !== "handover" || run.radio?.handovers.length).map(([value, words]) => (
-            <option key={value} value={value}>
-              {words}
-            </option>
-          ))}
+          {UNTIL.filter(([value]) => value !== "handover" || play.isLive || run.radio?.handovers.length).map(
+            ([value, words]) => (
+              <option key={value} value={value}>
+                {words}
+              </option>
+            ),
+          )}
         </select>
       </div>
       <div class="track">
@@ -148,6 +152,7 @@ export function Player({ play }: { play: Play }) {
       <p class="now" aria-live={isPlaying ? "off" : "polite"}>
         <span class="mono">{row === NONE ? "" : `${seconds(run.time[row] as number)} s`}</span>{" "}
         {play.missing.value === until.value ? "Nothing like that comes after this. " : ""}
+        {isWaiting ? "The core goes on. " : ""}
         {now}
       </p>
     </section>

@@ -24,7 +24,7 @@ People, agents and the console will write these files, and vary them, so the for
 timeline:
   # name       when                         who                               what               how it spreads
   doors:      {at: 60s,                     who: fans,                        do: register,      over: 20min}
-  show:       {after: doors, wait: 10min,   who: {of: fans, share: "80%"},    do: change_traffic, device: camera}
+  show:       {after: doors, wait: 10min,   who: {of: fans, share: "80%"},    do: change_traffic, behavior: stream}
 ```
 
 The words after `do` and their keys grow with the issues that build them. The four parts below don't.
@@ -78,6 +78,7 @@ three.
 | `{at_gnb: west}` | The phones that use this gNB, or a gNB of this group, when the step begins. With `of`, only those of a group |
 | `{step: show}` | Those who have begun this other step |
 | `{of: fans, except: show}` | All others |
+| `{of: city, profile: resident}` | Those of a mixed group with this [profile](0021-phone-profiles.md) |
 | `{interface: n2, from: amf, to: gnb-1}` | A link: the messages there, with `from` and `to` as in `faults` today |
 
 - **All names are different**: phones, gNBs, their groups, core functions and `internet`. So a name needs no kind.
@@ -99,9 +100,9 @@ three.
 
 | Who | `do` |
 |---|---|
-| Phones | All words of today, and `vanish` ([#665](https://github.com/aruizrab/rusty-core/issues/665)), `change_traffic` with `device` or `traffic`, `send` for one burst ([#666](https://github.com/aruizrab/rusty-core/issues/666)), `push` for a burst from the host ([#416](https://github.com/aruizrab/rusty-core/issues/416)), `move` with `to` or `mobility`, `hand_over` with `to` ([#667](https://github.com/aruizrab/rusty-core/issues/667)) |
+| Phones | All words of today, and `vanish` ([#665](https://github.com/aruizrab/rusty-core/issues/665)), `change_traffic` with `behavior` or `traffic`, `resume_habits` ([ADR 21](0021-phone-profiles.md#when-a-step-begins-and-ends)), `send` for one burst ([#666](https://github.com/aruizrab/rusty-core/issues/666)), `push` for a burst from the host ([#416](https://github.com/aruizrab/rusty-core/issues/416)), `move` with `to` or `mobility`, `hand_over` with `to` ([#667](https://github.com/aruizrab/rusty-core/issues/667)) |
 | gNBs | `switch_on`, `switch_off` ([#669](https://github.com/aruizrab/rusty-core/issues/669)), `fail`, `restart`, `disconnect` ([#670](https://github.com/aruizrab/rusty-core/issues/670)), `weaken` with `by` in dB ([#671](https://github.com/aruizrab/rusty-core/issues/671)) |
-| Core functions, `internet` | `restart`, `fail`, `switch_on` ([#672](https://github.com/aruizrab/rusty-core/issues/672)) |
+| Core functions, `internet` | `restart`, `fail`, `switch_on` ([#672](https://github.com/aruizrab/rusty-core/issues/672)). `internet` also `answer_late` with `by` ([#720](https://github.com/aruizrab/rusty-core/issues/720)) |
 | Links | `drop`, `delay`, `change`, `duplicate`, with `chance`, `skip`, `count` and `by` as today |
 | Settings, by the function that has them | `nssf`: `withdraw_slice`. `pcf`: `change_policy`. More with [#184](https://github.com/aruizrab/rusty-core/issues/184) |
 | Groups of phones or gNBs | `keep_online`, see [below](#averages) |
@@ -111,8 +112,8 @@ three.
   comes back, a phone that vanished registers again if it was registered before. Things go back to what they would be
   now without the step, which can differ from what they were before. If another step has changed the same thing
   meanwhile, that one counts, and nothing is undone. Without `for`, what the step did stays. The key is for `vanish`,
-  `change_traffic`, `switch_on`, `switch_off`, `fail`, `disconnect`, `weaken`, the words for links, `withdraw_slice`,
-  `change_policy` and `keep_online`.
+  `change_traffic`, `switch_on`, `switch_off`, `fail`, `answer_late`, `disconnect`, `weaken`, the words
+  for links, `withdraw_slice`, `change_policy` and `keep_online`.
 - **`restart` and `disconnect` are over at once**, as today: a node that restarts is back at the same moment, and a
   gNB that loses its link sets it up again by itself. With `for`, `disconnect` keeps the link away for that time.
   `fail` is the word for a node that stays away.
@@ -120,12 +121,13 @@ three.
   not begun that step yet does not do it any more, and it does not repeat again. What `for` can't undo, such as a
   `register`, stays.
 - **`fault` says whether the step is a fault**, `true` or `false`. If absent, the word decides: `fail`, `restart`,
-  `disconnect`, `weaken`, the four words for links and the misbehavior of phones are faults, and others are not. So a
-  planned restart need not count as one, and a wrong setting can. [Below](#what-the-recording-says) is what that
-  changes in the recording.
+  `answer_late`, `disconnect`, `weaken`, the four words for links and the misbehavior of phones are faults, and others
+  are not. So a planned restart need not count as one, and a wrong setting can. [Below](#what-the-recording-says) is
+  what that changes in the recording.
 - **`groups` say what phones are, and the timeline what happens to them.** So `arrival` goes away.
-  `open_session_after`, `traffic`, `device` and `mobility` stay, because they are what a phone does by itself, now
-  each time that it registers. Listed phones can have them too, and `gnbs` instead of `gnb`.
+  `open_session_after`, `traffic` and `mobility` stay, because they are what a phone does by itself, now each time that
+  it registers. Listed phones can have them too, and `gnbs` instead of `gnb`. [ADR 21](0021-phone-profiles.md) puts
+  them into profiles, which replace `device`.
 
 ### How it spreads
 
@@ -331,7 +333,7 @@ timeline:
 # New settings go to 1% of the devices, then 10%, then all. If the core loses a gNB meanwhile, the rollout stops and everybody goes back.
 timeline:
   start:    {at: 1s, who: devices, do: register, over: 1min}
-  roll-out: {after: start, wait: 5min, who: devices, do: change_traffic, device: camera, stages: [{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]}
+  roll-out: {after: start, wait: 5min, who: devices, do: change_traffic, behavior: stream, stages: [{share: "1%"}, {share: "10%", wait: 1h}, {share: "100%", wait: 1h}]}
   go-back:  {with: roll-out, when: {kind: reported, node: amf, name: GnbLost}, do: undo, step: roll-out, optional: true}
 ```
 
@@ -381,8 +383,6 @@ timeline:
   [#698](https://github.com/aruizrab/rusty-core/issues/698) decides its form. Every step has a name, so a file can say
   which value of which step varies. A range in a step is what the seed draws inside one run. What varies between runs
   needs a form that nobody can take for that.
-- **Kinds of phones with habits of their own**, mixed in one group. They would say what phones are, so they belong to
-  `groups` and not to the timeline. `who` could then choose one kind by a further key.
 - **A start that is random in each round**, such as another time each morning. `every` keeps the same distance. A
   later key can add it.
 - **Shapes of `over`** other than an even chance, such as a wave with a peak. A later key can add them.
