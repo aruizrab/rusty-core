@@ -1,21 +1,39 @@
 #!/usr/bin/env bash
 # Make the skill for AI agents in a new directory: skills/rusty-core.md as its SKILL.md, and in
 # references/ what docs/README.md lists for users, at the same paths as in the repository.
-# scripts/prepare-release.sh does this for each release. It runs nothing but this script, because
-# jobs that can write to the repository use it.
-# Usage: scripts/build-skill.sh <directory named rusty-core>
+# With --release, it is for the release that this commit makes or is, and otherwise for a program
+# built from this commit. It runs nothing that a build made, because jobs that can write to the
+# repository use it.
+# Usage: scripts/build-skill.sh [--release] <directory named rusty-core>
 set -euo pipefail
 
-[[ ! -e ${1:?} ]] || { echo "error: $1 exists already" >&2; exit 1; }
+released=false
+if [[ ${1:-} == --release ]]; then released=true; shift; fi
+[[ $# == 1 && $1 != -* ]] || { echo "usage: scripts/build-skill.sh [--release] <directory>" >&2; exit 2; }
+[[ ! -e $1 ]] || { echo "error: $1 exists already" >&2; exit 1; }
 mkdir -p "$1/references"
-skill=$(cd "$1" && pwd)
+skill=$(cd "$1" && pwd -P)
+trap 'status=$?; ((status == 0)) || rm -rf "$skill"' EXIT # An agent would find half a skill.
 cd "$(dirname "$0")/.."
 references=$skill/references
 export LC_ALL=C
 
-version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml)
-[[ -n $version ]] || { echo "error: Cargo.toml has no version" >&2; exit 1; }
-sed "s/{version}/$version/g" skills/rusty-core.md >"$skill/SKILL.md"
+release=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml)
+[[ -n $release ]] || { echo "error: Cargo.toml has no version" >&2; exit 1; }
+if $released; then
+  version=$release begins=$release+ ref=v$release unreleased=
+else
+  # Without Git, for example in an archive of the source, nobody knows the commit.
+  commit=$(git rev-parse --short=12 HEAD 2>/dev/null || true)
+  version=$release+${commit:-unknown} begins=$version ref=${commit:-main}
+  unreleased="\\
+**It was built from a clone, and is newer than the release $release**, which lacks some of what is described here. It fits only a\\
+program that was built from the same commit. So if none is installed, build it from that clone, and do not take a release\\
+archive or a container image.\\
+"
+fi
+sed "s/{version}/$version/g; s/{release}/$release/g; s/{begins}/$begins/g; s/^{unreleased}\$/$unreleased/" \
+  skills/rusty-core.md >"$skill/SKILL.md"
 cp LICENSE "$skill/LICENSE"
 
 add() { # path of a file
@@ -49,7 +67,7 @@ find "$references" -name '*.md' | sort | while read -r file; do
     from=$(sed 's/[].[*^$\/]/\\&/g' <<<"$link")
     kind=blob
     [[ ! -d ${target#"$references"/} ]] || kind=tree
-    to=https://github.com/aruizrab/rusty-core/$kind/v$version/${target#"$references"/}
+    to=https://github.com/aruizrab/rusty-core/$kind/$ref/${target#"$references"/}
     sed -i -E "s|(\]\(\|src=\")$from([)\"#])|\1$to\2|g" "$file"
   done
 done

@@ -57,4 +57,4 @@ sed -i -E "/^name = \"rusty-core(-.*)?\"$/ { /-fuzz\"$/! { n; s/^version = \".*\
   Cargo.lock fuzz/Cargo.lock
 
 rm -rf skills/rusty-core
-scripts/build-skill.sh skills/rusty-core
+scripts/build-skill.sh --release skills/rusty-core

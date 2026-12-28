@@ -16,7 +16,7 @@ says how a new section is made.
   public addresses through the core, and no longer only a simulated host.
 - The AMF numbers its phones from 1 and not from 0, because UERANSIM cannot use 0. In the events and captures of
   a run, the number that the AMF gives to a phone is one higher than with version 0.2.0.
-- A [skill](docs/skill.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
+- A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
 - The new command `run` runs the core in real time for radios and phones outside, such as UERANSIM and
   PacketRusher, on Linux. Before others can reach it, read

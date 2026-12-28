@@ -28,7 +28,7 @@ binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "rust
 
 mkdir "$work/$name"
 cp -R "$binary" LICENSE CHANGELOG.md scenarios "$work/$name/"
-scripts/build-skill.sh "$work/$name/skills/rusty-core"
+scripts/build-skill.sh --release "$work/$name/skills/rusty-core"
 cargo about generate --config .github/release/about.toml --manifest-path "$crate" --locked --fail \
   --target "$target" --output-file "$work/$name/THIRD-PARTY-CRATES.txt" .github/release/notices.hbs
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/$name/RUST-STANDARD-LIBRARY.html"

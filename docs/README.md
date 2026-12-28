@@ -9,7 +9,7 @@
 - [Datasets](datasets.md): the files of a recorded run, every column and measurement, and what labels miss.
 - [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
 - [Radios outside](run.md): the core in real time, for simulators such as UERANSIM and real networks.
-- [Skill for AI agents](skill.md): let Claude Code, Codex, Gemini CLI, Kiro and others use Rusty Core for you.
+- [Skill for AI agents](ai-agents.md): let Claude Code, Codex, Gemini CLI, Kiro and others use Rusty Core for you.
 - [Web console](console.md): see in a browser what happened to a phone in a recorded run, and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.

@@ -29,14 +29,14 @@ It has the newest commit of `main`, whose CI must have passed. The workflow find
 version and the number. If the candidate has a bug, fix it on `main` and start the next one.
 
 The tag names a commit beside `main` that changes only the version, the changelog and the
-[skill for AI agents](skill.md), which is made from the documentation. So
+[skill for AI agents](ai-agents.md), which is made from the documentation. So
 the program knows its version, and `main` keeps the changelog for the official release.
 
 ## Official release
 
 After each merge, once CI has passed on `main`, the workflow updates the
 [release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
-It holds the next version, its changelog and the [skill](skill.md) for it.
+It holds the next version, its changelog and the [skill](ai-agents.md) for it.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
@@ -108,7 +108,7 @@ The maintainer sets these once under
 
 | File | What it is |
 |---|---|
-| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library, musl and mimalloc in it, the changelog, scenarios and the [skill for AI agents](skill.md) |
+| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library, musl and mimalloc in it, the changelog, scenarios and the [skill for AI agents](ai-agents.md) |
 | `rusty-core-<tag>-<target>.cdx.json` | The SBOM of that binary, in CycloneDX |
 | `SHA256SUMS` | The checksums of these files |
 | `rusty-core-<tag>.sigstore.json` | The signed provenance of all of them, for tools that do not ask GitHub |

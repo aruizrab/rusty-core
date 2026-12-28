@@ -12,10 +12,11 @@ fail() { echo "error: $1" >&2; exit 1; }
 cargo build --quiet --locked --package rusty-core
 core=${CARGO_TARGET_DIR:-$PWD/target}/debug/rusty-core
 scripts/build-skill.sh "$work/rusty-core"
+scripts/build-skill.sh --release "$work/release"
 
 # What https://agentskills.io/specification asks for, the links, and the examples.
 python3 - "$work" "$core" <<'PYTHON'
-import re, subprocess, sys
+import os, re, subprocess, sys
 from pathlib import Path
 import duckdb
 
@@ -32,8 +33,9 @@ if len(description) > 1024:
     problems.append(f"the description has {len(description)} characters, and 1024 are allowed")
 if len(text.splitlines()) >= 500:
     problems.append("SKILL.md has 500 lines or more")
-if "{version}" in text:
-    problems.append("SKILL.md does not say its version")
+for built in (text, (work / "release" / "SKILL.md").read_text()):
+    for left in re.findall(r"\{(?:version|release|begins|unreleased)\}", built):
+        problems.append(f"SKILL.md still has {left}")
 
 # Paths in SKILL.md. In the table, they start in references/.
 paths = set(re.findall(r"references/[\w./-]*\w/?", text))
@@ -46,10 +48,26 @@ for path in sorted(paths):
 if len(paths) < 15:
     problems.append("SKILL.md names hardly any reference, so this check may not find them")
 
+def anchors(page, known={}):
+    """The names that GitHub gives to the headings of a page, and those that it sets itself."""
+    if page not in known:
+        content = page.read_text()
+        names = re.findall(r'<a id="([^"]+)"', content)
+        for heading in re.findall(r"^#+ (.*)$", re.sub(r"^```.*?^```", "", content, flags=re.S | re.M), re.M):
+            heading = re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", heading)
+            name = re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+            names.append(name if name not in names else f"{name}-{names.count(name)}")
+        known[page] = names
+    return known[page]
+
 for page in sorted((skill / "references").rglob("*.md")):
-    for link in re.findall(r"\]\(([^)#\s]+)|src=\"([^\"]+)\"", page.read_text()):
-        link = link[0] or link[1]
-        if not re.match(r"https?:|mailto:", link) and not (page.parent / link).exists():
+    for groups in re.findall(r"\]\(([^)\s]+)|src=\"([^\"]+)\"|^\[[^]]+\]: *(\S+)", page.read_text(), re.M):
+        link = "".join(groups)
+        if re.match(r"https?:|mailto:", link):
+            continue
+        path, _, anchor = link.partition("#")
+        target = page.parent / path if path else page
+        if not target.exists() or anchor and target.suffix == ".md" and anchor not in anchors(target):
             problems.append(f"{page.relative_to(skill)} links to {link}, which does not exist")
 
 def blocks(language):
@@ -57,8 +75,12 @@ def blocks(language):
 
 (scenario,), (queries,) = blocks("yaml"), blocks("sql")
 (work / "my.yaml").write_text(scenario)
-subprocess.run([core, "validate", "my.yaml"], cwd=work, check=True)
-subprocess.run([core, "sim", "my.yaml", "runs/first"], cwd=work, check=True, stdout=subprocess.DEVNULL)
+# The commands of section 3, with their own exit codes, and the one that a line shows. They record what the queries read.
+(commands,) = [block for block in blocks("sh") if "my.yaml" in block]
+commands = commands.replace('; echo "exit $?"; ', "\n") + "\n" + "\n".join(re.findall(r"`(printf [^`]*)`", text))
+environment = {**os.environ, "PATH": f"{Path(core).parent}:{os.environ['PATH']}"}
+if subprocess.run(["bash", "-euo", "pipefail", "-c", commands], cwd=work, env=environment, stdout=subprocess.DEVNULL).returncode:
+    sys.exit(f"error: one of these commands of SKILL.md failed:\n{commands}")
 queries = [query for query in queries.replace("runs/first", str(work / "runs/first")).split(";\n") if query.strip()]
 for query in queries:
     if not duckdb.sql(query).fetchall():
@@ -81,7 +103,7 @@ if git rev-parse --verify --quiet "$tag" >/dev/null; then
   [[ $published == "$(git rev-parse --verify --quiet "$tag:$folder" || true)" ]] ||
     fail "$folder is not that of v$version. Only a release changes it. Edit skills/rusty-core.md or docs/ instead"
 elif [[ -n $published ]]; then
-  diff --recursive "$work/rusty-core" "$folder" ||
+  diff --recursive "$work/release" "$folder" ||
     fail "there is no v$version, and $folder is not what scripts/build-skill.sh makes. Only a release changes it"
 fi
 if [[ -n $published ]]; then

@@ -20,14 +20,14 @@ same bytes, so a run is an experiment that anybody can repeat.
 
 This skill is for **Rusty Core {version}**. `references/` has the whole documentation of that version. Paths below start at the
 directory of this file.
-
+{unreleased}
 ## 1. Check the program
 
 ```sh
-rusty-core --version    # rusty-core {version}+<commit>. It may also be ./rusty-core, or target/release/rusty-core in a clone.
+rusty-core --version    # Prints the version and the commit. It may also be ./rusty-core, or target/release/rusty-core in a clone.
 ```
 
-If the part before the `+` is not `{version}`, the references can be wrong about formats, options and columns, because all of
+If the version does not begin with `{begins}`, the references can be wrong about formats, options and columns, because all of
 them change between versions until 1.0. Tell the user. Then use what fits the installed program: `rusty-core --help`,
 `rusty-core schema`, the errors of `rusty-core validate`, and the `docs/` of its own version. Each release archive after
 v0.2.0 has the skill for its version in `skills/`, and in a clone, `docs/` fits what was built from it. Replace the
@@ -35,12 +35,12 @@ program or this skill only if the user agrees.
 
 If it is not installed, take the first of these that works here:
 
-1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v{version}>.
+1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v{release}>.
    Verify it with `gh attestation verify`, as "Download and verify" in `references/README.md` shows, **before** you run it.
    `SHA256SUMS` finds a broken download, but does not prove who made the file. If that fails or a
    network blocks it, say so and let the user decide. Do not work around it silently.
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
-3. **From source**, on other systems too: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
+3. **From source**, on other systems too: clone the tag `v{release}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
 
 Nothing here needs root, so never use it to install or simulate. Only `run`, with radios outside, can need one extra right.

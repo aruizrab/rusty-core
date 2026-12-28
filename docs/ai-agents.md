@@ -29,7 +29,7 @@ Copy the folder, so that `SKILL.md` ends up in `rusty-core` in one of these dire
 | [Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/) | `.agents/skills/` or `.gemini/skills/` | `~/.agents/skills/` or `~/.gemini/skills/` |
 | [Kiro](https://kiro.dev/docs/skills/) | `.kiro/skills/` | `~/.kiro/skills/` |
 
-For example, for Codex and Gemini CLI, from a clone or an unpacked archive:
+For example, for Codex and Gemini CLI, where the folder is:
 
 ```sh
 mkdir -p ~/.agents/skills
@@ -52,7 +52,7 @@ Node.js:
 DISABLE_TELEMETRY=1 npx skills add aruizrab/rusty-core --skill rusty-core
 ```
 
-`aruizrab/rusty-core@v0.3.0` takes that version instead of the newest. Keep the option `--skill`, because the repository also has skills
+`aruizrab/rusty-core@v0.3.0` takes that version instead of the newest. Before the first release with the skill, it finds nothing. Keep the option `--skill`, because the repository also has skills
 for those who work on Rusty Core. This downloads and runs a program that is not ours, with your rights, so copy the folder if you do not want that.
 
 ### What we tried
@@ -106,14 +106,13 @@ These are requests to a language model, and nothing enforces them. What your age
 
 ## Build it from a clone
 
-This makes the skill for exactly the source that you have, also between releases:
+This makes the skill for exactly the source that you have, also between releases. It needs Linux, or Bash 4 and the GNU tools:
 
 ```sh
 scripts/build-skill.sh ~/.agents/skills/rusty-core
 ```
 
-Its version is that of the last release, while its text is that of your clone, and links to files that it leaves out lead to
-the release.
+It fits only a program built from the same commit, and says so to the agent.
 
 To change the skill, edit `skills/rusty-core.md`, which becomes `SKILL.md`, or the documentation. Never edit
 `skills/rusty-core`: [a release](releasing.md) makes it. `scripts/check-skill.sh` checks both, and so does CI.
