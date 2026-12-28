@@ -30,6 +30,7 @@ const PROTOCOLS = new Map([
   ["n3", "gtp"],
   ["n4", "pfcp"],
   ["n6", "ip"],
+  ["n9", "gtp"],
   ["radio", "ip"],
   ["xn", "xnap"],
 ]);

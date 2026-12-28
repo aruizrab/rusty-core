@@ -29,6 +29,9 @@ export const KINDS = [
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;
 
+/** If something of the scenario can have struck a message or a node in a row of this kind. With `fault: false` it is a step. */
+export const canStrike = (kind: number | undefined) => kind === kindNumber.fault || kind === kindNumber.step;
+
 export type Role = "phone" | "gnb" | "timeline" | "function";
 
 /** What the tables say, with all texts as numbers into the lists below. */

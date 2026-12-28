@@ -773,6 +773,11 @@ impl File {
             let message = "`xn` needs the section `radio`, because only moving phones need it";
             problems.add(link.interface.referenced, message.to_owned());
         }
+        if interface == FaultInterface::N9 && !self.connects_upfs() {
+            let message = "`n9` needs a UPF whose key `upfs` names another one, because only they \
+                           use it";
+            problems.add(link.interface.referenced, message.to_owned());
+        }
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {

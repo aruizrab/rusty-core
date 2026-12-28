@@ -1,6 +1,7 @@
 // What of a run is on the canvas, and where: the marks of nodes and groups of them, and the lines between them.
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { type Group, groupOf } from "../run/view.ts";
+import { spread } from "./chain.ts";
 import { MOST_SITES, type Plot, plotOf, Where } from "./where.ts";
 
 /** At most this many elements are drawn one by one, because more are neither quick nor readable (#58). */
@@ -56,6 +57,8 @@ interface Bundle {
 /** What stays the same for the whole run. */
 export interface Plan {
   bundles: Bundle[];
+  /** Where each of `bundles` is. */
+  places: Place[];
   pairs: { node: number; peer: number; on: Group[] }[];
   plot: Plot | undefined;
   where: Where;
@@ -74,16 +77,14 @@ export function plan(run: Run): Plan {
   const { compare } = new Intl.Collator("en", { numeric: true });
   const gnbs = of("gnb").sort((a, b) => compare(run.nodes[a] as string, run.nodes[b] as string));
   const plot = plotOf(run);
-  return {
-    plot,
-    where: new Where(run),
-    bundles: [
-      ...phoneBundles(run, single),
-      ...all(gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
-      ...all(of("function"), MOST_FUNCTIONS, "core"),
-    ],
-    pairs: pairsOf(run),
-  };
+  const bundles = [
+    ...phoneBundles(run, single),
+    ...all(gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
+    ...all(of("function"), MOST_FUNCTIONS, "core"),
+  ];
+  const pairs = pairsOf(run);
+  const places = untangled(run, bundles, placesOf(run, bundles, plot), pairs);
+  return { plot, where: new Where(run), bundles, places, pairs };
 }
 
 /** The table does not name the groups of a scenario, but their phones have the name of the group and a number. */
@@ -135,7 +136,7 @@ function pairsOf(run: Run): Plan["pairs"] {
 }
 
 /** The nodes in `apart`, such as the phone that is followed, get a mark of their own next to their group. */
-export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
+export function network(run: Run, { bundles, places, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
   const marks: Mark[] = [];
   const markOf = new Int32Array(run.nodes.length).fill(NONE);
   const add = (bundle: Bundle, isGroup: boolean, [x, y]: Place) => {
@@ -148,7 +149,6 @@ export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: 
     marks.push({ ...bundle, isGroup, isPlaced, x, y, ...(isAway ? { site } : {}) });
   };
   const sites = new Map(plot?.sites.map((site) => [site.node, plot.at(site)]));
-  const places = placesOf(run, bundles, plot);
   const ownColumn =
     Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
   for (const [at, bundle] of bundles.entries()) {
@@ -250,6 +250,24 @@ function placesOf({ parts }: Run, bundles: Bundle[], plot: Plot | undefined): Pl
     extra += 1;
     return [1050 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];
   });
+}
+
+/** With lines between UPFs, one column of them would hide which ones are connected. */
+function untangled({ parts, nodes }: Run, bundles: Bundle[], places: Place[], pairs: Plan["pairs"]): Place[] {
+  if (!pairs.some(({ on }) => on.includes("N9"))) return places;
+  const bundleOf = new Int32Array(nodes.length).fill(NONE);
+  for (const [at, bundle] of bundles.entries()) for (const node of bundle.nodes) bundleOf[node] = at;
+  const lines = pairs.map(({ node, peer, on }) => ({
+    a: bundleOf[node] as number,
+    b: bundleOf[peer] as number,
+    isChain: on.includes("N9"),
+  }));
+  const of = (part: string) =>
+    bundles.flatMap((bundle, at) =>
+      bundle.role === "function" && bundle.nodes.length === 1 && parts[bundle.nodes[0] as number] === part ? [at] : [],
+    );
+  const gnbs = new Set(bundles.flatMap(({ role }, at) => (role === "gnb" ? [at] : [])));
+  return spread(places, { gnbs, upfs: of("upf"), servers: of("internet") }, lines);
 }
 
 /** Marks of gNBs do not touch at this distance. */

@@ -336,7 +336,7 @@ to the one that the core chose at the servers, its anchor. Packets go between th
 - **UPFs ask each other whether they are there**, when the first data session uses a path and then every minute while one
   does. That is how [measurements](datasets.md#measurements) say how long N9 takes, and the UPF reports `PathMeasured` in
   the events. If no answer comes, nothing follows from it.
-- **[Faults](#faults) strike N9** with `interface: n9`. With `delay`, a path can be as long as the real one would be.
+- **[Faults](#faults) strike N9** with `interface: n9`, if any UPFs are connected. With `delay`, a path can be as long as the real one would be.
 
 ## Slices
 

@@ -1,6 +1,6 @@
 // What follows from the table without being in it: which node is a phone, which phone an event of
 // the core is about, which procedure it belongs to, and what became of each message.
-import { kindNumber as kinds, NONE, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
+import { canStrike, kindNumber as kinds, NONE, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
 import type { Glimpse } from "./source.ts";
 
 /** What messages are for. The console works this out from names and causes. The dataset does not say it. */
@@ -252,14 +252,14 @@ function messagesOf({ count, kind, cause, name, names }: Table, goesOn: boolean)
   const isGone = new Uint8Array(count);
   const dropped = names.indexOf("Dropped");
   for (let row = 0; row < count; row++) {
-    if (kind[row] !== kinds.received && kind[row] !== kinds.lost && kind[row] !== kinds.fault) continue;
+    if (kind[row] !== kinds.received && kind[row] !== kinds.lost && !canStrike(kind[row])) continue;
     const from = cause[row] as number;
     if (from < 0) continue;
     // Several faults can strike one message, one after the other.
-    const sent = kind[from] === kinds.sent ? from : kind[from] === kinds.fault ? (message[from] as number) : NONE;
+    const sent = kind[from] === kinds.sent ? from : canStrike(kind[from]) ? (message[from] as number) : NONE;
     message[row] = sent;
     if (sent !== NONE && kind[row] === kinds.received && message[sent] === NONE) message[sent] = row;
-    const ends = kind[row] === kinds.lost || (kind[row] === kinds.fault && name[row] === dropped);
+    const ends = kind[row] === kinds.lost || (canStrike(kind[row]) && name[row] === dropped);
     if (sent !== NONE && ends) isGone[sent] = 1;
   }
   for (let row = 0; goesOn && row < count; row++) {
@@ -275,7 +275,7 @@ function contentOf({ count, kind, cause, name, names, place }: Table): Float64Ar
   for (let row = 0; row < count; row++) {
     if (kind[row] !== kinds.received && kind[row] !== kinds.lost) continue;
     let from = cause[row] as number;
-    while (from >= 0 && kind[from] === kinds.fault && name[from] !== changed) from = cause[from] as number;
+    while (from >= 0 && canStrike(kind[from]) && name[from] !== changed) from = cause[from] as number;
     if (from !== NONE) content[row] = from >= 0 ? (place[from] as number) : OUTSIDE;
   }
   return content;

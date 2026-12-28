@@ -654,6 +654,16 @@ fn faults_can_strike_connected_upfs() {
     }
 }
 
+#[test]
+fn n9_needs_connected_upfs() {
+    let step = "l: {at: 1s, do: drop, who: {interface: n9}}";
+    let message = "`n9` needs a UPF whose key `upfs` names another one, because only they use it";
+    for upfs in ["", "upfs: {a: {}, b: {upfs: []}}"] {
+        rejects(&network(upfs, &[step]), &[("n9", message)]);
+    }
+    parse(&network("upfs: {a: {}, b: {upfs: [a]}}", &[step]));
+}
+
 /// The network with a second slice.
 fn two_slices(lines: &str, steps: &[&str]) -> String {
     network(lines, steps).replacen(r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#, 1)

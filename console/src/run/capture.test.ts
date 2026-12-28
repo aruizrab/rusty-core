@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
-import { capture, messagesOf } from "./capture.ts";
+import { canCapture, capture, messagesOf } from "./capture.ts";
 import { load, open } from "./load.ts";
 import type { Run } from "./run.ts";
 
@@ -107,6 +107,14 @@ describe("a capture file", () => {
       ]);
     });
   }
+
+  test("has packets between UPFs in tunnels", async () => {
+    const messages = { places: [0], times: [5], ids: [3], from: [0], to: [1], interfaces: ["n9"], nodes: ["a", "b"] };
+    const { file: blob } = await capture({ octets: async () => [Uint8Array.of(0x34)] }, messages);
+    assert.ok(canCapture("n9"));
+    const wanted = { time: 5, id: 3, protocol: "gtp", from: "a", to: "b", octets: "34" };
+    assert.deepEqual((await readBack(blob)).packets, [wanted]);
+  });
 
   test("says how many messages it has when some have no octets", async () => {
     const octets = async (places: number[]) => places.map((place) => (place === 1 ? Uint8Array.of(7) : undefined));

@@ -250,6 +250,15 @@ impl File {
         self.network.upfs.as_ref().map(|upfs| &upfs.value)
     }
 
+    /// Whether any UPF passes packets to another one.
+    pub(super) fn connects_upfs(&self) -> bool {
+        let mut upfs = self.upfs().into_iter().flat_map(BTreeMap::values);
+        upfs.any(|upf| {
+            let others = upf.value.upfs.as_ref();
+            others.is_some_and(|others| !others.value.is_empty())
+        })
+    }
+
     pub(super) fn is_upf(&self, name: &str) -> bool {
         match self.upfs() {
             Some(upfs) => upfs.contains_key(name),
