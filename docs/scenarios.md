@@ -25,12 +25,15 @@ A run fails if, at the end:
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB. The last line says how many these were.
+  were lost while it went to another gNB. The last line says how many these were;
+- a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
+  the run ended before everybody had done it.
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
 
 With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
-succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
+succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`. Only
+the last point of the list makes such a run fail too.
 
 A recording says in [`validation.json`](datasets.md#is-the-dataset-valid) whether the dataset is valid, which
 is more than whether the run failed.
@@ -494,7 +497,7 @@ What `do` can say depends on `who`:
 | `at` | At this time since the start of the run, or at a random one in a range, such as `{from: 10s, to: 20s}` |
 | `after` | When another step is over: the last phone of a group had its turn, all rounds of `every` are done, and `for` has passed. Without `for`, the step is over at once, and what it did stays |
 | `with` | Together with another step |
-| `each_after` | For each phone on its own, when its part of another step is over |
+| `each_after` | For each phone on its own, when its part of another step is over. Not for the steps of `nssf` and `pcf`, where `after` says the same |
 | `when` | When something [happens](#waiting-for-something-to-happen) |
 | `wait` | This much later than the keys above say, or a random time in a range later. Not with `at` alone |
 | `within` | Only if `when` happens before this much has passed |
@@ -550,7 +553,7 @@ timeline:
 
 If it never happens, the step never begins, nor do those that name it. The event tables then have a row `NeverBegan` with
 the reason, the last lines of the output list these steps, and the run fails. With `optional: true`, that is fine, also
-for the steps that wait for this one.
+for the steps that wait for this one. It is also fine then that a [fault](#faults) strikes nothing.
 
 If it happens so late that the run ends before everybody has done the step, in all its stages and `times`, the run fails
 in the same way. The row is then called `CutShort`, and says how many times somebody would still have done it. For a

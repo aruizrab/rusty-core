@@ -105,7 +105,7 @@ many there are.
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a round that the end of the run [cut short](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` and never began may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
 A step that [waited for something](scenarios.md#waiting-for-something-to-happen) also has to do all its `times`, as in the
@@ -122,8 +122,8 @@ A burst of [traffic](scenarios.md#traffic) that a phone could not send is always
 send one.
 
 With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
-should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing always
-make the dataset invalid. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing
+make the dataset invalid also then, unless they are `optional`. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
 about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.

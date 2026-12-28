@@ -477,13 +477,13 @@ fn an_optional_step_need_not_begin() {
 }
 
 #[test]
-fn an_optional_fault_that_began_has_to_strike_something() {
-    let yaml =
-        with_steps("  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000, optional: true}");
+fn an_optional_fault_may_strike_nothing() {
+    let idle = "  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000, optional: true}";
 
-    let (dataset, _) = record(&yaml, None);
+    let (dataset, report) = record(&with_steps(idle), None);
 
-    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+    assert_eq!(dataset.problems, Vec::<String>::new());
+    assert_eq!(results(&report), ["passed"; 4]);
 }
 
 #[test]

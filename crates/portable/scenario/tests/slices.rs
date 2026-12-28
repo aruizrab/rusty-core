@@ -189,3 +189,16 @@ fn other_steps_can_strike_an_nssf_that_is_there() {
         rejects(&add(&without, step), "nssf", message);
     }
 }
+
+/// There is only one NSSF, so there are no moments of many for `each_after`.
+#[test]
+fn a_withdrawal_comes_after_another_as_a_whole() {
+    let first = "slice: 1, at: 1s, for: 5s";
+    rejects(
+        &with(&[first, "slice: 2, each_after: s1, for: 1s"]),
+        "s1",
+        "`each_after` is for steps of many, each at a moment of their own, so use `after` here",
+    );
+    let after = with(&[first, "slice: 2, after: s1, for: 1s"]);
+    assert!(Scenario::parse(&after).is_ok());
+}

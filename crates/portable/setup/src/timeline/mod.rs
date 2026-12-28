@@ -492,9 +492,8 @@ impl Timeline {
         found
     }
 
-    /// Whether this step has not begun, and nobody minds.
-    pub(crate) fn is_left_out(&self, step: u32) -> bool {
-        self.waiting.is_optional(step) && !self.waiting.has_begun(step)
+    pub(crate) fn is_optional(&self, step: u32) -> bool {
+        self.waiting.is_optional(step)
     }
 
     /// Whether that comes after everything else at the same time. New nodes start before

@@ -297,12 +297,12 @@ impl Seen {
     }
 
     /// Every step that is to strike messages or nodes has to strike something, unless it is
-    /// optional and never began.
+    /// optional.
     fn faults(&self, end: &Simulation) -> Check {
         let mut problems = Found::default();
         for (step, number) in end.steps.iter().zip(0..) {
             let is_idle = step.interferes && !self.struck.contains(&number);
-            if is_idle && !end.is_left_out(number) {
+            if is_idle && !end.is_optional(number) {
                 let name = &step.name;
                 problems.add(|| format!("fault `{name}` struck nothing"));
             }

@@ -278,7 +278,12 @@ impl StepFile {
                 "`every` needs the key `for` here, or the first round would never be over";
             problems.add(every.referenced, message.to_owned());
         }
-        if self.each_after.is_some() {
+        if let Some(step) = &self.each_after {
+            if matches!(self.word().is_for(), For::Function(_)) {
+                let message = "`each_after` is for steps of many, each at a moment of their own, so \
+                               use `after` here";
+                problems.add(step.referenced, message.to_owned());
+            }
             for (key, found) in [
                 ("gap", place(self.gap.as_ref())),
                 ("stages", place(self.stages.as_ref())),

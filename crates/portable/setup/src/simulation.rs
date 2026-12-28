@@ -189,10 +189,10 @@ impl Simulation {
         self.sim.hook().timeline.to_come()
     }
 
-    /// Whether the step with this number has not begun, and nobody minds.
+    /// Whether nobody minds if the step with this number does not happen or strikes nothing.
     #[must_use]
-    pub fn is_left_out(&self, step: u32) -> bool {
-        self.sim.hook().timeline.is_left_out(step)
+    pub fn is_optional(&self, step: u32) -> bool {
+        self.sim.hook().timeline.is_optional(step)
     }
 
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
