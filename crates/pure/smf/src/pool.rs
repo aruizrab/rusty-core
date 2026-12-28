@@ -104,6 +104,11 @@ impl Pool {
         Some(address)
     }
 
+    /// How many addresses are in use.
+    pub(crate) fn used(&self) -> usize {
+        self.used.len()
+    }
+
     pub(crate) fn give_back(&mut self, address: Ipv4Addr) {
         self.used.remove(&address);
     }

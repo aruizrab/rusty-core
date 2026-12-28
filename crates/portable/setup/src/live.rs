@@ -6,6 +6,7 @@ use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
+use rusty_core_smf::UpfChoice;
 use rusty_core_types::Supi;
 use rusty_core_udm::{
     Authentication, HomeNetworkKey, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber,
@@ -91,6 +92,7 @@ impl<R: Randomness> LiveCore<R> {
             }),
             checks_senders: true,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
+            upf_choice: UpfChoice::default(),
             servers: vec![Server::internet()],
             smf_address: n4_address_of_smf(configuration.n3_address),
             epoch: Timestamp::from_unix(started_at),

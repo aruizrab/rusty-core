@@ -2,11 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusty_core_types::Snssai;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
-use super::{File, Problems, no_gnb, present, without_default};
+use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
 use crate::{
     Name, Upf,
     faults::{DATA_NETWORK, UPF},
@@ -38,6 +39,21 @@ pub(super) struct UpfFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Vec<Name>", extend("uniqueItems" = true), transform = without_default)]
     upfs: Option<Names>,
+    /// The slices whose data sessions it takes. All if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<SliceText>",
+        length(min = 1),
+        extend("uniqueItems" = true),
+        transform = without_default
+    )]
+    slices: Option<Spanned<Vec<Spanned<Snssai>>>>,
+    /// Its share of the data sessions, compared with the UPFs that the core could choose instead. For
+    /// example, one with 3 gets three times as many as one with 1. One with 0 is a spare, which only
+    /// gets some if no other can. 1 if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "u16", transform = without_default)]
+    weight: Option<Spanned<u16>>,
 }
 
 /// A server in the data network, besides `internet`. Which UPFs reach it is up to them.
@@ -63,6 +79,11 @@ impl UpfFile {
 
     pub(super) fn reaches_server(&self, server: &str) -> bool {
         self.servers.is_none() || contains(self.servers.as_ref(), server)
+    }
+
+    fn serves(&self, slice: Snssai) -> bool {
+        let slices = self.slices.as_ref();
+        slices.is_none_or(|slices| slices.value.iter().any(|other| other.value == slice))
     }
 
     fn reaches_any_server(&self) -> bool {
@@ -136,6 +157,10 @@ impl File {
             problems.add(server.referenced, message);
         }
         let Some(written) = &self.network.upfs else {
+            if let Some(choice) = &self.network.upf_choice {
+                let message = "without the key `upfs`, there is only one UPF to choose".to_owned();
+                problems.add(choice.referenced, message);
+            }
             return;
         };
         if written.value.is_empty() {
@@ -150,6 +175,16 @@ impl File {
             self.check_upf(name, upf, problems);
         }
         self.check_ways_out(&written.value, problems);
+        for slice in &self.network.slices.value {
+            let mut upfs = written.value.values().map(|upf| &upf.value);
+            if !upfs.any(|upf| upf.serves(slice.value) && upf.reaches_any_server()) {
+                let message = format!(
+                    "no UPF that reaches a server takes data sessions of slice {}",
+                    slice.value
+                );
+                problems.add(slice.referenced, message);
+            }
+        }
         for (name, server) in &self.network.servers {
             let mut upfs = written.value.values();
             if !upfs.any(|upf| upf.value.reaches_server(name.as_str())) {
@@ -164,7 +199,18 @@ impl File {
             gnbs,
             servers,
             upfs,
+            slices,
+            weight,
         } = &upf.value;
+        if let Some(slices) = slices {
+            self.check_slices_of_upf(slices, problems);
+        }
+        if let Some(weight) = weight
+            && !upf.value.reaches_any_server()
+        {
+            let message = "a UPF that reaches no server gets no data sessions to share".to_owned();
+            problems.add(weight.referenced, message);
+        }
         for names in [gnbs, servers, upfs].into_iter().flatten() {
             let each = names.value.iter();
             problems.repeats(
@@ -192,6 +238,21 @@ impl File {
                 problems.add(at, "a UPF has no connection to itself".to_owned());
             } else if !self.is_upf(other.as_str()) {
                 problems.add(at, format!("there is no UPF named {other}"));
+            }
+        }
+    }
+
+    fn check_slices_of_upf(&self, slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
+        if slices.value.is_empty() {
+            let message = "without a slice, the UPF has nothing to do".to_owned();
+            problems.add(slices.referenced, message);
+        }
+        check_repeated_slices(slices, problems);
+        for slice in &slices.value {
+            let mut known = self.network.slices.value.iter();
+            if !known.any(|known| known.value == slice.value) {
+                let message = format!("the network has no slice {}", slice.value);
+                problems.add(slice.referenced, message);
             }
         }
     }
@@ -242,12 +303,13 @@ impl File {
 
     /// Reports a server that does not exist, or to which the phones have no way.
     ///
-    /// Which UPF a phone gets is up to the core, so there may be no way in the run either.
+    /// `slice` is the one of all their data sessions, if that is known. Which UPF a phone gets is up to the core, so there may be no way in the run either.
     pub(super) fn check_server(
         &self,
         server: Option<&Spanned<Name>>,
         otherwise: Location,
         gnbs: &Gnbs<'_>,
+        slice: Option<Snssai>,
         problems: &mut Problems,
     ) {
         let name = server.map_or(DATA_NETWORK, |server| server.value.as_str());
@@ -258,19 +320,36 @@ impl File {
         let Some(upfs) = self.upfs() else { return };
         // A gNB that does not exist has been reported.
         let has_way = |gnb: &Name| {
-            let mut upfs = upfs.values().map(|upf| &upf.value);
+            let upfs = upfs.values().map(|upf| &upf.value);
+            let mut upfs = upfs.filter(|upf| slice.is_none_or(|slice| upf.serves(slice)));
             !self.gnbs.contains_key(gnb)
                 || upfs.any(|upf| upf.reaches_gnb(gnb.as_str()) && upf.reaches_server(name))
         };
+        let for_slice = match slice {
+            Some(slice) if self.network.slices.value.len() > 1 => format!(" for slice {slice}"),
+            _ => String::new(),
+        };
         let message = match gnbs {
             Gnbs::Each(gnbs) => match gnbs.iter().find(|gnb| !has_way(gnb)) {
-                Some(gnb) => format!("no UPF reaches both {gnb} and {name}"),
+                Some(gnb) => format!("no UPF{for_slice} reaches both {gnb} and {name}"),
                 None => return,
             },
             Gnbs::Any(gnbs) if gnbs.is_empty() || gnbs.iter().any(|gnb| has_way(gnb)) => return,
-            Gnbs::Any(_) => format!("no UPF reaches both {name} and a gNB of these phones"),
+            Gnbs::Any(_) => {
+                format!("no UPF{for_slice} reaches both {name} and a gNB of these phones")
+            }
         };
         problems.add(at, message);
+    }
+
+    /// The slices of a UPF, or `None` if it has all, also if the file spells that out.
+    fn chosen_slices(&self, upf: &UpfFile) -> Option<BTreeSet<Snssai>> {
+        let mut all = self.network.slices.value.iter();
+        if all.all(|slice| upf.serves(slice.value)) {
+            return None;
+        }
+        let slices = upf.slices.as_ref()?.value.iter();
+        Some(slices.map(|slice| slice.value).collect())
     }
 
     /// What the UPFs reach, with everything spelled out. Empty if there is only the usual one.
@@ -290,6 +369,8 @@ impl File {
                 gnbs: listed(&upf.value.gnbs, &gnbs),
                 servers: listed(&upf.value.servers, &servers),
                 upfs: connected.into_iter().cloned().collect(),
+                slices: self.chosen_slices(&upf.value),
+                weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
             };
             (name.clone(), upf)
         });

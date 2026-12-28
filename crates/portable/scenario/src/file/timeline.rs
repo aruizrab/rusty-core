@@ -704,14 +704,14 @@ impl File {
         if step.word() != ActionWord::Ping {
             return;
         }
-        let gnbs = if let Some(phone) = self.phones.get(who) {
-            Gnbs::Each(vec![&phone.gnb.value])
+        let (gnbs, slice) = if let Some(phone) = self.phones.get(who) {
+            (Gnbs::Each(vec![&phone.gnb.value]), None)
         } else if let Some(group) = self.groups.get(who) {
-            group.used_gnbs(None)
+            (group.used_gnbs(None), group.only_slice())
         } else if let Some((group, number)) = who.as_phone_of_group()
             && let Some(group) = self.groups.get(&group)
         {
-            group.used_gnbs(Some(number))
+            (group.used_gnbs(Some(number)), group.only_slice())
         } else {
             // This is reported elsewhere.
             return;
@@ -720,6 +720,7 @@ impl File {
             step.server.as_ref(),
             step.action.referenced,
             &gnbs,
+            slice,
             problems,
         );
     }

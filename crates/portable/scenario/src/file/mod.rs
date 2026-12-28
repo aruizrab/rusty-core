@@ -14,7 +14,7 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat,
+    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, UpfChoice,
     faults::{DATA_NETWORK, UPF},
     groups::LAST_ANSWERS,
 };
@@ -114,6 +114,11 @@ struct NetworkFile {
         transform = without_default
     )]
     upfs: Option<UpfFiles>,
+    /// What decides which UPF a data session gets, among those that work, reach the gNB of the phone
+    /// and serve the slice. Needs the key `upfs`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "UpfChoice", extend("default" = "nearest"))]
+    upf_choice: Option<Spanned<Word<UpfChoice>>>,
     /// Servers in the data network by name, such as one near some gNBs. There is always one called
     /// `internet` in the center. They answer all that phones send them.
     #[serde(default)]
@@ -249,7 +254,7 @@ struct StopFile {
 /// differentiator (SD) of six hexadecimal digits. Examples: "1", "1-0000FF".
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "only describes the text of a slice in the schema")]
-struct SliceText(#[schemars(regex(pattern = r"^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$"))] String);
+pub(super) struct SliceText(#[schemars(regex(pattern = r"^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$"))] String);
 
 /// Labels of letters, digits and hyphens with dots in between. A label has at most 63
 /// characters, and all of them 99.
@@ -773,6 +778,9 @@ impl File {
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
         let upfs = self.all_upfs();
+        // With one UPF, there is nothing to choose.
+        let upf_choice = self.network.upf_choice.as_ref().filter(|_| upfs.len() > 1);
+        let upf_choice = upf_choice.map_or(UpfChoice::Nearest, |choice| choice.value.0);
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -824,6 +832,7 @@ impl File {
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,
+                upf_choice,
                 servers: self.network.servers.into_keys().collect(),
                 security: self.network.security,
             },

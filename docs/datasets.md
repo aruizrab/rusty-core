@@ -135,6 +135,19 @@ measured. Follow
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
+If the network has several UPFs, the SMF reports `UpfChosen` for each data session. `upf` in `data` is the number of the
+node, and `reason` is what left only this one after all the steps above it:
+
+| `reason` of `UpfChosen` | Means |
+|---|---|
+| `OnlyOneInReach` | No other UPF reaches the gNB of the phone and a server, and serves the slice |
+| `OnlyOneWorking` | The SMF cannot use the others, for example because they do not answer |
+| `OnlyOneNotSpare` | The others have `weight: 0` |
+| `Nearest` | It reaches fewer gNBs than the others |
+| `FewestSessions` | It has the fewest open data sessions of the slice for its `weight`, or as few as others with a later name |
+
+`NoUpf` says that there is none, so that the data session is refused: `OutOfReach` or `NotWorking`.
+
 `name` of a `step` is `Began` or `Undone`, and `data` has the name of the step in the scenario as `step`, and whether it is
 a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
 row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with

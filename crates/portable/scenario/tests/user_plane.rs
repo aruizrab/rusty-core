@@ -106,11 +106,20 @@ fn spelling_out_a_default_changes_nothing() {
         ("upfs: {upf: {}}", "do: ping"),
         ("upfs: {upf: {gnbs: [east, west]}}", "do: ping"),
         ("upfs: {upf: {servers: [internet], upfs: []}}", "do: ping"),
+        ("upfs: {upf: {slices: [\"1\"], weight: 5}}", "do: ping"),
+        ("upfs: {upf: {}}\nupf_choice: weighted", "do: ping"),
         ("", "do: ping, server: internet"),
         ("servers: {}", "do: ping"),
     ] {
         let step = format!("p: {{at: 2s, who: ann, {step}}}");
         assert_eq!(hash(upfs, &[&step]), usual, "{upfs} {step}");
+    }
+    let two = hash("upfs: {a: {}, b: {}}", &[]);
+    for same in [
+        "upfs: {a: {weight: 1}, b: {slices: [\"1\"]}}",
+        "upfs: {a: {}, b: {}}\nupf_choice: nearest",
+    ] {
+        assert_eq!(hash(same, &[]), two, "{same}");
     }
     let one_side = hash("upfs: {a: {upfs: [b]}, b: {}}", &[]);
     assert_eq!(hash("upfs: {a: {}, b: {upfs: [a]}}", &[]), one_side);
@@ -128,6 +137,10 @@ fn every_difference_changes_the_hash() {
         ("", step),
         ("servers: {cache: {}}", step),
         ("servers: {cache: {}}", near),
+        ("upfs: {a: {}, b: {}}", step),
+        ("upfs: {a: {}, b: {weight: 0}}", step),
+        ("upfs: {a: {}, b: {weight: 2}}", step),
+        ("upfs: {a: {}, b: {}}\nupf_choice: weighted", step),
         ("upfs: {other: {}}", step),
         ("upfs: {upf: {}, other: {}}", step),
         ("upfs: {upf: {}, other: {gnbs: [west]}}", step),
@@ -459,4 +472,90 @@ fn steps_name_upfs_and_servers() {
     ] {
         rejects(&network(TWO, &[&step]), &[(at, message)]);
     }
+}
+
+/// The network with a second slice.
+fn two_slices(lines: &str, steps: &[&str]) -> String {
+    network(lines, steps).replacen(r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#, 1)
+}
+
+#[test]
+fn upfs_can_have_slices_and_weights() {
+    let lines = "upfs:
+  a: {slices: [\"2\"], weight: 3}
+  b: {slices: [\"2\", \"1\"], weight: 0}
+upf_choice: weighted";
+    let scenario = parse(&two_slices(lines, &[]));
+    let network = &json(&scenario)["network"];
+    let (gnbs, servers) = (["east", "west"], ["internet"]);
+    let only_two = serde_json::to_value([&scenario.network.slices[1]]).unwrap();
+    let expected = serde_json::json!({
+        "a": {"gnbs": gnbs, "servers": servers, "slices": only_two, "weight": 3},
+        "b": {"gnbs": gnbs, "servers": servers, "weight": 0},
+    });
+    assert_eq!(network["upfs"], expected);
+    assert_eq!(network["upf_choice"], "weighted");
+}
+
+#[test]
+fn every_slice_needs_a_upf_with_a_server() {
+    let missing = "no UPF that reaches a server takes data sessions of slice 2";
+    for upfs in [
+        "upfs: {a: {slices: [\"1\"]}}",
+        "upfs: {a: {slices: [\"1\"]}, b: {servers: [], upfs: [a]}}",
+    ] {
+        rejects(&two_slices(upfs, &[]), &[("\"2\"]", missing)]);
+    }
+}
+
+#[test]
+fn refuses_slices_and_weights_without_a_meaning() {
+    rejects(
+        &network("upfs: {a: {}, b: {slices: []}}", &[]),
+        &[("[]", "without a slice, the UPF has nothing to do")],
+    );
+    rejects(
+        &network("upfs: {a: {}, b: {slices: [\"3\"]}}", &[]),
+        &[("\"3\"", "the network has no slice 3")],
+    );
+    rejects(
+        &network("upfs: {a: {}, b: {slices: [\"1\", \"1\"]}}", &[]),
+        &[("\"1\"]", "slice 1 is already on line 7")],
+    );
+    rejects(
+        &network("upfs: {a: {}, b: {servers: [], upfs: [a], weight: 2}}", &[]),
+        &[(
+            "2}",
+            "a UPF that reaches no server gets no data sessions to share",
+        )],
+    );
+    rejects(
+        &network("upf_choice: weighted", &[]),
+        &[(
+            "weighted",
+            "without the key `upfs`, there is only one UPF to choose",
+        )],
+    );
+    for wrong in ["weight: -1", "weight: 65536", "weight: 1.5", "weight:"] {
+        let yaml = network(&format!("upfs: {{a: {{{wrong}}}}}"), &[]);
+        assert_eq!(problems(&yaml).len(), 1, "{wrong}");
+    }
+}
+
+/// All data sessions of the group are in its slice, so another UPF does not help.
+#[test]
+fn a_group_with_a_slice_needs_a_way_for_that() {
+    let upfs = "upfs:
+  center: {servers: [internet]}
+  near: {slices: [\"2\"], gnbs: [west]}
+servers:
+  cache: {}";
+    let group = |slice: &str| {
+        let step = "p: {at: 2s, who: many-1, do: ping, server: cache}";
+        let yaml = two_slices(upfs, &[step]);
+        yaml.replacen("count: 4", &format!("count: 4, slice: \"{slice}\""), 1)
+    };
+    parse(&group("2"));
+    let message = "no UPF for slice 1 reaches both west and cache";
+    rejects(&group("1"), &[("cache", message)]);
 }

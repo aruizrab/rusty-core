@@ -245,6 +245,11 @@ impl GroupFile {
         self.gnbs.value.len()
     }
 
+    /// The slice of all data sessions of its phones, if it has a slice of its own.
+    pub(super) fn only_slice(&self) -> Option<Snssai> {
+        self.slice.as_ref().map(|slice| slice.value)
+    }
+
     /// The gNBs that its phones use, or the one with this number.
     pub(super) fn used_gnbs(&self, number: Option<u32>) -> Gnbs<'_> {
         let gnbs = self.gnbs.value.iter().map(|gnb| &gnb.value);
@@ -380,7 +385,9 @@ impl File {
             let sends = group.traffic.as_ref().map(|traffic| traffic.referenced);
             let sends = sends.or(group.device.as_ref().map(|device| device.referenced));
             let at = sends.unwrap_or(group.gnbs.referenced);
-            self.check_server(group.server.as_ref(), at, &group.used_gnbs(None), problems);
+            let server = group.server.as_ref();
+            let gnbs = group.used_gnbs(None);
+            self.check_server(server, at, &gnbs, group.only_slice(), problems);
         }
     }
 

@@ -26,6 +26,7 @@ use super::{
 use crate::{
     Event, NotSent, Smf, Timer,
     policy::{self, Anchor, Refusal, Terms, Wish},
+    pool::Pool,
     rules::{self, PlaneChange},
 };
 
@@ -227,8 +228,32 @@ impl Smf {
             SmCause::InsufficientResources,
         );
         let network = network.ok_or(failure)?;
-        let anchor = network.anchor_for(gnb, |upf| self.is_associated(upf));
-        let &Anchor { upf, addresses, .. } = anchor.ok_or(no_upf)?;
+        let pools = self.data_sessions.pools.get(&slice);
+        let pools = pools.and_then(|pools| pools.get(&dnn));
+        let sessions = |upf| {
+            pools
+                .and_then(|pools| pools.get(&upf))
+                .map_or(0, Pool::used)
+        };
+        let chosen = network.anchor_for(gnb, |upf| self.is_associated(upf), sessions);
+        // Otherwise there is nothing to choose.
+        if self.config.upfs.len() > 1 {
+            let (supi, session) = (session.supi, session.session);
+            ctx.emit(|| match chosen {
+                Ok((anchor, reason)) => Event::UpfChosen {
+                    supi,
+                    session,
+                    upf: anchor.upf,
+                    reason,
+                },
+                Err(reason) => Event::NoUpf {
+                    supi,
+                    session,
+                    reason,
+                },
+            });
+        }
+        let (&Anchor { upf, addresses, .. }, _) = chosen.map_err(|_| no_upf)?;
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
         let pools = pools.entry(dnn.clone()).or_default();
