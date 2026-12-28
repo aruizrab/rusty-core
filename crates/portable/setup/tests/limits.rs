@@ -15,7 +15,10 @@ use rusty_core_codec::traffic::Amount;
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, CellLimits, Event, Limit, LimitEvent, Message, Simulation, Timer};
+use rusty_core_setup::{
+    AnyNode, Between, CellLimits, Event, Limit, LimitEvent, Message, Simulation, Timer,
+};
+use rusty_core_sim::Sim;
 
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
@@ -466,6 +469,40 @@ fn what_waits_from_a_phone_that_is_let_go_is_not_sent() {
         let rest = under_way.fold(Amount::default(), Amount::plus);
         let all = radio.received.plus(radio.dropped).plus(rest);
         assert_eq!(radio.sent, all, "nothing gets lost without a word");
+    }
+}
+
+/// Also while messages wait, and while a fault holds some of them back.
+#[test]
+fn a_saved_run_goes_on_as_the_original() {
+    let slow = "timeline:\n  slow: {at: 5s, who: {interface: radio}, do: delay, by: 300ms}";
+    let yaml = EXAMPLE.replace("timeline:", slow);
+    let limits = CellLimits {
+        downlink: megabits(5),
+        uplink: megabits(5),
+        delay: Duration::from_millis(4),
+        queue: Some(1_000_000),
+        phones: Some(40),
+    };
+    let mut original = of_scenario(&yaml, Some(limits)).sim;
+    original.run_until(Time::from_nanos(10_100_000_000), &mut Words::default());
+    let saved = serde_json::to_string(&original).unwrap();
+    let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
+    let mut logs = [Words::default(), Words::default()];
+    for (sim, log) in [&mut original, &mut restored].into_iter().zip(&mut logs) {
+        sim.run_until(Time::from_nanos(15_000_000_000), log);
+    }
+    assert!(logs[0].0.len() > 1000);
+    assert!(logs[0].0.iter().eq(&logs[1].0), "the same events");
+}
+
+/// Every event in words.
+#[derive(Default)]
+struct Words(Vec<String>);
+
+impl Observer<AnyNode> for Words {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        self.0.push(format!("{event:?}"));
     }
 }
 

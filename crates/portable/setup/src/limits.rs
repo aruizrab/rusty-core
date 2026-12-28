@@ -11,7 +11,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, Size};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
-use rusty_core_sim::{Carried, Released, Report, Reports};
+use rusty_core_sim::{Carried, Released, Report, Reports, pairs};
 use serde::{Deserialize, Serialize};
 
 use crate::{Event, Message};
@@ -102,6 +102,7 @@ pub(crate) struct Limits {
     /// When which cell has to act next.
     wakes: BTreeSet<(Time, NodeId, Direction)>,
     /// What a fault delays before it leaves.
+    #[serde(with = "pairs")]
     delayed: BTreeMap<(Time, EventId), Carried<Message>>,
     /// What goes back because a phone left, and since when.
     left: VecDeque<(Time, Carried<Message>)>,
