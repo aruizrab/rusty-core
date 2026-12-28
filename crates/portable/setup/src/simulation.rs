@@ -303,10 +303,7 @@ impl Simulation {
                     Command::Ping { session, to }.into()
                 }
                 Action::StartTraffic(traffic) => {
-                    last.traffic.insert(node, traffic.session);
-                    if self.unpredictable.contains(&node) {
-                        self.uncounted_traffic.insert(node);
-                    }
+                    self.expect_traffic((node, traffic.session), &mut last);
                     start_traffic(traffic).into()
                 }
                 Action::Misbehave(misbehavior) => {
@@ -340,6 +337,13 @@ impl Simulation {
             && self.sessions_at_end.insert(session)
         {
             last.openings.insert(session, at);
+        }
+    }
+
+    fn expect_traffic(&mut self, (phone, session): (NodeId, PduSessionId), last: &mut LastSteps) {
+        last.traffic.insert(phone, session);
+        if self.unpredictable.contains(&phone) {
+            self.uncounted_traffic.insert(phone);
         }
     }
 
