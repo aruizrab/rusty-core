@@ -201,7 +201,7 @@ fn sends_a_ping_through_the_core() {
     assert_eq!(
         text[start..end],
         *"\
-3.000000000  timeline  step ping begins
+3.000000000  timeline  step ping begins for 1
 3.000000000  timeline  sends command to ping 198.51.100.1 in data session 1 to phone-1
 3.000000000  phone-1   sends IP packet (84 octets) to gnb-1
 3.000000000  gnb-1     sends tunnel packet (100 octets) to upf

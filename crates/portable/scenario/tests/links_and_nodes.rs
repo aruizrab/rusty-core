@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{FaultInterface, MessageEffect, Name, Problem, Scenario, Step, What};
+use rusty_core_scenario::{
+    FaultInterface, MessageEffect, Name, Problem, Scenario, Step, What, Who,
+};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
 
@@ -67,14 +69,14 @@ fn reads_steps_for_links() {
     let second = Duration::from_secs;
 
     assert_eq!((found[0].at, found[0].lasts), (second(1), None));
-    assert_eq!((found[0].end(), found[0].fault), (None, true));
+    assert!(found[0].fault);
     let a = messages[0];
     assert_eq!(a.effect, MessageEffect::Drop);
     assert_eq!(a.interface, FaultInterface::N2);
     assert_eq!((&a.from, &a.to), (&None, &None));
     assert_eq!((a.chance, a.skip, a.count), (100, None, None));
 
-    assert_eq!(found[1].end(), Some(second(5)));
+    assert_eq!((found[1].at, found[1].lasts), (second(2), Some(second(3))));
     let b = messages[1];
     assert_eq!(b.effect, MessageEffect::Delay(Duration::from_millis(5)));
     assert_eq!(b.interface, FaultInterface::Radio);
@@ -101,10 +103,11 @@ fn reads_steps_for_nodes() {
         "c: {at: 1s, do: disconnect, who: gnb-1}",
     ]);
     let found: Vec<_> = found.into_iter().map(|it| (it.what, it.fault)).collect();
+    let only = |node| Who::all_of(vec![name(node)]);
     let expected = [
-        (What::Restart(name("upf")), true),
-        (What::Restart(name("gnb-1")), false),
-        (What::Disconnect(name("gnb-1")), true),
+        (What::Restart(only("upf")), true),
+        (What::Restart(only("gnb-1")), false),
+        (What::Disconnect(only("gnb-1")), true),
     ];
     assert_eq!(found, expected);
 }
@@ -200,9 +203,9 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
             format!("`skip` {links}"),
         ),
         (
-            "at: 1s, do: restart, who: gnb-1, over: 9s",
+            "at: 1s, do: drop, who: {interface: n2}, over: 9s",
             "9s",
-            "`over` only belongs to what phones do".into(),
+            "`over` only belongs to what phones do, and to `restart` and `disconnect`".into(),
         ),
     ] {
         rejects(step, word, &message);
@@ -293,8 +296,8 @@ fn rejects_those_who_cannot_be_concerned() {
         (
             "at: 1s, do: ping, who: 7",
             "who: 7",
-            "invalid type: integer `7`, expected a name in text, or a link such as \
-             {interface: n2, to: amf}",
+            "invalid type: integer `7`, expected a name in text, a list of names, a choice such as \
+             {of: fans, share: 80%}, or a link such as {interface: n2, to: amf}",
         ),
         (
             "at: 1s, do: drop, who: {interface: n2, from: gnb-9}",

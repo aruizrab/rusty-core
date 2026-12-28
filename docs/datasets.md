@@ -9,8 +9,8 @@ rusty-core sim scenarios/one-ping.yaml runs/first
 The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
-sessions and traffic, six faults and four phones that misbehave. Its recording has about 24 MB. Eleven phones never open
-a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
+sessions and traffic, six faults and four phones that misbehave. Its recording has about 24 MB. Ten phones never open
+a session: eight that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
 `scripts/check-dataset.sh` records this in CI and checks it only with programs of others. Among
@@ -124,7 +124,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
-| `step` | A [step](scenarios.md#steps) of the scenario begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
+| `step` | A [step](scenarios.md#steps) of the scenario, or a part of one, begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -135,9 +135,12 @@ measured. Follow
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`name` of a `step` is `Began` or `Undone`, and `data` has the name of the step in the scenario as `step`, and whether it is
-a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
-row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+`name` of a `step` is `Began` or `Undone`, or `NextRound` or `NextStage` for each later [round](scenarios.md#steps-that-repeat)
+or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in the scenario as `step`, whether it is
+a `fault`, the number of the `round` or `stage` (not with `Undone`, which ends the round that began last), and in `members` for how many phones or nodes this part is. `node` is
+`timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has the row of its part as its
+cause, so the rows with this cause also say who did it. If the run ends while a round goes on,
+`members` also counts those whose turn had not come yet. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
 
 A `reported` row of the `timeline` named `Changed` says what somebody [added to a live run](control-api.md#calls): `data` has
