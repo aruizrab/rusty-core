@@ -20,6 +20,7 @@ use rusty_core_node::{Ctx, HideKeys, Input, Node, NodeId};
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::{self as pcf, Pcf};
 use rusty_core_smf::{self as smf, Smf};
+use rusty_core_types::Snssai;
 use rusty_core_udm::{self as udm, Udm};
 use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
@@ -113,6 +114,17 @@ pub enum Message {
     PcfCommand(pcf::Command),
     /// What the operator of a gNB makes it do.
     GnbCommand(gnb::Command),
+}
+
+impl Message {
+    /// The slice that it tells the NSSF to take away.
+    #[must_use]
+    pub const fn withdrawn_slice(&self) -> Option<Snssai> {
+        match self {
+            Self::NssfCommand(nssf::Command::Withdraw { slice, .. }) => Some(*slice),
+            _ => None,
+        }
+    }
 }
 
 impl HideKeys for Message {
