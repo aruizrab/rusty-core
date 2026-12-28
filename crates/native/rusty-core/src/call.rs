@@ -445,7 +445,12 @@ impl Session {
                         });
                         next = waiting.take();
                         if is_cut.get() {
-                            say("the stream ended here, because of the next line")?;
+                            let part = entered.to.as_ref();
+                            let part = part.map(|file| format!(", so {file} has only a part"));
+                            let part = part.unwrap_or_default();
+                            say(&format!(
+                                "the stream ended here, because of the next line{part}"
+                            ))?;
                         }
                         done
                     }

@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
+  the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
+  datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
 - `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
   Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
   where it was, and no longer fails for each recording that is there.
@@ -35,6 +38,8 @@ says how a new section is made.
 - A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- With several UPFs, `slices` and `weight` of each one and `upf_choice` in the section `network` decide
+  [which one a data session gets](docs/scenarios.md#upfs-and-servers). The SMF reports `UpfChosen` with the reason, or `NoUpf`.
 - `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
@@ -60,10 +65,16 @@ says how a new section is made.
   two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
   `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
   the field `recovery_time` in messages between the core functions are new.
+- The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
+  UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
+  `DataSessionWaits` of the SMF is new.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
+- When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
+  which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
+  AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
 
 ## [0.3.0] - 2026-12-28
 

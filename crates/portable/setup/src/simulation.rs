@@ -133,6 +133,7 @@ impl Simulation {
             limits: None,
             checks_senders: false,
             upfs,
+            upf_choice: user_plane::upf_choice(network),
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
@@ -161,6 +162,12 @@ impl Simulation {
             simulation.addresses.insert(id, gnb_address(number));
         }
         Ok(simulation)
+    }
+
+    /// What has not happened yet of the steps: when, the number of the step, and whom it was to
+    /// tell. Nobody is named for a step, a round or a stage that has not begun.
+    pub fn steps_to_come(&self) -> impl Iterator<Item = (Time, u32, Option<NodeId>)> {
+        self.sim.hook().timeline.to_come()
     }
 
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
