@@ -56,7 +56,7 @@ pub struct LinkLimits {
     /// How long everything takes from when it is sent until it arrives.
     pub delay: Duration,
     /// How many octets can be there that are not sent yet, if there is a rate. It should have room for the
-    /// longest message on N2 and Xn, or that one is sent again for ever.
+    /// longest message on N2 and Xn, or that one goes only once nothing else is there.
     pub queue: Option<u64>,
 }
 
@@ -527,6 +527,8 @@ impl Limits {
             side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
             cut(&mut carried.message, 0, before, u64::MAX);
+            // Its packets go on together.
+            sent_over(&mut carried.message, Duration::ZERO);
             let amount = packet(&carried.message).map(IpPacket::amount);
             let mut back = returned(carried);
             back.cause = reports.add(Report {
@@ -631,6 +633,8 @@ impl Side {
                 };
                 Some((octets, waiting))
             });
+        // If nothing found room, nothing else may be there.
+        fullness.free(of_cell(gnb, direction), reports);
     }
 
     /// Something is through, or has waited for too long.
@@ -787,6 +791,8 @@ mod tests {
                     }
                     Message::DownlinkNotSent(Downlink::Data { packet, .. }) => {
                         let packets = packet.amount().packets;
+                        // They go on together.
+                        assert_eq!(packet.stands_for.map_or(0, |it| it.over_ns), 0);
                         format!("{packets} packets, not sent{}", after(packet))
                     }
                     _ => "signaling".to_owned(),
@@ -995,7 +1001,10 @@ mod tests {
     fn who_leaves_takes_nothing_more() {
         let [one, other] = PHONES;
         let mut sim = sim();
-        sim.send(GNB, one, data(5), &mut ());
+        // Its packets came one after the other.
+        let mut burst = data(5);
+        sent_over(&mut burst, Duration::from_millis(5));
+        sim.send(GNB, one, burst, &mut ());
         sim.send(GNB, other, data(1), &mut ());
         // Nothing is through until then, although three and a half packets are sent.
         let mut seen = Log::default();

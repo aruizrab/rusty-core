@@ -4,7 +4,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     vec::Vec,
 };
-use core::{iter, num::NonZeroU64, time::Duration};
+use core::{num::NonZeroU64, time::Duration};
 
 use rusty_core_node::Time;
 use serde::{Deserialize, Serialize};
@@ -389,10 +389,23 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     /// Takes out all that waits for anybody, in the order in which it came.
     pub fn remove_all(&mut self, now: Time) -> Vec<Removed<T>> {
         self.count(now);
-        let levels = core::mem::take(&mut self.levels).into_iter();
-        let queues = levels.flat_map(|(_, level)| level.phones.into_values());
-        let items = queues.flat_map(|queue| iter::once(queue.first).chain(queue.behind));
-        in_order(items.collect())
+        let mut items = Vec::new();
+        for (_, level) in &mut self.levels {
+            // What it did before still happened.
+            let empty = Level {
+                progress: level.progress,
+                memory: core::mem::take(&mut level.memory),
+                ..Level::default()
+            };
+            for queue in core::mem::replace(level, empty).phones.into_values() {
+                items.push(queue.first);
+                items.extend(queue.behind);
+            }
+        }
+        if !self.remembers {
+            self.levels.clear();
+        }
+        in_order(items)
     }
 
     /// The level that is served now, and its place in the list.

@@ -52,7 +52,8 @@ impl Fullness {
         self.count -= 1;
     }
 
-    /// Lets in as much of a message as has room, and says what is lost. The answer is how many octets go on.
+    /// Lets in as much of a message as has room, and says what is lost. The answer is how many octets go on. If
+    /// nothing does, the limit can be [free](Self::free) at once.
     pub(super) fn admit(
         &mut self,
         (at, peer): (Where, NodeId),
@@ -87,12 +88,7 @@ impl Fullness {
                 example.amount = amount;
             }
         }
-        let Some(rest) = rest else {
-            // Nothing else may be there.
-            self.free(at, reports);
-            return None;
-        };
-        Some((rest.octets(), carried))
+        rest.map(|rest| (rest.octets(), carried))
     }
 
     pub(super) fn wait_too_long(&mut self, now: Time, at: Where, reports: &mut Reports<'_, Event>) {
