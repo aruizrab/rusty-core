@@ -447,6 +447,56 @@ impl Timeline {
         }
     }
 
+    /// What has not happened yet of the steps, as
+    /// [`Simulation::steps_to_come`](crate::Simulation::steps_to_come) says.
+    pub(crate) fn to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
+        let mut found = Vec::new();
+        let is_last = |happens| matches!(happens, &Happens::Stops);
+        if !self.waiting.is_certain() && !self.queue.values().any(is_last) {
+            // The steps know that the run is over, and have said what did not happen.
+            return found;
+        }
+        let mut coming = BTreeSet::new();
+        for (place, happens) in &self.queue {
+            match happens {
+                Happens::Begins(step)
+                | Happens::BeginsForEach(step, _)
+                | Happens::NextRound(_, step, _)
+                | Happens::NextStage(_, step, _) => {
+                    coming.insert(*step);
+                    found.push((Some(place.at), *step, None));
+                }
+                Happens::Next(line) => {
+                    let line = self.lines.get(line).filter(|line| !line.undoes);
+                    let Some(line) = line else { continue };
+                    // The end of the run may cut short a round of a step that repeats.
+                    let repeats = self.step(line.step).is_some_and(|it| it.repeat.is_some());
+                    let left = line.left.iter().rev();
+                    let left = left.filter(|(at, _)| !(repeats && *at > self.stop));
+                    found.extend(left.map(|&(at, node)| (Some(at), line.step, Some(node))));
+                }
+                // The steps that still wait come below. What phones do by themselves is no step,
+                // and what is undone was done.
+                Happens::Watches(_)
+                | Happens::GivesUp(_)
+                | Happens::Joins(..)
+                | Happens::Ends(_)
+                | Happens::Opens(..)
+                | Happens::Stops => {}
+            }
+        }
+        let waiting = self.waiting.to_begin();
+        let waiting = waiting.filter(|step| !coming.contains(step));
+        found.extend(waiting.map(|step| (None, step, None)));
+        found.retain(|(_, step, _)| !self.waiting.is_optional(*step));
+        found
+    }
+
+    /// Whether this step has not begun, and nobody minds.
+    pub(crate) fn is_left_out(&self, step: u32) -> bool {
+        self.waiting.is_optional(step) && !self.waiting.has_begun(step)
+    }
+
     /// Whether that comes after everything else at the same time. New nodes start before
     /// anybody uses them, or a gNB would turn phones away.
     pub(crate) fn gives_way(&self) -> bool {

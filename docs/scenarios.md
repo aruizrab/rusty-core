@@ -32,6 +32,9 @@ A run fails if, at the end:
 With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
 succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
 
+A recording says in [`validation.json`](datasets.md#is-the-dataset-valid) whether the dataset is valid, which
+is more than whether the run failed.
+
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
@@ -101,6 +104,8 @@ rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml s
 It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`:
 what `sim` says at the end, and the checksum of the recording. The last line says how many succeeded, and how fast that
 was. If any failed, the exit code is 1.
+With `--record`, one more line names the [invalid datasets](datasets.md#is-the-dataset-valid), if there are any.
+The exit code does not depend on them.
 
 - **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
   recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,
@@ -125,6 +130,7 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `name` | The name of the run and its directory |
 | `scenario`, `seed`, `version` | As in the [manifest](datasets.md#repeat-a-run) |
 | `succeeded` | Whether it ended as it should |
+| `valid` | Whether the [dataset is valid](datasets.md#is-the-dataset-valid) |
 | `result` | The text that `batch` prints about it |
 | `sha256` | The checksum of the recording |
 | `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |

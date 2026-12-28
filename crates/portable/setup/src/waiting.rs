@@ -338,6 +338,19 @@ impl Waiting {
             .is_some_and(|step| step.optional)
     }
 
+    pub(crate) fn has_begun(&self, number: u32) -> bool {
+        let step = usize::try_from(number).ok();
+        step.and_then(|number| self.steps.get(number))
+            .is_some_and(|step| step.began.is_some())
+    }
+
+    /// The steps that have not begun and still can.
+    pub(crate) fn to_begin(&self) -> impl Iterator<Item = u32> {
+        let steps = (0..).zip(&self.steps);
+        let steps = steps.filter(|(_, it)| !matches!(it.state, State::Began(_) | State::Never));
+        steps.map(|(number, _)| number)
+    }
+
     /// The name of the step that this one names.
     pub(crate) fn follows(&self, number: u32) -> Option<Name> {
         let step = |number| self.steps.get(usize::try_from(number).ok()?);

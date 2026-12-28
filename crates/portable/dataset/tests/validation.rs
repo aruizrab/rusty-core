@@ -1,0 +1,502 @@
+//! Records runs that are not as they should be, and reads what `validation.json` says.
+
+use std::time::Duration;
+
+use rusty_core_dataset::{Dataset, Moment, Recorder};
+use rusty_core_node::{EventId, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::Simulation;
+use serde_json::{Value, json};
+
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+
+/// Runs a scenario up to `end`, or to its own end.
+fn record(yaml: &str, end: Option<Duration>) -> (Dataset<Vec<u8>>, Value) {
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut recorder = Recorder::new(
+        &scenario,
+        yaml,
+        simulation.names.clone(),
+        simulation.addresses.clone(),
+        |_| Ok(Vec::new()),
+    )
+    .expect("memory can be written");
+    let time = Time::ZERO.after(end.unwrap_or(scenario.stop.at));
+    simulation.sim.run_until(time, &mut recorder);
+    if end.is_some() {
+        recorder.stopped_at(Moment {
+            time,
+            next_event: EventId::default(),
+        });
+    }
+    let dataset = recorder
+        .finish(Some(&simulation))
+        .expect("memory can be written");
+    let report = serde_json::from_slice(&dataset.files["validation.json"]);
+    (dataset, report.expect("valid JSON"))
+}
+
+/// The example with more steps, which its timeline ends with.
+fn with_steps(steps: &str) -> String {
+    format!("{PING}{steps}\n")
+}
+
+fn results(report: &Value) -> [&Value; 4] {
+    ["recording", "steps", "faults", "outcome"].map(|check| &report["checks"][check]["result"])
+}
+
+#[test]
+fn a_run_that_did_what_it_should_is_valid() {
+    let (dataset, report) = record(PING, None);
+
+    assert_eq!(dataset.problems, Vec::<String>::new());
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(results(&report), ["passed"; 4]);
+    let manifest: Value = serde_json::from_slice(&dataset.files["manifest.json"]).unwrap();
+    assert!(manifest["files"]["validation.json"]["sha256"].is_string());
+}
+
+#[test]
+fn a_run_that_was_stopped_is_invalid_and_names_the_steps_that_never_ran() {
+    let (dataset, report) = record(PING, Some(Duration::from_millis(1500)));
+
+    assert_eq!(report["valid"], false);
+    assert_eq!(
+        results(&report),
+        ["failed", "failed", "passed", "not_checked"]
+    );
+    let steps = report["checks"]["steps"]["problems"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|step| step == "the step `ping` at 3.000000000 s never ran"),
+        "{report}"
+    );
+    assert_eq!(dataset.problems.len(), 2);
+}
+
+#[test]
+fn a_step_that_a_phone_cannot_do_makes_a_run_invalid() {
+    // The phone has no data session with this number.
+    let yaml = with_steps("  lost: {at: 4500ms, who: phone-1, do: ping, session: 7}");
+
+    let (_, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(
+        results(&report),
+        ["passed", "failed", "passed", "passed"],
+        "{report}"
+    );
+    assert_eq!(
+        report["checks"]["steps"]["problems"],
+        json!(["phone-1 could not send a ping at 4.500000000 s"])
+    );
+}
+
+#[test]
+fn an_end_that_differs_from_the_scenario_makes_a_run_invalid() {
+    // The core only has IPv4.
+    let yaml = with_steps(
+        "  ipv6: {at: 4500ms, who: phone-1, do: open_session, session: 2, session_type: ipv6}",
+    );
+
+    let (_, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], false);
+    assert_eq!(
+        report["checks"]["outcome"]["problems"],
+        json!(["phone-1 does not have data session 2"]),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_fault_that_strikes_nothing_makes_a_run_invalid() {
+    // It waits for more messages than the run has.
+    let yaml = with_steps("  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000}");
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], false);
+    assert_eq!(results(&report), ["passed", "passed", "failed", "passed"]);
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+}
+
+#[test]
+fn to_cut_an_association_that_is_cut_already_strikes_nothing() {
+    let yaml = with_steps(
+        "  cut: {at: 3500ms, who: gnb-1, do: disconnect}\n  \
+         cut-again: {at: 3600ms, who: gnb-1, do: disconnect}",
+    );
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["faults: fault `cut-again` struck nothing"],
+        "{report}"
+    );
+}
+
+#[test]
+fn what_a_fault_may_have_caused_does_not_make_a_run_invalid() {
+    let yaml = with_steps("  deaf: {at: 2500ms, who: {interface: n6}, do: drop}");
+
+    let (_, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(results(&report), ["passed"; 4]);
+    assert_eq!(
+        report["checks"]["outcome"]["notes"],
+        json!(["phone-1 has 0 of 2 answers to its pings"]),
+        "{report}"
+    );
+}
+
+/// Whether its recording marks it or not, it was asked for.
+#[test]
+fn a_step_that_is_no_fault_has_to_strike_something_too() {
+    let yaml =
+        with_steps("  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000, fault: false}");
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+}
+
+#[test]
+fn a_step_that_nobody_was_there_to_do_makes_a_run_invalid() {
+    // No phone is registered yet at the gNB.
+    let yaml = with_steps("  early: {at: 500ms, who: {at_gnb: gnb-1}, do: ping}");
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["steps: the step `early` had nobody to do it"]
+    );
+}
+
+#[test]
+fn a_run_that_was_stopped_names_the_rounds_that_never_ran() {
+    let yaml = with_steps("  again: {at: 3500ms, who: phone-1, do: ping, every: 400ms}");
+
+    let (_, report) = record(&yaml, Some(Duration::from_millis(4100)));
+
+    let steps = report["checks"]["steps"]["problems"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|step| step == "the step `again` at 4.300000000 s never ran"),
+        "{report}"
+    );
+}
+
+/// A fault excuses only what came after it struck.
+#[test]
+fn what_failed_before_a_fault_struck_makes_a_run_invalid() {
+    let yaml = with_steps(
+        "  early: {at: 500ms, who: phone-1, do: ping}\n  \
+         later: {at: 900ms, who: {interface: n2}, do: duplicate}",
+    );
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["steps: phone-1 could not send a ping at 0.500000000 s"],
+        "{report}"
+    );
+}
+
+/// The problems and the notes of the check of steps.
+fn steps(yaml: &str) -> (Value, Value) {
+    let (_, report) = record(yaml, None);
+    let check = &report["checks"]["steps"];
+    (check["problems"].clone(), check["notes"].clone())
+}
+
+/// The example, running for longer, with more steps.
+fn long(steps: &str) -> String {
+    with_steps(steps).replace("  at: 5s\n", "  at: 30s\n")
+}
+
+fn count(list: &Value) -> usize {
+    list.as_array().map_or(0, Vec::len)
+}
+
+#[test]
+fn misbehavior_excuses_only_what_failed_after_it() {
+    let ping_before = long(
+        "  early: {at: 500ms, who: phone-1, do: ping}\n  \
+         bad: {at: 4500ms, who: phone-1, do: malformed}",
+    );
+    let (problems, _) = steps(&ping_before);
+    assert_eq!(
+        problems,
+        json!(["phone-1 could not send a ping at 0.500000000 s"])
+    );
+
+    // It registers anew afterwards, which changes nothing about the ping before that.
+    let ping_between = long(
+        "  bad: {at: 4500ms, who: phone-1, do: flood, every: 100ms, times: 5}\n  \
+         p: {at: 6s, who: phone-1, do: ping}\n  \
+         re: {at: 7s, who: phone-1, do: register}",
+    );
+    let (problems, notes) = steps(&ping_between);
+    assert_eq!(
+        (count(&problems), count(&notes)),
+        (0, 1),
+        "{problems}{notes}"
+    );
+
+    let ping_after = long(
+        "  bad: {at: 4500ms, who: phone-1, do: flood, every: 100ms, times: 5}\n  \
+         re: {at: 7s, who: phone-1, do: register}\n  \
+         s: {at: 9s, who: phone-1, do: ping, session: 7}",
+    );
+    let (problems, _) = steps(&ping_after);
+    assert_eq!(count(&problems), 1, "{problems}");
+}
+
+#[test]
+fn misbehavior_does_not_excuse_that_there_is_nothing_to_replay() {
+    let yaml = with_steps("  old: {at: 500ms, who: phone-1, do: replay}");
+
+    let (problems, _) = steps(&yaml);
+
+    assert_eq!(count(&problems), 1, "{problems}");
+}
+
+#[test]
+fn an_outage_excuses_only_what_failed_after_it() {
+    let yaml = long(
+        "  lost: {at: 4500ms, who: phone-1, do: ping, session: 7}\n  \
+         off: {at: 8s, for: 1s, who: nssf, do: withdraw_slice, slice: \"1\"}\n  \
+         then: {at: 12s, who: phone-1, do: ping, session: 7}",
+    )
+    .replace("  security:", "  nssf: {}\n  security:");
+
+    let (problems, notes) = steps(&yaml);
+
+    assert_eq!(
+        problems,
+        json!(["phone-1 could not send a ping at 4.500000000 s"])
+    );
+    assert_eq!(count(&notes), 1, "{notes}");
+}
+
+#[test]
+fn a_phone_that_the_core_should_refuse_may_be_unable() {
+    let yaml = PING.replace(
+        "    gnb: gnb-1\n",
+        "    gnb: gnb-1\n    subscription: unknown\n",
+    );
+
+    let (_, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], true, "{report}");
+}
+
+#[test]
+fn traffic_that_a_step_ends_is_not_a_step_that_failed() {
+    let group = "groups:\n  m:\n    count: 1\n    gnbs: [gnb-1]\n    first_supi: imsi-999700000000100\n    \
+                 open_session_after: 1s\n    traffic: {every: 2s, timing: steady, uplink: {packets: 2, octets: 200}}\n";
+    let reopen = "\n  other: {at: 15s, who: m-1, do: open_session, session: 2}";
+    for (end, then) in [
+        ("network_deregister", ""),
+        ("close_session", ""),
+        ("network_close_session", ""),
+        ("close_session", reopen),
+    ] {
+        let yaml = long(&format!(
+            "  in: {{at: 1s, who: m, do: register}}\n  out: {{at: 10s, who: m-1, do: {end}}}{then}"
+        ))
+        .replace("\ncapture:", &format!("\n{group}\ncapture:"));
+
+        let (dataset, report) = record(&yaml, None);
+
+        assert_eq!(dataset.problems, Vec::<String>::new(), "{end}: {report}");
+    }
+}
+
+/// The example with a group of two phones and a second gNB.
+fn crowd(steps: &str) -> String {
+    let group = "groups:\n  m: {count: 2, gnbs: [gnb-1], first_supi: imsi-999700000000100}\n";
+    let gnb = "  gnb-2:\n    id: 000002/24\n    tracking_area: \"000001\"\n";
+    long(&format!("  in: {{at: 1s, who: m, do: register}}\n{steps}"))
+        .replace("\ncapture:", &format!("\n{group}\ncapture:"))
+        .replace("\nphones:", &format!("{gnb}\nphones:"))
+}
+
+#[test]
+fn a_step_with_nobody_in_a_first_stage_only_did_something() {
+    let yaml = crowd(
+        "  parts: {at: 4500ms, who: m, do: deregister, \
+         stages: [{share: \"1%\"}, {share: \"100%\", wait: 1s}]}",
+    );
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, Vec::<String>::new(), "{report}");
+}
+
+#[test]
+fn a_fault_with_nobody_to_strike_is_named_once() {
+    let yaml =
+        crowd("  none: {at: 4500ms, who: {of: [gnb-1, gnb-2], share: \"1%\"}, do: disconnect}");
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, ["faults: fault `none` struck nothing"]);
+}
+
+#[test]
+fn the_outage_of_another_slice_excuses_nothing() {
+    let yaml = long(
+        "  a: {at: 5s, for: 1s, who: nssf, do: withdraw_slice, slice: \"3\"}\n  \
+         b: {at: 20s, for: 1s, who: nssf, do: withdraw_slice, slice: \"1\"}\n  \
+         p: {at: 10s, who: phone-1, do: ping, session: 7}",
+    )
+    .replace("  slices: [\"1\"]", "  slices: [\"1\", \"3\"]\n  nssf: {}");
+
+    let (problems, _) = steps(&yaml);
+
+    assert_eq!(
+        problems,
+        json!(["phone-1 could not send a ping at 10.000000000 s"])
+    );
+}
+
+#[test]
+fn the_end_of_the_run_may_cut_a_round_short() {
+    // The second round begins at 4.9 s, and the turn of the second phone would be at 5.2 s.
+    let yaml = crowd("  again: {at: 4500ms, who: m, do: ping, gap: 300ms, every: 400ms}")
+        .replace("  at: 30s\n", "  at: 5s\n");
+
+    let (_, report) = record(&yaml, None);
+
+    // The phones have no data session, which is another problem.
+    let problems = report["checks"]["steps"]["problems"].to_string();
+    assert!(!problems.contains("never ran"), "{report}");
+}
+
+/// The group of two phones, in a run that ends at 6 s, and what the report says of its steps.
+fn cut_short(step: &str, end: Option<Duration>) -> String {
+    let yaml = crowd(step).replace("  at: 30s\n", "  at: 6s\n");
+    let (_, report) = record(&yaml, end);
+    report["checks"]["steps"]["problems"].to_string()
+}
+
+#[test]
+fn a_step_that_does_not_repeat_has_to_reach_everyone() {
+    let late = "  late: {at: 4500ms, who: {at_gnb: gnb-1}, do: open_session, session: 3, gap: 2s}";
+    let problems = cut_short(late, None);
+
+    assert!(
+        problems.contains("the step `late` for m-1 at 6.500000000 s never ran"),
+        "{problems}"
+    );
+
+    // The same if it waits for something.
+    let problems = cut_short(&late.replace("at: 4500ms", "after: in, wait: 3500ms"), None);
+
+    let expected = "step late was cut short by the end of the run, with 2 times left to do it";
+    assert!(problems.contains(expected), "{problems}");
+    assert!(!problems.contains("never ran"), "{problems}");
+}
+
+#[test]
+fn a_run_stopped_in_a_round_names_those_whose_turn_had_not_come() {
+    let yaml =
+        crowd("  again: {at: 4500ms, who: m, do: open_session, session: 3, gap: 2s, every: 10s}");
+    let (_, report) = record(&yaml, Some(Duration::from_secs(5)));
+    let problems = report["checks"]["steps"]["problems"].to_string();
+
+    assert!(
+        problems.contains("the step `again` for m-2 at 6.500000000 s never ran"),
+        "{problems}"
+    );
+}
+
+#[test]
+fn a_step_with_nobody_in_any_stage_makes_a_run_invalid() {
+    let yaml = crowd(
+        "  parts: {at: 4500ms, who: m, do: deregister, \
+         stages: [{share: \"1%\"}, {share: \"2%\", wait: 1s}]}",
+    );
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(
+        dataset.problems,
+        ["steps: the step `parts` had nobody to do it"]
+    );
+}
+
+/// Phone 1 registers only once, so what waits for a second time never comes.
+const NEVER: &str = "when: {kind: reported, node: phone-1, name: Registered, nth: 2}";
+
+#[test]
+fn a_step_whose_event_never_comes_makes_a_run_invalid() {
+    let yaml = with_steps(&format!(
+        "  late: {{{NEVER}, who: phone-1, do: ping}}\n  \
+         behind: {{after: late, who: phone-1, do: ping}}"
+    ));
+
+    let (_, report) = record(&yaml, None);
+
+    assert_eq!(report["valid"], false);
+    assert_eq!(
+        report["checks"]["steps"]["problems"],
+        json!([
+            "step late never began, because Registered happened 1 of 2 times in time",
+            "step behind never began, because step late never began"
+        ])
+    );
+}
+
+#[test]
+fn an_optional_step_need_not_begin() {
+    let yaml = with_steps(&format!(
+        "  late: {{{NEVER}, who: amf, do: restart, optional: true}}\n  \
+         behind: {{after: late, who: {{interface: n2}}, do: drop}}"
+    ));
+
+    let (dataset, report) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, Vec::<String>::new(), "{report}");
+    assert_eq!(results(&report), ["passed"; 4]);
+
+    // Stopping the run is the only problem of one that was stopped.
+    let (_, report) = record(&yaml, Some(Duration::from_millis(4500)));
+    let expected = ["failed", "passed", "passed", "not_checked"];
+    assert_eq!(results(&report), expected, "{report}");
+}
+
+#[test]
+fn an_optional_fault_that_began_has_to_strike_something() {
+    let yaml =
+        with_steps("  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000, optional: true}");
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
+}
+
+#[test]
+fn a_run_that_was_stopped_names_the_steps_that_still_waited() {
+    let yaml = with_steps(&format!(
+        "  late: {{{NEVER}, who: phone-1, do: ping}}\n  \
+         behind: {{after: late, who: phone-1, do: ping}}"
+    ));
+
+    let (_, report) = record(&yaml, Some(Duration::from_millis(4500)));
+
+    assert_eq!(
+        report["checks"]["steps"]["problems"],
+        json!(["the step `behind` never ran", "the step `late` never ran"])
+    );
+}

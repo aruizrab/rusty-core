@@ -18,6 +18,8 @@ use crate::udp;
 /// Writes every message between phones and the AMF once, when it crosses the radio.
 pub(crate) struct N1Capture<W> {
     file: PcapngWriter<W>,
+    /// How many messages it has. One can take several packets.
+    messages: u64,
     /// The nodes whose names are in the file.
     named: BTreeSet<NodeId>,
 }
@@ -38,6 +40,7 @@ impl<W: Write> N1Capture<W> {
     fn with(out: W, interface: &str, comment: Option<&str>) -> io::Result<Self> {
         Ok(Self {
             file: PcapngWriter::new(out, interface, LinkType::ExportedPdu, comment)?,
+            messages: 0,
             named: BTreeSet::new(),
         })
     }
@@ -76,7 +79,12 @@ impl<W: Write> N1Capture<W> {
             packet.extend(value);
         }
         packet.extend(octets);
+        self.messages += 1;
         self.file.packet(time, Some(event), comment, &packet)
+    }
+
+    pub(crate) const fn messages(&self) -> u64 {
+        self.messages
     }
 
     pub(crate) fn into_inner(self) -> W {
@@ -87,6 +95,8 @@ impl<W: Write> N1Capture<W> {
 /// Writes every message of an interface over SCTP once, when it is sent.
 pub(crate) struct SctpCapture<W> {
     file: PcapngWriter<W>,
+    /// How many messages it has. One can take several packets.
+    messages: u64,
     associations: Associations,
     /// The nodes whose names are in the file.
     named: BTreeSet<NodeId>,
@@ -97,6 +107,7 @@ impl<W: Write> SctpCapture<W> {
         Ok(Self {
             file: PcapngWriter::new(out, interface, LinkType::Ipv6, None)?,
             associations: Associations::new(protocol),
+            messages: 0,
             named: BTreeSet::new(),
         })
     }
@@ -120,7 +131,12 @@ impl<W: Write> SctpCapture<W> {
         for (packet, number) in packets.iter().zip(numbers) {
             self.file.packet(time, number, None, packet)?;
         }
+        self.messages += 1;
         Ok(())
+    }
+
+    pub(crate) const fn messages(&self) -> u64 {
+        self.messages
     }
 
     pub(crate) fn into_inner(self) -> W {
@@ -166,6 +182,8 @@ impl<'a> From<&'a Datagram> for UdpMessage<'a> {
 /// Writes every message of an interface over UDP once, when it is sent.
 pub(crate) struct UdpCapture<W> {
     file: PcapngWriter<W>,
+    /// How many messages it has. One can take several packets.
+    messages: u64,
     port: u16,
     /// The nodes whose names are in the file.
     named: BTreeSet<NodeId>,
@@ -177,6 +195,7 @@ impl<W: Write> UdpCapture<W> {
         Ok(Self {
             file: PcapngWriter::new(out, interface, LinkType::Ipv4, None)?,
             port,
+            messages: 0,
             named: BTreeSet::new(),
         })
     }
@@ -207,8 +226,13 @@ impl<W: Write> UdpCapture<W> {
             comment,
         } = message;
         let packet = udp::packet(ends, self.port, marking, octets)?;
+        self.messages += 1;
         self.file
             .packet(time, Some(event), comment.as_deref(), &packet)
+    }
+
+    pub(crate) const fn messages(&self) -> u64 {
+        self.messages
     }
 
     pub(crate) fn into_inner(self) -> W {

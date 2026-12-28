@@ -87,6 +87,8 @@ struct Ended {
     text: String,
     /// Whether it ended as it should.
     is_right: bool,
+    /// Whether its dataset is valid, if there is one.
+    is_valid: bool,
     /// How much time was simulated now. Nothing if the run was finished before.
     simulated: Option<Duration>,
     /// What is left to do about the program of the user.
@@ -164,6 +166,7 @@ impl Batch {
 
         let started = Instant::now();
         let (mut failed, mut before) = (0_usize, 0_usize);
+        let mut invalid = Vec::new();
         let (mut not_taken, mut not_finished) = (Vec::new(), Vec::new());
         let mut simulated = Duration::ZERO;
         let mut out = io::stdout().lock();
@@ -184,6 +187,9 @@ impl Batch {
                     Ok(ended) => {
                         before += usize::from(ended.simulated.is_none());
                         simulated = simulated.saturating_add(ended.simulated.unwrap_or_default());
+                        if !ended.is_valid {
+                            invalid.push(name.clone());
+                        }
                         let why = ended.left.map(|left| match left {
                             Left::NotTaken(why) => {
                                 not_taken.push(name.clone());
@@ -222,6 +228,14 @@ impl Batch {
             out,
             "{part}{done} of {count} runs succeeded{before}, {speed}, {threads} at a time"
         )
+        .and_then(|()| match &invalid[..] {
+            [] => Ok(()),
+            [one] => writeln!(out, "1 dataset is invalid: {one}"),
+            all => {
+                let (number, names) = (all.len(), all.join(", "));
+                writeln!(out, "{number} datasets are invalid: {names}")
+            }
+        })
         .and_then(|()| out.flush())
         .map_err(cannot_write_output)?;
         if failed == 0 {
@@ -329,6 +343,7 @@ impl Batch {
             return Ok(Ended {
                 text,
                 is_right,
+                is_valid: true,
                 simulated: Some(simulated),
                 left: None,
             });
@@ -352,9 +367,9 @@ impl Batch {
             },
         );
         // Half a dataset is of no use, and the disk may be full.
-        let ((), checksum) = recorded.inspect_err(|_| store.discard(&name))?;
+        let ((), completed) = recorded.inspect_err(|_| store.discard(&name))?;
         let (text, is_right) = outcome(&scenario, &simulation);
-        let record = Record::new(&name, &scenario, is_right, text, checksum);
+        let record = Record::new(&name, &scenario, is_right, text, completed);
         let record = store.keep(record)?;
         let left = self.hand_over(&name, &scenario, store, program.as_ref());
         Ok(ended(&record, Some(simulated), left))
@@ -378,7 +393,8 @@ impl Batch {
 
 /// What there is to say about a run at its end, and whether it ended as it should.
 fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
-    let (totals, wrong) = sim::outcome(simulation);
+    let (totals, wrong) = simulation.outcome();
+    let wrong = sim::Wrong::new(simulation, wrong);
     let (failed, excused) = wrong.judge(scenario);
     let shorten = |wrong: &[String]| match wrong {
         [] => None,
@@ -401,9 +417,16 @@ fn ended(record: &Record, simulated: Option<Duration>, left: Option<Left>) -> En
     } else {
         ""
     };
+    let invalid = if record.valid {
+        ""
+    } else {
+        ", invalid dataset"
+    };
+    let Record { result, sha256, .. } = record;
     Ended {
-        text: format!("{}, sha256:{}{before}", record.result, record.sha256),
+        text: format!("{result}{invalid}, sha256:{sha256}{before}"),
         is_right: record.succeeded,
+        is_valid: record.valid,
         simulated,
         left,
     }

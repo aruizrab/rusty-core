@@ -181,10 +181,19 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     let run = |simulation: &mut _, recording: &mut record::Recording| {
         print_run(path, &scenario, simulation, recording.observer())
     };
-    let (result, checksum) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
-    let place = directory.display();
-    let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
+    let (result, completed) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
+    let printed = print_recorded(directory, &completed);
     result.and(printed)
+}
+
+/// Says where a run is recorded, and why the dataset is not valid if it is not.
+fn print_recorded(directory: &Path, completed: &record::Completed) -> Result<(), String> {
+    let place = directory.display();
+    for problem in &completed.problems {
+        print(format_args!("invalid dataset: {problem}\n"))?;
+    }
+    let checksum = &completed.checksum;
+    print(format_args!("recorded in {place}, sha256:{checksum}\n"))
 }
 
 /// Reminds somebody whose scenario says what to record that nothing is.

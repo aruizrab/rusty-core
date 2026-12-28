@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
+  the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
+  datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
 - `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
   Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
   where it was, and no longer fails for each recording that is there.
