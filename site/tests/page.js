@@ -304,10 +304,12 @@ await Promise.all(["/later/", "/late-core/"].map((address) => {
     check(isRecording(find), `${address} says after the recording started: ${find("origin").textContent}`);
   }, async (find) => {
     await until(`${address} did not offer its recording`, () => !find("give-up").hidden);
-    find("console").focus();
+    // Only one of the two, because the focus leaves a frame when it goes to another.
+    const isFocused = address === "/later/";
+    if (isFocused) find("console").focus();
     press(find, "give-up");
     await play(find);
-    check(find("try").ownerDocument.activeElement === find("try"), `${address} loses the keyboard focus with the button to the console`);
+    check(!isFocused || find("try").ownerDocument.activeElement === find("try"), "the keyboard focus is lost with the button to the console");
     check(isRecording(find), `${address} says: ${find("origin").textContent}`);
     await release();
   });
