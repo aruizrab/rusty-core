@@ -23,6 +23,10 @@ says how a new section is made.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
   [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
   another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
