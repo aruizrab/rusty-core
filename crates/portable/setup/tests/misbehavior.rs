@@ -192,11 +192,11 @@ fn an_answer_that_misbehavior_can_lose_is_not_expected() {
                 let (simulation, _) = run(&scenario(seed, &steps));
                 let mut names = simulation.names.iter();
                 let (villain, _) = names.find(|(_, name)| *name == VILLAIN).unwrap();
-                let is_counted = !simulation.uncounted_pings.contains(villain);
+                let is_counted = !simulation.expected().uncounted_pings.contains(villain);
                 assert_eq!(is_counted, later, "seed {seed}: {misbehavior}");
                 let (.., answers) = state(&simulation, VILLAIN);
                 if is_counted {
-                    assert_eq!(simulation.answered_pings[villain], 2);
+                    assert_eq!(simulation.expected().answered_pings[villain], 2);
                     assert_eq!(answers, 2, "seed {seed}: {misbehavior}");
                 } else {
                     lost += 2 - answers;

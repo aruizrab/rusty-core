@@ -15,7 +15,7 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
     Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, faults::DATA_NETWORK,
-    groups::LAST_ANSWERS,
+    groups::traffic_end,
 };
 
 mod groups;
@@ -739,7 +739,7 @@ impl File {
 
     /// When the phones stop sending traffic.
     const fn traffic_end(&self) -> Duration {
-        self.stop.at.0.saturating_sub(LAST_ANSWERS)
+        traffic_end(self.stop.at.0)
     }
 
     fn into_scenario(self) -> Scenario {

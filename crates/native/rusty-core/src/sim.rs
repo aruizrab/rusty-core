@@ -57,17 +57,8 @@ pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Resu
 
 /// What there is at the end of a run, and what is not as it should be, as in [`conclude`].
 pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
-    let Simulation {
-        sim,
-        names,
-        registered_at_end,
-        sessions_at_end,
-        answered_pings: expected_answers,
-        unpredictable,
-        uncounted_pings,
-        uncounted_traffic,
-        ..
-    } = simulation;
+    let Simulation { sim, names, .. } = simulation;
+    let expected = simulation.expected();
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -102,8 +93,8 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
                 totals.registered += u32::from(phone.is_registered());
-                let is_predictable = !unpredictable.contains(&id);
-                match (phone.is_registered(), registered_at_end.contains(&id)) {
+                let is_predictable = !expected.unpredictable.contains(&id);
+                match (phone.is_registered(), expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) => failed.push(format!("{} is not registered", name())),
                     (true, false) => failed.push(format!("{} is registered", name())),
@@ -117,18 +108,19 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;
-                let expected = expected_answers.get(&id).copied().unwrap_or(0);
-                if answers != expected && !uncounted_pings.contains(&id) {
+                let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+                if answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
-                        "{name} has {answers} of {expected} answers to its pings"
+                        "{name} has {answers} of {wanted} answers to its pings"
                     ));
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
                 let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all && !uncounted_traffic.contains(&id) {
+                if got != all && got.plus(lost) != all && !expected.uncounted_traffic.contains(&id)
+                {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -146,7 +138,7 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
+    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
     (totals, failed)
 }
 
@@ -308,7 +300,7 @@ fn wrong_sessions(
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_setup::Between;
+    use rusty_core_setup::{Between, Expected};
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -348,6 +340,7 @@ mod tests {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
             }
         }
+        *without_amf.hook_mut() = simulation.sim.hook().clone();
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
@@ -364,12 +357,18 @@ mod tests {
         assert!(text.ends_with(end), "{text}");
     }
 
-    /// No scenario leads to this either, so the test changes what should happen.
+    /// No scenario leads to this, so the test changes what should happen. A first run says when
+    /// everything is known.
+    fn end_differently(yaml: &str, end: Time, change: impl FnOnce(&mut Expected)) -> Vec<String> {
+        let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+        simulation.sim.run_until(end, &mut ());
+        change(&mut simulation.sim.hook_mut().expected);
+        outcome(&simulation).1
+    }
+
     #[test]
     fn names_a_phone_that_should_not_be_registered() {
-        let mut simulation = example();
-        simulation.registered_at_end.clear();
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| expected.registered.clear());
         assert_eq!(failed, ["phone-1 is registered"]);
     }
 
@@ -392,17 +391,15 @@ mod tests {
 
     #[test]
     fn names_a_phone_with_too_few_or_too_many_answers() {
-        let mut simulation = example();
-        let phone = *simulation.registered_at_end.first().unwrap();
-        simulation.answered_pings.insert(phone, 2);
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| {
+            let phone = *expected.registered.first().unwrap();
+            expected.answered_pings.insert(phone, 2);
+        });
         assert_eq!(failed, ["phone-1 has 0 of 2 answers to its pings"]);
 
         let ping = include_str!("../../../../scenarios/one-ping.yaml");
-        let mut simulation = Simulation::new(&Scenario::parse(ping).unwrap()).unwrap();
-        simulation.answered_pings.clear();
         let end = Time::from_nanos(5_000_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = end_differently(ping, end, |expected| expected.answered_pings.clear());
         assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
     }
 

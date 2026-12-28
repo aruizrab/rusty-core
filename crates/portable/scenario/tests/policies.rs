@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_scenario::{PolicyChange, Problem, Scenario, What};
+use rusty_core_scenario::{PolicyChange, Problem, Scenario, What, Who};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/policy-changes.yaml");
 
@@ -191,7 +191,8 @@ fn other_steps_can_strike_the_pcf() {
     let yaml = with(&[]).replacen("\ntimeline:", steps, 1);
     let scenario = Scenario::parse(&yaml).unwrap();
     let restart = &scenario.timeline["again"];
-    assert!(matches!(&restart.what, What::Restart(node) if node.as_str() == "pcf"));
+    let pcf = Who::all_of(vec!["pcf".parse().unwrap()]);
+    assert_eq!(restart.what, What::Restart(pcf));
     let without = yaml.replace("  pcf: {}\n", "");
     assert_eq!(Scenario::parse(&without).unwrap_err().len(), 2);
 }

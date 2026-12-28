@@ -122,15 +122,17 @@ impl Labels {
 
     /// The timeline says something about a step.
     fn said(&mut self, id: u64, said: &StepEvent, steps: &[NamedStep]) {
-        let (StepEvent::Began(name) | StepEvent::Undone(name)) = said;
+        let name = said.step();
         // They are in the order of their names.
         let step = steps.binary_search_by(|step| step.name.cmp(&name.step));
         let step = step.ok().and_then(|place| steps.get(place));
         let shows_itself = step.is_some_and(|step| step.shows_itself);
         match (said, name.fault) {
-            (StepEvent::Began(_), true) if !shows_itself => _ = self.steps.insert(id),
             (StepEvent::Undone(_), true) => _ = self.steps.insert(id),
-            (StepEvent::Began(_), false) if shows_itself => _ = self.harmless.insert(id),
+            (StepEvent::Undone(_), false) => {}
+            // It begins, or goes on.
+            (_, true) if !shows_itself => _ = self.steps.insert(id),
+            (_, false) if shows_itself => _ = self.harmless.insert(id),
             _ => {}
         }
     }

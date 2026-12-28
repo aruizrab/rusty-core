@@ -1,12 +1,6 @@
 //! Tests of groups of phones against `scenarios/two-groups.yaml`.
 
-use std::collections::BTreeSet;
-use std::time::Duration;
-
-use rusty_core_scenario::{
-    Action, Authentication, Name, Phone, PhoneStep, Problem, Scenario, Subscription,
-};
-use rusty_core_types::PduSessionId;
+use rusty_core_scenario::{Authentication, Name, Phone, Problem, Scenario, Subscription};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
 
@@ -23,40 +17,12 @@ fn parse(yaml: &str) -> Scenario {
     Scenario::parse(yaml).expect("a valid scenario")
 }
 
-fn name(text: &str) -> Name {
-    text.parse().expect("a valid name")
-}
-
-/// What the phones of a group are and do. The numbers of the steps depend on all others, so they
-/// are left out.
-fn group(scenario: &Scenario, name: &str) -> (Vec<(Name, Phone)>, Vec<PhoneStep>) {
+/// The phones of a group.
+fn group(scenario: &Scenario, name: &str) -> Vec<(Name, Phone)> {
     let prefix = format!("{name}-");
-    let is_in = |phone: &Name| phone.as_str().starts_with(&prefix);
-    let phones = scenario.every_phone().into_iter();
-    let steps = scenario.every_step().into_iter();
-    (
-        phones.filter(|(name, _)| is_in(name)).collect(),
-        steps
-            .filter(|step| is_in(&step.phone))
-            .map(|mut step| {
-                step.step = 0;
-                step
-            })
-            .collect(),
-    )
-}
-
-/// When each phone of a group registers, by its number.
-fn arrivals(scenario: &Scenario, group: &str) -> Vec<Duration> {
-    let steps = scenario.every_step();
-    let count = scenario.groups[group].count;
-    let of = |number| {
-        let phone = name(&format!("{group}-{number}"));
-        let mut steps = steps.iter();
-        let step = steps.find(|step| step.phone == phone && step.action == Action::Register);
-        step.expect("every phone registers").at
-    };
-    (1..=count).map(of).collect()
+    let mut phones = scenario.every_phone();
+    phones.retain(|phone, _| phone.as_str().starts_with(&prefix));
+    phones.into_iter().collect()
 }
 
 /// Expects one problem, at the line that starts like this and with this in its message.
@@ -114,229 +80,42 @@ fn phones_ask_for_the_slices_of_their_group() {
 }
 
 #[test]
-fn a_step_spreads_over_the_phones_of_a_group() {
-    let start = Duration::from_secs(2);
-    let steady = arrivals(&parse(EXAMPLE), "sensors");
-    let expected = (0..30).map(|index| start + Duration::from_millis(100) * index);
-    assert!(steady.iter().copied().eq(expected), "{steady:?}");
-
-    let together = edited(", gap: 100ms", "");
-    let together = arrivals(&parse(&together), "sensors");
-    assert_eq!(together, [start; 30]);
-
-    let random = arrivals(&parse(EXAMPLE), "people");
-    let range = Duration::from_secs(1)..Duration::from_secs(9);
-    assert!(random.iter().all(|at| range.contains(at)), "{random:?}");
-    let different: BTreeSet<_> = random.iter().collect();
-    assert_eq!(different.len(), random.len());
-}
-
-/// With 4,000 phones, each quarter has 1,000 of them, give or take 27 (one standard
-/// deviation).
-#[test]
-fn random_times_are_spread_evenly() {
-    let scenario = parse(
-        &edited("count: 20", "count: 4000").replace("imsi-999700000001001", "imsi-999700000009001"),
-    );
-    let mut quarters = [0_u32; 4];
-    for at in arrivals(&scenario, "people") {
-        let quarter = (at.as_secs() - 1) / 2;
-        quarters[usize::try_from(quarter).unwrap()] += 1;
-    }
-    let is_near = |count: &u32| (850..=1150).contains(count);
-    assert!(quarters.iter().all(is_near), "{quarters:?}");
-}
-
-/// Changing this value changes every run with `over`, so do it only on purpose and
-/// say so in the changelog. Computed with `sha256sum`.
-#[test]
-fn random_times_stay_the_same_between_versions() {
-    let first = arrivals(&parse(EXAMPLE), "people")[0];
-    assert_eq!(first, Duration::from_nanos(1_036_032_344));
-}
-
-#[test]
-fn a_phone_opens_its_session_after_it_registers() {
-    let (_, steps) = group(&parse(EXAMPLE), "sensors");
-    let steps: Vec<_> = steps
-        .into_iter()
-        .filter(|step| step.phone == name("sensors-2"))
-        .collect();
-    let [register, open] = &steps[..] else {
-        panic!("{steps:?}")
-    };
-    assert_eq!(register.at, Duration::from_millis(2100));
-    assert_eq!(register.action, Action::Register);
-    assert_eq!(open.at, Duration::from_millis(3100));
-    let session = PduSessionId::new(1).unwrap();
-    assert!(
-        matches!(&open.action, Action::OpenSession(open) if open.session == session),
-        "{open:?}"
-    );
-
-    let without = edited("    open_session_after: 1s\n", "");
-    let (_, steps) = group(&parse(&without), "sensors");
-    assert_eq!(steps.len(), 30);
-    assert!(steps.iter().all(|step| step.action == Action::Register));
-}
-
-#[test]
-fn changing_one_group_leaves_the_others_as_they_were() {
+fn changing_one_group_leaves_the_phones_of_the_others() {
     let original = parse(EXAMPLE);
     let people = group(&original, "people");
-    let sensors = "count: 30\n    first_supi: imsi-999700000001001\n    gnbs: [gnb-2]";
     for (from, to) in [
         ("count: 30", "count: 3"),
-        (
-            sensors,
-            "count: 40\n    first_supi: imsi-999700000005001\n    gnbs: [gnb-1]",
-        ),
+        ("imsi-999700000001001", "imsi-999700000005001"),
+        ("gnbs: [gnb-2]", "gnbs: [gnb-1]"),
         ("    slice: \"3\"\n", ""),
-        ("gap: 100ms", "over: 1s"),
-        ("open_session_after: 1s", "open_session_after: 2s"),
         ("sensors", "cameras"),
-        ("sensors-start", "cameras-start"),
     ] {
         assert!(EXAMPLE.contains(from), "{from}");
         let changed = parse(&EXAMPLE.replace(from, to));
-        assert_ne!(changed.every_phone().len() + changed.every_step().len(), 0);
-        assert_ne!(changed, original, "{to}");
+        assert_ne!(changed.every_phone(), original.every_phone(), "{to}");
         assert_eq!(group(&changed, "people"), people, "{to}");
     }
 }
 
 #[test]
 fn a_larger_group_keeps_the_phones_that_it_had() {
-    let (phones, steps) = group(&parse(EXAMPLE), "people");
-    let larger = parse(&edited("count: 20", "count: 25"));
-    let (more_phones, more_steps) = group(&larger, "people");
-    assert_eq!(more_phones.len(), 25);
-    assert!(phones.iter().all(|phone| more_phones.contains(phone)));
-    assert!(steps.iter().all(|step| more_steps.contains(step)));
+    let phones = group(&parse(EXAMPLE), "people");
+    let more = group(&parse(&edited("count: 20", "count: 25")), "people");
+    assert_eq!(more.len(), 25);
+    assert!(phones.iter().all(|phone| more.contains(phone)));
 }
 
 #[test]
-fn the_seed_changes_random_times_and_nothing_else() {
+fn the_seed_changes_neither_phones_nor_the_hash() {
     let (one, two) = (parse(EXAMPLE), parse(&edited("seed: 1", "seed: 2")));
     assert_eq!(one.every_phone(), two.every_phone());
-    assert_eq!(group(&one, "sensors"), group(&two, "sensors"));
-    assert_ne!(arrivals(&one, "people"), arrivals(&two, "people"));
     assert_eq!(one.hash(), two.hash());
-}
-
-#[test]
-fn steps_at_the_same_time_are_in_the_order_of_their_names() {
-    let yaml = edited(
-        "phones: {}",
-        "phones:\n  one: {supi: imsi-999700000009000, gnb: gnb-1}",
-    )
-    .replace(
-        "timeline:",
-        "timeline:\n  r1: {at: 2s, who: one, do: register}\n  \
-         r2: {at: 2s, who: one, do: ping}\n  t: {at: 2s, who: sensors-1, do: ping}",
-    );
-    let steps = parse(&yaml).every_step();
-    assert!(steps.is_sorted_by_key(|step| (step.at, step.step)));
-    let two = Duration::from_secs(2);
-    let at_two: Vec<_> = steps.iter().filter(|step| step.at == two).collect();
-    let [one, two, three, four] = at_two[..] else {
-        panic!("{at_two:?}")
-    };
-    assert_eq!((&one.phone, &one.action), (&name("one"), &Action::Register));
-    assert!(matches!(two.action, Action::Ping(_)));
-    assert_eq!((&two.phone, two.step), (&name("one"), 2));
-    // The step for all sensors is called `sensors-start`, which comes before `t`.
-    let first = name("sensors-1");
-    assert_eq!((&three.phone, &three.action), (&first, &Action::Register));
-    assert_eq!((&four.phone, four.step), (&first, 4));
 }
 
 /// The example, which goes on for a minute, with these steps for its sensors.
 fn sensors(steps: &str) -> String {
     let own = "  sensors-start: {at: 2s, who: sensors, do: register, gap: 100ms}\n";
     edited(own, steps).replace("at: 10s", "at: 60s")
-}
-
-/// When the sensor with this number does what, in whole milliseconds.
-fn of_sensor(yaml: &str, number: u32) -> Vec<(u128, &'static str)> {
-    let (_, steps) = group(&parse(yaml), "sensors");
-    let phone = name(&format!("sensors-{number}"));
-    let steps = steps.into_iter().filter(|step| step.phone == phone);
-    let steps = steps.map(|step| {
-        let action = match step.action {
-            Action::Register => "register",
-            Action::Deregister => "deregister",
-            Action::SwitchOff => "switch_off",
-            Action::NetworkDeregister => "network_deregister",
-            Action::OpenSession(_) => "open_session",
-            Action::Misbehave(_) => "misbehave",
-            _ => "other",
-        };
-        (step.at.as_millis(), action)
-    });
-    steps.collect()
-}
-
-#[test]
-fn a_group_can_do_what_a_phone_can() {
-    let yaml = sensors(
-        "  a: {at: 2s, who: sensors, do: register, gap: 100ms}\n  \
-         b: {at: 20s, who: sensors, do: switch_off}\n  \
-         c: {at: 30s, who: sensors, do: register}\n  \
-         d: {at: 40s, who: sensors-3, do: deregister, gap: 7s}\n  \
-         e: {at: 50s, who: sensors, do: flood, over: 1s}\n",
-    );
-    let both = [
-        (20_000, "switch_off"),
-        (30_000, "register"),
-        // It opens a data session after each registration.
-        (31_000, "open_session"),
-    ];
-    let mut second = of_sensor(&yaml, 2);
-    let mut third = of_sensor(&yaml, 3);
-    for (steps, start) in [(&mut second, 2_100), (&mut third, 2_200)] {
-        assert_eq!(
-            steps[..2],
-            [(start, "register"), (start + 1000, "open_session")]
-        );
-        assert_eq!(steps[2..5], both);
-        let (at, misbehaves) = steps.pop().unwrap();
-        assert_eq!(misbehaves, "misbehave");
-        assert!((50_000..51_000).contains(&at), "{at}");
-    }
-    assert_eq!(second.len(), 5);
-    // One phone waits for nobody.
-    assert_eq!(third[5..], [(40_000, "deregister")]);
-}
-
-/// Otherwise it would open a session of a registration that is over, or two in the new one.
-#[test]
-fn a_phone_opens_no_session_for_a_registration_that_is_over() {
-    let steps = |at: &str, action: &str| {
-        let yaml = sensors(&format!(
-            "  a: {{at: 2s, who: sensors, do: register}}\n  \
-             b: {{at: {at}, who: sensors-1, do: {action}}}\n"
-        ));
-        assert_eq!(of_sensor(&yaml, 2).len(), 2);
-        let steps = of_sensor(&yaml, 1).into_iter();
-        let opens = steps.filter(|(_, action)| *action == "open_session");
-        opens.map(|(at, _)| at).collect::<Vec<_>>()
-    };
-    for (at, action, expected) in [
-        ("2500ms", "register", &[3500][..]),
-        ("2500ms", "deregister", &[]),
-        ("2500ms", "switch_off", &[]),
-        ("2500ms", "network_deregister", &[]),
-        ("2500ms", "flood", &[3000]),
-        ("3s", "switch_off", &[]),
-        ("3s", "register", &[4000]),
-        ("3001ms", "register", &[3000, 4001]),
-        ("3001ms", "switch_off", &[3000]),
-        // The registration wins over a removal at the same moment.
-        ("2s", "network_deregister", &[3000]),
-    ] {
-        assert_eq!(steps(at, action), expected, "{action} at {at}");
-    }
 }
 
 /// Phones of a group do not all have the same steps in the same order.

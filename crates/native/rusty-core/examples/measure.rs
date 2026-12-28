@@ -209,8 +209,8 @@ fn check(simulation: &Simulation) -> Result<()> {
             sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
         }
     }
-    let (registered_at_end, sessions_at_end) =
-        (&simulation.registered_at_end, &simulation.sessions_at_end);
+    let expected = simulation.expected();
+    let (registered_at_end, sessions_at_end) = (&expected.registered, &expected.sessions);
     if registered == *registered_at_end && sessions == *sessions_at_end {
         return Ok(());
     }

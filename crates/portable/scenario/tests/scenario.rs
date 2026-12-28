@@ -6,7 +6,7 @@ use std::time::Duration;
 use regex_lite::Regex;
 use rusty_core_scenario::{
     Action, Interface, MisbehaviorKind, Name, Scenario, SessionType, Subscription, TableFormat,
-    json_schema,
+    What, json_schema,
 };
 use rusty_core_types::{Dnn, PduSessionId};
 use serde_json::Value;
@@ -36,6 +36,21 @@ fn rejects(yaml: &str, expected: &[(&str, &str)]) {
     }
 }
 
+/// What the steps are that phones do, in the order of their names: when, who and what.
+fn steps(scenario: &Scenario) -> Vec<(Duration, String, Action)> {
+    let steps = scenario.timeline.values();
+    let steps = steps.map(|step| match &step.what {
+        What::Phones { who, action } => {
+            let [name] = &who.of[..] else {
+                panic!("{who:?} is not one name")
+            };
+            (step.at, name.to_string(), action.clone())
+        }
+        other => panic!("{other:?}"),
+    });
+    steps.collect()
+}
+
 #[test]
 fn reads_the_example() {
     let scenario = Scenario::parse(EXAMPLE).unwrap();
@@ -49,23 +64,12 @@ fn reads_the_example() {
     assert_eq!(phone.subscription, Subscription::Valid);
     let names: Vec<_> = scenario.timeline.keys().map(Name::as_str).collect();
     assert_eq!(names, ["join", "leave"]);
-    let steps = scenario.every_step().into_iter();
-    let steps: Vec<_> = steps
-        .map(|step| {
-            (
-                step.at.as_secs(),
-                step.step,
-                step.phone.to_string(),
-                step.action,
-            )
-        })
-        .collect();
     let phone = || "phone-1".to_owned();
     let expected = [
-        (1, 0, phone(), Action::Register),
-        (6, 1, phone(), Action::Deregister),
+        (Duration::from_secs(1), phone(), Action::Register),
+        (Duration::from_secs(6), phone(), Action::Deregister),
     ];
-    assert_eq!(steps, expected);
+    assert_eq!(steps(&scenario), expected);
     assert_eq!(scenario.capture.interfaces, [Interface::N1, Interface::N2]);
     assert!(scenario.capture.export_keys);
     assert_eq!(scenario.stop.at.as_secs(), 10);
@@ -273,8 +277,8 @@ fn rejects_ending_a_registration_that_does_not_exist() {
 /// The steps of a timeline with these actions.
 fn actions(actions: &[&str]) -> Vec<Action> {
     let scenario = Scenario::parse(&timeline(actions)).expect("a valid scenario");
-    let steps = scenario.every_step().into_iter();
-    steps.map(|step| step.action).collect()
+    let steps = steps(&scenario).into_iter();
+    steps.map(|(_, _, action)| action).collect()
 }
 
 /// An attacker need not be registered.
@@ -298,8 +302,8 @@ fn reads_misbehavior_at_any_time() {
         (MisbehaviorKind::Replay, Some(7), 20),
         (MisbehaviorKind::Flood, Some(1), 100),
         (MisbehaviorKind::Malformed, Some(9), 1),
-        // At 4 s, 5 s and so on, until the run stops at 10 s.
-        (MisbehaviorKind::WrongKeys, Some(6), 1000),
+        // Until the run stops.
+        (MisbehaviorKind::WrongKeys, None, 1000),
     ];
     assert_eq!(found, expected);
 }
@@ -726,7 +730,7 @@ fn reads_every_unit_of_time() {
 fn hash_is_stable() {
     assert_eq!(
         Scenario::parse(EXAMPLE).unwrap().hash(),
-        "f6be8c176109b8fb30efd3c4f239159094dc7b395f87cb7ae7169eccbb48bd8b"
+        "3915878141a128f39fa5e82ac0d27387cadf59215d77ae43cc2a7e6c62089442"
     );
 }
 
@@ -914,9 +918,9 @@ fn a_phone_can_ping_with_and_without_a_data_session() {
     let yaml = timeline(&["ping", "register", "open_session", "ping, session: 15"]);
     let scenario = Scenario::parse(&yaml).unwrap();
     let ping = |number| Action::Ping(PduSessionId::new(number).unwrap());
-    let steps = scenario.every_step();
-    assert_eq!(steps[0].action, ping(1));
-    assert_eq!(steps[3].action, ping(15));
+    let steps = steps(&scenario);
+    assert_eq!(steps[0].2, ping(1));
+    assert_eq!(steps[3].2, ping(15));
 }
 
 #[test]
