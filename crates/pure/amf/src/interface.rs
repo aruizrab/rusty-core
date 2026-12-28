@@ -289,6 +289,9 @@ pub enum Event {
         /// Why.
         cause: Cause,
     },
+    /// A gNB could not give a message to this phone, and the AMF does not send it again. The phone does not move,
+    /// or not soon enough, or it is not a message that the AMF sent there lately, or the AMF did that already.
+    NotRepeated(AmfUeNgapId),
     /// A phone moved to another gNB without the AMF, which sends its packets there now.
     PathSwitched {
         /// The phone.

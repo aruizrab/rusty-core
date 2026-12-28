@@ -23,6 +23,7 @@ use rusty_core_codec::{
     traffic::IpPacket,
 };
 use rusty_core_sim::Sim;
+use rusty_core_types::Qfi;
 use rusty_core_ue::{Command, Downlink, Event, Message, Phone, SendFailure};
 
 const NOTHING: [Did; 0] = [];
@@ -280,7 +281,11 @@ fn only_the_gnb_can_deliver_packets() {
         stands_for: None,
     };
     let session = id(1);
-    let packet = Message::Downlink(Downlink::Data { session, packet });
+    let packet = Message::Downlink(Downlink::Data {
+        session,
+        flow: Qfi::new(1).unwrap(),
+        packet,
+    });
     let did = bench.send(USER, packet.clone());
     assert_eq!(did, [Did::Reported(Event::Unexpected { from: USER })]);
     assert_eq!(bench.send(GNB, packet), [answered(1, Duration::ZERO)]);

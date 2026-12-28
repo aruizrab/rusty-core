@@ -188,7 +188,7 @@ fn a_phone_without_a_connection_makes_one_to_leave() {
     let left = [secured, gone(Departure::Wanted)];
     assert_eq!(bench.protected(DeregistrationAccept), left);
 
-    for answer in [Downlink::Release, Downlink::Reject] {
+    for answer in [Downlink::Release, Downlink::Reject { wait: None }] {
         let mut bench = Bench::idle();
         let did = tell(&mut bench, Command::SwitchOff);
         assert_eq!(did[1..], [gone(Departure::SwitchedOff)]);
@@ -202,7 +202,7 @@ fn a_phone_without_a_connection_makes_one_to_leave() {
 #[test]
 fn a_phone_is_gone_when_its_connection_ends() {
     for idle in [false, true] {
-        for end in [Downlink::Release, Downlink::Reject] {
+        for end in [Downlink::Release, Downlink::Reject { wait: None }] {
             let mut bench = if idle {
                 Bench::idle()
             } else {
@@ -283,7 +283,7 @@ fn a_phone_that_is_not_registered_has_nothing_to_leave() {
 
         // It was about to try again.
         let mut bench = Bench::registering();
-        bench.radio(Downlink::Reject);
+        bench.radio(Downlink::Reject { wait: None });
         assert_eq!(tell(&mut bench, command), nothing);
         assert_eq!(bench.wait(FOREVER), []);
     }

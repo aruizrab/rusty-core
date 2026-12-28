@@ -20,6 +20,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Time;
 use rusty_core_sim::Sim;
+use rusty_core_types::Qfi;
 use rusty_core_ue::{Command, Downlink, Event, Phone, SendFailure, Timing, Traffic, TrafficCounts};
 
 const NOTHING: [Did; 0] = [];
@@ -107,7 +108,13 @@ impl Bench {
         let packets: Vec<_> = burst.send(packet, real).collect();
         let packets = packets.into_iter();
         packets
-            .flat_map(|packet| self.radio(Downlink::Data { session, packet }))
+            .flat_map(|packet| {
+                self.radio(Downlink::Data {
+                    session,
+                    flow: Qfi::new(1).unwrap(),
+                    packet,
+                })
+            })
             .collect()
     }
 
@@ -163,7 +170,7 @@ fn an_example_counts_like_the_whole_burst() {
     let (packets, all) = sent(&did);
     assert_eq!(all, amount(2, 200));
     assert_eq!(packets.len(), 1);
-    assert_eq!(packets[0].stands_for, Some(all));
+    assert_eq!(packets[0].stands_for, Some(all.into()));
 
     let did = bench.load(1, burst(3, 200), answer(), false);
     assert_eq!(did, [received(amount(3, 600))]);

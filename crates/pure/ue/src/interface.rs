@@ -29,6 +29,9 @@ pub enum Message {
     Uplink(Uplink),
     /// From the gNB.
     Downlink(Downlink),
+    /// From whoever carries the radio, in the name of a gNB: this was not sent yet when the phone left
+    /// its cell. In a real phone, it never leaves its queue.
+    NotSent(Uplink),
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing. RES* in an
@@ -75,7 +78,7 @@ impl HideKeys for Message {
                 | Uplink::Release,
             )
             | Self::Downlink(
-                Downlink::Reject
+                Downlink::Reject { .. }
                 | Downlink::Nas(NasPdu(_))
                 | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
@@ -98,8 +101,14 @@ impl HideKeys for Message {
                 flow: *flow,
                 packet: packet.without_keys(),
             }),
-            Self::Downlink(Downlink::Data { session, packet }) => Self::Downlink(Downlink::Data {
+            Self::NotSent(uplink) => Self::NotSent(uplink.clone()),
+            Self::Downlink(Downlink::Data {
+                session,
+                flow,
+                packet,
+            }) => Self::Downlink(Downlink::Data {
                 session: *session,
+                flow: *flow,
                 packet: packet.without_keys(),
             }),
         }
@@ -274,13 +283,18 @@ pub enum Uplink {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
     /// The phone cannot connect.
-    Reject,
+    Reject {
+        /// If the gNB has no room, after how many seconds the phone may try again.
+        wait: Option<u8>,
+    },
     /// A message from the core.
     Nas(NasPdu),
     /// A packet from the data network of a session.
     Data {
         /// The session.
         session: PduSessionId,
+        /// The flow that the UPF put it in.
+        flow: Qfi,
         /// The packet.
         packet: IpPacket,
     },
@@ -384,6 +398,8 @@ pub enum Timer {
     Misbehave,
     /// The phone was switched off, and the network did not end its connection.
     PowerOff,
+    /// T302: the gNB may have room for the phone now.
+    NoRoom,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -540,6 +556,11 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: SendFailure,
+    },
+    /// The gNB has no room for the phone, which waits before it asks for a connection again.
+    NoRoom {
+        /// How long at most.
+        after: Duration,
     },
     /// The phone sent a burst of its traffic.
     BurstSent {
