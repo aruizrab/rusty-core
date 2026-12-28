@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_setup::{Event, Message, Simulation, StepEvent, TIMELINE, Timer};
 use rusty_core_ue as ue;
 use serde::Serialize;
 
@@ -71,6 +71,32 @@ impl Undone {
     }
 }
 
+/// What could be why a phone could not do something, as it was when the phone said so: a set of
+/// the constants here.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Excuses(u8);
+
+impl Excuses {
+    /// A fault had struck.
+    const STRUCK: u8 = 1;
+    /// The phone had misbehaved since it was last told to register.
+    const MISBEHAVED: u8 = 2;
+    /// A slice had gone away.
+    const OUTAGE: u8 = 4;
+    /// The phone had lost its registration or a data session, and had not opened one since.
+    const LOST: u8 = 8;
+
+    fn add(&mut self, excuse: u8, applies: bool) {
+        if applies {
+            self.0 |= excuse;
+        }
+    }
+
+    const fn has(self, excuse: u8) -> bool {
+        self.0 & excuse != 0
+    }
+}
+
 /// What has to be remembered of a run.
 #[derive(Default)]
 pub(crate) struct Seen {
@@ -80,9 +106,14 @@ pub(crate) struct Seen {
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
     associated: BTreeSet<NodeId>,
-    /// What phones could not do: when first, and how often. It is apart for what came after
-    /// something had struck, because only that can have been caused by it.
-    undone: BTreeMap<(NodeId, Undone, bool), (Time, u64)>,
+    /// The phones that have misbehaved since they were last told to register.
+    misbehaved: BTreeSet<NodeId>,
+    /// Whether a slice has gone away.
+    outage: bool,
+    /// The phones that have lost their registration or a data session, and not opened one since.
+    lost: BTreeSet<NodeId>,
+    /// What phones could not do: when first, and how often.
+    undone: BTreeMap<(NodeId, Undone, Excuses), (Time, u64)>,
     /// How many messages were sent on each interface.
     sent: BTreeMap<&'static str, u64>,
 }
@@ -90,9 +121,18 @@ pub(crate) struct Seen {
 impl Seen {
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
-            EventKind::Sent { to, message } if matches!(message.with_keys(), Message::N2(_)) => {
-                self.associated.extend([event.node, *to]);
-            }
+            EventKind::Sent { to, message } => match message.with_keys() {
+                Message::N2(_) => self.associated.extend([event.node, *to]),
+                Message::Command(ue::Command::Register) if event.node == TIMELINE => {
+                    self.misbehaved.remove(to);
+                }
+                Message::Command(ue::Command::Misbehave { .. }) => {
+                    self.misbehaved.insert(*to);
+                }
+                // The first one takes a slice away, and only later ones bring it back.
+                Message::NssfCommand(_) => self.outage = true,
+                _ => {}
+            },
             EventKind::Fault { fault, effect } => {
                 // To cut what nothing has set up since the last cut does nothing.
                 let is_idle = matches!(effect, FaultEffect::Disconnected { .. })
@@ -114,15 +154,29 @@ impl Seen {
                 }
                 _ => {}
             },
-            EventKind::Reported(Event::Phone(report)) => {
-                if let Some(undone) = Undone::of(report) {
-                    let may_be_struck = !self.struck.is_empty();
-                    let key = (event.node, undone, may_be_struck);
-                    let entry = self.undone.entry(key);
-                    entry.or_insert((event.time, 0)).1 += 1;
-                }
+            EventKind::Reported(Event::Phone(report)) => self.phone(event.node, event.time, report),
+            _ => {}
+        }
+    }
+
+    fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
+        match report {
+            ue::Event::SessionClosed { .. } | ue::Event::Deregistered(_) => {
+                self.lost.insert(phone);
+            }
+            ue::Event::SessionOpened { .. } => {
+                self.lost.remove(&phone);
             }
             _ => {}
+        }
+        if let Some(undone) = Undone::of(report) {
+            let mut excuses = Excuses::default();
+            excuses.add(Excuses::STRUCK, !self.struck.is_empty());
+            excuses.add(Excuses::MISBEHAVED, self.misbehaved.contains(&phone));
+            excuses.add(Excuses::OUTAGE, self.outage);
+            excuses.add(Excuses::LOST, self.lost.contains(&phone));
+            let entry = self.undone.entry((phone, undone, excuses));
+            entry.or_insert((time, 0)).1 += 1;
         }
     }
 
@@ -201,7 +255,7 @@ impl Seen {
     }
 
     /// Every step has to happen. What a phone then could not do counts against the dataset
-    /// only if no fault can be why.
+    /// unless something that had happened by then can be why.
     fn steps(&self, end: &Simulation) -> Check {
         // It knows the names of all nodes, also of those that were added while it went on.
         let names = &end.names;
@@ -230,15 +284,18 @@ impl Seen {
             }
         }
         let expected = end.expected();
-        for (&(node, undone, may_be_struck), &(first, times)) in &self.undone {
+        for (&(node, undone, excuses), &(first, times)) in &self.undone {
             // The core is not to serve these, so they cannot do most of what they are told.
             if expected.is_refused(node) {
                 continue;
             }
             // Nobody can say what a phone can do once it has misbehaved. That it has nothing to
-            // replay is about the step itself.
-            let is_open = may_be_struck
-                || (expected.unpredictable.contains(&node) && undone != Undone::Replay);
+            // replay is about the step itself. Nobody is told to send a burst, so it is no
+            // step that a phone without its session does not send one.
+            let is_open = excuses.has(Excuses::STRUCK)
+                || (excuses.has(Excuses::MISBEHAVED) && undone != Undone::Replay)
+                || (excuses.has(Excuses::OUTAGE) && expected.loses_slices(node))
+                || (excuses.has(Excuses::LOST) && undone == Undone::Burst);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());
@@ -385,6 +442,9 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+    use rusty_core_codec::session::SessionType;
+    use rusty_core_types::PduSessionId;
+
     use super::*;
 
     #[test]
@@ -401,6 +461,39 @@ mod tests {
             report.problems(),
             ["recording: 3 events are missing, because they came faster than they were recorded"]
         );
+    }
+
+    #[test]
+    fn a_phone_that_opened_a_session_again_has_to_send_its_bursts() {
+        let session = PduSessionId::new(1).unwrap();
+        let closed = ue::Event::SessionNotClosed {
+            session,
+            reason: ue::SessionFailure::NotOpen,
+        };
+        let gone = ue::Event::Deregistered(ue::Departure::Wanted);
+        let opened = ue::Event::SessionOpened {
+            session,
+            session_type: SessionType::Ipv4,
+            address: None,
+            dnn: None,
+        };
+        let burst = ue::Event::BurstNotSent {
+            session,
+            reason: ue::SendFailure::NotOpen,
+        };
+        let phone = NodeId::new(1, 1);
+        let excused = |seen: &Seen| {
+            let bursts = seen.undone.keys().filter(|key| key.1 == Undone::Burst);
+            bursts
+                .map(|key| key.2.has(Excuses::LOST))
+                .collect::<Vec<_>>()
+        };
+        let mut seen = Seen::default();
+        for report in [&closed, &gone, &opened, &burst] {
+            seen.phone(phone, Time::ZERO, report);
+        }
+
+        assert_eq!(excused(&seen), [false]);
     }
 
     /// No scenario leads to this, because the same code writes both.

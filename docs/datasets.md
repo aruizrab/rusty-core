@@ -108,12 +108,19 @@ many there are.
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
+What a phone could not do is only a `note` if something that had happened by then can be why:
+
+- A fault had struck, anywhere in the network.
+- The phone had [misbehaved](scenarios.md#misbehaving-phones) since it was last told to register. That it had nothing
+  to replay still counts.
+- Its slice had [gone away](scenarios.md#slices-that-go-away).
+- For a burst of [traffic](scenarios.md#traffic) only: the phone had lost its registration or a data session, and
+  opened none since. Nobody tells it to send a burst.
+
 With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say how the run
-should end, so what differs at the end is then only a `note`. So is what a phone could not do after something had been
-struck. What it could not do before that cannot be the fault's doing, and makes the dataset invalid. A step that never
-ran and a fault that struck nothing do too. What a phone could not do after it
-[misbehaved](scenarios.md#misbehaving-phones) is a `note`, except that it had nothing to replay. Phones whose
-`subscription` is not `valid` are expected to be unable, so nothing is said about them.
+should end, so what differs at the end is a `note` too. A step that never ran and a fault that struck nothing always
+make the dataset invalid. Phones whose `subscription` is not `valid` are expected to be unable, so nothing is said
+about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.
 

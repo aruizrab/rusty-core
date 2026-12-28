@@ -167,6 +167,12 @@ impl Expected {
         self.refused.get(phone).is_some()
     }
 
+    /// Whether slices of the phone go away at times, so that nobody can say what it can do then.
+    #[must_use]
+    pub fn loses_slices(&self, phone: NodeId) -> bool {
+        self.without_slices.contains(&phone)
+    }
+
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
