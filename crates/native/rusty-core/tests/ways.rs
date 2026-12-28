@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use live::{Core, TOKEN};
 use prost::Message;
@@ -38,7 +38,8 @@ struct Way {
 }
 
 enum Offers {
-    /// It gets the name of a call and passes it on, so it offers all of them.
+    /// It gets the name of a call and passes it on, so it offers all of them. Its own code names
+    /// none.
     WhatItIsAsked,
     /// It has a button, a command or code for each call.
     AllBut(&'static [(&'static str, &'static str)]),
@@ -55,6 +56,7 @@ const WAYS: &[Way] = &[
         files: &[
             "crates/native/rusty-core/src/serve.rs",
             "crates/native/server/src/core.rs",
+            "crates/native/server/src/grpc.rs",
             "crates/native/server/src/lib.rs",
             "crates/native/server/src/listen.rs",
             "crates/native/server/src/rest.rs",
@@ -73,6 +75,8 @@ const WAYS: &[Way] = &[
             "crates/portable/browser/src/lib.rs",
             // This runs a scenario or snapshot to its end for its dataset, and changes no live run.
             "crates/portable/browser/src/recording.rs",
+            "crates/portable/browser/web/core.js",
+            "crates/portable/browser/web/worker.js",
         ],
         offers: Offers::WhatItIsAsked,
     },
@@ -117,11 +121,25 @@ const WAYS: &[Way] = &[
     },
 ];
 
-/// Files that are no way to a core, although they use the definition or the engine.
-const OTHERS: &[(&str, &str)] = &[(
-    "crates/native/rusty-core/src/describe.rs",
-    "it only prints events",
-)];
+/// Files that are no way to a core, although they look like one. They name no call either.
+const OTHERS: &[(&str, &str)] = &[
+    (
+        "console/src/core/client.ts",
+        "it passes on what the console asks for",
+    ),
+    (
+        "crates/native/rusty-core/src/describe.rs",
+        "it only prints events",
+    ),
+    (
+        "crates/native/rusty-core/src/main.rs",
+        "it only starts the commands",
+    ),
+    (
+        "site/build/core.mjs",
+        "it passes on what the build of the landing page asks for",
+    ),
+];
 
 fn is_rust(file: &str) -> bool {
     Path::new(file).extension().is_some_and(|it| it == "rs")
@@ -141,41 +159,179 @@ fn calls() -> BTreeSet<String> {
     names
 }
 
-/// Adds the program files below a directory, without tests, documentation, what other programs
-/// make, and the scripts that only build and check this repository.
-fn add_sources(directory: &Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if path.is_dir() {
-            let others = [
-                "dist",
+/// Adds the files below a directory that can be programs, by their paths in the repository. Without
+/// tests, documentation, what other programs make, and the scripts that only build and check this
+/// repository.
+fn add_sources(directory: &str, files: &mut Vec<String>) {
+    for entry in fs::read_dir(Path::new(ROOT).join(directory)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let path = if directory.is_empty() {
+            name.clone()
+        } else {
+            format!("{directory}/{name}")
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            let is_left_out = [
+                "console/dist",
+                "console/src/generated",
                 "docs",
-                "generated",
-                "node_modules",
+                "runs",
                 "scripts",
-                "target",
-                "tests",
-            ];
-            if !name.starts_with('.') && !others.contains(&name) {
+            ]
+            .contains(&&*path);
+            if !is_left_out && !["node_modules", "target", "tests"].contains(&&*name) {
                 add_sources(&path, files);
             }
-        } else if [
-            "cjs", "go", "html", "js", "jsx", "mjs", "py", "rs", "sh", "ts", "tsx",
-        ]
-        .iter()
-        .any(|it| name.ends_with(&format!(".{it}")))
-            && !name.contains(".test.")
-        {
-            files.push(path);
+        } else if kind.is_file() && !name.contains(".test.") {
+            // What is no program, so that a new language needs no change here.
+            let is_data = [
+                "css", "jpg", "json", "jsonl", "lock", "md", "parquet", "png", "proto", "svg",
+                "toml", "tsv", "txt", "webp", "woff2", "yaml", "yml",
+            ];
+            let extension = Path::new(&name).extension().and_then(|it| it.to_str());
+            if !extension.is_some_and(|it| is_data.contains(&it)) {
+                files.push(path);
+            }
         }
     }
+}
+
+/// What a file does, without the lines that are only a comment, which can name calls that nobody
+/// makes, and without its unit tests. Comments after code stay, because finding them needs to know
+/// what is text: `"*/*"` starts none.
+fn code_of(file: &str) -> String {
+    let octets = fs::read(Path::new(ROOT).join(file)).unwrap();
+    let text = String::from_utf8_lossy(&octets);
+    let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+    let mut code = String::new();
+    let mut is_comment = false;
+    for line in text.lines() {
+        let mut rest = line.trim_start();
+        is_comment |= rest.starts_with("/*");
+        if is_comment {
+            let Some((_, after)) = rest.split_once("*/") else {
+                continue;
+            };
+            is_comment = false;
+            rest = after;
+        }
+        if !rest.starts_with("//") {
+            code.push_str(rest);
+            code.push('\n');
+        }
+    }
+    code
+}
+
+fn is_of_word(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || letter == '_'
+}
+
+fn word(text: &str) -> &str {
+    let end = text.find(|letter| !is_of_word(letter));
+    &text[..end.unwrap_or(text.len())]
+}
+
+/// What follows each place where one of these stands as a whole word.
+fn after<'a>(text: &'a str, words: &[&str]) -> Vec<&'a str> {
+    let places = words.iter().flat_map(|word| {
+        text.match_indices(word).filter_map(|(at, _)| {
+            let rest = &text[at + word.len()..];
+            let is_word = !text[..at].ends_with(is_of_word) && !rest.starts_with(is_of_word);
+            is_word.then_some(rest)
+        })
+    });
+    places.collect()
+}
+
+/// What follows each place where a page makes a call, or keeps the function for it: `core.call`,
+/// but not `call` alone.
+fn page_calls(text: &str) -> Vec<&str> {
+    after(text, &["call", "stream"])
+        .into_iter()
+        .filter(|rest| {
+            let before = text[..text.len() - rest.len()].trim_end_matches(is_of_word);
+            before.ends_with('.')
+        })
+        .collect()
+}
+
+/// The first argument, if this starts with arguments: after `<T>`, `::<T>` or `?.` too.
+fn argument(text: &str) -> Option<&str> {
+    let mut text = text.trim_start();
+    text = text.strip_prefix("::").unwrap_or(text);
+    text = text.strip_prefix("?.").unwrap_or(text).trim_start();
+    if text.starts_with('<') {
+        let mut depth = 0;
+        let end = text.find(|letter| {
+            depth += match letter {
+                '<' => 1,
+                '>' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        text = text[end? + 1..].trim_start();
+    }
+    text.strip_prefix('(').map(str::trim_start)
+}
+
+/// A text in quotes at the start, if it looks like the name of a call.
+fn quoted(text: &str) -> Option<&str> {
+    let quote = text.chars().next().filter(|it| "\"'`".contains(*it))?;
+    let name = word(&text[1..]);
+    let is_name = name.starts_with(|first: char| first.is_ascii_uppercase());
+    (is_name && text[1 + name.len()..].starts_with(quote)).then_some(name)
+}
+
+/// The calls that are arguments, as in `call("GetRun"`, or `method.getRun`.
+fn made_by(text: &str) -> BTreeSet<String> {
+    let places = after(text, &["call", "stream", "go", "new"]);
+    let names = places.into_iter().filter_map(|it| quoted(argument(it)?));
+    let mut made: BTreeSet<_> = names.map(str::to_owned).collect();
+    for rest in after(text, &["method"]) {
+        let name = rest.strip_prefix('.').map_or_default(word);
+        if let Some((first, rest)) = name.split_at_checked(1) {
+            made.insert(format!("{}{rest}", first.to_uppercase()));
+        }
+    }
+    made
+}
+
+/// The calls that a file names anywhere as a text or as `method.getRun`.
+fn named_in(text: &str, calls: &BTreeSet<String>) -> BTreeSet<String> {
+    let quotes = text.char_indices().filter(|(_, it)| "\"'`".contains(*it));
+    let names = quotes.filter_map(|(at, _)| quoted(&text[at..]));
+    let mut all = made_by(text);
+    all.extend(names.map(str::to_owned));
+    all.retain(|name| calls.contains(name));
+    all
+}
+
+/// Whether a file of the program uses a command that reaches a core.
+fn uses_a_command(text: &str) -> bool {
+    let commands = ["call", "play", "serve"];
+    let has_path = after(text, &commands)
+        .iter()
+        .any(|rest| rest.starts_with("::"));
+    let mut imports = after(text, &["use"]).into_iter();
+    has_path
+        || imports.any(|rest| {
+            let import = rest.split(';').next().unwrap_or_default();
+            let is_ours = ["crate", "super"].contains(&word(import.trim_start()));
+            is_ours && !after(import, &commands).is_empty()
+        })
 }
 
 #[test]
 fn whoever_reaches_a_core_is_in_the_list() {
     let mut files = Vec::new();
-    add_sources(Path::new(ROOT), &mut files);
+    add_sources("", &mut files);
     // The definition, whoever answers its calls or makes them, and the engine below it.
     let signs = [
         "rusty_core_control",
@@ -188,19 +344,26 @@ fn whoever_reaches_a_core_is_in_the_list() {
         // The start of every path of REST.
         "v1alpha1",
     ];
+    let calls = calls();
     let mut found = BTreeSet::new();
     for file in files {
-        let text = fs::read_to_string(&file).unwrap();
-        let file = file.strip_prefix(ROOT).unwrap().to_str().unwrap();
         // They are what all ways share.
         let is_core = ["control", "playback"]
             .iter()
             .any(|name| file.starts_with(&format!("crates/portable/{name}/")));
-        // The pages also make calls without the definition.
-        let is_page = !is_rust(file);
-        let calls = is_page && !named(&text, &[".call(", ".stream("]).is_empty();
-        if !is_core && (calls || signs.iter().any(|sign| text.contains(sign))) {
-            found.insert(file.to_owned());
+        if is_core {
+            continue;
+        }
+        let text = code_of(&file);
+        let is_way = if is_rust(&file) {
+            // Pages also show words such as `Play`.
+            let is_program = file.starts_with("crates/native/rusty-core/");
+            !named_in(&text, &calls).is_empty() || is_program && uses_a_command(&text)
+        } else {
+            !page_calls(&text).is_empty()
+        };
+        if is_way || signs.iter().any(|sign| text.contains(sign)) {
+            found.insert(file);
         }
     }
     let listed = WAYS.iter().flat_map(|way| way.files);
@@ -218,69 +381,61 @@ fn whoever_reaches_a_core_is_in_the_list() {
     );
 }
 
-/// The text without comments, which can name calls that nobody makes.
-fn without_comments(text: &str) -> String {
-    let mut parts = text.split("/*");
-    let mut code = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        code.push_str(part.split_once("*/").map_or("", |(_, code)| code));
-    }
-    let lines = code.lines().map(|line| {
-        // Not the slashes of an address.
-        let mut starts = line.match_indices("//");
-        let start = starts.find(|(at, _)| !line[..*at].ends_with(':'));
-        start.map_or(line, |(at, _)| &line[..at])
-    });
-    lines.collect::<Vec<_>>().join("\n")
-}
-
-fn word(text: &str) -> String {
-    text.chars()
-        .take_while(char::is_ascii_alphanumeric)
-        .collect()
-}
-
-/// The calls that are written as text for one of these functions, as in `call("GetRun"`.
-fn named(text: &str, functions: &[&str]) -> BTreeSet<String> {
-    let mut made = BTreeSet::new();
-    for function in functions {
-        for (at, _) in text.match_indices(function) {
-            let Some(rest) = text[at + function.len()..].trim_start().strip_prefix('"') else {
-                continue;
-            };
-            let name = word(rest);
-            // `new` can also get another text.
-            let is_name = name.starts_with(|first: char| first.is_ascii_uppercase());
-            if is_name && rest[name.len()..].starts_with('"') {
-                made.insert(name);
-            }
+/// Whoever passes calls on can reach a core only by the name of a call. So an action of its own
+/// would have to name one.
+#[test]
+fn whoever_passes_calls_on_names_none() {
+    let calls = calls();
+    let ways = WAYS.iter();
+    let ways = ways.filter(|way| matches!(way.offers, Offers::WhatItIsAsked));
+    let files = ways.flat_map(|way| way.files);
+    for file in files.chain(OTHERS.iter().map(|(file, _)| file)) {
+        let mut text = code_of(file);
+        if *file == "crates/native/server/src/core.rs" {
+            // This list only says which calls are answered first.
+            let (before, rest) = text.split_once("const QUICK: ").unwrap();
+            let (_, after) = rest.split_once("];").unwrap();
+            text = format!("{before}{after}");
         }
+        let named = named_in(&text, &calls);
+        assert!(
+            named.is_empty(),
+            "{file} makes {named:?} itself, but should only pass on what it is asked. An action \
+             that the others lack belongs into {DEFINITION}"
+        );
     }
-    made
 }
 
-/// The calls that a file makes: `call("GetRun"` or `method.getRun`.
-fn made_by(text: &str) -> BTreeSet<String> {
-    let mut made = named(text, &["call(", "stream(", "go(", "new("]);
-    for (at, before) in text.match_indices("method.") {
-        let name = word(&text[at + before.len()..]);
-        let (first, rest) = name.split_at(1);
-        made.insert(format!("{}{rest}", first.to_uppercase()));
-    }
-    made
+/// The test above only holds while nothing else changes a run. So a new function for the ways needs
+/// a look: what somebody can do to a run belongs into the definition.
+#[test]
+fn runs_change_only_through_calls() {
+    let library = code_of("crates/portable/control/src/lib.rs");
+    let changes = library.split("pub fn ").skip(1).filter_map(|function| {
+        let (head, _) = function.split_once('{')?;
+        head.contains("&mut self").then(|| word(function))
+    });
+    let changes: Vec<_> = changes.collect();
+    // The first two take the name of a call. The others let time pass for runs that play.
+    let known = [
+        "call",
+        "call_watched",
+        "advance",
+        "advance_watched",
+        "keep_up",
+    ];
+    assert_eq!(changes, known);
 }
 
 /// Fails if a page makes a call in a way that hides its name from these tests.
 fn check_names_are_there(file: &str, text: &str) {
-    for function in [".call(", ".stream("] {
-        for (at, _) in text.match_indices(function) {
-            let name = text[at + function.len()..].trim_start();
-            assert!(
-                name.starts_with('"') || name.starts_with("method."),
-                "{file} makes a call without its name: {}",
-                name.lines().next().unwrap_or_default()
-            );
-        }
+    for rest in page_calls(text) {
+        let name = argument(rest).unwrap_or_default();
+        assert!(
+            quoted(name).is_some() || name.starts_with("method."),
+            "{file} makes a call without its name: {}",
+            rest.lines().next().unwrap_or_default()
+        );
     }
     let paths = text.replace("control/v1alpha1/", "");
     assert!(
@@ -300,7 +455,7 @@ fn no_way_lacks_a_call_or_has_its_own() {
         };
         let mut made = BTreeSet::new();
         for file in way.files {
-            let text = without_comments(&read(file));
+            let text = code_of(file);
             if !is_rust(file) {
                 check_names_are_there(file, &text);
             }
