@@ -744,11 +744,12 @@ fn tagged(value: &impl Serialize) -> io::Result<Content> {
 #[cfg(test)]
 mod tests {
     use rusty_core_codec::{pfcp::Dscp, traffic::Amount};
-    use rusty_core_node::Time;
+    use rusty_core_node::{Observer as _, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_types::{PduSessionId, Qfi};
 
     use super::*;
+    use crate::{Missing, Recorder};
 
     const NODE: NodeId = NodeId::new(0, 0);
     const PEER: NodeId = NodeId::new(1, 0);
@@ -989,5 +990,34 @@ mod tests {
             assert_eq!(row.get("octets"), None);
             assert_eq!(row.get("data"), None);
         }
+    }
+
+    /// Otherwise a recording with many gaps would need more and more memory.
+    #[test]
+    fn messages_under_way_are_forgotten_in_a_gap() {
+        let yaml = include_str!("../../../../../scenarios/one-gnb.yaml");
+        let scenario = Scenario::parse(yaml).unwrap();
+        let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
+        let create = |_: &str| Ok(Vec::new());
+        let mut recorder = Recorder::new(&scenario, yaml, names, BTreeMap::new(), create).unwrap();
+        let message = Message::Uplink(Uplink::Release);
+        let event = RunEvent {
+            id: EventId::default(),
+            cause: None,
+            time: Time::ZERO,
+            node: NODE,
+            kind: EventKind::Sent {
+                to: PEER,
+                message: Observed::new(&message),
+            },
+        };
+        recorder.event(&event);
+        let under_way = |recorder: &Recorder<_, _>| {
+            let tables = recorder.tables.as_ref().unwrap();
+            tables.rows.under_way.len()
+        };
+        assert_eq!(under_way(&recorder), 1);
+        recorder.missed(Missing::new(&event));
+        assert_eq!(under_way(&recorder), 0);
     }
 }

@@ -162,7 +162,9 @@ impl Smf {
                 let error = nsmf::Error::SystemFailure;
                 self.refuse(id, Refusal::new(error, cause), ctx);
             }
-            Some(Stage::Creating { .. } | Stage::Postponed(_)) => self.reject_late(id, cause, ctx),
+            Some(Stage::Creating { .. } | Stage::Waiting { .. } | Stage::Postponed(_)) => {
+                self.reject_late(id, cause, ctx);
+            }
             _ => {}
         }
     }

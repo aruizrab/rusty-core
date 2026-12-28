@@ -65,8 +65,12 @@ says how a new section is made.
   two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
   `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
   the field `recovery_time` in messages between the core functions are new.
+- The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
+  UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
+  `DataSessionWaits` of the SMF is new.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
-  a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
+  40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
+  of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
