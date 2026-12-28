@@ -75,6 +75,7 @@ async function loadRecording() {
 
 /** Waits for the scenario, with one request for all who need it. */
 function loadScenario() {
+  if (source !== undefined) return Promise.resolve();
   coming ??= load("./network.yaml", "text").then(
     (text) => {
       source = text;
@@ -151,6 +152,10 @@ async function startCore() {
   } catch (error) {
     isWanted = false;
     live?.close();
+    // The console needs the core too, so the button for the recording takes its place.
+    get("try").classList.add("main");
+    if (document.activeElement === get("console")) get("try").focus();
+    get("console").hidden = true;
     run = await loadRecording().catch(() => undefined);
     get("proof").textContent = run ? "The core did not start here, so this page plays a recording of it." : "It did not start. Please reload the page.";
     tellOrigin(run
@@ -423,34 +428,53 @@ function offer(link, content, name) {
   link.download = name;
 }
 
-/** Counts changes of the scenario, so that a dataset of an older one is not shown. */
-let changes = 0;
+/** Stops the recording that is under way, if there is one. */
+let recording;
 
+/** The dataset is one of a scenario that has changed. */
 function forgetDataset() {
-  changes += 1;
-  get("dataset").replaceChildren();
+  if (recording) recording.abort(new Error("The network has changed, so the recording stopped. You can record it again."));
+  else fill();
+}
+
+/** Shows something about the dataset. If that takes away what has the keyboard focus, the button for recording gets it. */
+function fill(...content) {
+  const isFocused = get("dataset").contains(document.activeElement);
+  get("dataset").replaceChildren(...content);
+  if (isFocused) get("record").focus({ preventScroll: true });
 }
 
 async function record() {
   if (get("record").getAttribute("aria-disabled") === "true") return;
-  let now = changes;
+  recording = new AbortController();
+  const { signal } = recording;
+  const stopped = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  const timer = setTimeout(() => {
+    const stop = Object.assign(document.createElement("button"), { type: "button", textContent: "Stop waiting" });
+    stop.onclick = () => recording.abort(new Error("Stopped. You can try it again."));
+    fill("This takes long, maybe because a file does not arrive. ", stop);
+  }, PATIENCE);
   // Not `disabled`, which would take the keyboard focus away.
   get("record").setAttribute("aria-disabled", true);
-  get("dataset").textContent = "Recording the run.";
+  fill("Recording the run.");
   try {
-    await loadCore();
-    now = changes;
-    const { checksum, file } = await Core.record({ scenario: scenarioNow() });
-    if (now !== changes) return;
+    await Promise.race([loadCore(), stopped]);
+    const { checksum, file } = await Core.record({ scenario: scenarioNow() }, { signal });
     const link = document.createElement("a");
     link.textContent = `Save the dataset (${(file.size / 1e6).toFixed(1)} MB)`;
     offer(link, file, "rusty-core-dataset.tar");
     const sum = Object.assign(document.createElement("code"), { textContent: checksum });
     const text = "SHA-256 of its manifest. Record it again, and it is the same: ";
-    get("dataset").replaceChildren(link, document.createElement("br"), text, sum);
+    fill(link, document.createElement("br"), text, sum);
   } catch (error) {
-    if (now === changes) get("dataset").textContent = `The run could not be recorded: ${error.message}`;
+    if (signal.aborted) {
+      // The next try asks for the scenario again.
+      coming = undefined;
+      fill(signal.reason.message);
+    } else fill(`The run could not be recorded: ${error.message}`);
   } finally {
+    clearTimeout(timer);
+    recording = undefined;
     get("record").setAttribute("aria-disabled", false);
   }
 }
@@ -530,6 +554,31 @@ function isSeen(node, margin = 0) {
   return top < innerHeight * (1 - margin) && bottom > innerHeight * margin;
 }
 
+/** Where a part of the page is. The network stays on the screen while the next part comes over it, so that one counts. */
+function placeOf(part) {
+  const { top, height } = part.getBoundingClientRect();
+  return { top: part === live ? twice.getBoundingClientRect().top - height : top, height };
+}
+
+/** The part of the page at the upper edge of the screen, and how much of it is above that, as a share of its height. */
+function placeNow() {
+  const parts = [...document.querySelectorAll("#top, main > section")];
+  const part = parts.findLast((one) => placeOf(one).top < 1) ?? parts[0];
+  const { top, height } = placeOf(part);
+  return { part, share: top / height };
+}
+
+/** Goes back to a place after the page has changed its size. */
+function goBack({ part, share }) {
+  const { top, height } = placeOf(part);
+  scrollBy({ top: top - share * height, behavior: "instant" });
+}
+
+/** What the height of the parts depends on. The bars of a phone, which come and go, are not in it. */
+const sizeNow = () => `${innerWidth} ${get("top").offsetHeight}`;
+/** Where the visitor was in the last frame, and the size of the window then. */
+let [place, size] = [placeNow(), sizeNow()];
+
 /** For how many seconds the picture has been gone. */
 let lostFor = 0;
 let before;
@@ -538,6 +587,13 @@ function draw(now) {
   if (isMeasuring) return;
   const passed = Math.min((now - (before ?? now)) / 1000, 1);
   before = now;
+  // Whoever turns their phone stays where they are.
+  if (size !== sizeNow()) {
+    size = sizeNow();
+    measure();
+    goBack(place);
+  }
+  place = placeNow();
   const step = Math.min(passed, 0.1);
 
   // The next part can lie over the desk.
@@ -560,7 +616,7 @@ function draw(now) {
 
   // Most often the picture comes back at once. If not, the page goes on as one without it.
   lostFor = scene?.isLost ? lostFor + passed : 0;
-  if (scene) document.documentElement.classList.toggle("flat", lostFor > 3);
+  document.documentElement.classList.toggle("lost", lostFor > 3);
 
   // Other parts of the page cover the scene completely.
   const isEnding = isSeen(own);
@@ -574,7 +630,7 @@ function draw(now) {
   scene.morph = isStill ? Math.round(morph) : morph;
   scene.frame(passed);
   document.documentElement.classList.add("drawn");
-  const areOn = !scene.isLost && !isEnding && scene.morph > 0.93;
+  const areOn = !scene.isLost && !isEnding && morph > 0.93;
   labels.classList.toggle("on", areOn);
   if (!areOn) return;
   for (const label of labels.children) {
