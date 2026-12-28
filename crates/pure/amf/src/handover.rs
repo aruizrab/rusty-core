@@ -714,10 +714,13 @@ impl Amf {
         }
     }
 
-    /// Each message gets a new count (TS 24.501 §4.4.3.1). The phone may have a later one already.
+    /// Each message gets a new count (TS 24.501 §4.4.3.1). The phone may have a later one already. While it changes its
+    /// keys, it reads nothing with the old ones, and what these protected before is not worth waiting for the new ones.
     fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         self.drop_not_delivered(id, ctx);
+        let is_changing_keys = self.phones.is_changing_keys(id);
         for message in self.phones.take_not_delivered(id) {
+            let message = message.filter(|_| !is_changing_keys);
             let nas = message.and_then(|message| self.protect(id, message, ctx));
             let Some(nas) = nas else {
                 ctx.emit(|| Event::NotRepeated(id));

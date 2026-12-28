@@ -34,6 +34,10 @@ fn cause(did: &[Did]) -> RrcEstablishmentCause {
     }
 }
 
+fn connects(did: &[Did]) -> bool {
+    did.iter().any(|did| matches!(did, Did::Connected(..)))
+}
+
 fn ping() -> Command {
     Command::Ping {
         session: id(1),
@@ -125,7 +129,6 @@ fn a_late_message_does_not_end_the_wait_for_good() {
         Downlink::Arrived,
         Downlink::Page(guti().s_tmsi()),
     ];
-    let connects = |did: &[Did]| did.iter().any(|did| matches!(did, Did::Connected(..)));
     for message in late {
         let mut bench = Bench::registering();
         bench.radio(FULL);
@@ -160,5 +163,19 @@ fn leaves_without_a_word_when_there_is_no_room() {
     let did = bench.tell(Command::Deregister);
     let gone = Did::Reported(Event::Deregistered(Departure::Wanted));
     assert!(did.contains(&gone), "{did:?}");
-    assert!(!did.iter().any(|did| matches!(did, Did::Connected(..))));
+    assert!(!connects(&did));
+}
+
+/// Also a phone that is refused while it leaves waits before it asks again.
+#[test]
+fn waits_after_it_was_refused_while_it_left() {
+    let mut bench = Bench::online();
+    bench.radio(Downlink::Release);
+    assert!(connects(&bench.tell(Command::Deregister)));
+    let did = bench.radio(FULL);
+    let gone = Did::Reported(Event::Deregistered(Departure::Wanted));
+    assert!(did.contains(&gone), "{did:?}");
+    assert!(!connects(&bench.tell(Command::Register)));
+    assert!(!connects(&bench.wait(4 * SECOND)));
+    assert!(connects(&bench.wait(SECOND)));
 }

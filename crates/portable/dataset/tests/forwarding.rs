@@ -48,7 +48,8 @@ fn record(yaml: &str) -> Dataset<Vec<u8>> {
     let mut simulation = Simulation::new(&scenario).unwrap();
     let (names, addresses) = (&simulation.names, &simulation.addresses);
     let create = |_: &str| Ok(Vec::new());
-    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
+    let mut recorder =
+        Recorder::new(&scenario, yaml, names.clone(), addresses.clone(), create).unwrap();
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut recorder);
     recorder.finish().unwrap()

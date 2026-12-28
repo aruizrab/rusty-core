@@ -151,12 +151,14 @@ impl Labels {
 
     /// The timeline says something about a step.
     fn said(&mut self, id: u64, said: &StepEvent) {
-        let (StepEvent::Began(name) | StepEvent::Undone(name)) = said;
+        let name = said.step();
         let shows_itself = self.show_themselves.contains(&name.step);
         match (said, name.fault) {
-            (StepEvent::Began(_), true) if !shows_itself => _ = self.steps.insert(id),
             (StepEvent::Undone(_), true) => _ = self.steps.insert(id),
-            (StepEvent::Began(_), false) if shows_itself => _ = self.harmless.insert(id),
+            (StepEvent::Undone(_), false) => {}
+            // It begins, or goes on.
+            (_, true) if !shows_itself => _ = self.steps.insert(id),
+            (_, false) if shows_itself => _ = self.harmless.insert(id),
             _ => {}
         }
     }

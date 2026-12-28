@@ -12,7 +12,7 @@ use rusty_core_node::{
     Ctx, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observer, RunEvent, Time,
 };
 use rusty_core_sim::{
-    Action, Carried, Hook, Incident, Interference, Released, Report, Reports, Sending, Sim,
+    Action, Carried, Hook, Incident, Interference, Nodes, Released, Report, Reports, Sending, Sim,
     Tampering,
 };
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,7 @@ impl Hook<Memory> for Slow {
         self.cut
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<Memory>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<Memory>) -> Option<Action<Memory>> {
         self.cut = None;
         let event = Incident::Disconnect {
             from: A,
@@ -308,7 +308,7 @@ impl Hook<Memory> for Late {
         None
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<Memory>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<Memory>) -> Option<Action<Memory>> {
         None
     }
 

@@ -1499,6 +1499,12 @@ impl Phones {
         }
     }
 
+    /// Whether the phone was told to use new keys and has not confirmed them yet.
+    pub(crate) fn is_changing_keys(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| matches!(phone.step, Step::SecurityMode { .. }))
+    }
+
     /// Takes the messages that did not reach the phone, in the order in which they were sent. There is `None` for
     /// each that the phone can't get any more, because it has other keys or got many others since.
     pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId) -> Vec<Option<nas::Message>> {

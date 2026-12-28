@@ -221,14 +221,10 @@ fn record(
         let file = File::create_new(directory.join(name))?;
         Ok(BufWriter::with_capacity(1 << 16, file))
     };
-    let Simulation {
-        sim,
-        names,
-        addresses,
-        ..
-    } = simulation;
+    let names = std::mem::take(&mut simulation.names);
+    let addresses = std::mem::take(&mut simulation.addresses);
     let mut recorder = Recorder::new(scenario, yaml, names, addresses, create)?;
-    sim.run_until(end(), &mut recorder);
+    simulation.sim.run_until(end(), &mut recorder);
     recorder.finish()?;
     Ok(())
 }
@@ -245,8 +241,8 @@ fn check(simulation: &Simulation) -> Result<()> {
             sessions.extend(phone.data_sessions().map(|(session, _)| (id, session)));
         }
     }
-    let (registered_at_end, sessions_at_end) =
-        (&simulation.registered_at_end, &simulation.sessions_at_end);
+    let expected = simulation.expected();
+    let (registered_at_end, sessions_at_end) = (&expected.registered, &expected.sessions);
     if registered == *registered_at_end && sessions == *sessions_at_end {
         return Ok(());
     }

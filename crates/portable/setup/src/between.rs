@@ -1,12 +1,14 @@
 //! What stands between the nodes of a run.
 
 use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
-use rusty_core_sim::{Action, Carried, Hook, Interference, Released, Report, Reports, Sending};
+use rusty_core_sim::{
+    Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending,
+};
 use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnyNode, Event, Faults, Message, Timer, limits::Limits, measurements::Measurements,
+    AnyNode, Event, Expected, Faults, Message, Timer, limits::Limits, measurements::Measurements,
     timeline::Timeline,
 };
 
@@ -14,6 +16,8 @@ use crate::{
 /// saved with the run.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Between {
+    /// What should come out of what the phones were told so far.
+    pub expected: Expected,
     pub(crate) timeline: Timeline,
     pub(crate) faults: Faults,
     pub(crate) limits: Limits,
@@ -33,8 +37,9 @@ impl Hook<AnyNode> for Between {
         self.timeline.gives_way()
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<AnyNode>> {
-        self.timeline.act()
+    fn act(&mut self, now: Time, nodes: &dyn Nodes<AnyNode>) -> Option<Action<AnyNode>> {
+        self.timeline
+            .act(now, nodes, &mut self.faults, &mut self.expected)
     }
 
     fn leave(

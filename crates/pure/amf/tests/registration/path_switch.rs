@@ -5,11 +5,14 @@ use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
-    nas::{Message, RegistrationComplete, SecurityContext, SecurityModeComplete, ServiceRequest},
+    nas::{
+        AuthenticationResponse, Message, RegistrationComplete, SecurityContext,
+        SecurityModeComplete, ServiceRequest,
+    },
     ngap::{
-        self, Cause, CauseRadioNetwork, HandoverRequest, PathNotSwitchedTransfer,
+        self, Cause, CauseRadioNetwork, HandoverRequest, NasPdu, PathNotSwitchedTransfer,
         PathSwitchRequest, PathSwitchRequestAcknowledge, SessionItem, Transfer,
-        UeSecurityCapabilities,
+        UeSecurityCapabilities, UplinkNasTransport,
     },
     sbi::{
         Request,
@@ -20,7 +23,10 @@ use rusty_core_codec::{
         },
     },
 };
-use rusty_core_crypto::key::{KGnb, NextHop};
+use rusty_core_crypto::{
+    NasAlgorithm,
+    key::{KGnb, NextHop},
+};
 
 use crate::{
     data_sessions::{
@@ -459,6 +465,43 @@ fn a_phone_that_comes_back_gets_what_missed_it() {
     answer_all(&mut network, &log, [done(1), done(2)]);
     let log = network.n2(late);
     assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+}
+
+/// The phone reads nothing with the old keys once it was told to use new ones (TS 24.501 §5.4.2.3).
+#[test]
+fn a_message_that_missed_the_phone_is_not_sent_again_while_it_changes_its_keys() {
+    let (mut network, mut old) = with_sessions();
+    // Two messages are left before the AMF asks for new keys.
+    let count = (1 << 24) - SecurityContext::RENEW_AT - 2;
+    age(&mut network, &mut old, count);
+    let late = not_delivered(&mut network, 1);
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    answer_all(&mut network, &log, [done(1), done(2)]);
+    let says = |network: &mut Network, nas| {
+        let transport = UplinkNasTransport {
+            amf_ue_id: network.id,
+            ran_ue_id: NEW_RAN_ID,
+            nas: NasPdu(nas),
+            location: Some(location(1)),
+        };
+        network.n2_from(OTHER_GNB, transport)
+    };
+    says(&mut network, protected(&mut old, RegistrationComplete)).assert_silent();
+    let asked = says(&mut network, protected(&mut old, RegistrationComplete));
+    network.give_challenge(&asked);
+    let answer = AuthenticationResponse::ResStar(RES_STAR);
+    let asked = says(&mut network, protected(&mut old, answer));
+    let log = network.confirm(&asked, Ok(genuine_again()));
+    let mut new = phone_with(&new_k_amf(), NasAlgorithm::Aes);
+    let told = new.open(log.nas());
+    assert!(
+        matches!(told, Ok(Message::SecurityModeCommand(_))),
+        "{told:?}"
+    );
+
+    let log = network.n2(late);
+    assert_eq!(log.reported, [Event::NotRepeated(network.id)]);
+    assert_eq!(log.n2, []);
 }
 
 /// The phone asks at its new gNB for the user plane of a session that did not move with it. That

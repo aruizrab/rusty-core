@@ -747,6 +747,78 @@ fn each_step_later(yaml: &str) -> usize {
     steps
 }
 
+/// The steps of a crowd. Each row is added a moment after what the one before it needs to know.
+const CROWD: [(u64, &str); 4] = [
+    (
+        0,
+        "come: {at: 100ms, who: crowd, do: register, over: 200ms}",
+    ),
+    (
+        500,
+        "some: {at: 600ms, who: {of: crowd, count: 6}, do: open_session, gap: 10ms}",
+    ),
+    (
+        1000,
+        "ping: {at: 1100ms, who: {step: some}, do: ping, over: 50ms, every: 200ms, times: 4}",
+    ),
+    // The third round of the pings is over, and the last one is still to come.
+    (
+        1600,
+        "z-leave: {at: 1650ms, who: {of: crowd, except: some}, do: deregister, \
+         stages: [{share: 50%, over: 20ms}, {share: 100%, wait: 100ms}]}",
+    ),
+];
+
+/// It has as many phones as the others need, and nobody does anything by themselves.
+fn crowd(steps: &str) -> String {
+    let group = "groups: {crowd: {count: 20, first_supi: imsi-999700000000910, gnbs: [gnb-1]}}";
+    let timeline = format!("{group}\ntimeline: {{{steps}}}");
+    EMPTY.replace("timeline: {}", &timeline)
+}
+
+/// Its `at` counts from the moment at which it is added.
+fn piece((now, step): (u64, &str)) -> String {
+    let (start, rest) = step.split_once("at: ").unwrap();
+    let (at, rest) = rest.split_once("ms").unwrap();
+    let at = at.parse::<u64>().unwrap() - now;
+    format!("timeline: {{{start}at: {at}ms{rest}}}")
+}
+
+/// The seed and its name decide who does a step and when, and not how it came into the run.
+#[test]
+fn the_same_people_do_a_step_that_is_added_later() {
+    let steps = CROWD.map(|(_, step)| step).join(", ");
+    let mut whole = start(&crowd(&steps));
+    let mut expected = Lines::new(&whole);
+    to_the_end(&mut whole, &mut expected);
+    let mut playback = start(&crowd(""));
+    let mut lines = Lines::new(&playback);
+    for step in CROWD {
+        play_to(&mut playback, step.0, &mut lines);
+        change(&mut playback, &piece(step), &mut lines);
+    }
+    to_the_end(&mut playback, &mut lines);
+    assert_eq!(contents(&lines), contents(&expected));
+    let count = |name: &str| lines.json().filter(|row| row["name"] == name).count();
+    assert_eq!(count("OpenSession"), 2 * 6, "sent and received");
+    assert_eq!(count("Ping"), 2 * 6 * 4);
+    assert_eq!(count("Deregister"), 2 * 14);
+    assert_eq!([count("NextRound"), count("NextStage")], [3, 1]);
+}
+
+#[test]
+fn a_restored_run_knows_who_has_begun_a_step() {
+    check_repeats(
+        &crowd("come: {at: 1ms, who: crowd, do: register}"),
+        [
+            "timeline: {b-some: {at: 50ms, who: {of: crowd, share: 40%}, do: open_session}}",
+            "timeline: {a-ping: {at: 0s, who: {step: b-some}, do: ping, every: 100ms}}",
+            "timeline: {go: {at: 0s, who: {of: crowd, except: a-ping}, do: deregister, over: 1s}}",
+            "timeline: {end: {at: 0s, who: {step: go, count: 3}, do: register, gap: 10ms}}",
+        ],
+    );
+}
+
 /// What a phone does by itself after it registers depends on all steps, whoever wrote them when.
 #[test]
 fn steps_that_are_added_count_as_if_they_were_there_before() {
@@ -811,35 +883,59 @@ fn a_change_ends_what_an_earlier_one_began() {
     assert_eq!([opens("crowd-1"), opens("crowd-2")], [1, 0]);
 }
 
-/// Nobody follows in which state a phone is that was told something new.
+/// The names of these phones.
+fn names(playback: &Playback, ids: &BTreeSet<NodeId>) -> Vec<String> {
+    let names = &playback.simulation().names;
+    ids.iter().map(|id| names[id].clone()).collect()
+}
+
 #[test]
-fn only_phones_that_get_new_steps_may_end_in_any_state() {
-    let mut playback = start(PING);
+fn what_phones_should_do_is_known_after_changes_too() {
+    for (what, is_there) in [("register", true), ("switch_off", false), ("ping", true)] {
+        let mut playback = start(PING);
+        let mut lines = Lines::new(&playback);
+        change(&mut playback, PHONE, &mut lines);
+        play_to(&mut playback, 2500, &mut lines);
+        let step = format!("timeline: {{go: {{at: 0s, who: phone-1, do: {what}}}}}");
+        change(&mut playback, &step, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        let expected = playback.simulation().expected();
+        assert_eq!(expected.unpredictable, BTreeSet::new());
+        assert_eq!(expected.uncounted_pings, BTreeSet::new());
+        let registered = names(&playback, &expected.registered);
+        let all = ["phone-1", "late"];
+        let there = if is_there { &all[..] } else { &all[1..] };
+        assert_eq!(registered, there, "{what}");
+        for name in all {
+            assert_eq!(is_registered(&playback, name), there.contains(&name));
+        }
+    }
+}
+
+/// It could have done some of what it was told at the same moment, or nothing yet.
+#[test]
+fn nobody_knows_how_far_a_phone_is_when_a_change_interrupts_it() {
+    let yaml = PING.replace("at: 1s", "at: 0s");
+    let mut playback = start(&yaml);
     let mut lines = Lines::new(&playback);
-    let expected = |playback: &Playback| {
-        let simulation = playback.simulation();
-        let names = |ids: &BTreeSet<NodeId>| {
-            let names = ids.iter().map(|id| simulation.names[id].clone());
-            names.collect::<Vec<_>>()
-        };
-        [
-            names(&simulation.registered_at_end),
-            names(&simulation.uncounted_pings),
-            names(&simulation.uncounted_traffic),
-        ]
+    let is_told = |lines: &Lines| {
+        let mut rows = lines.json();
+        rows.any(|row| row["kind"] == "sent" && row["name"] == "Register")
     };
-    let at_first = expected(&playback);
-    let phone = "phone-1";
-    assert_eq!(at_first[0], [phone]);
+    while !is_told(&lines) {
+        playback.advance(Until::Steps(1), u64::MAX, &mut lines);
+    }
+    assert_eq!(playback.place().time, Time::ZERO);
+    let expected = |playback: &Playback| {
+        let expected = playback.simulation().expected();
+        names(playback, &expected.unpredictable)
+    };
+    assert_eq!(expected(&playback).len(), 0);
+    let again = "timeline: {go: {at: 0s, who: phone-1, do: deregister}}";
+    change(&mut playback, again, &mut lines);
     change(&mut playback, PHONE, &mut lines);
-    let [registered, pings, traffic] = expected(&playback);
-    assert_eq!(registered, [phone, "late"]);
-    assert_eq!([&pings, &traffic], [&at_first[1], &at_first[2]]);
-    let again = format!("timeline: {{go: {{at: 0s, who: {phone}, do: register}}}}");
-    change(&mut playback, &again, &mut lines);
-    let [registered, pings, traffic] = expected(&playback);
-    assert_eq!(registered, ["late"]);
-    assert_eq!([pings, traffic], [[phone], [phone]]);
+    play_to(&mut playback, 500, &mut lines);
+    assert_eq!(expected(&playback), ["phone-1"]);
 }
 
 /// All phones use the slice, new ones too, and nobody knows when they lose it.
@@ -847,12 +943,18 @@ fn only_phones_that_get_new_steps_may_end_in_any_state() {
 fn no_phone_has_to_be_there_after_its_slice_went_away() {
     let mut playback = start(&PING.replace("network:", "network:\n  nssf: {}"));
     let mut lines = Lines::new(&playback);
-    assert_eq!(playback.simulation().registered_at_end.len(), 1);
-    let outage = "timeline: {away: {at: 4500ms, who: nssf, do: withdraw_slice, slice: \"1\"}}";
+    let registered = |playback: &Playback| {
+        let expected = playback.simulation().expected();
+        names(playback, &expected.registered)
+    };
+    play_to(&mut playback, 2000, &mut lines);
+    assert_eq!(registered(&playback), ["phone-1"]);
+    let outage = "timeline: {away: {at: 2500ms, who: nssf, do: withdraw_slice, slice: \"1\"}}";
     change(&mut playback, outage, &mut lines);
-    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+    assert_eq!(registered(&playback).len(), 0);
     change(&mut playback, PHONE, &mut lines);
-    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+    to_the_end(&mut playback, &mut lines);
+    assert_eq!(registered(&playback).len(), 0);
 }
 
 /// Only what happens at once has to wait for new phones.

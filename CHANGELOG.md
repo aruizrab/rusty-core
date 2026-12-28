@@ -8,12 +8,19 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
+  Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
+  where it was, and no longer fails for each recording that is there.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
   So `arrival` of groups and `faults` are gone, and phones of a group can do what single phones can. The
   configuration of `run` and `serve` stays in format 1.
+- A [step](docs/scenarios.md#who-does-a-step) of a scenario can be for a list, for a share or number of a group, for the
+  phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
+  again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
+  moment, so a scenario can give another run than before.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
 - **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
@@ -45,6 +52,9 @@ says how a new section is made.
 - If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
   Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
   `Unreadable`.
+- On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
+  a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
+  `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
 
 ## [0.3.0] - 2026-12-28
 

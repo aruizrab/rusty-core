@@ -76,7 +76,8 @@ use rusty_core_node::{
 use serde::{Deserialize, Serialize};
 
 pub use hook::{
-    Action, Carried, Hook, Incident, Interference, Released, Report, Reports, Sending, Tampering,
+    Action, Carried, Hook, Incident, Interference, Nodes, Released, Report, Reports, Sending,
+    Tampering,
 };
 pub use random::{RandomStream, Randomness, Seed};
 
@@ -132,6 +133,12 @@ struct Slot<N: Node, R: Randomness> {
 struct Pending<M, T> {
     to: NodeId,
     input: Input<M, T>,
+}
+
+impl<N: Node, R: Randomness> Nodes<N> for BTreeMap<NodeId, Slot<N, R>> {
+    fn node(&self, id: NodeId) -> Option<&N> {
+        self.get(&id).map(|slot| &slot.node)
+    }
 }
 
 /// A message to a node outside.
@@ -368,7 +375,7 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
                 .is_none_or(|other| time < other || (time == other && !self.hook.gives_way()))
         {
             self.now = time;
-            if let Some(action) = self.hook.act(self.now) {
+            if let Some(action) = self.hook.act(self.now, &self.nodes) {
                 self.act(action, observer);
             }
             return true;

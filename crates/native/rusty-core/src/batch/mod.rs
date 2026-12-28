@@ -19,10 +19,11 @@ use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::Simulation;
 
-use crate::{cannot_write_output, problems_in, record, sim};
+mod store;
 
-/// The stack of each thread. The main thread, on which `sim` runs, usually has as much.
-const STACK: usize = 8 << 20;
+use store::{Record, Store};
+
+use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
 /// What to run, as the command line says it.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,10 +31,34 @@ pub(crate) struct Batch {
     files: Vec<PathBuf>,
     /// Every file runs with each of these. Without them, it runs once with its own.
     seeds: Option<RangeInclusive<u64>>,
+    /// Which of the runs to do. If absent, all of them.
+    part: Option<Part>,
     /// How many runs go on at the same time. If absent, as many as there are processors.
     jobs: Option<NonZeroUsize>,
     /// Where each run gets a directory.
     directory: Option<PathBuf>,
+}
+
+/// One of several parts of a batch. It has every `of`-th run, so that long files are shared evenly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Part {
+    /// Counts from 0, as Kubernetes does for the pods of a job.
+    index: usize,
+    /// Always more than `index`.
+    of: usize,
+}
+
+impl Part {
+    /// How many of the runs of the batch it has.
+    fn count(self, all: usize) -> usize {
+        all.saturating_sub(self.index).div_ceil(self.of)
+    }
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.index, self.of)
+    }
 }
 
 /// One file of a batch.
@@ -50,7 +75,8 @@ struct Ended {
     text: String,
     /// Whether it ended as it should.
     is_right: bool,
-    simulated: Duration,
+    /// How much time was simulated now. Nothing if the run was finished before.
+    simulated: Option<Duration>,
 }
 
 impl Batch {
@@ -59,6 +85,7 @@ impl Batch {
         let mut batch = Self {
             files: Vec::new(),
             seeds: None,
+            part: None,
             jobs: None,
             directory: None,
         };
@@ -78,6 +105,7 @@ impl Batch {
             };
             let is_new = match option {
                 "--seeds" => batch.seeds.replace(seeds(value()?)?).is_none(),
+                "--part" => batch.part.replace(part(value()?)?).is_none(),
                 "--jobs" => batch.jobs.replace(jobs(value()?)?).is_none(),
                 "--record" => batch.directory.replace(value()?.into()).is_none(),
                 _ => return Err(format!("batch has no option {option}")),
@@ -103,27 +131,32 @@ impl Batch {
             .seeds_per_file()
             .and_then(|seeds| seeds.checked_mul(sources.len()))
             .ok_or("these are more runs than this machine can count")?;
-        if let Some(directory) = &self.directory {
-            let created = fs::create_dir_all(directory);
-            created
-                .map_err(|error| format!("cannot record in {}: {error}", directory.display()))?;
-        }
+        let count = self.part.map_or(count, |part| part.count(count));
+        let store = self.directory.as_deref().map(Store::open).transpose()?;
         let jobs = self.jobs.or_else(|| thread::available_parallelism().ok());
         let jobs = jobs.map_or(1, NonZeroUsize::get);
 
         let started = Instant::now();
-        let mut failed = 0_usize;
+        let (mut failed, mut before) = (0_usize, 0_usize);
         let mut simulated = Duration::ZERO;
         let mut out = io::stdout().lock();
         let threads = side_by_side(
             count,
             jobs,
-            |index| self.run_one(&sources, index),
+            |index| {
+                self.run_one(
+                    &sources,
+                    store.as_ref(),
+                    self.in_batch(index),
+                    jobs.min(count),
+                )
+            },
             |index, result| {
-                let name = self.name(&sources, index);
+                let name = self.name(&sources, self.in_batch(index));
                 let (text, is_right) = match result {
                     Ok(ended) => {
-                        simulated = simulated.saturating_add(ended.simulated);
+                        before += usize::from(ended.simulated.is_none());
+                        simulated = simulated.saturating_add(ended.simulated.unwrap_or_default());
                         (ended.text, ended.is_right)
                     }
                     Err(problem) => (problem, false),
@@ -139,9 +172,15 @@ impl Batch {
             took: started.elapsed(),
         };
         let done = count - failed;
+        let part = self.part.map(|part| format!("part {part}: "));
+        let part = part.unwrap_or_default();
+        let before = match before {
+            0 => String::new(),
+            _ => format!(", {before} finished before"),
+        };
         writeln!(
             out,
-            "{done} of {count} runs succeeded, {speed}, {threads} at a time"
+            "{part}{done} of {count} runs succeeded{before}, {speed}, {threads} at a time"
         )
         .and_then(|()| out.flush())
         .map_err(cannot_write_output)?;
@@ -149,6 +188,11 @@ impl Batch {
             return Err(format!("{failed} of {count} runs failed"));
         }
         Ok(())
+    }
+
+    /// The place in the whole batch of a run of this part.
+    fn in_batch(&self, index: usize) -> usize {
+        self.part.map_or(index, |part| part.index + index * part.of)
     }
 
     /// Reads the files. One that cannot be read only makes its own runs fail.
@@ -165,8 +209,19 @@ impl Batch {
                     path.display()
                 ));
             }
+            if self.directory.is_some() && self.seeds.is_none() && !store::is_free(&name) {
+                return Err(format!(
+                    "the run of {} cannot be called {name}, because batch has files of its own \
+                     with such names",
+                    path.display()
+                ));
+            }
             let yaml = fs::read_to_string(path).map_err(|error| error.to_string());
             sources.push(Source { name, yaml });
+        }
+        if self.part.is_some() {
+            // Each machine must count alike, but `*.yaml` is not in the same order in every language.
+            sources.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Ok(sources)
     }
@@ -199,7 +254,13 @@ impl Batch {
         }
     }
 
-    fn run_one(&self, sources: &[Source], index: usize) -> Result<Ended, String> {
+    fn run_one(
+        &self,
+        sources: &[Source],
+        store: Option<&Store>,
+        index: usize,
+        jobs: usize,
+    ) -> Result<Ended, String> {
         let (source, seed) = self.find(sources, index);
         let yaml = source.yaml.as_ref().map_err(Clone::clone)?;
         let parsed = match seed {
@@ -207,43 +268,71 @@ impl Batch {
             None => Scenario::parse(yaml).map(|scenario| (yaml.clone(), scenario)),
         };
         let (yaml, scenario) = parsed.map_err(|problems| problems_in(&problems, "", "; "))?;
+        let simulated = scenario.stop.at;
+        let Some(store) = store else {
+            let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
+            simulation
+                .sim
+                .run_until(Time::ZERO.after(simulated), &mut ());
+            let (text, is_right) = outcome(&scenario, &simulation);
+            return Ok(Ended {
+                text,
+                is_right,
+                simulated: Some(simulated),
+            });
+        };
+        let name = self.name(sources, index);
+        if let Some(found) = store.find(&name, &scenario)? {
+            return Ok(ended(&found, None));
+        }
         let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
-        let end = Time::ZERO.after(scenario.stop.at);
-        let checksum = match &self.directory {
-            None => {
-                simulation.sim.run_until(end, &mut ());
-                None
-            }
-            Some(directory) => {
-                let directory = directory.join(self.name(sources, index));
-                let ((), checksum) =
-                    record::record(&directory, &scenario, &yaml, &mut simulation, |it, seen| {
-                        it.sim.run_until(end, &mut seen.observer());
-                    })?;
-                Some(checksum)
-            }
-        };
-        let (totals, wrong) = sim::outcome(&simulation);
-        let is_right = !sim::is_failure(&scenario, &wrong);
-        let checksum = checksum.map(|checksum| format!(", sha256:{checksum}"));
-        let checksum = checksum.unwrap_or_default();
-        let wrong = match &wrong[..] {
-            [] => String::new(),
-            [first] => first.clone(),
-            [first, others @ ..] => format!("{first}, and {} more", others.len()),
-        };
-        let text = match (wrong.is_empty(), is_right) {
-            (true, _) => format!("{totals}{checksum}"),
-            (false, true) => {
-                format!("{totals}, without faults this would be wrong: {wrong}{checksum}")
-            }
-            (false, false) => format!("{wrong}{checksum}"),
-        };
-        Ok(Ended {
-            text,
-            is_right,
-            simulated: scenario.stop.at,
-        })
+        let directory = store.unfinished(&name);
+        let recorded = record::record(
+            &directory,
+            &scenario,
+            &yaml,
+            jobs,
+            &mut simulation,
+            |it, seen| {
+                let end = Time::ZERO.after(simulated);
+                it.sim.run_until(end, &mut seen.observer());
+            },
+        );
+        // Half a dataset is of no use, and the disk may be full.
+        let ((), checksum) = recorded.inspect_err(|_| store.discard(&name))?;
+        let (text, is_right) = outcome(&scenario, &simulation);
+        let record = Record::new(&name, &scenario, is_right, text, checksum);
+        let record = store.keep(record)?;
+        Ok(ended(&record, Some(simulated)))
+    }
+}
+
+/// What there is to say about a run at its end, and whether it ended as it should.
+fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
+    let (totals, wrong) = sim::outcome(simulation);
+    let is_right = !sim::is_failure(scenario, &wrong);
+    let wrong = match &wrong[..] {
+        [] => return (totals.to_string(), is_right),
+        [first] => first.clone(),
+        [first, others @ ..] => format!("{first}, and {} more", others.len()),
+    };
+    if is_right {
+        let text = format!("{totals}, without faults this would be wrong: {wrong}");
+        return (text, true);
+    }
+    (wrong, false)
+}
+
+fn ended(record: &Record, simulated: Option<Duration>) -> Ended {
+    let before = if simulated.is_none() {
+        ", finished before"
+    } else {
+        ""
+    };
+    Ended {
+        text: format!("{}, sha256:{}{before}", record.result, record.sha256),
+        is_right: record.succeeded,
+        simulated,
     }
 }
 
@@ -254,6 +343,22 @@ fn seeds(value: &OsString) -> Result<RangeInclusive<u64>, String> {
         (Ok(first), Ok(last)) if first <= last => Ok(first..=last),
         _ => Err(format!(
             "--seeds {text}: expected a seed, or the first and the last one, such as 1-100"
+        )),
+    }
+}
+
+fn part(value: &OsString) -> Result<Part, String> {
+    let text = value.to_string_lossy();
+    let numbers = text.split_once('/');
+    let numbers = numbers.and_then(|(index, of)| Some((index.parse().ok()?, of.parse().ok()?)));
+    match numbers {
+        Some((index, of)) if index < of => Ok(Part { index, of }),
+        Some((_, of @ 1..)) => Err(format!(
+            "--part {text}: parts count from 0, so the last one is {}/{of}",
+            of - 1
+        )),
+        _ => Err(format!(
+            "--part {text}: expected a part, counted from 0, and how many there are, such as 0/50"
         )),
     }
 }
@@ -358,10 +463,11 @@ mod tests {
         let expected = Batch {
             files: vec!["a.yaml".into(), "b.yaml".into()],
             seeds: Some(3..=5),
+            part: Some(Part { index: 1, of: 4 }),
             jobs: NonZeroUsize::new(2),
             directory: Some("runs".into()),
         };
-        let found = parse("--jobs 2 a.yaml --seeds 3-5 b.yaml --record runs").unwrap();
+        let found = parse("--jobs 2 a.yaml --seeds 3-5 b.yaml --record runs --part 1/4").unwrap();
         assert_eq!(found, expected);
         assert_eq!(parse("a --seeds 7").unwrap().seeds, Some(7..=7));
         let every = parse("a --seeds 0-18446744073709551615").unwrap();
@@ -381,6 +487,10 @@ mod tests {
             ("a --seeds 1-18446744073709551616", "expected"),
             ("a --jobs 0", "--jobs 0: expected"),
             ("a --jobs 1 --jobs 2", "--jobs is there twice"),
+            ("a --part 3", "--part 3: expected"),
+            ("a --part 0/0", "--part 0/0: expected"),
+            ("a --part -1/3", "--part -1/3: expected"),
+            ("a --part 3/3", "the last one is 2/3"),
             ("a --fast", "no option --fast"),
         ] {
             let found = parse(line).unwrap_err();
@@ -389,6 +499,32 @@ mod tests {
         let nowhere = ["a", "--record", ""].map(OsString::from);
         let found = Batch::parse(&nowhere).unwrap_err();
         assert_eq!(found, "--record needs a value");
+    }
+
+    #[test]
+    fn parts_have_every_run_once() {
+        for all in 0..20 {
+            for of in 1..25 {
+                let mut found = Vec::new();
+                for index in 0..of {
+                    let part = Part { index, of };
+                    let batch = Batch {
+                        part: Some(part),
+                        ..parse("a").unwrap()
+                    };
+                    let runs = (0..part.count(all)).map(|run| batch.in_batch(run));
+                    found.extend(runs);
+                }
+                found.sort_unstable();
+                assert_eq!(found, Vec::from_iter(0..all), "{all} runs in {of} parts");
+            }
+        }
+        let last = usize::MAX;
+        let part = Part {
+            index: last - 1,
+            of: last,
+        };
+        assert_eq!(part.count(last), 1);
     }
 
     #[test]

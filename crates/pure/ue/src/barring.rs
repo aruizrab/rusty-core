@@ -23,6 +23,12 @@ impl Phone {
                 self.wait_for_room(*wait, ctx);
                 true
             }
+            // It wants nothing more, and leaves without a word (TS 24.501 §5.5.2.2.6 b). But it has to wait before it
+            // asks for anything else.
+            (Downlink::Reject { wait: Some(wait) }, State::Leaving(_)) => {
+                self.start_waiting_for_room(*wait, ctx);
+                false
+            }
             // The phone has a connection, so there was room (TS 38.331 §5.3.3.4). Without one, the message is late
             // and says nothing about that.
             (Downlink::Nas(_), _) if self.has_radio() => {
@@ -33,12 +39,17 @@ impl Phone {
         }
     }
 
-    /// Starts T302, and keeps what the phone wanted for later.
-    fn wait_for_room(&mut self, seconds: u8, ctx: &mut Ctx<'_>) {
+    /// Starts T302.
+    fn start_waiting_for_room(&mut self, seconds: u8, ctx: &mut Ctx<'_>) {
         self.stop_waiting_for_room(ctx);
         let after = Duration::from_secs(seconds.into());
         self.no_room = Some(ctx.set_timer(after, Timer::NoRoom));
         ctx.emit(|| Event::NoRoom { after });
+    }
+
+    /// Starts T302, and keeps what the phone wanted for later.
+    fn wait_for_room(&mut self, seconds: u8, ctx: &mut Ctx<'_>) {
+        self.start_waiting_for_room(seconds, ctx);
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registering(registration) => State::Deregistered(Deregistered {
                 known: registration.end(ctx),
