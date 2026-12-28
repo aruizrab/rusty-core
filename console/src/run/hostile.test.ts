@@ -6,6 +6,7 @@ import { describe, mock, test } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { capture, messagesOf } from "./capture.ts";
+import { Glimpses } from "./derive.ts";
 import type { Dataset } from "./files.ts";
 import { openJsonl } from "./jsonl.ts";
 import { load, open } from "./load.ts";
@@ -184,6 +185,30 @@ describe("a table with too much in it", () => {
     const add = (id: number) => table.add({ ...event, id, time: 0, place: id, node: `n${id}`, peer: null });
     for (let id = 0; id < 1_000_000; id++) add(id);
     assert.throws(() => add(1_000_000), /more than 1,000,000 nodes/);
+  });
+
+  test("has too much of it before the part that somebody opens", async () => {
+    const sent = { ...event, interface: "sbi" };
+    const long = "A".repeat(1001);
+    for (const lie of [{ node: long }, { peer: long }, { node: long, kind: "started" }]) {
+      const { source } = await open({
+        name: "hostile",
+        jsonl: jsonl({ ...sent, ...lie }, { ...sent, id: 1, time_ns: 9 }),
+      });
+      // As if the run were too large to look at all of it.
+      const part = load(source, { span: { from: 5, to: 9 } }, () => {}, undefined, 1);
+      await assert.rejects(part, /a name with 1,001 characters/);
+    }
+    for (const [most, nameOf, why] of [
+      [100_000, (id: number) => String(id).padEnd(1000), /do not fit/],
+      [1_000_000, (id: number) => `n${id}`, /more than 1,000,000 nodes/],
+    ] as const) {
+      const earlier = new Glimpses();
+      const see = (id: number) =>
+        earlier.see({ node: nameOf(id), kind: id % 2 ? "sent" : "started", interface: "sbi", place: id });
+      for (let id = 0; id < most; id++) see(id);
+      assert.throws(() => see(most), why);
+    }
   });
 
   test("has more `data` than the page can hold, all parts together", async () => {

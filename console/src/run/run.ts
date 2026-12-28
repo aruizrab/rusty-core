@@ -133,6 +133,19 @@ class Texts {
   }
 }
 
+/** The names of nodes, of which a run has a limited number. */
+export class NodeNames extends Texts {
+  override number(text: string | null | undefined): number {
+    const number = super.number(text);
+    if (this.list.length > MOST_NODES) {
+      throw new Error(
+        `The table has more than ${MOST_NODES.toLocaleString("en")} nodes, which is too much for the page.`,
+      );
+    }
+    return number;
+  }
+}
+
 /** An event as it is in the table, without `octets` and `data`. */
 export interface Row {
   id: number;
@@ -164,7 +177,7 @@ export class TableBuilder {
   #ids = new Float64Array(1 << 16);
   #rows = new Int32Array(1 << 16);
   #moves = 0;
-  readonly #nodes = new Texts();
+  readonly #nodes = new NodeNames();
   readonly #kinds = new Texts(KINDS);
   readonly #interfaces = new Texts();
   readonly #names = new Texts();
@@ -194,11 +207,6 @@ export class TableBuilder {
     this.#place[at] = row.place;
     if (this.#kinds.list.length > 1000 || this.#interfaces.list.length > 1000) {
       throw new Error("The table has more than 1,000 kinds of events or interfaces, so it is not from Rusty Core.");
-    }
-    if (this.#nodes.list.length > MOST_NODES) {
-      throw new Error(
-        `The table has more than ${MOST_NODES.toLocaleString("en")} nodes, which is too much for the page.`,
-      );
     }
     this.#remember(row.id, at);
     this.count += 1;

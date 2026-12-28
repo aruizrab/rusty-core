@@ -1,6 +1,6 @@
 // What follows from the table without being in it: which node is a phone, which phone an event of
 // the core is about, which procedure it belongs to, and what became of each message.
-import { kindNumber as kinds, NONE, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
+import { kindNumber as kinds, NONE, NodeNames, OUTSIDE, type Phone, type Role, type Run, type Table } from "./run.ts";
 import type { Glimpse } from "./source.ts";
 
 /** What messages are for. The console works this out from names and causes. The dataset does not say it. */
@@ -113,9 +113,14 @@ export class Glimpses {
   readonly marks = new Map<string, number>();
   /** Where the start of each node is in the file. */
   readonly starts = new Map<string, number>();
+  /** Whatever comes before the open part stays in memory too, so its names have the same limits. */
+  readonly #names = new NodeNames();
 
   see({ node, peer, kind, interface: on, name, place }: Glimpse): void {
-    if (kind === "started" && !this.starts.has(node)) this.starts.set(node, place);
+    if (kind === "started" && !this.starts.has(node)) {
+      this.#names.number(node);
+      this.starts.set(node, place);
+    }
     if (kind !== "sent" || typeof on !== "string") return;
     const [own, other] = marksOf(on);
     this.#mark(node, name === "NgSetupRequest" ? own | IS_GNB : own);
@@ -124,7 +129,9 @@ export class Glimpses {
 
   #mark(node: string, mark: number): void {
     const known = this.marks.get(node) ?? 0;
-    if ((known | mark) !== known) this.marks.set(node, known | mark);
+    if ((known | mark) === known) return;
+    this.#names.number(node);
+    this.marks.set(node, known | mark);
   }
 }
 
