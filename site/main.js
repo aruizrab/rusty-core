@@ -611,11 +611,7 @@ function draw(now) {
 
   // Most often the picture comes back at once. If not, the page goes on as one without it.
   lostFor = scene?.isLost ? lostFor + passed : 0;
-  if (scene && document.documentElement.classList.contains("flat") !== lostFor > 3) {
-    document.documentElement.classList.toggle("flat");
-    size = sizeNow();
-    goBack(place);
-  }
+  document.documentElement.classList.toggle("lost", lostFor > 3);
 
   // Other parts of the page cover the scene completely.
   const isEnding = isSeen(own);

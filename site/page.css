@@ -153,10 +153,13 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 
 /* The scene could not be drawn. */
 .flat #scene { display: none; }
+/* The device took it away. All else keeps its size, so that nobody loses their place. */
+.lost #scene { visibility: hidden; }
+.lost header { background: url("style/head-narrow.webp") top center / 100% auto no-repeat; }
 /* Without the picture, its names are a row of buttons. */
-.flat #labels { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 var(--side) 16px; opacity: 1; visibility: visible; }
-.flat .label { position: static; transform: none !important; }
-.flat .label.plain { display: none; }
+:is(.flat, .lost) #labels { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 var(--side) 16px; opacity: 1; visibility: visible; }
+:is(.flat, .lost) .label { position: static; transform: none !important; }
+:is(.flat, .lost) .label.plain { display: none; }
 .flat header { height: 100vh; height: 100svh; background: url("style/head-narrow.webp") top center / 100% auto no-repeat; }
 .flat .hook { bottom: 0; }
 .flat h1 { opacity: 0; }
@@ -181,7 +184,7 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
   .lanes { width: calc(var(--side) + 78px); }
   #own { min-height: 100vh; min-height: 100svh; }
   .window { height: 30vh; height: 30svh; }
-  .flat header { background-image: url("style/head-wide.webp"); }
+  :is(.flat, .lost) header { background-image: url("style/head-wide.webp"); }
 }
 @media (max-width: 899px) { #twice, .columns { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) {

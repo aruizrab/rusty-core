@@ -211,11 +211,11 @@ await open("/site/", 800, async (find, page) => {
   await until("the names stay without their picture", () => find("labels").className !== "on");
   // A phone can be turned meanwhile.
   frame.width = 700;
-  await until("nothing can be chosen without the picture", () => page.documentElement.className.includes("flat"));
+  await until("nothing can be chosen without the picture", () => page.documentElement.classList.contains("lost"));
   choose(find, "amf");
   check(find("target").textContent.includes("AMF"), "a function cannot be chosen without the picture");
   losing.restoreContext();
-  await until("the page does not go back to its picture", () => !page.documentElement.className.includes("flat"));
+  await until("the page does not go back to its picture", () => !page.documentElement.classList.contains("lost"));
   await until("the names do not come back", () => find("labels").className === "on");
 });
 
@@ -225,7 +225,7 @@ await open("/site/", 740, async (find, page) => {
   await play(find);
   hold(find);
   await until("the names do not appear", () => find("labels").className === "on");
-  const isFlat = () => page.documentElement.className.includes("flat");
+  const isLost = () => page.documentElement.classList.contains("lost");
   const stays = async (when) => {
     await pause(300);
     const { top } = find("live").getBoundingClientRect();
@@ -233,27 +233,33 @@ await open("/site/", 740, async (find, page) => {
   };
   const losing = find("scene").getContext("webgl2").getExtension("WEBGL_lose_context");
   losing.loseContext();
-  await until("the page does not go on without its picture", isFlat);
+  await until("the page does not go on without its picture", isLost);
   await stays("without the picture");
   // Now the visitor turns the phone.
   [frame.width, frame.height] = [360, 740];
   await stays("after a turn");
   losing.restoreContext();
-  await until("the page does not go back to its picture", () => !isFlat());
+  await until("the page does not go back to its picture", () => !isLost());
   await stays("with the picture again");
   [frame.width, frame.height] = [740, 360];
   await stays("after another turn");
 
-  // Also between the first screen and the network.
-  page.defaultView.scrollTo(0, 300);
-  await pause(300);
-  losing.loseContext();
-  await until("the page does not go on without its picture", isFlat);
-  await pause(300);
-  losing.restoreContext();
-  await until("the page does not go back to its picture", () => !isFlat());
-  await pause(300);
-  check(Math.abs(page.defaultView.scrollY - 300) < 2, `between two parts, the page goes from 300 px to ${page.defaultView.scrollY} px`);
+  // Nothing at all moves, wherever the visitor is.
+  const tops = () => [...page.querySelectorAll("#proof, #stage, .desk, main > section, footer")].map((node) => Math.round(node.getBoundingClientRect().top)).join();
+  const down = page.documentElement.scrollHeight - page.defaultView.innerHeight;
+  for (const from of [100, 300, find("top").offsetHeight + 200, down]) {
+    page.defaultView.scrollTo(0, from);
+    await pause(300);
+    const before = tops();
+    losing.loseContext();
+    await until("the page does not go on without its picture", isLost);
+    await pause(300);
+    check(tops() === before, `without the picture the page moves at ${from} px: ${before} to ${tops()}`);
+    losing.restoreContext();
+    await until("the page does not go back to its picture", () => !isLost());
+    await pause(300);
+    check(tops() === before, `with the picture again the page moves at ${from} px: ${before} to ${tops()}`);
+  }
 }, undefined, 360);
 
 for (const address of ["/site/", "/without/webgl/"]) {
