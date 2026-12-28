@@ -132,6 +132,32 @@ fn knows_what_gets_in_the_way() {
     }
 }
 
+/// What a recording needs to know to name a step and to tell where its label starts.
+#[test]
+fn says_which_steps_show_themselves() {
+    let steps = [
+        "a: {at: 9s, do: ping, who: people-1, fault: true}",
+        "b: {at: 1s, do: flood, who: people-1}",
+        "c: {at: 1s, do: replay, who: people-2, fault: false}",
+        "d: {at: 1s, do: drop, who: {interface: n2}}",
+        "e: {at: 1s, do: restart, who: upf, fault: false}",
+    ];
+    let steps = Scenario::parse(&written(&steps)).unwrap().named_steps();
+    let steps: Vec<_> = steps
+        .iter()
+        .filter(|step| step.name.len() == 1)
+        .map(|step| (&*step.name, step.fault, step.shows_itself))
+        .collect();
+    let expected = [
+        ("a", true, false),
+        ("b", true, true),
+        ("c", false, true),
+        ("d", true, true),
+        ("e", false, true),
+    ];
+    assert_eq!(steps, expected);
+}
+
 #[test]
 fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
