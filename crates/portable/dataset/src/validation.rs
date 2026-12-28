@@ -468,6 +468,8 @@ mod tests {
             report.problems(),
             ["recording: 3 events are missing, because they came faster than they were recorded"]
         );
+        // Nothing in it is about the scenario.
+        assert_eq!(report.apparent_problems(), report.problems());
     }
 
     /// No scenario leads to this, because the same code writes both.

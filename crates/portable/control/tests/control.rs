@@ -86,6 +86,8 @@ fn read(
     let mut stream = control.subscribe("StreamLabeledEvents", &request.encode_to_vec())?;
     let mut answers = Vec::new();
     while let Next::Answer(answer) = control.next(&mut stream)? {
+        // Few events are long, so an answer is hardly longer than what it is meant to have.
+        assert!(answer.len() < 300 << 10, "{}", answer.len());
         answers.push(StreamEventsResponse::decode(&*answer).unwrap());
     }
     Ok(answers)
