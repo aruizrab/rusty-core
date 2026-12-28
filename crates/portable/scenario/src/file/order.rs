@@ -38,6 +38,8 @@ struct Planned<'a> {
     last: Duration,
     is_sure: bool,
     is_named: bool,
+    /// Whether it is for some of those whom the file names, and this may be somebody else.
+    is_for_some: bool,
 }
 
 impl<'a> Planned<'a> {
@@ -66,6 +68,7 @@ impl<'a> Planned<'a> {
             last: step.round(to).saturating_add(last),
             is_sure,
             is_named: part.is_named,
+            is_for_some: part.is_named && !part.is_sure,
         };
         let rounds = step.rounds(end);
         // Those who may do it or not change nothing for sure, so one entry is enough for them.
@@ -96,7 +99,8 @@ struct Possible {
 type Steps<'a> = Vec<(usize, &'a StepFile, Part)>;
 
 /// Reports what a phone cannot do because of its steps before that, such as to leave a network in
-/// which it is not.
+/// which it is not. A step for some of many is wrong only if none of them could do it, because the
+/// others may be those who are left out.
 pub(super) fn check(file: &File, problems: &mut Problems) {
     let end = file.stop.at.0;
     let mut by_who = BTreeMap::<&Name, Steps<'_>>::new();
@@ -136,6 +140,7 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
     // By their place, because a step of a group can be wrong for several who have steps of
     // their own.
     let mut found = BTreeMap::new();
+    let mut possible_for_some = BTreeSet::new();
     for (&who, own) in &by_who {
         let group = file.group_of(who);
         let is_alone = file.phones.contains_key(who);
@@ -161,26 +166,38 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
         let steps = steps.flat_map(|(number, step, part)| Planned::rounds(step, number, part, end));
         let group = file.groups.get(group.as_ref().unwrap_or(who));
         let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
-        for (at, message) in check_steps(who, steps.collect(), opens_by_itself) {
-            let place = (at.line(), at.column());
-            found.entry(place).or_insert((at, message));
+        let checked = check_steps(who, steps.collect(), opens_by_itself);
+        for (at, message) in checked.found {
+            found.entry(place(at)).or_insert((at, message));
+        }
+        possible_for_some.extend(checked.possible_for_some.into_iter().map(place));
+    }
+    for (place, (at, message)) in found {
+        if !possible_for_some.contains(&place) {
+            problems.add(at, message);
         }
     }
-    for (at, message) in found.into_values() {
-        problems.add(at, message);
-    }
+}
+
+fn place(at: Location) -> (u64, u64) {
+    (at.line(), at.column())
+}
+
+/// What there is to say about the steps of one phone or group.
+#[derive(Default)]
+struct Checked {
+    /// The steps that it cannot do, and why.
+    found: Vec<(Location, String)>,
+    /// The steps for some of many that it could do.
+    possible_for_some: Vec<Location>,
 }
 
 /// Finds steps that `who` cannot do because of what comes before them. If the order of two steps
 /// depends on chance, or differs between phones, anything goes for these two.
-fn check_steps(
-    who: &Name,
-    mut steps: Vec<Planned<'_>>,
-    opens_by_itself: bool,
-) -> Vec<(Location, String)> {
+fn check_steps(who: &Name, mut steps: Vec<Planned<'_>>, opens_by_itself: bool) -> Checked {
     steps.sort_by_key(|step| (step.first, step.number));
     let mut possible = Possible::default();
-    let mut found = Vec::new();
+    let mut checked = Checked::default();
     // Until when an earlier step that takes some time can still happen.
     let mut busy_until = None;
     for (position, step) in steps.iter().enumerate() {
@@ -192,15 +209,19 @@ fn check_steps(
             busy_until = busy_until.max(Some(step.last));
         }
         let problem = possible.after(who, step, is_certain, opens_by_itself);
+        let at = step.step.action.referenced;
         let Some(mut problem) = problem.filter(|_| is_certain && step.is_named) else {
+            if step.is_for_some {
+                checked.possible_for_some.push(at);
+            }
             continue;
         };
         if next.is_some_and(|next| next.first == step.first) {
             problem.push_str(". Steps at the same moment happen in the order of their names");
         }
-        found.push((step.step.action.referenced, problem));
+        checked.found.push((at, problem));
     }
-    found
+    checked
 }
 
 impl Possible {

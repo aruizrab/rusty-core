@@ -15,6 +15,7 @@ use rusty_core_setup::{AnyNode, Event, Message, Simulation, StepEvent, Timer};
 use rusty_core_ue as ue;
 
 const CROWD: &str = include_str!("../../../../scenarios/crowd.yaml");
+const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
 /// Who was told something because of each step.
@@ -24,10 +25,15 @@ struct Log {
     parts: BTreeMap<u64, String>,
     told: Vec<(String, NodeId, Time)>,
     answers: BTreeMap<NodeId, Vec<Time>>,
+    /// Who sent a message last at which time.
+    sent: BTreeMap<NodeId, Time>,
 }
 
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if matches!(event.kind, EventKind::Sent { .. }) {
+            self.sent.insert(event.node, event.time);
+        }
         match event.kind {
             EventKind::Reported(Event::Step(step)) => {
                 assert!(event.cause.is_none());
@@ -142,4 +148,27 @@ fn the_phones_at_a_gnb_are_those_that_are_there() {
     let mut some = &late | &east;
     some.retain(|phone| !is_sensor(phone));
     assert_eq!(log.who("some"), some);
+}
+
+/// Only phones that may have to repeat their messages keep them. If the run decides who is there,
+/// that can be anybody.
+#[test]
+fn whoever_is_chosen_at_a_gnb_has_something_to_replay() {
+    let begins = Time::ZERO.after(Duration::from_secs(15));
+    for seed in 1..6 {
+        let step = "timeline:\n  again: {at: 15s, who: {at_gnb: gnb-1, count: 3}, do: replay}\n";
+        let yaml = TWO_GROUPS
+            .replace("timeline:\n", step)
+            .replace("at: 10s\n", "at: 20s\n")
+            .replace("seed: 1", &format!("seed: {seed}"));
+        let mut simulation = ready(&yaml);
+        let mut log = Log::default();
+        let end = Time::ZERO.after(Duration::from_secs(20));
+        simulation.sim.run_until(end, &mut log);
+        let chosen = log.who("again");
+        assert_eq!(chosen.len(), 3);
+        for phone in chosen {
+            assert!(log.sent[&phone] >= begins, "seed {seed}: {phone:?}");
+        }
+    }
 }

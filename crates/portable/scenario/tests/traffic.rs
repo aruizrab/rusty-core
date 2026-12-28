@@ -248,6 +248,20 @@ fn a_first_registration_needs_time() {
         let found = Scenario::parse(&yaml);
         assert!(found.is_ok(), "{who}: {found:?}");
     }
+    // Two steps can be for all of them together.
+    let rest = "aa: {at: 5s, who: {of: cameras, share: \"50%\"}, do: register}\n  \
+                bb: {at: 6s, who: {of: cameras, except: aa}, do: register}\n  zz:";
+    let yaml = without.replace("WHO", "cameras");
+    let found = Scenario::parse(&yaml.replacen("zz:", rest, 1));
+    assert!(found.is_ok(), "{found:?}");
+    // But not if those whom the second leaves out did something else.
+    let first = "{of: cameras, share: \"50%\"}, do: register}";
+    let other = rest.replace(first, "{of: cameras, share: \"50%\"}, do: ping}");
+    rejects(
+        &yaml.replacen("zz:", &other, 1),
+        "zz:",
+        "the run stops before",
+    );
     // Some of them may not have registered before.
     for step in [
         "aa: {at: 5s, who: {of: cameras, share: \"50%\"}, do: register}",

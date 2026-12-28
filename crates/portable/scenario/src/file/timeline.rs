@@ -562,14 +562,10 @@ impl File {
     fn first_registrations(&self) -> BTreeMap<&Name, Duration> {
         let mut first = BTreeMap::new();
         for step in self.timeline.values() {
-            if step.word() != ActionWord::Register {
+            if step.word() != ActionWord::Register || !self.registers_all(step) {
                 continue;
             }
-            let members = self.members(step);
-            if !members.is_sure || !step.reaches_all(self.total(&members.of)) {
-                continue;
-            }
-            for who in members.of {
+            for who in self.members(step).of {
                 let at = first.entry(who).or_insert(step.at.value.0);
                 *at = step.at.value.0.min(*at);
             }

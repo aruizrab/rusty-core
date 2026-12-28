@@ -274,6 +274,30 @@ impl File {
         choice.at_gnb.is_some() || other.is_some_and(|step| step.word() == ActionWord::Register)
     }
 
+    /// Whether all whom this step names have registered after it, if it is a registration. It can
+    /// leave out those who did another one, but nobody else.
+    pub(super) fn registers_all(&self, step: &StepFile) -> bool {
+        let members = self.members(step);
+        let is_for_all = match &step.who.value {
+            WhoFile::Choice(choice) => match &**choice {
+                ChoiceFile {
+                    of: Some(_),
+                    at_gnb: None,
+                    step: None,
+                    except: Some(other),
+                    share: None,
+                    count: None,
+                } => {
+                    let other = self.timeline.get(&other.value);
+                    other.is_some_and(|other| other.word() == ActionWord::Register)
+                }
+                _ => members.is_sure,
+            },
+            WhoFile::Named(_) | WhoFile::Link(_) => members.is_sure,
+        };
+        is_for_all && step.reaches_all(self.total(&members.of))
+    }
+
     /// The most who can do this step. `None` if that depends on the run.
     pub(super) fn most(&self, step: &StepFile) -> Option<u32> {
         let members = self.members(step);
