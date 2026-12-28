@@ -178,7 +178,7 @@ fn lines_are_those_of_the_piece() {
         ),
         (
             "timeline:\n  go: {at: 1ms, who: phone-1, do: register, times: 2}",
-            "2 `times` only belongs to `replay`, `flood`, `malformed` and `wrong_keys`",
+            "2 `times` only belongs to `replay`, `flood`, `malformed`, `wrong_keys` and `take_over`",
         ),
         (
             "phones:\n  phone-1: {supi: imsi-999700000000201, gnb: gnb-1}",
