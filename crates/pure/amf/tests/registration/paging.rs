@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{self, RegistrationComplete, ServiceAccept, ServiceType},
     ngap::{self, Paging, PagingAreas, PagingIdentity, Transfer},
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{SmContextRef, ToGnb},
     },
@@ -39,6 +39,7 @@ pub(crate) fn packets_wait(network: &mut Network, number: u8) -> Log {
         gnb: Some(ToGnb::SetUp(Transfer(vec![number]))),
         skip_if_idle: false,
         notify: Some(notify),
+        recovery_time: RecoveryTime::ZERO,
     };
     let id = RequestId(7);
     let message = namf::Message::N1N2MessageTransfer(Request { id, operation });

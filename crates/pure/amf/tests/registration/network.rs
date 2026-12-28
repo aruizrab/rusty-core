@@ -256,6 +256,7 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
     RanUeNgapId(RAN_ID.0 + count - 1)
 }
 
+/// It chooses SMFs for the slices 1 and 3, and no others.
 pub(crate) fn config() -> Config {
     Config {
         name: "amf-1".try_into().unwrap(),
@@ -317,9 +318,14 @@ impl Network {
     }
 
     pub(crate) fn with_config(config: Config) -> Self {
+        Self::started_at(Time::ZERO, Amf::new(config).unwrap())
+    }
+
+    /// The AMF starts then, and the gNBs know it at once.
+    pub(crate) fn started_at(start: Time, amf: Amf) -> Self {
         let mut sim = Sim::new(1);
-        let amf = Amf::new(config);
-        sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
+        sim.insert(AMF, amf, start).unwrap();
+        sim.run_until(start, &mut Log::default());
         let mut network = Self {
             sim,
             id: 1.try_into().unwrap(),
