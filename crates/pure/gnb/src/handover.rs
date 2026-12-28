@@ -140,10 +140,9 @@ impl Handovers {
         }
     }
 
-    /// Lets a phone come that has this key, and returns the identity that it has to show.
+    /// Lets a phone come that has this key, and returns the identity that it has to show. The gNB
+    /// must not expect it already: to look for that here would take long if many are on their way.
     pub(crate) fn expect_key(&mut self, id: RanUeNgapId, key: &KGnb) -> u16 {
-        // An earlier invitation of the same phone is worth nothing any more.
-        self.stop_expecting(id);
         let identity = self.new_identity();
         let code = rrc::arrival_code(key);
         self.coming.insert(identity, Coming { id, code });
