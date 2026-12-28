@@ -131,7 +131,7 @@ message Limits {
   uint64 event_octets = 4;
   // gNBs in one run.
   uint32 gnbs = 5;
-  // Faults in one run.
+  // Steps in one run that strike messages, or that restart or disconnect a node.
   uint32 faults = 6;
   // Points on the way of phones that move along a path.
   uint32 points = 7;
@@ -141,6 +141,8 @@ message Limits {
   uint32 listed_gnbs = 9;
   // How often a phone turns on its way in a whole run, roughly.
   uint32 turns = 10;
+  // What the steps of one run tell its phones, one by one.
+  uint32 phone_steps = 11;
 }
 
 message CreateRunRequest {
@@ -275,6 +277,9 @@ message ListNodesResponse {
 }
 
 enum NodeKind {
+  // Until 2026-12-28, what makes the steps of the scenario happen. It is no node any more.
+  reserved 9;
+  reserved "NODE_KIND_TIMELINE";
   NODE_KIND_UNSPECIFIED = 0;
   NODE_KIND_AMF = 1;
   NODE_KIND_AUSF = 2;
@@ -285,8 +290,6 @@ enum NodeKind {
   NODE_KIND_DATA_NETWORK = 6;
   NODE_KIND_GNB = 7;
   NODE_KIND_PHONE = 8;
-  // What makes the steps of the scenario happen. It is not a part of the network.
-  NODE_KIND_TIMELINE = 9;
   NODE_KIND_NSSF = 10;
   NODE_KIND_PCF = 11;
 }

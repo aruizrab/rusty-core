@@ -13,7 +13,7 @@ use serde_json::Value;
 
 /// A car leaves a gNB while packets for it are on their way.
 const CAR: &str = "
-format: 1
+format: 2
 seed: 1
 network: {plmn: 999-70, slices: [\"1\"]}
 radio: {environment: urban_macro}
@@ -26,7 +26,6 @@ groups:
     count: 1
     first_supi: imsi-999700000000001
     gnbs: [west, east]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 1s
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 200km/h}
     traffic:
@@ -34,10 +33,10 @@ groups:
       timing: steady
       uplink: {packets: 1, octets: 60}
       downlink: {packets: 1, octets: 60}
-timeline: []
-faults:
-  far: {at: 0s, do: delay, by: 5ms, interface: n6}
-  slow: {at: 0s, do: delay, by: 20ms, interface: radio}
+timeline:
+  start: {at: 1s, who: car, do: register}
+  far: {at: 0s, do: delay, by: 5ms, who: {interface: n6}}
+  slow: {at: 0s, do: delay, by: 20ms, who: {interface: radio}}
 capture: {interfaces: [xn], tables: [parquet, jsonl]}
 stop: {at: 30s}
 ";
