@@ -203,7 +203,7 @@ async fn stream(
     message: &StreamEventsRequest,
 ) -> Result<Streaming<Bytes>, Status> {
     client.ready().await.unwrap();
-    let path = format!("/{SERVICE}/StreamEvents").parse().unwrap();
+    let path = format!("/{SERVICE}/StreamLabeledEvents").parse().unwrap();
     let request = request(message.encode_to_vec(), Some(TOKEN));
     let answers = client.server_streaming(request, path, Octets).await;
     answers.map(Response::into_inner)

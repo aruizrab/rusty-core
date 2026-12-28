@@ -16,6 +16,9 @@ says how a new section is made.
 - Runs of the [control API](docs/control-api.md#calls) can be recorded, from their start or from any moment on, with the new calls
   `StartRecording` and `StopRecording`. The [configuration](docs/control-api.md#configuration) of `serve` says where, and how much
   that may take.
+- **Breaking:** `StreamEvents` of the control API no longer has what the scenario does, such as injected faults, nor labels. The new
+  call `StreamLabeledEvents` has everything that `StreamEvents` had. So whoever tests an agent can
+  [keep the truth from it](docs/control-api.md#hiding-the-truth-from-an-agent).
 - A run to which somebody added phones or faults through the control API can be recorded: save it, then use `restore` or
   `fork`, or `Core.record` in a browser. [The dataset](docs/datasets.md#runs-that-somebody-changed) has everything that was added.
 - `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.

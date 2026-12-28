@@ -207,7 +207,7 @@ fn events(control: &Control, run: &str) -> Vec<u64> {
         ..StreamEventsRequest::default()
     };
     let mut stream = control
-        .subscribe("StreamEvents", &request.encode_to_vec())
+        .subscribe("StreamLabeledEvents", &request.encode_to_vec())
         .unwrap();
     let mut events = Vec::new();
     while let rusty_core_control::Next::Answer(answer) = control.next(&mut stream).unwrap() {

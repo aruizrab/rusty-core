@@ -2,8 +2,10 @@
 //!
 //! `docs/datasets.md` describes the columns. Each format has the same rows.
 
+mod apparent;
 mod jsonl;
 mod labels;
+mod open;
 pub(crate) mod parquet;
 
 use std::borrow::Cow;
@@ -26,6 +28,7 @@ use rusty_core_setup::{Antenna, Change, Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use self::apparent::{Apparent, Appearance};
 use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
 use crate::node_name;
 use crate::private::Names;

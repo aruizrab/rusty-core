@@ -1,0 +1,104 @@
+//! What can still cause something.
+
+use std::collections::BTreeMap;
+
+use rusty_core_node::{FaultEffect, NodeId};
+use rusty_core_setup::Message;
+
+/// Something to know about each event that can still cause others: messages under way, timers that
+/// are set, and faults that struck one of them. It forgets an event once nothing can follow from it.
+#[derive(Clone)]
+pub(super) struct Open<T> {
+    known: BTreeMap<u64, Known<T>>,
+    /// Events that cause no more once the next input is handled. A copy of a message can still
+    /// name them until then, although a later fault struck the original.
+    ending: Vec<u64>,
+}
+
+#[derive(Clone)]
+struct Known<T> {
+    value: T,
+    /// For a timer and the start of a node, whose it is. It is gone if that node restarts.
+    only_for: Option<NodeId>,
+}
+
+impl<T> Default for Open<T> {
+    fn default() -> Self {
+        Self {
+            known: BTreeMap::new(),
+            ending: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> Open<T> {
+    pub(super) fn get(&self, id: u64) -> Option<T> {
+        self.known.get(&id).map(|known| known.value)
+    }
+
+    /// A message was sent. Events about which there is nothing to know are left out.
+    pub(super) fn sent(&mut self, id: u64, value: Option<T>) {
+        self.remember(id, value, None);
+    }
+
+    pub(super) fn timer_set(&mut self, id: u64, value: Option<T>, node: NodeId) {
+        self.remember(id, value, Some(node));
+    }
+
+    /// A node got an input. Each message arrives once, and each timer expires once.
+    pub(super) fn arrived(&mut self, cause: Option<u64>) {
+        self.forget(cause);
+        for id in std::mem::take(&mut self.ending) {
+            self.forget(Some(id));
+        }
+    }
+
+    /// The event causes nothing more.
+    pub(super) fn forget(&mut self, id: Option<u64>) {
+        if let Some(id) = id {
+            self.known.remove(&id);
+        }
+    }
+
+    /// `value` is what to know about the fault.
+    pub(super) fn struck(
+        &mut self,
+        (id, value): (u64, Option<T>),
+        cause: Option<u64>,
+        node: NodeId,
+        effect: &FaultEffect<'_, Message>,
+    ) {
+        match effect {
+            FaultEffect::Dropped => self.ending.extend(cause),
+            FaultEffect::Delayed { .. } | FaultEffect::Changed(_) => {
+                self.remember(id, value, None);
+                self.ending.extend(cause);
+            }
+            // The original still arrives with the same cause.
+            FaultEffect::Duplicated { .. } => self.remember(id, value, None),
+            FaultEffect::LostUnderWay { request, .. } => {
+                self.forget(Some(request.as_u64()));
+            }
+            FaultEffect::Disconnected { .. } => {
+                self.remember(id, value, None);
+                self.ending.push(id);
+            }
+            FaultEffect::Restarted => {
+                // Its timers are gone without a word, and a start that is still to come.
+                self.known.retain(|_, known| known.only_for != Some(node));
+                self.remember(id, value, Some(node));
+            }
+        }
+    }
+
+    fn remember(&mut self, id: u64, value: Option<T>, only_for: Option<NodeId>) {
+        if let Some(value) = value {
+            self.known.insert(id, Known { value, only_for });
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn ids(&self) -> impl ExactSizeIterator<Item = &u64> {
+        self.known.keys()
+    }
+}

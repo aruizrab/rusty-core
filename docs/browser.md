@@ -48,7 +48,7 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
 ```
 
 - **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
-  for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
+  for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents` and `StreamLabeledEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
   make from the definition. Here it is that of [Protobuf-ES](https://github.com/bufbuild/protobuf-es), as in the
   [console](../console/src/core).

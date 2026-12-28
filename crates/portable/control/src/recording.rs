@@ -80,7 +80,7 @@ pub enum State {
 pub struct Recorded {
     /// The hash of its manifest.
     pub sha256: String,
-    /// Why it is not valid.
+    /// Why it is not valid, without what its scenario does, which not everybody may know.
     pub invalid: Vec<String>,
     /// How large it is.
     pub octets: u64,

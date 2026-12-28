@@ -51,6 +51,7 @@ use private::Privacy;
 use sctp::Protocol;
 use start::Start;
 pub use tables::Needed;
+pub use tables::{Apparent, Appearance};
 pub use tables::{Content, INTERFACES, KINDS, Row, Rows};
 use tables::{Sent, Tables};
 use validation::{Captured, Lost, Seen};
@@ -121,6 +122,8 @@ pub struct Dataset<W> {
     pub checksum: String,
     /// Why the dataset is not valid, as `validation.json` says. Empty if it is.
     pub problems: Vec<String>,
+    /// The same for somebody who may not know what the scenario does, such as its faults.
+    pub apparent_problems: Vec<String>,
 }
 
 impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
@@ -424,6 +427,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             files: self.files,
             checksum: entry.into_sha256(),
             problems: report.problems(),
+            apparent_problems: report.apparent_problems(),
         })
     }
 
