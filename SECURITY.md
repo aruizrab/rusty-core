@@ -21,6 +21,16 @@ A flaw in a 3GPP specification itself should go to
 [GSMA's disclosure program](https://www.gsma.com/solutions-and-impact/technologies/security/gsma-coordinated-vulnerability-disclosure-programme/).
 Tell us as well if this implementation is affected.
 
+## How a fix gets out
+
+Until its advisory is published, the fix is made in the
+[temporary private fork](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-repository-security-vulnerability)
+of the draft advisory. The maintainer creates it and decides who works there. No checks run in it, so run those of
+[CONTRIBUTING.md](CONTRIBUTING.md) on your own machine.
+
+The maintainer also decides when the fix is merged into `main`, which makes it public. The release and the advisory
+should follow right after that, because everybody can read the fix from then on.
+
 ## Supported versions
 
 A major version gets security fixes until the next major version is released, and all of
