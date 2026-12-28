@@ -129,6 +129,17 @@ fn tunnel(address: &[u8], teid: [u8; 4]) -> UPTransportLayerInformation<'static>
 fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
     use PreEmptionCapability::{may_trigger_pre_emption, shall_not_trigger_pre_emption};
     use PreEmptionVulnerability::{not_pre_emptable, pre_emptable};
+    // Only flow 63 has a guaranteed rate, and the other one ignores it.
+    let guaranteed = |is_dropped: bool| GBRQosInformation {
+        maximum_flow_bit_rate_dl: BitRate(128_000),
+        maximum_flow_bit_rate_ul: BitRate(129_000),
+        guaranteed_flow_bit_rate_dl: BitRate(64_000),
+        guaranteed_flow_bit_rate_ul: BitRate(65_000),
+        notification_control: is_dropped.then_some(NotificationControl::notification_requested),
+        maximum_packet_loss_rate_dl: is_dropped.then_some(PacketLossRate(1000)),
+        maximum_packet_loss_rate_ul: is_dropped.then_some(PacketLossRate(0)),
+        ie_extensions: None,
+    };
     let parameters = |five_qi, level, capability, vulnerability| QosFlowLevelQosParameters {
         qos_characteristics: QosCharacteristics::nonDynamic5QI(NonDynamic5QIDescriptor {
             five_qi: FiveQI(five_qi),
@@ -143,7 +154,7 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
             pre_emption_vulnerability: vulnerability,
             ie_extensions: None,
         },
-        gbr_qos_information: None,
+        gbr_qos_information: (dropped || five_qi == 254).then(|| guaranteed(dropped)),
         reflective_qos_attribute: dropped.then_some(ReflectiveQosAttribute::subject_to),
         additional_qos_flow_information: dropped
             .then_some(AdditionalQosFlowInformation::more_likely),

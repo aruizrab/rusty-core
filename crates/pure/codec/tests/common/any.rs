@@ -17,7 +17,7 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap,
     sbi::Challenge,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType, SscMode},
     xnap,
 };
 use rusty_core_types::{
@@ -146,7 +146,20 @@ fn ambr(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = Ambr>
 
 /// Any rate that NGAP can say, short and long ones.
 fn ngap_ambr() -> impl Strategy<Value = Ambr> {
-    ambr((0..42_u32, 0..=BitRate::MAX.get()).prop_map(|(shift, rate)| rate >> shift))
+    ambr(ngap_rate())
+}
+
+fn ngap_rate() -> impl Strategy<Value = u64> + Clone {
+    (0..42_u32, 0..=BitRate::MAX.get()).prop_map(|(shift, rate)| rate >> shift)
+}
+
+fn flow_rates(rate: impl Strategy<Value = u64> + Clone) -> impl Strategy<Value = FlowRates> {
+    (ambr(rate.clone()), ambr(rate)).prop_map(|(guaranteed, maximum)| FlowRates {
+        guaranteed_downlink: guaranteed.downlink,
+        guaranteed_uplink: guaranteed.uplink,
+        maximum_downlink: maximum.downlink,
+        maximum_uplink: maximum.uplink,
+    })
 }
 
 fn suci() -> impl Strategy<Value = Suci> {
@@ -278,8 +291,14 @@ pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupReque
         may_preempt,
         preemptable,
     });
-    let flow =
-        (flow(0), five_qi(), arp).prop_map(|(id, five_qi, arp)| ngap::QosFlow { id, five_qi, arp });
+    let flow = (flow(0), five_qi(), of(flow_rates(ngap_rate())), arp).prop_map(
+        |(id, five_qi, rates, arp)| ngap::QosFlow {
+            id,
+            five_qi,
+            rates: rates.filter(|_| !five_qi.has_no_guaranteed_rate()),
+            arp,
+        },
+    );
     (of(ngap_ambr()), tunnel(), session_type(), vec(flow, 1..=64)).prop_map(
         |(ambr, uplink, session_type, flows)| ngap::SetupRequestTransfer {
             ambr,
@@ -1319,14 +1338,27 @@ fn qos_rules() -> impl Strategy<Value = Vec<sm::QosRule>> {
 
 /// Rates that NAS can say, as counts of the units 1 kbit/s, 4 kbit/s and so on up to 1 Gbit/s.
 fn nas_ambr() -> impl Strategy<Value = Ambr> {
+    ambr(nas_rate())
+}
+
+fn nas_rate() -> impl Strategy<Value = u64> + Clone {
     let units = [1_000, 4_000, 16_000, 256_000, 1_000_000, 64_000_000];
-    ambr((0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit))
+    (0..=62_500_u64, select(Vec::from(units))).prop_map(|(count, unit)| count * unit)
 }
 
 fn flow_description() -> impl Strategy<Value = sm::FlowDescription> {
-    let five_qi =
-        five_qi().prop_filter("not implemented", |five_qi| !five_qi.has_guaranteed_rate());
-    (flow(1), five_qi).prop_map(|(flow, five_qi)| sm::FlowDescription { flow, five_qi })
+    let rates = flow_rates(nas_rate()).prop_filter("no maximum", |rates| {
+        rates.maximum_downlink.get() > 0 || rates.maximum_uplink.get() > 0
+    });
+    (flow(1), five_qi(), rates, any::<bool>()).prop_map(|(flow, five_qi, rates, has_rates)| {
+        let has_rates = five_qi.has_guaranteed_rate() || has_rates;
+        let rates = (has_rates && !five_qi.has_no_guaranteed_rate()).then_some(rates);
+        sm::FlowDescription {
+            flow,
+            five_qi,
+            rates,
+        }
+    })
 }
 
 fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
@@ -1364,7 +1396,12 @@ fn accept() -> impl Strategy<Value = sm::EstablishmentAccept> {
                     let guaranteed = FiveQi::new(flow.get()).unwrap().has_guaranteed_rate();
                     if guaranteed && described.insert(flow) {
                         let five_qi = FiveQi::new(9).unwrap();
-                        flows.push(sm::FlowDescription { flow, five_qi });
+                        let rates = None;
+                        flows.push(sm::FlowDescription {
+                            flow,
+                            five_qi,
+                            rates,
+                        });
                     }
                 }
                 sm::EstablishmentAccept {
@@ -1387,10 +1424,27 @@ fn ssc_mode() -> impl Strategy<Value = SscMode> {
 }
 
 fn flow_change() -> impl Strategy<Value = sm::FlowChange> {
+    let rate = || of(nas_rate().prop_map(|rate| BitRate::new(rate).unwrap()));
+    let parameters = (of(five_qi()), rate(), rate(), rate(), rate());
+    let parameters = parameters.prop_map(
+        |(five_qi, guaranteed_downlink, guaranteed_uplink, maximum_downlink, maximum_uplink)| {
+            sm::FlowParameters {
+                five_qi,
+                guaranteed_downlink,
+                guaranteed_uplink,
+                maximum_downlink,
+                maximum_uplink,
+            }
+        },
+    );
+    let zero = |rate: Option<BitRate>| rate.is_some_and(|rate| rate.get() == 0);
+    let parameters = parameters.prop_filter("no maximum", move |all| {
+        !(zero(all.maximum_downlink) && zero(all.maximum_uplink))
+    });
     prop_oneof![
+        (flow(1), parameters).prop_map(|(flow, all)| sm::FlowChange::Extend(flow, all)),
         flow_description().prop_map(sm::FlowChange::Create),
         flow_description().prop_map(sm::FlowChange::Modify),
-        flow(1).prop_map(sm::FlowChange::Keep),
         flow(1).prop_map(sm::FlowChange::Delete),
     ]
 }

@@ -94,8 +94,9 @@
 //!   the update (§5.5.1.3.7 l). Both are issue #401.
 //! - It asks only for new sessions, not for changes, but follows those of the network. If the
 //!   network refuses a type of session or asks the phone to open one again, it waits for the
-//!   next command. It refuses a flow besides the default one in a session of unstructured data,
-//!   which it should accept and then ask to delete (TS 24.501 §6.3.2.4 a, case 16, issue #158).
+//!   next command. In two cases it refuses a change that it should accept, and then ask to delete a
+//!   flow (issue #158): a flow besides the default one in a session of unstructured data (TS 24.501
+//!   §6.3.2.4 a, case 16), and one that lacks a guaranteed rate next to a valid one (b, case 8).
 //! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
 //!   for, and does not notice when traffic that it asked for is lost.
 //! - It cannot tell the flow of a packet if a rule of the network looks into packets.
