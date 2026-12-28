@@ -21,7 +21,7 @@ for module in lib/libcrc32c net/ipv4/udp_tunnel net/ipv6/ip6_udp_tunnel net/sctp
 done
 # The cache of CI keeps the directories of target/, but not files that Cargo doesn't know.
 if ! ls "${files[@]}" >/dev/null 2>&1; then
-  (cd "$SCTP_VM" && apt-get download "linux-image-$kernel" "linux-modules-$kernel")
+  (cd "$SCTP_VM" && "$OLDPWD/scripts/apt-get.sh" download "linux-image-$kernel" "linux-modules-$kernel")
   rm -rf "$SCTP_VM/unpacked" "${SCTP_VM:?}/$kernel"
   for package in "$SCTP_VM"/linux-*"$kernel"_*.deb; do
     dpkg -x "$package" "$SCTP_VM/unpacked"
