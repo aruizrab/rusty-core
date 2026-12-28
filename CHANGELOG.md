@@ -82,6 +82,8 @@ says how a new section is made.
   area that has it.
 - A data session in a slice that a phone lost ends at once, also if the phone updates its registration twice in a row.
   Before, the phone could keep it for 16 seconds, and got no answer in it.
+- A phone that asks for service while it is handed over learns which slices changed meanwhile. If it does that or updates its
+  registration then, its gNB learns a new rate limit too. Before, both waited for the next change.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
