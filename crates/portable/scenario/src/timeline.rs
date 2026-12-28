@@ -187,6 +187,8 @@ pub struct NamedStep {
     /// Whether what it does says itself that something strikes or misbehaves. Otherwise, the step
     /// is all that says so.
     pub shows_itself: bool,
+    /// As [`Step::interferes`].
+    pub interferes: bool,
 }
 
 impl Step {
@@ -242,6 +244,7 @@ impl Scenario {
         let steps = steps.map(|(name, step)| NamedStep {
             name: name.to_string(),
             fault: step.fault,
+            interferes: step.interferes(),
             shows_itself: step.interferes()
                 || matches!(
                     step.what,
