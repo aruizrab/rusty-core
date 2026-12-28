@@ -201,14 +201,14 @@ there. An attack at one certain moment is a step.
 
 How the 5G part of a phone tries again is fixed by 3GPP and the same for all
 ([#720](https://github.com/aruizrab/rusty-core/issues/720) lists the clauses). The app on top is free. `on_failure`
-names a reaction, or takes one and changes values: `{like: stubborn, first_wait: 10s}`.
+names a reaction, or takes one and changes values: `{like: stubborn, answer_within: 10s}`.
 
 | Key | Says | `patient` | `stubborn` | `broken` |
 |---|---|---|---|---|
 | `answer_within` | How long the app waits for an answer | 10s* | 5s [b] | 10s* |
 | `first_wait` | Time from then until it tries again | 1s [a] | 0s [b] | 50s [c] |
 | `grows_by` | What each further wait is multiplied by | 2* | 1 | 1 |
-| `longest_wait` | The wait does not grow beyond this | 128s [a] | 0s | 50s |
+| `longest_wait` | The wait does not grow beyond this. Never less than `first_wait` | 128s [a] | 0s | 50s |
 | `random_part` | Share of each wait that is random, from nothing up to all of this part | `"50%"`* | `"0%"` | `"0%"` |
 | `tries` | How often it tries before it gives up | 10* | `unlimited` | `unlimited` |
 | `rest_for` | How long it then sends nothing in this stream, before it goes on with the planned bursts | 15m* | | |
@@ -226,8 +226,9 @@ asks every 5 seconds and `broken` restarts every minute: one wait for the answer
 - **Only a stream with `uplink` and `downlink` notices a failure**, because only it waits for an answer. Each burst
   waits for its own, and bursts can overlap. Once one has waited too long, the stream fails: its planned bursts are
   not sent, and only the new tries are. Any answer from the host ends that, also a late one.
-- **A failure ends with the stream.** When the turn or the data session ends, or a step hides the turn, the app stops
-  trying. What comes next begins without a memory of it, except that a modem that is just restarting still registers.
+- **A failure ends with the stream.** When the turn ends, a step hides it, or the data session ends for another reason
+  than the reaction itself, the app stops trying. What comes next begins without a memory of it, except that a modem
+  that is just restarting still registers.
 - **`send_again` repeats the burst that failed.** `reopen_session` closes the data session and opens it again first.
   `restart_modem` drops everything without a word and registers again first. Both then send the burst as soon as the
   session is open, and the stream does not start over.
