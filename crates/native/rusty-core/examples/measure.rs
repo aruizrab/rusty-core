@@ -30,6 +30,9 @@ Usage: measure <command>
   phones <count>              Register phones and open a data session for each,
                               without looking at what happens
   phones <count> <directory>  The same, and record everything in a new directory
+  moving <count>              The same as the first, with phones that walk around and
+                              measure all cells five times per second
+  moving <count> <directory>  The same, and record everything in a new directory
   concealment <how> <count>   The first, with another way for phones to hide their
                               identity: none, profile_a or profile_b
   messages <count>            Count the messages and events of the same run
@@ -49,10 +52,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["phones", count] => count_from(count).and_then(|count| phones(count, DEFAULT, None)),
-        ["concealment", how, count] => count_from(count).and_then(|count| phones(count, how, None)),
-        ["phones", count, directory] => {
-            count_from(count).and_then(|count| phones(count, DEFAULT, Some(Path::new(directory))))
+        [what @ ("phones" | "moving"), count] => {
+            count_from(count).and_then(|count| phones(count, DEFAULT, what == "moving", None))
+        }
+        [what @ ("phones" | "moving"), count, directory] => count_from(count).and_then(|count| {
+            let directory = Some(Path::new(directory));
+            phones(count, DEFAULT, what == "moving", directory)
+        }),
+        ["concealment", how, count] => {
+            count_from(count).and_then(|count| phones(count, how, false, None))
         }
         ["messages", count] => count_from(count).and_then(messages),
         ["scheduler", nodes] => count_from(nodes).and_then(scheduler),
@@ -83,7 +91,10 @@ fn count_from(argument: &str) -> Result<NonZeroU32> {
 ///
 /// They arrive at random times during almost the whole run, because the target is about a
 /// steady rate and not about all phones at once.
-fn scenario(phones: NonZeroU32, concealment: &str, capture: bool) -> String {
+///
+/// If they move, the gNBs are 500 m apart in ten columns and five rows, and the phones walk
+/// between them.
+fn scenario(phones: NonZeroU32, concealment: &str, moving: bool, capture: bool) -> String {
     let mut yaml = format!(
         "\
 format: 1
@@ -97,19 +108,30 @@ gnbs:
     );
     let mut names = Vec::new();
     for number in 1..=GNBS {
+        let place = if moving {
+            let (column, row) = ((number - 1) % 10, (number - 1) / 10);
+            format!(", position: {{x: {}, y: {}}}", column * 500, row * 500)
+        } else {
+            String::new()
+        };
         writeln!(
             yaml,
-            "  gnb-{number}: {{id: {number:06x}/24, tracking_area: \"000001\"}}"
+            "  gnb-{number}: {{id: {number:06x}/24, tracking_area: \"000001\"{place}}}"
         )
         .expect("writing to a string cannot fail");
         names.push(format!("gnb-{number}"));
     }
     let (names, arrivals) = (names.join(", "), SECONDS - 3);
     let interfaces = if capture { "n1, n2, n3, n4" } else { "" };
+    let (radio, mobility) = if moving {
+        ("radio: {environment: urban_macro}\n", MOBILITY)
+    } else {
+        ("", "")
+    };
     write!(
         yaml,
         "\
-phones: {{}}
+{radio}phones: {{}}
 groups:
   phones:
     count: {phones}
@@ -117,7 +139,7 @@ groups:
     gnbs: [{names}]
     arrival: {{start: 1s, pattern: random, within: {arrivals}s}}
     open_session_after: 500ms
-timeline: []
+{mobility}timeline: []
 capture: {{interfaces: [{interfaces}], export_keys: {capture}, tables: [parquet, jsonl]}}
 stop: {{at: {SECONDS}s}}
 "
@@ -126,9 +148,22 @@ stop: {{at: {SECONDS}s}}
     yaml
 }
 
+/// People who walk around in the whole network.
+const MOBILITY: &str = "    mobility:
+      model: random_waypoint
+      area: {from: {x: 0, y: 0}, to: {x: 4500, y: 2000}}
+      speed: 5km/h
+      pause: 10s
+";
+
 /// Time and memory of a run. What is not measured is the time to end the process.
-fn phones(count: NonZeroU32, concealment: &str, directory: Option<&Path>) -> Result<Value> {
-    let yaml = scenario(count, concealment, directory.is_some());
+fn phones(
+    count: NonZeroU32,
+    concealment: &str,
+    moving: bool,
+    directory: Option<&Path>,
+) -> Result<Value> {
+    let yaml = scenario(count, concealment, moving, directory.is_some());
     let started = Instant::now();
     let (scenario, mut simulation) = prepare(&yaml)?;
     let setup = started.elapsed();
@@ -147,6 +182,7 @@ fn phones(count: NonZeroU32, concealment: &str, directory: Option<&Path>) -> Res
     let phones = f64::from(count.get());
     Ok(json!({
         "measured": if directory.is_some() { "phones, all recorded" } else { "phones" },
+        "moving": moving,
         "phones": count,
         "gnbs": GNBS,
         "concealment": concealment,
@@ -235,7 +271,7 @@ fn rounded(value: f64) -> f64 {
 
 /// Counts what happens. This makes a run slower, so nothing is timed.
 fn messages(count: NonZeroU32) -> Result<Value> {
-    let (_, mut simulation) = prepare(&scenario(count, DEFAULT, false))?;
+    let (_, mut simulation) = prepare(&scenario(count, DEFAULT, false, false))?;
     let mut counts = Counts::default();
     simulation.sim.run_until(end(), &mut counts);
     check(&simulation)?;

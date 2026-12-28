@@ -26,17 +26,6 @@ pub enum Environment {
     UrbanMicro,
 }
 
-/// Between a cell and a place.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Path {
-    /// Distance on the ground, in meters.
-    pub(crate) ground: f64,
-    /// Height of the cell's antenna, in meters.
-    pub(crate) height: f64,
-    /// Frequency in GHz.
-    pub(crate) frequency: f64,
-}
-
 /// What an obstacle, or its absence, does to the signal.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Loss {
@@ -102,17 +91,99 @@ impl Environment {
         }
     }
 
-    /// Table 7.4.1-1.
-    pub(crate) fn loss(self, path: Path, line_of_sight: bool) -> Loss {
-        let path = Path {
-            ground: path.ground.max(10.0),
-            ..path
+    /// The distance in whole meters from which on the [chance](Self::chance_of_sight) is at most
+    /// this one, which gets smaller with the distance.
+    pub(crate) fn distance_of_chance(self, chance: f64) -> u32 {
+        let (mut near, mut far) = (0, u32::MAX);
+        while near < far {
+            let middle = near.midpoint(far);
+            if self.chance_of_sight(f64::from(middle)) > chance {
+                near = middle + 1;
+            } else {
+                far = middle;
+            }
+        }
+        far
+    }
+}
+
+/// The path loss of one cell, Table 7.4.1-1. What does not depend on the distance is worked out
+/// once, because phones ask often.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PathLoss {
+    environment: Environment,
+    /// How much higher the antenna of the cell is than that of a phone, in meters.
+    rise: f64,
+    /// In GHz.
+    frequency: f64,
+    /// The distance in meters beyond which a signal in line of sight gets weaker faster.
+    bend: f64,
+    /// The terms without distance in line of sight before the bend. Zero in the country.
+    clear: f64,
+    /// In a city what the path loss after the bend has less, in the country that at the bend.
+    after_bend: f64,
+    /// The first terms without line of sight, and the factor of the distance.
+    blocked: (f64, f64),
+    /// The term with the frequency without line of sight.
+    blocked_frequency: f64,
+}
+
+impl PathLoss {
+    /// Of a cell with this height in meters and frequency in GHz.
+    pub(crate) fn new(environment: Environment, height: f64, frequency: f64) -> Self {
+        let hertz = frequency * 1.0e9;
+        let rise = height - PHONE_HEIGHT;
+        let logarithm = log10(frequency);
+        let city = |start: f64, after_bend: f64, blocked, factor: f64| {
+            // Note 1: at the height of our phones, the environment is always 1 m high.
+            let bend = 4.0 * (height - 1.0) * (PHONE_HEIGHT - 1.0) * hertz / LIGHT;
+            Self {
+                environment,
+                rise,
+                frequency,
+                bend,
+                clear: start + 20.0 * logarithm,
+                after_bend: after_bend * log10(bend * bend + rise * rise),
+                // The terms for the height of the phone are zero at 1.5 m.
+                blocked,
+                blocked_frequency: factor * logarithm,
+            }
         };
-        let clear = self.clear(path);
+        match environment {
+            Environment::UrbanMacro => city(28.0, 9.0, (13.54, 39.08), 20.0),
+            Environment::UrbanMicro => city(32.4, 9.5, (22.4, 35.3), 21.3),
+            Environment::RuralMacro => {
+                // Note 5.
+                let bend = 2.0 * PI * height * PHONE_HEIGHT * hertz / LIGHT;
+                let ratio = BUILDINGS / height;
+                let height = log10(height);
+                let blocked = 161.04 - 7.1 * log10(STREETS) + 7.5 * log10(BUILDINGS)
+                    - (24.37 - 3.7 * ratio * ratio) * height;
+                Self {
+                    environment,
+                    rise,
+                    frequency,
+                    bend,
+                    clear: 0.0,
+                    after_bend: clear_in_the_country(bend, frequency),
+                    blocked: (blocked, 43.42 - 3.1 * height),
+                    blocked_frequency: 20.0 * logarithm,
+                }
+            }
+        }
+    }
+
+    /// At this distance on the ground in meters.
+    pub(crate) fn at(&self, ground: f64, line_of_sight: bool) -> Loss {
+        let ground = ground.max(10.0);
+        // Distance between the antennas, §7.4.1.
+        let direct = sqrt(ground * ground + self.rise * self.rise);
+        let logarithm = log10(direct);
+        let clear = self.clear(ground, direct, logarithm);
         if line_of_sight {
             return clear;
         }
-        let (blocked, shadow) = self.blocked(path);
+        let (blocked, shadow) = self.blocked(logarithm);
         Loss {
             path_loss: clear.path_loss.max(blocked),
             shadow,
@@ -120,74 +191,38 @@ impl Environment {
     }
 
     /// In line of sight.
-    fn clear(self, path: Path) -> Loss {
-        let Path {
-            ground,
-            height,
-            frequency,
-        } = path;
-        let hertz = frequency * 1.0e9;
-        let direct = path.direct();
-        // Note 1: at the height of our phones, the environment is always 1 m high.
-        let bend = 4.0 * (height - 1.0) * (PHONE_HEIGHT - 1.0) * hertz / LIGHT;
-        let city = |start: f64, slope: f64, after_bend: f64| {
-            let near = start + 20.0 * log10(frequency);
-            let path_loss = if ground <= bend {
-                near + slope * log10(direct)
+    fn clear(&self, ground: f64, direct: f64, logarithm: f64) -> Loss {
+        let is_near = ground <= self.bend;
+        let city = |slope: f64| {
+            let path_loss = if is_near {
+                self.clear + slope * logarithm
             } else {
-                let rise = height - PHONE_HEIGHT;
-                near + 40.0 * log10(direct) - after_bend * log10(bend * bend + rise * rise)
+                self.clear + 40.0 * logarithm - self.after_bend
             };
-            Loss {
-                path_loss,
-                shadow: 4.0,
-            }
+            (path_loss, 4.0)
         };
-        match self {
-            Self::UrbanMacro => city(28.0, 22.0, 9.0),
-            Self::UrbanMicro => city(32.4, 21.0, 9.5),
-            Self::RuralMacro => {
-                // Note 5.
-                let bend = 2.0 * PI * height * PHONE_HEIGHT * hertz / LIGHT;
-                let growth = libm::pow(BUILDINGS, 1.72);
-                let near = |distance: f64| {
-                    20.0 * log10(40.0 * PI * distance * frequency / 3.0)
-                        + (0.03 * growth).min(10.0) * log10(distance)
-                        - (0.044 * growth).min(14.77)
-                        + 0.002 * log10(BUILDINGS) * distance
-                };
-                if ground <= bend {
-                    Loss {
-                        path_loss: near(direct),
-                        shadow: 4.0,
-                    }
-                } else {
-                    Loss {
-                        path_loss: near(bend) + 40.0 * log10(direct / bend),
-                        shadow: 6.0,
-                    }
-                }
+        let (path_loss, shadow) = match self.environment {
+            Environment::UrbanMacro => city(22.0),
+            Environment::UrbanMicro => city(21.0),
+            Environment::RuralMacro if is_near => {
+                (clear_in_the_country(direct, self.frequency), 4.0)
             }
-        }
+            Environment::RuralMacro => (self.after_bend + 40.0 * log10(direct / self.bend), 6.0),
+        };
+        Loss { path_loss, shadow }
     }
 
     /// Without line of sight: the path loss, unless that of [`clear`](Self::clear) is higher, and
     /// the shadow.
-    fn blocked(self, path: Path) -> (f64, f64) {
-        let direct = log10(path.direct());
-        let frequency = log10(path.frequency);
-        match self {
-            // The terms for the height of the phone are zero at 1.5 m in both.
-            Self::UrbanMacro => (13.54 + 39.08 * direct + 20.0 * frequency, 6.0),
-            Self::UrbanMicro => (22.4 + 35.3 * direct + 21.3 * frequency, 7.82),
-            Self::RuralMacro => {
-                let height = log10(path.height);
-                let ratio = BUILDINGS / path.height;
+    fn blocked(&self, logarithm: f64) -> (f64, f64) {
+        let (start, slope) = self.blocked;
+        let city = start + slope * logarithm + self.blocked_frequency;
+        match self.environment {
+            Environment::UrbanMacro => (city, 6.0),
+            Environment::UrbanMicro => (city, 7.82),
+            Environment::RuralMacro => {
                 let phone = log10(11.75 * PHONE_HEIGHT);
-                let path_loss = 161.04 - 7.1 * log10(STREETS) + 7.5 * log10(BUILDINGS)
-                    - (24.37 - 3.7 * ratio * ratio) * height
-                    + (43.42 - 3.1 * height) * (direct - 3.0)
-                    + 20.0 * frequency
+                let path_loss = start + slope * (logarithm - 3.0) + self.blocked_frequency
                     - (3.2 * phone * phone - 4.97);
                 (path_loss, 8.0)
             }
@@ -195,12 +230,14 @@ impl Environment {
     }
 }
 
-impl Path {
-    /// Distance between the antennas in meters, §7.4.1.
-    fn direct(self) -> f64 {
-        let rise = self.height - PHONE_HEIGHT;
-        sqrt(self.ground * self.ground + rise * rise)
-    }
+/// The path loss of `RMa` in line of sight before the bend, at this distance in meters and
+/// frequency in GHz.
+fn clear_in_the_country(distance: f64, frequency: f64) -> f64 {
+    let growth = libm::pow(BUILDINGS, 1.72);
+    20.0 * log10(40.0 * PI * distance * frequency / 3.0)
+        + (0.03 * growth).min(10.0) * log10(distance)
+        - (0.044 * growth).min(14.77)
+        + 0.002 * log10(BUILDINGS) * distance
 }
 
 #[cfg(test)]
@@ -225,13 +262,10 @@ mod tests {
             (UrbanMicro, 2000.0, 3.5, 131.1938, 150.5151),
             (UrbanMicro, 150.0, 28.0, 107.0557, 130.0651),
         ] {
-            let path = Path {
-                ground,
-                height: f64::from(environment.antenna_height()),
-                frequency,
-            };
+            let height = f64::from(environment.antenna_height());
+            let loss = PathLoss::new(environment, height, frequency);
             for (line_of_sight, expected) in [(true, clear), (false, blocked)] {
-                let found = environment.loss(path, line_of_sight).path_loss;
+                let found = loss.at(ground, line_of_sight).path_loss;
                 assert!(
                     (found - expected).abs() < 1e-4,
                     "{environment:?} at {ground} m: {found} instead of {expected}"
@@ -242,14 +276,8 @@ mod tests {
 
     #[test]
     fn a_phone_below_the_antenna_loses_as_much_as_at_ten_meters() {
-        let loss = |ground| {
-            let path = Path {
-                ground,
-                height: 25.0,
-                frequency: 3.5,
-            };
-            Environment::UrbanMacro.loss(path, true).path_loss
-        };
+        let cell = PathLoss::new(Environment::UrbanMacro, 25.0, 3.5);
+        let loss = |ground| cell.at(ground, true).path_loss;
         assert!((loss(0.0) - loss(10.0)).abs() < 1e-9);
     }
 

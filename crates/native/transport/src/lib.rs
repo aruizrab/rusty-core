@@ -70,6 +70,9 @@ pub struct Settings {
 pub enum Report {
     /// To an association.
     Event(Event),
+    /// A peer was refused, because it asked to be reached at this address but has not shown that
+    /// it has it. Only with the SCTP of the kernel, where `net.sctp.addip_enable` is on.
+    Unproven(IpAddr),
     /// To the transport itself. The text is for the log.
     Status(Status),
 }

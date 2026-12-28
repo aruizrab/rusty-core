@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
-    self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_slices, check_tables,
-    present, table_formats, word,
+    self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update,
+    check_slices, check_tables, other_than_usual, present, table_formats, word,
 };
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
 
@@ -40,6 +40,9 @@ pub struct Configuration {
     pub slices: Vec<Snssai>,
     /// Encryption of NAS signaling.
     pub ciphering: Ciphering,
+    /// How often a phone without a connection says that it is still there, if not as often as
+    /// usual.
+    pub periodic_update: Option<Duration>,
     /// Where gNBs connect to the AMF.
     pub n2: N2,
     /// The address at which the UPF gets the packets of gNBs.
@@ -179,6 +182,8 @@ struct NetworkFile {
     slices: Spanned<Vec<Spanned<Snssai>>>,
     #[serde(default, deserialize_with = "word")]
     ciphering: Ciphering,
+    #[serde(default, deserialize_with = "present")]
+    periodic_update: Option<Spanned<Time>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -310,6 +315,7 @@ impl Configuration {
             let message = "`size_limit_mib` has to be at least 1".to_owned();
             problems.add(limit.referenced, message);
         }
+        check_periodic_update(file.network.periodic_update.as_ref(), &mut problems);
         problems.into_result()?;
         Ok(file.into_configuration())
     }
@@ -416,6 +422,7 @@ impl File {
             plmn: self.network.plmn,
             slices,
             ciphering: self.network.ciphering,
+            periodic_update: other_than_usual(self.network.periodic_update),
             n2: N2 {
                 addresses: addresses.unwrap_or_else(|| vec![LOCAL.into()]),
                 sctp: self.n2.sctp,

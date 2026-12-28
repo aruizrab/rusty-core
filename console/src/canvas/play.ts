@@ -3,6 +3,7 @@
 import { batch, computed, type ReadonlySignal, signal } from "@preact/signals";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { neverArrived } from "../run/view.ts";
+import { beginOf } from "./where.ts";
 
 /** How long a message takes to cross the canvas at normal speed, in milliseconds, and how long any other event stays. */
 const MESSAGE = 760;
@@ -23,7 +24,7 @@ export type Moving =
   /** The row happens. The share goes from 0 to 1. */
   | { is: "event"; row: number; share: number };
 
-export type Until = "trouble" | "timer" | "report" | "end" | { nodes: ReadonlySet<number> };
+export type Until = "trouble" | "handover" | "timer" | "report" | "end" | { nodes: ReadonlySet<number> };
 
 export class Play {
   readonly run: Run;
@@ -208,6 +209,10 @@ function matcher(run: Run, until: Until): (row: number) => boolean {
   switch (until) {
     case "trouble":
       return (row) => isTrouble(run, row);
+    case "handover": {
+      const begins = new Set(run.radio?.handovers.map(beginOf));
+      return (row) => begins.has(row);
+    }
     case "timer":
       return (row) => run.kind[row] === kinds.timer_expired;
     case "report":

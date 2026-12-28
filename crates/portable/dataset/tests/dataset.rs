@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const MISBEHAVIOR: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 
 fn without_export() -> String {
@@ -908,6 +909,40 @@ fn each_start_says_the_number_of_the_node() {
         .collect();
     let simulation = Simulation::new(&Scenario::parse(PING).unwrap()).unwrap();
     assert_eq!(started, simulation.names);
+}
+
+/// Whoever draws a run knows from this where the gNBs are, and how strong they are around them.
+#[test]
+fn a_gnb_with_a_place_starts_with_its_antenna() {
+    let (gnbs, rest) = MOVING.split_once("groups:").unwrap();
+    let (_, end) = rest.split_once("timeline:").unwrap();
+    let rows = rows(&record(&format!("{gnbs}timeline:{end}"), ()));
+    let started = rows.iter().filter(|row| row["kind"] == "started");
+    let antennas: BTreeMap<_, _> = started
+        .filter(|row| row["data"].get("antenna").is_some())
+        .map(|row| (row["node"].as_str().unwrap(), &row["data"]["antenna"]))
+        .collect();
+    let names: Vec<_> = antennas.keys().copied().collect();
+    assert_eq!(names, ["east", "middle", "west"]);
+
+    let antenna = antennas["middle"];
+    assert_eq!(antenna["position"], json!({"x": 50_000, "y": 0}));
+    assert_eq!(antenna["height"], 25);
+    let coverage = antenna["coverage"].as_array().unwrap();
+    let reach = |reach: &Value| {
+        (
+            reach["rsrp"].as_i64().unwrap(),
+            reach["distance"].as_i64().unwrap(),
+        )
+    };
+    let found: Vec<_> = coverage.iter().map(reach).collect();
+    // In meters, computed from TR 38.901 §7.4.1 and §7.4.2 with a separate program in Python.
+    let expected = [57, 94, 149, 239, 405, 707];
+    let expected: Vec<_> = (7..)
+        .zip(expected)
+        .map(|(level, meters)| (level * -1000, meters * 100))
+        .collect();
+    assert_eq!(found, expected);
 }
 
 /// Takes the keys from a run that exports them, and looks for them in the same run

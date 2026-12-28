@@ -1,0 +1,20 @@
+# In addition to ../../compose.yaml, for scripts/check-simulators.sh: the core uses its own SCTP, in a virtual machine.
+# Paths begin where the other file is.
+
+services:
+  # Only its image is needed, to take the program from.
+  core:
+    profiles: !override [ueransim, packetrusher]
+    scale: 0
+
+  core-for-simulators:
+    build:
+      context: .
+      dockerfile: deploy/core-in-vm/Dockerfile
+      additional_contexts: {core: "service:core"}
+    # The core itself has no right but NET_RAW in there.
+    cap_drop: !reset []
+    cap_add: !override [NET_ADMIN]
+    security_opt: !reset []
+    read_only: false
+    devices: [/dev/kvm, /dev/net/tun]
