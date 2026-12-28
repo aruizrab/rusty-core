@@ -12,6 +12,22 @@ const decoder = new TextDecoder();
 export async function openJsonl(file: File): Promise<Source> {
   const end = await lastTime(file);
   const { events, isExact } = await estimate(file);
+  const each = async <T>(places: number[], read: (line: string) => T): Promise<T[]> => {
+    const found: T[] = [];
+    let start = 0;
+    let bytes = new Uint8Array(0);
+    for (const place of places) {
+      let end = place < start + bytes.length ? bytes.indexOf(NEW_LINE, place - start) : -1;
+      if (end < 0) {
+        start = place;
+        bytes = new Uint8Array(await file.slice(place, place + CHUNK).arrayBuffer());
+        end = bytes.indexOf(NEW_LINE);
+      }
+      const line = end < 0 ? await lineAt(file, place) : decoder.decode(bytes.subarray(place - start, end));
+      found.push(read(line));
+    }
+    return found;
+  };
   return {
     format: "JSONL",
     events,
@@ -36,22 +52,8 @@ export async function openJsonl(file: File): Promise<Source> {
     async content(place) {
       return contentOf(await lineAt(file, place));
     },
-    async data(places) {
-      const found: (string | undefined)[] = [];
-      let start = 0;
-      let bytes = new Uint8Array(0);
-      for (const place of places) {
-        let end = place < start + bytes.length ? bytes.indexOf(NEW_LINE, place - start) : -1;
-        if (end < 0) {
-          start = place;
-          bytes = new Uint8Array(await file.slice(place, place + CHUNK).arrayBuffer());
-          end = bytes.indexOf(NEW_LINE);
-        }
-        const line = end < 0 ? await lineAt(file, place) : decoder.decode(bytes.subarray(place - start, end));
-        found.push(members(line).get("data"));
-      }
-      return found;
-    },
+    data: (places) => each(places, (line) => members(line).get("data")),
+    octets: (places) => each(places, (line) => octetsIn(members(line))),
   };
 }
 
@@ -130,7 +132,7 @@ async function estimate(file: File): Promise<{ events: number; isExact: boolean 
 
 function contentOf(line: string): Content {
   const found = members(line);
-  const octets: unknown = JSON.parse(found.get("octets") ?? "null");
+  const octets = octetsIn(found);
   const optional = (key: "cause" | "label" | "timer" | "data", value = found.get(key)) =>
     value === undefined ? {} : { [key]: value };
   const expires = found.get("expires_ns");
@@ -141,12 +143,18 @@ function contentOf(line: string): Content {
     ...optional("timer"),
     ...optional("data"),
     ...(expires !== undefined && { expires }),
-    ...(typeof octets === "string" && { octets: fromHex(octets) }),
+    ...(octets && { octets }),
   };
 }
 
+function octetsIn(found: Map<string, string>): Uint8Array | undefined {
+  const octets: unknown = JSON.parse(found.get("octets") ?? "null");
+  if (typeof octets !== "string") return undefined;
+  if (octets.length % 2 !== 0 || /[^0-9a-f]/i.test(octets))
+    throw new Error(`The octets of event ${found.get("id")} are not hexadecimal.`);
+  return fromHex(octets);
+}
+
 function fromHex(text: string): Uint8Array {
-  if (text.length % 2 !== 0 || /[^0-9a-f]/i.test(text))
-    throw new Error("The octets of this event are not hexadecimal.");
   return Uint8Array.from({ length: text.length / 2 }, (_, at) => Number.parseInt(text.slice(at * 2, at * 2 + 2), 16));
 }

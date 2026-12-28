@@ -64,6 +64,11 @@
           "type": "string"
         },
         {
+          "const": "take_over",
+          "description": "The phone misbehaves: it says that it comes from another gNB, to take over the connection of\na phone that does.",
+          "type": "string"
+        },
+        {
           "const": "drop",
           "description": "Messages on the link do not arrive.",
           "type": "string"

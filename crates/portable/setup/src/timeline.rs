@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_scenario::{Name, NamedStep, PolicyChange, Scenario, Step, What, Withdrawal};
+use rusty_core_scenario::{Name, NamedStep, Scenario, Step, What, Withdrawal};
 use rusty_core_sim::{Action, Incident, Report, Sim};
-use rusty_core_types::Supi;
+use rusty_core_types::{Snssai, Supi};
 use rusty_core_udm::Subscriber;
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +64,8 @@ pub(crate) struct Timeline {
     just_said: Option<u32>,
     /// What added each step, if somebody did while the run went on.
     added_by: BTreeMap<u32, EventId>,
+    /// When the AMF last restarted.
+    amf_restarted: Option<Time>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -231,8 +233,10 @@ impl Timeline {
         }
     }
 
-    /// Puts all moments in order, from the first one to the last one before.
+    /// Puts all moments in order, from the first one to the last one before, and works out what
+    /// depends on several steps.
     fn sort(&mut self) {
+        self.leave_out_replaced();
         // Those of one step at the same time keep their order.
         self.moments
             .sort_by_key(|moment| (moment.at, moment.turn, moment.step));
@@ -243,12 +247,31 @@ impl Timeline {
             let is_amf = matches!(&moment.happens, Happens::Struck(AMF, NodeFault::Restart(_)));
             is_amf.then_some(moment.at)
         });
-        let restarts: BTreeSet<_> = restarts.collect();
+        let restarts: BTreeSet<_> = restarts.chain(self.amf_restarted).collect();
         for moment in &mut self.moments {
             if let Happens::Struck(_, NodeFault::Disconnect { tells_amf }) = &mut moment.happens {
                 *tells_amf = !restarts.contains(&moment.at);
             }
         }
+    }
+
+    /// A change of policy that ends when the next one of the same kind starts is replaced by that
+    /// one, so nobody goes back in between.
+    fn leave_out_replaced(&mut self) {
+        let policy = |moment: &Moment| match &moment.happens {
+            Happens::Told {
+                message: Message::PcfCommand(command),
+                ..
+            } => Some((moment.at, Policy::of(command))),
+            _ => None,
+        };
+        let starts = self.moments.iter().filter_map(policy);
+        let starts = starts.filter_map(|(at, (policy, starts))| starts.then_some((at, policy)));
+        let starts: BTreeSet<_> = starts.collect();
+        self.moments.retain(|moment| match policy(moment) {
+            Some((at, (policy, false))) => !starts.contains(&(at, policy)),
+            _ => true,
+        });
     }
 
     /// When something happens next.
@@ -262,8 +285,13 @@ impl Timeline {
     }
 
     pub(crate) fn act(&mut self) -> Option<Action<AnyNode>> {
-        let Moment { step, happens, .. } = self.moments.pop()?;
+        let Moment {
+            at, step, happens, ..
+        } = self.moments.pop()?;
         let cause = self.events.get(&step).copied();
+        if matches!(happens, Happens::Struck(AMF, NodeFault::Restart(_))) {
+            self.amf_restarted = Some(at);
+        }
         Some(match happens {
             Happens::Begins => self.say(step, TIMELINE, StepEvent::Began)?,
             Happens::Ends(node) => self.say(step, node, StepEvent::Undone)?,
@@ -384,10 +412,7 @@ impl Plan<'_> {
                     },
                 };
                 happens(told(PCF, new.into()));
-                // A change that starts at the same moment replaces this one.
-                let is_replaced = step.end().is_some_and(|end| self.changes_at(end, change));
-                let revert = (!is_replaced).then(|| pcf::Command::Revert { slice }.into());
-                Some((PCF, revert))
+                Some((PCF, Some(pcf::Command::Revert { slice }.into())))
             }
             What::ChangePhoneRate(rate) => {
                 let limit = pcf::Limit {
@@ -395,10 +420,7 @@ impl Plan<'_> {
                     downlink: rate.downlink,
                 };
                 happens(told(PCF, pcf::Command::LimitPhones(limit).into()));
-                // A rate that starts at the same moment replaces this one.
-                let is_replaced = step.end().is_some_and(|end| self.limits_phones_at(end));
-                let revert = (!is_replaced).then(|| pcf::Command::EndLimit.into());
-                Some((PCF, revert))
+                Some((PCF, Some(pcf::Command::EndLimit.into())))
             }
         };
         if let (Some(end), Some((node, command))) = (step.end(), undo)
@@ -418,20 +440,24 @@ impl Plan<'_> {
         }
         Ok(())
     }
+}
 
-    /// Whether a change of policy for the same slice starts then.
-    fn changes_at(&self, at: std::time::Duration, change: &PolicyChange) -> bool {
-        let mut steps = self.scenario.timeline.values();
-        steps.any(|step| {
-            step.at == at
-                && matches!(&step.what, What::ChangePolicy(other) if other.slice == change.slice)
-        })
-    }
+/// What a change of policy is about.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Policy {
+    Slice(Snssai),
+    WholePhones,
+}
 
-    /// Whether phones get another rate then.
-    fn limits_phones_at(&self, at: std::time::Duration) -> bool {
-        let mut steps = self.scenario.timeline.values();
-        steps.any(|step| step.at == at && matches!(step.what, What::ChangePhoneRate(_)))
+impl Policy {
+    /// What this command is about, and whether it starts a change or ends it.
+    const fn of(command: &pcf::Command) -> (Self, bool) {
+        match command {
+            pcf::Command::Change { slice, .. } => (Self::Slice(*slice), true),
+            pcf::Command::Revert { slice } => (Self::Slice(*slice), false),
+            pcf::Command::LimitPhones(_) => (Self::WholePhones, true),
+            pcf::Command::EndLimit => (Self::WholePhones, false),
+        }
     }
 }
 

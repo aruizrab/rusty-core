@@ -154,6 +154,7 @@ impl Phone {
                 let security = None;
                 return self.register(Known { guti, security }, ctx);
             };
+            self.connects_with(&security.context);
             protected
         } else {
             // The rest follows in the Security Mode Complete (§4.4.6).
@@ -185,7 +186,7 @@ impl Phone {
         let Registration {
             session, request, ..
         } = &mut registration;
-        let outcome = self.receive(session, Some(request), octets, ctx);
+        let outcome = self.receive(session, Some(request), false, octets, ctx);
         let state = match outcome {
             Outcome::Done => State::Registering(registration),
             Outcome::Answered => {

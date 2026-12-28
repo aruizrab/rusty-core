@@ -239,6 +239,9 @@ pub(super) enum ActionWord {
     Malformed,
     /// The phone misbehaves: it protects messages with keys that the core does not have.
     WrongKeys,
+    /// The phone misbehaves: it says that it comes from another gNB, to take over the connection of
+    /// a phone that does.
+    TakeOver,
     /// Messages on the link do not arrive.
     Drop,
     /// Messages on the link arrive later. Others can overtake them.
@@ -283,7 +286,8 @@ impl ActionWord {
             | Self::Replay
             | Self::Flood
             | Self::Malformed
-            | Self::WrongKeys => For::Phones,
+            | Self::WrongKeys
+            | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
             Self::Disconnect => For::Gnbs,
@@ -298,6 +302,7 @@ impl ActionWord {
             Self::Flood => MisbehaviorKind::Flood,
             Self::Malformed => MisbehaviorKind::Malformed,
             Self::WrongKeys => MisbehaviorKind::WrongKeys,
+            Self::TakeOver => MisbehaviorKind::TakeOver,
             _ => return None,
         })
     }
@@ -419,7 +424,7 @@ impl StepFile {
         let changes = word == ActionWord::ChangePolicy;
         let of_phones = "what phones do";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
-        let misbehaviors = "`replay`, `flood`, `malformed` and `wrong_keys`";
+        let misbehaviors = "`replay`, `flood`, `malformed`, `wrong_keys` and `take_over`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";

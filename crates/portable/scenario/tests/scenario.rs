@@ -286,6 +286,7 @@ fn reads_misbehavior_at_any_time() {
         "flood",
         "malformed, every: 1ms, times: 9",
         "wrong_keys, every: 1s",
+        "take_over, every: 100ms, times: 3",
     ]);
     let found: Vec<_> = steps
         .iter()
@@ -300,13 +301,14 @@ fn reads_misbehavior_at_any_time() {
         (MisbehaviorKind::Malformed, Some(9), 1),
         // At 4 s, 5 s and so on, until the run stops at 10 s.
         (MisbehaviorKind::WrongKeys, Some(6), 1000),
+        (MisbehaviorKind::TakeOver, Some(3), 100),
     ];
     assert_eq!(found, expected);
 }
 
 #[test]
 fn rejects_wrong_details_of_misbehavior() {
-    let only = "only belongs to `replay`, `flood`, `malformed` and `wrong_keys`";
+    let only = "only belongs to `replay`, `flood`, `malformed`, `wrong_keys` and `take_over`";
     for (step, message) in [
         ("register, times: 2", format!("`times` {only}")),
         ("register, every: 2s", format!("`every` {only}")),

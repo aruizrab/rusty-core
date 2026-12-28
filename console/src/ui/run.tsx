@@ -5,7 +5,19 @@ import { Player, playerKey } from "../canvas/player.tsx";
 import type { About, Loaded, Part } from "../run/load.ts";
 import { LIMIT } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
-import { choose, chosen, follow, layout, phone, play, problem, screen, showProcedure } from "../state.ts";
+import {
+  choose,
+  chosen,
+  follow,
+  layout,
+  openReader,
+  phone,
+  play,
+  problem,
+  screen,
+  showProcedure,
+  windows,
+} from "../state.ts";
 import { duration, seconds } from "../text.ts";
 import { Copy, Detail } from "./detail.tsx";
 import { Filters } from "./filters.tsx";
@@ -68,6 +80,8 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               chosen={chosen.value}
               onChoose={choose}
               onProcedure={showProcedure}
+              onSave={(messages) => openReader().capture(messages)}
+              windows={windows}
             />
           )}
           {player && hasPlayer && <Player play={player} />}
@@ -114,6 +128,7 @@ export function Layout() {
 export function RunFacts({ about }: { about: About }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { manifest } = about;
+  const canGoOn = screen.value.is === "run" && screen.value.isLive;
   // A run in real time has no scenario and no seed.
   const none = manifest && !manifest.repeatable ? "none" : "unknown";
   return (
@@ -144,7 +159,7 @@ export function RunFacts({ about }: { about: About }) {
           <dd>
             {about.isExact ? "" : "About "}
             {about.events.toLocaleString("en")} in {duration(about.end)},{" "}
-            {about.place ? `until now, from a core ${about.place}` : `read from ${about.format}`}
+            {about.place ? `${canGoOn ? "until now, " : ""}from a core ${about.place}` : `read from ${about.format}`}
           </dd>
         </dl>
         {!manifest && <p>There was no manifest.json that could be read, so it is not known what ran.</p>}

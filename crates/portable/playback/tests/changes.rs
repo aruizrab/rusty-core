@@ -469,11 +469,12 @@ fn everything_that_a_timeline_can_do_can_be_done_live() {
             assert_eq!(began.unwrap()["cause"], event, "{piece}");
         }
     }
-    for (how, name) in [
-        ("replay", "NothingToReplay"),
-        ("flood", ""),
-        ("malformed", ""),
-        ("wrong_keys", ""),
+    for (how, name, reaches) in [
+        ("replay", "NothingToReplay", "amf"),
+        ("flood", "", "amf"),
+        ("malformed", "", "amf"),
+        ("wrong_keys", "", "amf"),
+        ("take_over", "", "gnb-1"),
     ] {
         let mut playback = start(PING);
         let mut lines = Lines::new(&playback);
@@ -489,7 +490,7 @@ fn everything_that_a_timeline_can_do_can_be_done_live() {
                 .any(|(_, found)| found == name && !name.is_empty()),
             "{how}"
         );
-        let reached = followed.iter().filter(|(node, _)| node == "amf").count();
+        let reached = followed.iter().filter(|(node, _)| node == reaches).count();
         assert!(reached >= 3, "{how}: {followed:?}");
     }
 }
@@ -643,6 +644,99 @@ fn told(lines: &Lines) -> Vec<String> {
     let mut rows: Vec<_> = rows.collect();
     rows.sort();
     rows
+}
+
+/// Everything that happened, in no order for what happens at the same time, and without the
+/// numbers of events and the change itself.
+fn contents(lines: &Lines) -> Vec<String> {
+    let rows = lines.json().filter(|row| row["name"] != "Changed");
+    let contents = rows.map(|mut row| {
+        let time = row["time_ns"].as_u64().unwrap();
+        row["id"].take();
+        row["cause"].take();
+        row["timer"].take();
+        row["label"] = (!row["label"].is_null()).into();
+        format!("{time:020} {row}")
+    });
+    let mut contents: Vec<_> = contents.collect();
+    contents.sort();
+    contents
+}
+
+/// Whatever the program works out from several steps, it has to work out again for new ones.
+#[test]
+fn each_fault_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(FAULTS), 11);
+}
+
+#[test]
+fn each_step_of_a_thief_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/stolen-handover.yaml");
+    assert_eq!(each_step_later(yaml), 4);
+}
+
+#[test]
+fn each_outage_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(SLICES), 3);
+}
+
+#[test]
+fn each_group_that_moves_does_the_same_when_it_is_added_later() {
+    assert_eq!(each_step_later(MOVING), 3);
+}
+
+/// Some follow one another directly.
+#[test]
+fn each_change_of_policy_does_the_same_when_it_is_added_later() {
+    let changes = "timeline:
+  b-first: {at: 5s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}
+  c-next: {at: 6s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps}
+  d-first: {at: 5s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 1Mbps}}
+  e-next: {at: 6s, for: 1s, who: pcf, do: change_policy, phone_rate: {uplink: 2Mbps}}
+  f-first: {at: 8s, for: 1s, who: pcf, do: change_policy, slice: \"2\", uplink: 9Mbps}
+  g-other: {at: 9s, for: 1s, who: pcf, do: change_policy, slice: \"1\", uplink: 8Mbps}
+";
+    assert_eq!(
+        each_step_later(&POLICIES.replacen("timeline:\n", changes, 1)),
+        9
+    );
+}
+
+/// Plays a scenario once for each step, which is only added a moment before it begins. Returns how
+/// many there were.
+fn each_step_later(yaml: &str) -> usize {
+    let mut steps = 0;
+    for line in yaml.lines() {
+        let Some((name, step)) = line.trim().split_once(": {at: ") else {
+            continue;
+        };
+        let (at, rest) = step.split_once(", ").unwrap();
+        let millis: u64 = match at.strip_suffix("ms") {
+            Some(millis) => millis.parse().unwrap(),
+            None => at.strip_suffix('s').unwrap().parse::<u64>().unwrap() * 1000,
+        };
+        if line.trim().starts_with('#') || millis == 0 {
+            continue;
+        }
+        steps += 1;
+        // Steps at the same time go in the order of their names, and new ones come last.
+        let whole = yaml.replacen(line, &format!("  zz-{name}: {{at: {at}, {rest}"), 1);
+        let mut whole = start(&whole);
+        let mut expected = Lines::new(&whole);
+        to_the_end(&mut whole, &mut expected);
+        let mut playback = start(&yaml.replacen(line, "", 1));
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, millis - 1, &mut lines);
+        let piece = format!("timeline:\n  zz-{name}: {{at: 1ms, {rest}");
+        change(&mut playback, &piece, &mut lines);
+        to_the_end(&mut playback, &mut lines);
+        let (found, expected) = (contents(&lines), contents(&expected));
+        for (found, expected) in found.iter().zip(&expected) {
+            assert_eq!(found, expected, "{line}");
+        }
+        assert_eq!(found.len(), expected.len(), "{line}");
+    }
+    steps
 }
 
 /// What a phone does by itself after it registers depends on all steps, whoever wrote them when.
@@ -804,6 +898,35 @@ fn faults_that_are_added_apart_know_of_each_other() {
             .json()
             .filter(|row| row["kind"] == "sent" && row["name"] == "N2Lost" && row["peer"] == "amf");
         assert_eq!(told.count(), 0);
+    }
+}
+
+/// Also if the AMF has restarted already, but its moment is not over.
+#[test]
+fn a_new_amf_never_hears_of_associations_of_the_old_one() {
+    let both = "timeline:\n  zz-a: {at: 1500ms, do: restart, who: amf}\n  \
+                zz-b: {at: 1500ms, do: disconnect, who: gnb-1}\n";
+    let one = both.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
+    let later = "timeline: {other: {at: 100ms, do: disconnect, who: gnb-1}}";
+    let now = "timeline: {other: {at: 0s, do: disconnect, who: gnb-1}}";
+    for (planned, piece) in [(both, later), (&one, now)] {
+        for steps in 0..10 {
+            let mut playback = start(&REGISTRATION.replacen("timeline:\n", planned, 1));
+            let mut lines = Lines::new(&playback);
+            play_to(&mut playback, 1499, &mut lines);
+            playback.advance(Until::Steps(steps), u64::MAX, &mut lines);
+            if playback.has_ended() {
+                break;
+            }
+            change(&mut playback, piece, &mut lines);
+            play_to(&mut playback, 1550, &mut lines);
+            let hears = |row: &Value| {
+                row["kind"] == "received" && row["name"] == "N2Lost" && row["node"] == "amf"
+            };
+            let is_then = |row: &Value| row["time_ns"].as_u64() == Some(1_500_000_000);
+            let told = lines.json().find(|row| hears(row) && is_then(row));
+            assert_eq!(told, None, "{piece} after {steps} steps");
+        }
     }
 }
 
