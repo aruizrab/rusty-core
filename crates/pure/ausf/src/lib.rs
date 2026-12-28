@@ -81,7 +81,6 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ausf {
     config: Config,
-    /// The number of the next request to the UDM.
     /// The number of the next request. `None` before the first input.
     next_request: Option<u64>,
     /// Requests of AMFs for which the UDM was asked.

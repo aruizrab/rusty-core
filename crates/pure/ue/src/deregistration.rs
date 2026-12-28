@@ -217,7 +217,7 @@ impl Phone {
         octets: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> State {
-        match self.receive(&mut leaving.session, None, octets, ctx) {
+        match self.receive(&mut leaving.session, None, false, octets, ctx) {
             Outcome::Done => {}
             // T3521 stops while the phone waits for another challenge (§5.4.1.3.7).
             Outcome::Refused => leaving.stop_waiting(ctx),

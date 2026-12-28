@@ -1001,6 +1001,7 @@ fn labels_say_what_a_misbehaving_phone_led_to() {
     for how in ["Replay", "Flood", "Malformed", "WrongKeys"] {
         assert!(led_to.contains(&(how, "amf")), "{led_to:?}");
     }
+    assert!(led_to.contains(&("TakeOver", "gnb-1")), "{led_to:?}");
     // A phone that behaves again is like any other.
     for phone in ["flooder", "broken"] {
         let from = 40_000_000_000;

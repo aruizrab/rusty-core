@@ -73,7 +73,7 @@ impl Phones {
         }
     }
 
-    /// An AMF restarted, so its phones of before are gone (TS 23.527 §6.3.2).
+    /// An AMF restarted, so its phones of before are gone (TS 23.527 §6.4.2).
     fn forget_all_of(&mut self, amf: NodeId) {
         let notices = &mut self.notices;
         self.known.retain(|_, known| {

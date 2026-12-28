@@ -25,7 +25,7 @@
 //!
 //! It has lost its sessions or phones then. The PCF notices it when it asks for the next policy,
 //! which says when it started, and forgets the older ones (TS 29.512 §4.2.2.16 and TS 23.527
-//! §6.3.2).
+//! §6.4.2).
 //!
 //! # What it leaves out
 //!

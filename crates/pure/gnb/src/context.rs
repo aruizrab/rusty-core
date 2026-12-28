@@ -1,8 +1,8 @@
 //! What the gNB keeps about a phone to send it to another gNB without the AMF (TS 33.501
 //! §6.9.2.3.2).
 //!
-//! The radio is not encrypted, so the gNB uses the keys for nothing else, and the phone does not
-//! check them. They are what a real gNB would have.
+//! The radio is not encrypted. The gNB uses the keys only for that, and to recognize the phones that
+//! arrive from other gNBs.
 
 use rusty_core_codec::ngap::{self, ChainingCount, SecurityContext, UeSecurityCapabilities};
 use rusty_core_crypto::{
@@ -40,21 +40,21 @@ impl Context {
     pub(crate) fn new(
         guami: Guami,
         capabilities: UeSecurityCapabilities,
-        key: &ngap::KGnb,
+        key: KGnb,
         chaining_count: ChainingCount,
     ) -> Self {
         Self {
             guami,
             capabilities,
-            key: KGnb::from_bytes(*key.as_bytes()),
+            key,
             chaining_count,
             next: None,
         }
     }
 
-    /// Makes the key for this gNB from what the AMF gave it (§6.9.2.3.3).
+    /// Starts to use another key of the AMF, which came while the phone is here.
     pub(crate) fn take_key(&mut self, from: &SecurityContext, here: TargetCell) {
-        self.key = NextHop::from_bytes(*from.next_hop.as_bytes()).for_target(here);
+        self.key = key_from(from, here);
         self.chaining_count = from.chaining_count;
         self.next = None;
     }
@@ -76,6 +76,11 @@ impl Context {
         };
         (ngap::KGnb::from_bytes(*key.as_bytes()), chaining_count)
     }
+}
+
+/// Makes the key for this gNB from what the AMF gave it (§6.9.2.3.3).
+pub(crate) fn key_from(from: &SecurityContext, here: TargetCell) -> KGnb {
+    NextHop::from_bytes(*from.next_hop.as_bytes()).for_target(here)
 }
 
 impl Cell {

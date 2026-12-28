@@ -1,7 +1,9 @@
 // What is on the canvas: marks, lines, faults, and what moves right now.
+import { useSignal } from "@preact/signals";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { groupOf, neverArrived } from "../run/view.ts";
 import { count, duration, nameOf } from "../text.ts";
+import { namesOf } from "./between.ts";
 import type { Link, Mark } from "./network.ts";
 import type { Status } from "./past.ts";
 import type { Play } from "./play.ts";
@@ -24,6 +26,62 @@ export function Wire(props: { link: Link; from: Mark; to: Mark; isLive: boolean;
           {name}
         </text>
       )}
+    </g>
+  );
+}
+
+/**
+ * Wide lines that nobody sees, for the pointer and the keys. They are one place in the order of tabs, and the arrow
+ * keys go from one to the next.
+ */
+export function Grips(props: { links: Link[]; marks: Mark[]; onOpen: (link: Link, event?: MouseEvent) => void }) {
+  const { links, marks, onOpen } = props;
+  const current = useSignal<string | undefined>(undefined);
+  const at = Math.max(
+    links.findIndex(({ key }) => key === current.value),
+    0,
+  );
+  const onKeyDown = (event: KeyboardEvent & { currentTarget: SVGGElement }) => {
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const isOpening = event.key === "Enter" || event.key === " ";
+    if (by === undefined && !isOpening) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isOpening) return onOpen(links[at] as Link);
+    const next = links[(at + (by as number) + links.length) % links.length] as Link;
+    current.value = next.key;
+    event.currentTarget.querySelector<SVGElement>(`[data-line="${next.key}"]`)?.focus();
+  };
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: The lines in it have the focus and pass their keys on.
+    <g onKeyDown={onKeyDown}>
+      {links.map((link, nth) => {
+        const [from, to] = [marks[link.a] as Mark, marks[link.b] as Mark];
+        const on = link.on.length > 0 ? ` on ${link.on.join(", ")}` : "";
+        return (
+          // biome-ignore lint/a11y/useSemanticElements: There are no HTML buttons in SVG.
+          <line
+            key={link.key}
+            class="grip"
+            data-line={link.key}
+            role="button"
+            tabindex={nth === at ? 0 : -1}
+            aria-label={`Messages between ${namesOf(from, to).join(" and ")}${on}`}
+            x1={from.x}
+            y1={from.y}
+            x2={to.x}
+            y2={to.y}
+            onFocus={() => {
+              current.value = link.key;
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpen(link, event);
+            }}
+          />
+        );
+      })}
     </g>
   );
 }

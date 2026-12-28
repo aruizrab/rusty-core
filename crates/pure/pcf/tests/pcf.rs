@@ -746,7 +746,7 @@ mod phones {
         assert_eq!(sent[0].1.operation, expected);
     }
 
-    /// TS 23.527 §6.3.2.
+    /// TS 23.527 §6.4.2.
     #[test]
     fn an_amf_that_restarted_loses_its_phones() {
         let mut network = Network::new();

@@ -494,7 +494,7 @@ impl Sent {
                     content
                 }
                 uplink @ (Uplink::HearsBetter(_)
-                | Uplink::Arrive(_)
+                | Uplink::Arrive { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
                 | Uplink::Release) => in_words("radio", tagged(&uplink)?),
@@ -516,6 +516,7 @@ impl Sent {
                 | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
+                | Downlink::NewKey(_)
                 | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
