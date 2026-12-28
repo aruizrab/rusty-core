@@ -31,7 +31,19 @@ A priority says how soon an issue should be done, whether or not it has a milest
 | `medium` | Worth doing when there is room |
 | `low` | Can wait, such as a small bug, a chore or a rare 3GPP feature |
 
-At the same priority, bugs come before missing features, and missing features before chores.
+At the same priority, bugs come before missing features, and missing features before chores. A priority can change,
+for example when a `low` issue starts to block something.
+
+`high` without a goal stays rare, and such an issue says whom it hurts or what it blocks.
+
+When there is a choice, work goes in this order:
+
+1. `critical`, with or without a goal
+2. `high`, with or without a goal
+3. the rest of the work for goals, in [the order of goals.md](goals.md#milestones)
+4. `medium` and `low` without a goal, when there is room
+
+An issue that another one blocks still comes first for it, and several can be worked on at once.
 
 ## Goals
 
@@ -111,7 +123,7 @@ Milestones are not a queue. Work on several can go on at once, and a milestone
 never holds an issue back. Only an open issue in its "blocked by" list
 does. Add such a link only if the work really cannot start without the other.
 [goals.md](goals.md#milestones) lists them in the order that we prefer, for when
-there is a choice.
+there is a choice. [Priority](#priority) says which urgent work comes before that order.
 
 There is no project board. It would be a second copy of the status that can
 drift from the labels. Filter issues by label or milestone instead.
