@@ -87,6 +87,11 @@ one='rusty-core 1.0.0+0123456789ab' two='rusty-core 1.1.0+0123456789ab'
 
 for shell in "${@:-sh}"; do
   echo "With $shell"
+  fakes=true # The BusyBox of Ubuntu does not start our uname and mv, but its own.
+  if $shell -c 'PATH=/nowhere; mv --help' >/dev/null 2>&1; then
+    fakes=false
+    echo "skip other systems and an interrupted switch, because this shell has its own uname and mv"
+  fi
   fresh
   printf 'alias a=b' >"$home/.bashrc"
   expect "it installs" pass "$(installer)"
@@ -145,7 +150,7 @@ for shell in "${@:-sh}"; do
   installer >/dev/null
   # shellcheck disable=SC2016 # For that script.
   printf '#!/bin/sh\n%s "$@"\ncase $* in */current) kill -TERM $PPID ;; esac\n' "$(command -v mv)" >"$work/interrupted/mv"
-  expect "an update that is interrupted right after the switch leaves a version that works" "fail $two" \
+  ! $fakes || expect "an update that is interrupted right after the switch leaves a version that works" "fail $two" \
     "$(path=$work/interrupted:$work/bin installer --version v1.1.0) $(installed)"
   installer >/dev/null
 
@@ -235,13 +240,15 @@ for shell in "${@:-sh}"; do
   expect "so is a file with another checksum" "fail yes" "$(installer --version v1.1.0) $(says 'its checksum is wrong')"
   cp "$work/sums" "$work/web/download/v1.1.0/SHA256SUMS"
   expect "nothing was left behind" "" "$(left)"
-  echo aarch64 >"$work/uname/-m"
-  expect "it knows ARM64" "pass yes" "$(installer) $(says aarch64-unknown)"
-  fresh
-  echo riscv64 >"$work/uname/-m"
-  expect "another processor is refused" "fail yes" "$(installer) $(says 'not for riscv64')"
-  echo Darwin >"$work/uname/-s"
-  expect "so is macOS" "fail yes" "$(installer) $(says 'no program for macOS')"
+  if $fakes; then
+    echo aarch64 >"$work/uname/-m"
+    expect "it knows ARM64" "pass yes" "$(installer) $(says aarch64-unknown)"
+    fresh
+    echo riscv64 >"$work/uname/-m"
+    expect "another processor is refused" "fail yes" "$(installer) $(says 'not for riscv64')"
+    echo Darwin >"$work/uname/-s"
+    expect "so is macOS" "fail yes" "$(installer) $(says 'no program for macOS')"
+  fi
 
   fresh
   size=$(wc -c <install.sh) script=$work/part
