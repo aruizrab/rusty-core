@@ -345,3 +345,27 @@ fn what_went_wrong_before_is_no_problem_of_it() {
     assert_eq!(whole["checks"]["steps"]["result"], "failed", "{whole}");
     assert_eq!(part["checks"]["steps"]["result"], "passed", "{part}");
 }
+
+/// The scenario alone would make a longer dataset, or none that starts in the middle.
+#[test]
+fn it_has_a_snapshot_if_the_scenario_is_not_enough() {
+    for (from, until, rest, expected) in [
+        (0, 2000, Rest::Unrecorded, true),
+        (1000, 2000, Rest::Unrecorded, true),
+        (1000, 5000, Rest::Never, true),
+        (0, 5000, Rest::Unrecorded, false),
+        // The manifest says where the run was stopped.
+        (0, 2000, Rest::Never, false),
+        (0, 5000, Rest::Never, false),
+    ] {
+        let mut run = Run::new(&everything(PING));
+        if from > 0 {
+            run.play_to(from);
+        }
+        run.record();
+        run.play_to(until);
+        let files = run.finish(rest).files;
+        let found = files.contains_key("snapshot.json");
+        assert_eq!(found, expected, "from {from} until {until}, {rest:?}");
+    }
+}
