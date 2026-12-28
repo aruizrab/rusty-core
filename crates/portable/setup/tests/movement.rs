@@ -613,6 +613,74 @@ fn a_wrong_key_of_the_amf_makes_a_handover_fail() {
     }
 }
 
+/// The AMF gives phones new keys before their counts run out. The phone and the gNBs make the key of
+/// the next handover from these then (TS 33.501 §6.9.2.3.3 and §6.9.2.3.4), with the same count of
+/// messages.
+#[test]
+fn handovers_go_on_with_new_keys() {
+    for has_xn in [true, false] {
+        let yaml = if has_xn {
+            EXAMPLE.to_owned()
+        } else {
+            EXAMPLE.replace("    tracking_area", "    xn: []\n    tracking_area")
+        };
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let start = Time::ZERO.after(Duration::from_secs(15));
+        simulation.sim.run_until(start, &mut ());
+        let mut saved = serde_json::to_value(&simulation.sim).expect("the state can be saved");
+        assert!(use_up_counts(&mut saved) > 0);
+        simulation.sim = serde_json::from_value(saved).expect("the state can be loaded");
+
+        let mut log = NewKeys::default();
+        let end = start.after(Duration::from_secs(85));
+        simulation.sim.run_until(end, &mut log);
+        let NewKeys { told, claims } = log;
+        assert!(told > 0, "{has_xn}");
+        assert!(claims.0.len() > 5, "{has_xn}");
+        assert!(claims.0.iter().all(|(_, taken)| *taken), "{has_xn}");
+    }
+}
+
+/// Has the phones and the AMF near the end of the counts of their messages. Returns how many counts
+/// that are.
+fn use_up_counts(state: &mut Value) -> usize {
+    match state {
+        Value::Object(fields) => (fields.iter_mut())
+            .map(|(name, value)| {
+                if name == "next_sent" || name == "next_received" {
+                    *value = ((1 << 24) - 1000).into();
+                    1
+                } else {
+                    use_up_counts(value)
+                }
+            })
+            .sum(),
+        Value::Array(items) => items.iter_mut().map(use_up_counts).sum(),
+        _ => 0,
+    }
+}
+
+/// How often a phone heard of a new key for its next handover, or in one.
+#[derive(Default)]
+struct NewKeys {
+    told: usize,
+    claims: Claims,
+}
+
+impl Observer<AnyNode> for NewKeys {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Input(Input::Message { message, .. }) = event.kind {
+            self.told += usize::from(match message.with_keys() {
+                Message::Downlink(gnb::Downlink::NewKey(_)) => true,
+                Message::Downlink(gnb::Downlink::HandOver { command, .. }) => command.has_new_key,
+                _ => false,
+            });
+        }
+        self.claims.event(event);
+    }
+}
+
 /// What the AMF has instead of these keys, if a change is about them.
 type Change = dyn Fn(&Value) -> Option<Value>;
 
