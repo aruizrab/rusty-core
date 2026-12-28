@@ -50,7 +50,13 @@ the runtime starts the program directly: that setting makes Linux ignore the fil
 wrapper starts it.
 
 The rows of this table were tried in pods on containerd 2.3 with a prototype. The program itself is tested in a
-virtual machine, as a normal user with and without `NET_RAW`.
+virtual machine, as a normal user with and without `NET_RAW`. On every pull request, UERANSIM and PacketRusher connect to
+both kinds of SCTP: to that of the kernel, which they share with the core, and to the core's own, which then runs on a
+kernel without SCTP. To repeat the second on a machine with KVM:
+
+```sh
+COMPOSE_FILE=compose.yaml:deploy/core-in-vm/compose.yaml scripts/check-simulators.sh
+```
 
 ## Addresses
 
