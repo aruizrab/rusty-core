@@ -989,4 +989,27 @@ mod tests {
             assert_eq!(row.get("data"), None);
         }
     }
+
+    /// Otherwise a recording with many gaps would need more and more memory.
+    #[test]
+    fn messages_under_way_are_forgotten_in_a_gap() {
+        let rows = Rows::new(Vec::new(), BTreeMap::new());
+        let mut tables = Tables::new(rows, Some(Vec::new()), None).unwrap();
+        let message = Message::Uplink(Uplink::Release);
+        let event = RunEvent {
+            id: EventId::default(),
+            cause: None,
+            time: Time::ZERO,
+            node: NODE,
+            kind: EventKind::Sent {
+                to: PEER,
+                message: Observed::new(&message),
+            },
+        };
+        let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
+        tables.add(&event, None, &names, None).unwrap();
+        assert_eq!(tables.rows.under_way.len(), 1);
+        tables.missed();
+        assert!(tables.rows.under_way.is_empty());
+    }
 }
