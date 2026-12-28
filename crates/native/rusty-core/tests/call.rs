@@ -7,7 +7,8 @@
 )]
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
@@ -293,12 +294,52 @@ fn every_call_has_help() {
     );
 }
 
+#[test]
+fn nothing_that_answers_steers_the_terminal() {
+    let core = Core::start("call-steers");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let evil = r"\u001b[2J\u007f\u009b2J";
+    let error = format!(r#"{{"error": {{"status": "NO{evil}", "message": "a\nb{evil}"}}}}"#);
+    let answers = [
+        ("404 Not Found", error.clone()),
+        ("200 OK", error + "\n"),
+        ("200 OK", format!(r#"{{"run": "{evil}"}}"#)),
+        ("200 OK", format!(r#"{{"run": "{evil}"}}"#)),
+    ];
+    let server = std::thread::spawn(move || {
+        for (status, body) in answers {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut head = BufReader::new(connection.try_clone().unwrap()).lines();
+            while !head.next().unwrap().unwrap().is_empty() {}
+            let length = body.len();
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\n\r\n");
+            connection.write_all((head + &body).as_bytes()).unwrap();
+        }
+    });
+    let run = ["get-run", "run=run-1"];
+    let ask = |args: &[&str]| core.enter(&[&["--core", &address], args].concat(), "");
+
+    // The line break of a list of problems stays.
+    let error = format!("NO{evil}: a\nb{evil}\n");
+    assert_eq!(ask(&run), (1, String::new(), error.clone()));
+    let stream = ask(&["stream-events", "run=run-1"]);
+    assert_eq!(stream, (1, String::new(), error));
+    let (status, printed, _) = ask(&run);
+    assert_eq!(
+        (status, printed.trim_end().contains(char::is_control)),
+        (0, false)
+    );
+    let (status, printed, _) = ask(&["--json", "get-run", "run=run-1"]);
+    assert_eq!((status, printed), (0, format!("{{\"run\":\"{evil}\"}}\n")));
+    server.join().unwrap();
+}
+
 /// What somebody at a terminal sees.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_prompt_goes_on_after_mistakes_and_ends_streams_with_the_next_line() {
     use std::fs::File;
-    use std::io::{BufRead as _, BufReader};
     use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -352,6 +393,18 @@ fn a_prompt_goes_on_after_mistakes_and_ends_streams_with_the_next_line() {
     // This ends it, and is a call of its own.
     enter(b"get-run run=run-1\n");
     until("\"steps\":\"20\"");
+    // Several at once, as somebody pastes them. Only a stream ends because of the next, and this
+    // one has the time to show what there is.
+    let step = "step run=run-1\n";
+    let pasted = format!("{step}{step}{step}{step}stream-events run=run-1\n{step}\n");
+    enter(pasted.as_bytes());
+    until("\"steps\":\"24\"");
+    until("\"RegistrationRequest\"");
+    until("\"steps\":\"25\"");
+    enter(b"save-run run=run-1 --to pasted.json\nlist-runs\n");
+    until("\"steps\":\"25\"");
+    let saved = std::fs::read(core.directory.join("pasted.json")).unwrap();
+    assert!(serde_json::from_slice::<Value>(&saved).is_ok());
     enter(b"quit\n");
     let output = call.wait_with_output().unwrap();
     assert!(output.status.success());
