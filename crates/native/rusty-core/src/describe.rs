@@ -856,6 +856,33 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::DataSessionRefused { session, cause, .. } => {
             format!("refused session {session} of a phone: {cause:?}")
         }
+        smf::Event::UpfChosen {
+            session,
+            upf,
+            reason,
+            ..
+        } => {
+            let reason = match reason {
+                smf::UpfReason::OnlyOneInReach => "no other one for the slice reaches the gNB",
+                smf::UpfReason::OnlyOneWorking => "it cannot use the others",
+                smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
+                smf::UpfReason::OnlyOneNotSpare => "the others are spares",
+                smf::UpfReason::Nearest => "it is the nearest",
+                smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
+            };
+            let upf = name(names, *upf);
+            format!("chose {upf} for session {session} of a phone, because {reason}")
+        }
+        smf::Event::NoUpf {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NoUpf::OutOfReach => "none for the slice reaches the gNB",
+                smf::NoUpf::NotWorking => "it cannot use any that reaches the gNB",
+                smf::NoUpf::NoAddresses => "those that reach the gNB have no address left",
+            };
+            format!("has no UPF for session {session} of a phone, because {reason}")
+        }
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
         }
@@ -896,6 +923,13 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 "moves session {session} of a phone without the packets on their way, because {reason}"
             )
         }
+        other => n4_event(other, names),
+    }
+}
+
+/// What the SMF says about the UPFs and what it has there.
+fn n4_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
         smf::Event::NotAssociated { upf, reason } => {
             format!("cannot use {}: {reason:?}", name(names, *upf))
@@ -1577,8 +1611,29 @@ timeline:
         let upf = NodeId::new(5, 1);
         let names = BTreeMap::from([(upf, "edge".to_owned())]);
         let lost = |reason| smf::Event::AssociationLost { upf, reason };
+        let (supi, session) = (
+            "imsi-999700000000001".parse().unwrap(),
+            PduSessionId::new(1).unwrap(),
+        );
         for (event, text) in [
             (smf::Event::Associated(upf), "can use edge"),
+            (
+                smf::Event::UpfChosen {
+                    supi,
+                    session,
+                    upf,
+                    reason: smf::UpfReason::Nearest,
+                },
+                "chose edge for session 1 of a phone, because it is the nearest",
+            ),
+            (
+                smf::Event::NoUpf {
+                    supi,
+                    session,
+                    reason: smf::NoUpf::OutOfReach,
+                },
+                "has no UPF for session 1 of a phone, because none for the slice reaches the gNB",
+            ),
             (
                 smf::Event::NotAssociated {
                     upf,

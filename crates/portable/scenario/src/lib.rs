@@ -47,7 +47,7 @@ pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };
 pub use traffic::{Device, GroupTraffic, Timing};
-pub use user_plane::Upf;
+pub use user_plane::{Upf, UpfChoice};
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -107,6 +107,9 @@ pub struct Network {
     /// reaches every gNB and server.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub upfs: BTreeMap<Name, Upf>,
+    /// What decides which of them a data session gets.
+    #[serde(skip_serializing_if = "UpfChoice::is_default")]
+    pub upf_choice: UpfChoice,
     /// The names of the servers in the data network, besides `internet`, which is always there.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub servers: BTreeSet<Name>,

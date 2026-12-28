@@ -831,6 +831,11 @@
           "type": "array",
           "uniqueItems": true
         },
+        "upf_choice": {
+          "$ref": "#/$defs/UpfChoice",
+          "default": "nearest",
+          "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone\nand serve the slice. Needs the key `upfs`."
+        },
         "upfs": {
           "additionalProperties": false,
           "description": "The user plane functions (UPFs), which forward the packets of phones, by name. If absent, the\nnetwork has one called `upf`, which reaches every gNB and server.",
@@ -1409,6 +1414,15 @@
           "type": "array",
           "uniqueItems": true
         },
+        "slices": {
+          "description": "The slices whose data sessions it takes. All if absent.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "upfs": {
           "description": "Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if\nabsent. The core does not send packets this way yet.",
           "items": {
@@ -1416,9 +1430,31 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "weight": {
+          "description": "Its share of the data sessions, compared with the UPFs that the core could choose instead. For\nexample, one with 3 gets three times as many as one with 1. One with 0 is a spare, which only\ngets some if no other can. 1 if absent.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
+    },
+    "UpfChoice": {
+      "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone and\nserve the slice.",
+      "oneOf": [
+        {
+          "const": "nearest",
+          "description": "The nearest one, which is the one that reaches the fewest gNBs. Equally near ones share the\ndata sessions by weight.",
+          "type": "string"
+        },
+        {
+          "const": "weighted",
+          "description": "All share the data sessions by weight, however near they are.",
+          "type": "string"
+        }
+      ]
     },
     "Who": {
       "anyOf": [
