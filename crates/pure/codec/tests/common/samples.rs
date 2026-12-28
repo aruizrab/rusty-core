@@ -5,7 +5,7 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap, rrc,
     sbi::Challenge,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType, SscMode},
     xnap,
 };
 use rusty_core_types::{
@@ -105,6 +105,18 @@ fn described(number: u8, five_qi: u8) -> sm::FlowDescription {
     sm::FlowDescription {
         flow: flow(number),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
+    }
+}
+
+/// Rates that are all different.
+pub(crate) fn flow_rates() -> FlowRates {
+    let kbps = |rate: u64| BitRate::new(rate * 1000).unwrap();
+    FlowRates {
+        guaranteed_downlink: kbps(64),
+        guaranteed_uplink: kbps(65),
+        maximum_downlink: kbps(128),
+        maximum_uplink: kbps(129),
     }
 }
 
@@ -130,11 +142,13 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
             ngap::QosFlow {
                 id: flow(1),
                 five_qi: five_qi(9),
+                rates: None,
                 arp: arp(15, false, true),
             },
             ngap::QosFlow {
                 id: flow(63),
                 five_qi: five_qi(254),
+                rates: Some(flow_rates()),
                 arp: arp(1, true, false),
             },
         ],
@@ -802,10 +816,13 @@ pub(crate) fn sm() -> Vec<sm::Message> {
         cause: Some(sm::SmCause::OnlyIpv4Allowed),
         address: Some(sm::PduAddress::V4("10.0.0.1".parse().unwrap())),
         slice: Some(slices()[1]),
-        flows: vec![sm::FlowDescription {
-            flow: flow(1),
-            five_qi: FiveQi::new(9).unwrap(),
-        }],
+        flows: vec![
+            described(1, 9),
+            sm::FlowDescription {
+                rates: Some(flow_rates()),
+                ..described(63, 1)
+            },
+        ],
         dnn: Some("internet".parse().unwrap()),
     };
     let from_phone: Vec<sm::Body> = vec![
@@ -861,6 +878,13 @@ pub(crate) fn sm() -> Vec<sm::Message> {
                 sm::FlowChange::Create(described(2, 7)),
                 sm::FlowChange::Modify(described(1, 8)),
                 sm::FlowChange::Delete(flow(3)),
+                sm::FlowChange::Extend(
+                    flow(4),
+                    sm::FlowParameters {
+                        guaranteed_uplink: Some(flow_rates().guaranteed_uplink),
+                        ..sm::FlowParameters::default()
+                    },
+                ),
             ],
         }
         .into(),

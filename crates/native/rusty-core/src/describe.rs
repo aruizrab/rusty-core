@@ -889,8 +889,19 @@ fn opened_session(
 }
 
 fn changed_session(session: PduSessionId, ambr: Ambr, flows: &[FlowDescription]) -> String {
-    let flows =
-        (flows.iter()).map(|flow| format!(", flow {} with 5QI {}", flow.flow, flow.five_qi.get()));
+    let flows = flows.iter().map(|flow| {
+        let guaranteed = flow.rates.map(|rates| {
+            let (down, up) = (rates.guaranteed_downlink, rates.guaranteed_uplink);
+            format!(
+                " and at least {} to it and {} from it",
+                rate(down),
+                rate(up)
+            )
+        });
+        let guaranteed = guaranteed.unwrap_or_default();
+        let number = flow.five_qi.get();
+        format!(", flow {} with 5QI {number}{guaranteed}", flow.flow)
+    });
     let flows: Vec<_> = flows.collect();
     format!(
         "has a changed data session {session}: up to {} to the phone and {} from it{}",
@@ -1273,7 +1284,10 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_codec::{
+        nas::sm::SmCause,
+        session::{FiveQi, FlowRates},
+    };
     use rusty_core_node::{Observer, RunEvent, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{AnyNode, Simulation};
@@ -1307,6 +1321,30 @@ mod tests {
             simulation.sim.run_until(end, &mut described);
         }
         assert!(described.0.iter().all(|&count| count > 100));
+    }
+
+    #[test]
+    fn tells_the_guaranteed_rate_of_a_flow() {
+        let rate = |kbps: u64| BitRate::new(kbps * 1000).unwrap();
+        let ambr = Ambr {
+            downlink: rate(2000),
+            uplink: rate(1000),
+        };
+        let flow = FlowDescription {
+            flow: Qfi::new(2).unwrap(),
+            five_qi: FiveQi::new(1).unwrap(),
+            rates: Some(FlowRates {
+                guaranteed_downlink: rate(64),
+                guaranteed_uplink: rate(32),
+                maximum_downlink: rate(128),
+                maximum_uplink: rate(96),
+            }),
+        };
+        assert_eq!(
+            changed_session(PduSessionId::new(1).unwrap(), ambr, &[flow]),
+            "has a changed data session 1: up to 2 Mbit/s to the phone and 1 Mbit/s from it, \
+             flow 2 with 5QI 1 and at least 64 kbit/s to it and 32 kbit/s from it"
+        );
     }
 
     /// No scenario leads to some of these.
@@ -1360,6 +1398,7 @@ mod tests {
                     flows: vec![FlowDescription {
                         flow: Qfi::new(1).unwrap(),
                         five_qi: FiveQi::new(8).unwrap(),
+                        rates: None,
                     }],
                 },
                 "has a changed data session 1: up to 20 Mbit/s to the phone and 1500 kbit/s from \
