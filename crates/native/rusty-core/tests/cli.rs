@@ -1163,6 +1163,36 @@ fn a_run_that_fails_does_not_stop_the_others() {
     assert_eq!(lines.len(), 5);
 }
 
+#[test]
+fn says_which_datasets_are_invalid() {
+    let place = directory("invalid");
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    // Its one message is never skipped, so this strikes nothing.
+    let idle = "  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000}";
+    let path = place("idle.yaml");
+    let changed = example.replace("\ncapture:", &format!("{idle}\n\ncapture:"));
+    std::fs::write(&path, changed).unwrap();
+
+    let output = run(&["sim", &path, &place("alone")]);
+
+    // The run itself did not fail.
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("\ninvalid dataset: faults: fault `idle` struck nothing\nrecorded in "),
+        "{text}"
+    );
+
+    let output = run(&["batch", &path, REGISTRATION, "--record", &place("batch")]);
+
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.ends_with("\n1 dataset is invalid: idle\n"), "{text}");
+    assert!(text.contains(", invalid dataset, sha256:"), "{text}");
+    let report = std::fs::read_to_string(place("batch/idle/validation.json")).unwrap();
+    assert!(report.contains("\"valid\": false"), "{report}");
+}
+
 /// As `sim` does, because nobody can say what should happen then.
 #[test]
 fn a_run_with_faults_only_has_to_end() {

@@ -61,6 +61,11 @@ impl Missing {
         }
     }
 
+    /// How many there are.
+    pub(crate) const fn events(&self) -> u64 {
+        self.events
+    }
+
     /// The last of them.
     #[must_use]
     pub const fn last_event(&self) -> EventId {
