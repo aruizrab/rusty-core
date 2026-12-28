@@ -910,12 +910,26 @@ fn refuses_what_is_not_a_snapshot() {
     assert_eq!((code, printed.as_str()), (Some(1), ""));
     assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
 
-    // Only its replay shows that this one was edited. Then there is no recording either.
     let path = directory("edited");
     let saved = path("saved.json");
     enter(&format!("to 1.5\nsave {saved}\n"), &["play", PING]);
     let snapshot = std::fs::read_to_string(&saved).unwrap();
     let edited = path("edited.json");
+
+    // The control API saves such a run, which this could not record as it was.
+    let place = r#"{"steps": 0, "time": 0, "settled": false}"#;
+    let action = format!(r#""actions": [{{"place": {place}, "added": ""}}]"#);
+    let other = snapshot.replace(r#""actions": []"#, &action);
+    assert_ne!(other, snapshot);
+    std::fs::write(&edited, other).unwrap();
+    for command in ["restore", "fork"] {
+        let (code, _, answers) = enter("end\n", &[command, &edited, &path("recorded")]);
+        assert_eq!(code, Some(1));
+        assert!(answers.contains("only `serve` can restore"), "{answers}");
+        assert!(!std::path::Path::new(&path("recorded")).exists());
+    }
+
+    // Only its replay shows that this one was edited. Then there is no recording either.
     let other = snapshot.replace("export_keys: true", "export_keys: false");
     assert_ne!(other, snapshot);
     std::fs::write(&edited, other).unwrap();
@@ -1040,4 +1054,20 @@ fn output_that_cannot_be_written_does_not_lose_the_recording() {
         .status();
     assert_eq!(status.unwrap().code(), Some(1));
     assert!(std::path::Path::new(&path("recorded/manifest.json")).exists());
+}
+
+/// The skill for AI agents carries this page, so they rely on it.
+#[test]
+#[cfg(target_os = "linux")] // Elsewhere the program lacks `run`.
+fn the_documentation_has_the_help() {
+    let page = include_str!("../../../../docs/command-line.md");
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        page.contains(&format!("```text\n{help}```\n")),
+        "docs/command-line.md needs this:\n{help}"
+    );
 }

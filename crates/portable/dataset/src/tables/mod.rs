@@ -22,7 +22,7 @@ use rusty_core_codec::{
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Antenna, Event, Measured, Message, Part, Timer};
+use rusty_core_setup::{Antenna, Change, Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -119,13 +119,21 @@ impl Rows {
     /// `steps` has those of the scenario, each at the place of its number, and `antennas` those of
     /// the gNBs that have a place.
     #[must_use]
-    pub const fn new(steps: Vec<NamedStep>, antennas: BTreeMap<NodeId, Antenna>) -> Self {
-        Self {
-            steps,
+    pub fn new(steps: Vec<NamedStep>, antennas: BTreeMap<NodeId, Antenna>) -> Self {
+        let mut rows = Self {
+            steps: Vec::new(),
             antennas,
-            labels: Labels::new(),
+            labels: Labels::default(),
             under_way: BTreeMap::new(),
-        }
+        };
+        rows.add_steps(steps);
+        rows
+    }
+
+    /// Steps that were added to the run, whose numbers come after those of the others.
+    pub fn add_steps(&mut self, steps: Vec<NamedStep>) {
+        self.labels.learn(&steps);
+        self.steps.extend(steps);
     }
 
     /// The row of the next event. `names` says what to call the nodes.
@@ -473,6 +481,7 @@ impl Sent {
             Message::SmfCommand(command) => in_words("command", tagged(&command)?),
             Message::NssfCommand(command) => in_words("command", tagged(&command)?),
             Message::PcfCommand(command) => in_words("command", tagged(&command)?),
+            Message::GnbCommand(command) => in_words("command", tagged(&command)?),
             Message::Uplink(uplink) => match uplink {
                 Uplink::Connect { cause, s_tmsi, nas } => {
                     let mut content = on_n1(nas.0);
@@ -494,7 +503,7 @@ impl Sent {
                     content
                 }
                 uplink @ (Uplink::HearsBetter(_)
-                | Uplink::Arrive(_)
+                | Uplink::Arrive { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
                 | Uplink::Release) => in_words("radio", tagged(&uplink)?),
@@ -515,6 +524,7 @@ impl Sent {
                 downlink @ (Downlink::Reject
                 | Downlink::SessionReady { .. }
                 | Downlink::HandOver { .. }
+                | Downlink::NewKey(_)
                 | Downlink::Arrived
                 | Downlink::Page(_)
                 | Downlink::Release
@@ -538,6 +548,20 @@ fn present<const N: usize>(fields: [(&str, Value); N]) -> io::Result<Option<Stri
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(&fields)?))
+}
+
+/// What is new in the run, by name.
+fn change_content(change: &Change) -> io::Result<Content> {
+    let named = |names: &[String]| json!((!names.is_empty()).then_some(names));
+    Ok(Content {
+        name: Some("Changed".into()),
+        data: present([
+            ("phones", named(&change.phones)),
+            ("groups", named(&change.groups)),
+            ("steps", named(&change.steps)),
+        ])?,
+        ..Content::default()
+    })
 }
 
 /// A NAS message. Its name is unknown if it is encrypted, or marked as such.
@@ -607,6 +631,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Gnb(event) => tagged(event),
         Event::Phone(event) => tagged(event),
         Event::Step(event) => tagged(event),
+        Event::Changed(change) => change_content(change),
         Event::Misdirected { .. } => tagged(report),
         Event::Measured(measured) => measured_content(measured),
     }

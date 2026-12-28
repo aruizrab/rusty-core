@@ -1,12 +1,12 @@
 import { useSignal } from "@preact/signals";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { lineHeight } from "../canvas/touch.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { groupOf, lineOf, neverArrived } from "../run/view.ts";
 import { choose, current, phone, play, shown } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
 import { Shape } from "./marks.tsx";
 
-const HEIGHT = 30;
 /** The names of the nodes, above the lines. The style sheet has this height too. */
 const HEAD = 50;
 /** Browsers stop at about 17 million pixels. Longer lists scroll faster than their scroll bar. */
@@ -30,7 +30,7 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
   }
   const of = (role: Role) => [...nodes].filter((node) => run.roles[node] === role);
   const place = (node: number) => {
-    const at = ORDER.indexOf(run.nodes[node] as string);
+    const at = ORDER.indexOf(run.parts[node] as string);
     return at < 0 ? ORDER.length : at;
   };
   const lanes: Lane[] = [];
@@ -59,11 +59,12 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
 export function Messages({ run }: { run: Run }) {
   const { lines, hidden } = shown.value;
   const { lanes, laneOf } = useMemo(() => lanesOf(run, lines), [run, lines]);
+  const [lineHigh] = useState(() => lineHeight(30));
   const box = useRef<HTMLDivElement>(null);
   const top = useSignal(0);
   const scrolled = useRef(0);
   const view = useSignal(600);
-  const total = lines.length * HEIGHT;
+  const total = lines.length * lineHigh;
   const height = Math.min(total, TALLEST);
 
   const goTo = (pixels: number) => {
@@ -91,7 +92,7 @@ export function Messages({ run }: { run: Run }) {
     const element = box.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
-      view.value = Math.max(element.clientHeight - HEAD, HEIGHT);
+      view.value = Math.max(element.clientHeight - HEAD, lineHigh);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -101,27 +102,27 @@ export function Messages({ run }: { run: Run }) {
   useLayoutEffect(() => {
     const at = play.value?.at.value ?? NONE;
     const line = at === NONE ? NONE : lineOf(shown.value, play.value?.steps.value[at] as number);
-    goTo(line === NONE ? 0 : line * HEIGHT - view.value / 3);
+    goTo(line === NONE ? 0 : line * lineHigh - view.value / 3);
   }, [lines]);
   useEffect(() => {
     if (open === undefined) return;
     const line = lineOf(shown.value, open);
     if (line === NONE) return;
-    const from = line * HEIGHT;
-    if (from < top.value + HEIGHT || from > top.value + view.value - 2 * HEIGHT) goTo(from - view.value / 3);
+    const from = line * lineHigh;
+    if (from < top.value + lineHigh || from > top.value + view.value - 2 * lineHigh) goTo(from - view.value / 3);
   }, [open]);
 
   const step = (by: number) => {
     const current = open === undefined ? NONE : lineOf(shown.value, open);
     const isFar = Math.abs(by) >= lines.length;
-    const start = current === NONE && !isFar ? Math.floor(top.value / HEIGHT) : current + by;
+    const start = current === NONE && !isFar ? Math.floor(top.value / lineHigh) : current + by;
     let line = Math.min(Math.max(start, 0), lines.length - 1);
     if (lines[line] === NONE) line += by < 0 ? -1 : 1;
     const row = lines[line];
     if (row !== undefined && row !== NONE) choose(row);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    const page = Math.max(Math.floor(view.value / HEIGHT) - 2, 1);
+    const page = Math.max(Math.floor(view.value / lineHigh) - 2, 1);
     const steps: Record<string, number> = {
       ArrowDown: 1,
       ArrowUp: -1,
@@ -136,10 +137,10 @@ export function Messages({ run }: { run: Run }) {
     step(by);
   };
 
-  const first = Math.max(Math.floor(top.value / HEIGHT) - 5, 0);
+  const first = Math.max(Math.floor(top.value / lineHigh) - 5, 0);
   // The time stands where it changes, and at the top, so that it is always in sight.
-  const firstInSight = Math.ceil(top.value / HEIGHT);
-  const last = Math.min(Math.ceil((top.value + view.value) / HEIGHT) + 5, lines.length);
+  const firstInSight = Math.ceil(top.value / lineHigh);
+  const last = Math.min(Math.ceil((top.value + view.value) / lineHigh) + 5, lines.length);
   const activeLine = open === undefined ? NONE : lineOf(shown.value, open);
   const x = (lane: number) => ((lane + 0.5) / Math.max(lanes.length, 1)) * 100;
 
@@ -148,6 +149,7 @@ export function Messages({ run }: { run: Run }) {
       <div
         ref={box}
         class="scroll"
+        style={{ "--line-high": `${lineHigh}px` }}
         role="listbox"
         tabIndex={0}
         aria-label={`What happened ${phone.value === undefined ? "in the network" : `to ${run.nodes[phone.value]}`}`}
@@ -179,7 +181,7 @@ export function Messages({ run }: { run: Run }) {
           </svg>
         </div>
         <div class="all" style={{ height: `${height}px` }}>
-          <div class="lines" style={{ transform: `translateY(${scrolled.current - top.value + first * HEIGHT}px)` }}>
+          <div class="lines" style={{ transform: `translateY(${scrolled.current - top.value + first * lineHigh}px)` }}>
             {Array.from({ length: last - first }, (_, at) => {
               const line = first + at;
               const row = lines[line] as number;
@@ -276,7 +278,7 @@ function Line(props: {
         )}
         <Aside run={run} row={row} isLost={isLost} />
       </span>
-      <svg class="lanes" width="100%" height={HEIGHT} aria-hidden="true">
+      <svg class="lanes" width="100%" height="100%" aria-hidden="true">
         {Array.from({ length: lanes }, (_, lane) => {
           const at = `${((lane + 0.5) / lanes) * 100}%`;
           return <line key={lane} class="lane" x1={at} x2={at} y1="0" y2="100%" />;

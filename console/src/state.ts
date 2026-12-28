@@ -1,5 +1,6 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
+import type { Open } from "./canvas/between.ts";
 import { Play } from "./canvas/play.ts";
 import { browserCore } from "./core/browser.ts";
 import { Live } from "./core/live.ts";
@@ -98,6 +99,9 @@ effect(() => {
 
 /** Which parts of an open run are on the screen. */
 export const layout = signal<"network" | "both" | "messages">("both");
+
+/** The windows with messages on the canvas. They stay while the list alone is on the screen. */
+export const windows = signal<Open[]>([]);
 
 let reader: Reader | undefined;
 let live: Live | undefined;
@@ -237,6 +241,7 @@ function showRun(about: About, part: Part, loaded: Loaded, isLive = false): void
   const first =
     run.phones.find(({ node }) => run.nodes[node]?.toLowerCase() === wanted?.toLowerCase()) ?? run.phones[0];
   phone.value = first?.node;
+  windows.value = [];
   groups.value = new Set();
   procedure.value = undefined;
   span.value = { from: start, to: end };

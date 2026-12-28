@@ -130,6 +130,9 @@ secrets! {
     KRrcEnc: 16;
     /// `K_RRCint`, which protects the integrity of that signaling.
     KRrcInt: 16;
+    /// MAC-I, which authenticates a message of that signaling. It is sent in clear too, and must
+    /// not leak before.
+    MacI: 4;
     /// `K_UPenc`, which encrypts user traffic between phone and gNB.
     KUpEnc: 16;
     /// `K_UPint`, which protects the integrity of that traffic.

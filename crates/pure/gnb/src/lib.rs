@@ -18,6 +18,7 @@
 //! A phone that hears another gNB clearly better says so. If the two gNBs are connected over Xn (TS
 //! 38.423, see [`Message::Xn`]), the gNB asks that one to take over the phone with its sessions,
 //! and tells the phone to go once it may. The new gNB tells the AMF when the phone is there.
+//! The phone proves there that it has the key for that gNB (TS 33.501 §6.9.2.3.4).
 //! Packets that still reach the old gNB go on to the new one ([`Message::XnU`]), which gives them to
 //! the phone before those that come from the UPF (TS 38.300 §9.2.3.2.3).
 //!
@@ -35,7 +36,8 @@
 //!
 //! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - The radio is not encrypted, so the gNB does not check the algorithms that the AMF or another gNB
-//!   names. It has the key of a phone only to make the one for the next gNB from it.
+//!   names. It uses the key of a phone only to recognize that phone when it arrives, and to make the
+//!   one for the next gNB.
 //! - It has one cell, one network and one AMF.
 //! - It does not check whether it supports the slice of a session that comes from the AMF, because
 //!   the AMF did.
@@ -47,7 +49,8 @@
 //!   packets, and treats all flows alike.
 //! - The AMF does not hear of a NAS message that did not reach a phone because that has left
 //!   (issue #499).
-//! - It has no flows with a guaranteed rate, and a change of a session cannot remove a flow.
+//! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
+//!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone.
@@ -72,7 +75,8 @@ mod xn;
 mod xn_handover;
 
 pub use message::{
-    Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Timer, Uplink,
+    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason,
+    Timer, Uplink,
 };
 pub use sessions::DataSession;
 
@@ -397,7 +401,7 @@ impl Gnb {
                 packet,
             } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::HearsBetter(gnb) => self.hears_better(phone, gnb, ctx),
-            Uplink::Arrive(identity) => self.arrive(phone, identity, ctx),
+            Uplink::Arrive { identity, code } => self.arrive(phone, identity, code, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Release => {
@@ -421,9 +425,13 @@ impl Node for Gnb {
     type Event = Event;
 
     /// The phones in the cell still listen. They do not tell the gNB so again, because in a real
-    /// cell it does not have to know them.
+    /// cell it does not have to know them. Neighbors that an operator added belong to its
+    /// configuration.
     fn restart_after(&mut self, before: &Self) {
         self.listeners.clone_from(&before.listeners);
+        for (gnb, neighbor) in &before.config.neighbors {
+            self.config.neighbors.entry(*gnb).or_insert(*neighbor);
+        }
     }
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
@@ -443,6 +451,9 @@ impl Node for Gnb {
             Input::Timer(Timer::Forwarding(tunnel)) => self.forwarding_expired(tunnel, ctx),
             Input::Timer(Timer::XnSetup(gnb)) => self.xn_setup_expired(gnb, ctx),
             Input::Message { from, message } => match message {
+                Message::Command(Command::AddNeighbor { gnb, neighbor }) => {
+                    self.add_neighbor(gnb, neighbor, ctx);
+                }
                 Message::N2(octets) if from == self.config.amf => self.handle_n2(&octets, ctx),
                 Message::N2Lost if from == self.config.amf => self.amf_lost(ctx),
                 Message::N3(datagram) if self.config.upfs.values().any(|upf| *upf == from) => {

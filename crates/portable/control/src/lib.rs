@@ -53,18 +53,21 @@ pub struct Limits {
     pub phone_steps: u32,
     /// Points on the way of a phone. Each phone keeps all of its way.
     pub points: u32,
-    /// Entries in all lists of gNBs, those of groups and those for Xn. To find out which gNBs are
-    /// neighbors takes as long as gNBs times entries.
+    /// Entries in the lists of gNBs of groups and for Xn, and in all lists of UPFs, where a list that
+    /// is left out counts with all gNBs or servers. To find out which gNBs are neighbors takes as long
+    /// as gNBs times entries.
     pub listed_gnbs: u32,
     /// How often a phone turns in a whole run, roughly. If nobody has asked for long where it is,
     /// it makes up for all of its turns in one step.
     pub turns: u32,
     /// Messages and timers of one run that wait for their time.
     pub waiting: u32,
-    /// The length of a scenario file.
+    /// The length of a scenario file, with everything that is added to its run.
     pub scenario_octets: usize,
     /// The memory for the events of one run, roughly. It can be up to twice as much.
     pub event_octets: usize,
+    /// How often something can be added to one run.
+    pub changes: u32,
 }
 
 impl Default for Limits {
@@ -81,6 +84,7 @@ impl Default for Limits {
             waiting: 200_000,
             scenario_octets: 1 << 20,
             event_octets: 64 << 20,
+            changes: 1000,
         }
     }
 }
@@ -96,6 +100,7 @@ enum Unary {
     Play,
     Pause,
     Step,
+    ChangeRun,
     ForkRun,
     SaveRun,
     RestoreRun,
@@ -113,6 +118,7 @@ impl Unary {
             "Play" => Self::Play,
             "Pause" => Self::Pause,
             "Step" => Self::Step,
+            "ChangeRun" => Self::ChangeRun,
             "ForkRun" => Self::ForkRun,
             "SaveRun" => Self::SaveRun,
             "RestoreRun" => Self::RestoreRun,
@@ -207,6 +213,14 @@ impl Control {
                 // Usually, it is there at once. Steps need no clock.
                 run.advance(Duration::ZERO, STEPS);
                 Ok(run.describe(request.run).encode_to_vec())
+            }
+            Unary::ChangeRun => {
+                let api::ChangeRunRequest { run: name, change } = decode(request)?;
+                let limits = self.limits;
+                let run = self.run_mut(&name)?;
+                let event = run.change(&change, &limits)?.as_u64();
+                let run = Some(run.describe(name));
+                Ok(api::ChangeRunResponse { run, event }.encode_to_vec())
             }
             Unary::ListRuns => {
                 let _: api::ListRunsRequest = decode(request)?;
@@ -338,6 +352,7 @@ impl Control {
             api::Capability::Play,
             api::Capability::Fork,
             api::Capability::Save,
+            api::Capability::Change,
         ];
         let Limits {
             runs,
@@ -351,6 +366,7 @@ impl Control {
             waiting,
             scenario_octets,
             event_octets,
+            changes,
         } = self.limits;
         api::HelloResponse {
             version: VERSION.to_owned(),
@@ -369,6 +385,7 @@ impl Control {
                 waiting,
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,
+                changes,
             }),
         }
     }

@@ -1,0 +1,528 @@
+//! Adding to a scenario while it runs.
+
+use std::time::Duration;
+
+use rusty_core_scenario::{Action, Growth, OpenScenario, Scenario, What};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const NOW: Duration = Duration::from_secs(2);
+
+/// The example with a group, in which nothing else is as it was.
+fn example() -> OpenScenario {
+    let yaml = EXAMPLE.replace("timeline:", &format!("{GROUP}timeline:"));
+    assert_ne!(yaml, EXAMPLE);
+    OpenScenario::parse(&yaml).expect("it is a scenario")
+}
+
+const GROUP: &str = "groups:
+  sensors:
+    count: 3
+    first_supi: imsi-999700000000100
+    gnbs: [gnb-1]
+";
+
+/// The problems of a piece, each with its line.
+fn problems(open: &OpenScenario, piece: &str) -> Vec<String> {
+    let result = open.add(piece, NOW);
+    let problems = result
+        .err()
+        .unwrap_or_else(|| panic!("this is fine:\n{piece}"));
+    let problems = problems.iter();
+    problems
+        .map(|problem| format!("{} {}", problem.line, problem.message))
+        .collect()
+}
+
+#[test]
+fn times_count_from_the_moment_at_which_it_is_added() {
+    let open = example();
+    let before = open.scenario();
+    let added = open
+        .add(
+            "phones:
+  late: {supi: imsi-999700000000201, gnb: gnb-1}
+groups:
+  crowd: {count: 2, first_supi: imsi-999700000000300, gnbs: [gnb-1]}
+timeline:
+  leave: {at: 7ms, who: sensors-3, do: deregister}
+  ping-late: {at: 7ms, who: crowd-2, do: ping}
+  come: {at: 5ms, who: crowd, do: register, gap: 1ms}
+  begin: {at: 0s, who: late, do: register}
+  no-answer: {at: 1ms, who: {interface: n2}, do: drop, for: 10ms}
+  again: {at: 2ms, who: amf, do: restart}
+",
+            NOW,
+        )
+        .unwrap();
+    let after = |millis| NOW + Duration::from_millis(millis);
+
+    let new = &added.new;
+    assert_eq!(new.phones.len(), 1);
+    assert_eq!(new.groups.len(), 1);
+    assert_eq!(new.phone_count(), 3);
+    let steps = added.every_step();
+    let steps = steps.iter();
+    let steps: Vec<_> = steps
+        .map(|step| (step.at, step.step, step.phone.as_str(), step.action.clone()))
+        .collect();
+    let Some((ping, steps)) = steps.split_last() else {
+        panic!("there are steps");
+    };
+    assert_eq!((ping.0, ping.1, ping.2), (after(7), 9, "crowd-2"));
+    assert!(matches!(&ping.3, Action::Ping(ping) if ping.session.get() == 1));
+    // The example has the first four.
+    assert_eq!(
+        steps,
+        [
+            (after(0), 5, "late", Action::Register),
+            (after(5), 6, "crowd-1", Action::Register),
+            (after(6), 6, "crowd-2", Action::Register),
+            (after(7), 7, "sensors-3", Action::Deregister),
+        ]
+    );
+    assert_eq!(new.timeline["again"].at, after(2));
+    let no_answer = &new.timeline["no-answer"];
+    assert_eq!(no_answer.at, after(1));
+    assert_eq!(no_answer.end(), Some(after(11)));
+    assert!(matches!(no_answer.what, What::Messages(_)));
+
+    let grown = added.grown.scenario();
+    assert_eq!(grown.phone_count(), before.phone_count() + 3);
+    let mut all = before.timeline;
+    all.extend(new.timeline.clone());
+    assert_eq!(grown.timeline, all);
+    let supi = |scenario: &Scenario, name: &str| {
+        let found = scenario.subscriber(&name.parse().unwrap());
+        found.map(|(supi, _)| supi.to_string())
+    };
+    for (name, expected) in [
+        ("late", Some("imsi-999700000000201")),
+        ("crowd-2", Some("imsi-999700000000301")),
+        ("sensors-3", Some("imsi-999700000000102")),
+        ("sensors-4", None),
+        ("nobody", None),
+    ] {
+        assert_eq!(supi(&grown, name).as_deref(), expected, "{name}");
+    }
+}
+
+/// Also of groups that the run has already.
+#[test]
+fn new_steps_can_be_about_whole_groups() {
+    let piece = "timeline: {go: {at: 1ms, who: sensors, do: register, gap: 2ms}}";
+    let added = example().add(piece, NOW).unwrap();
+    assert!(added.new.groups.is_empty());
+    let steps = added.every_step();
+    let steps = steps.iter();
+    let steps = steps.map(|step| step.at.checked_sub(NOW).unwrap().as_millis());
+    assert_eq!(steps.collect::<Vec<_>>(), [1, 3, 5]);
+}
+
+/// Also what the run has planned for that phone, but nothing about others.
+#[test]
+fn all_steps_of_the_phones_that_a_piece_names_are_known() {
+    let planned = "timeline: {z: {at: 1ms, who: sensors, do: register}}";
+    let open = example().add(planned, NOW).unwrap().grown;
+    let piece = "timeline: {a: {at: 2ms, who: sensors-2, do: deregister}}";
+    let steps = open.add(piece, NOW).unwrap().every_step();
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|step| (step.step, step.phone.as_str(), step.by_itself))
+        .collect();
+    assert_eq!(steps, [(4, "sensors-2", false), (5, "sensors-2", false)]);
+}
+
+#[test]
+fn json_is_fine_too() {
+    let json = r#"{"timeline": {"go": {"at": "1ms", "who": "phone-1", "do": "deregister"}}}"#;
+    let new = example().add(json, NOW).unwrap().new;
+    assert_eq!(new.timeline["go"].at, NOW + Duration::from_millis(1));
+}
+
+#[test]
+fn files_of_other_systems_are_fine_too() {
+    let piece = "\u{feff}phones:\r  a: {supi: imsi-999700000000201, gnb: gnb-1}\r";
+    let grown = example().add(piece, NOW).unwrap().grown;
+    // Its lines count as those of others do, so the next piece has its own.
+    assert_eq!(
+        problems(
+            &grown,
+            "phones:\n  b: {supi: imsi-999700000000201, gnb: gnb-1}"
+        ),
+        ["2 this SUPI is already used in the run"]
+    );
+}
+
+#[test]
+fn lines_are_those_of_the_piece() {
+    let open = example();
+    for (piece, expected) in [
+        ("", "1 there is nothing in this, so nothing would happen"),
+        (
+            "timeline: {}",
+            "1 there is nothing in this, so nothing would happen",
+        ),
+        (
+            "\n\nstop: {at: 1s}",
+            "3 unknown field `stop`, expected one of `phones`, `groups`, `copies`, `timeline`",
+        ),
+        (
+            "timeline:\n  go: {at: 1ms, who: nobody, do: register}",
+            "2 there is no phone or group named nobody",
+        ),
+        (
+            "timeline:\n  go: {at: 1h, who: phone-1, do: register}",
+            "2 this step never happens, because the run stops first",
+        ),
+        (
+            "timeline:\n  go: {at: 1ms, who: phone-1, do: register, times: 2}",
+            "2 `times` only belongs to `replay`, `flood`, `malformed`, `wrong_keys` and `take_over`",
+        ),
+        (
+            "phones:\n  phone-1: {supi: imsi-999700000000201, gnb: gnb-1}",
+            "2 the run already has a phone named phone-1",
+        ),
+        (
+            "phones:\n  late: {supi: imsi-999700000000001, gnb: gnb-1}",
+            "2 this SUPI is already used in the run",
+        ),
+        (
+            "phones:
+  one: {supi: imsi-999700000000201, gnb: gnb-1}
+  two: {supi: imsi-999700000000201, gnb: gnb-1}",
+            "3 this SUPI is already used on line 2",
+        ),
+        (
+            "phones:\n  late: {supi: imsi-999700000000101, gnb: gnb-1}",
+            "2 a group of the run has this SUPI already",
+        ),
+        (
+            "phones:\n  late: {supi: imsi-999700000000201, gnb: gnb-9}",
+            "2 there is no gNB named gnb-9",
+        ),
+        (
+            "phones:\n  sensors-2: {supi: imsi-999700000000201, gnb: gnb-1}",
+            "2 the run already has something named sensors-2",
+        ),
+        (
+            "timeline:\n  odd: {at: 1ms, do: restart, who: phone-1}",
+            "2 phone-1 is no gNB or core function, so it cannot restart",
+        ),
+    ] {
+        assert_eq!(problems(&open, piece), [expected], "{piece}");
+    }
+    let group = |name: &str, first: &str| {
+        GROUP
+            .replace("sensors", name)
+            .replace("imsi-999700000000100", first)
+    };
+    assert_eq!(
+        problems(&open, &group("sensors", "imsi-999700000000400")),
+        ["2 the run already has a group named sensors"]
+    );
+    assert_eq!(
+        problems(&open, &group("others", "imsi-999700000000102")),
+        ["4 the run already has a phone with a SUPI of this group"]
+    );
+    // A name that only a later group takes.
+    let grown = open
+        .add(
+            "phones:\n  late-1: {supi: imsi-999700000000201, gnb: gnb-1}",
+            NOW,
+        )
+        .unwrap()
+        .grown;
+    assert_eq!(
+        problems(&grown, &group("late", "imsi-999700000000400")),
+        ["2 the run already has late-1, and a phone of this group is called so too"]
+    );
+    // The same with a group that is called like it.
+    let numbered = group("late-2", "imsi-999700000000500");
+    let grown_too = open.add(&numbered, NOW).unwrap().grown;
+    assert_eq!(
+        problems(&grown_too, &group("late", "imsi-999700000000400")),
+        ["2 the run already has late-2, and a phone of this group is called so too"]
+    );
+    let small = group("late", "imsi-999700000000400").replace("count: 3", "count: 1");
+    assert_eq!(problems(&grown, &small).len(), 1, "it has only late-1");
+    // The example has gnb-1.
+    assert_eq!(
+        problems(&open, "copies:\n\n  gnb: {of: sensors, count: 1}"),
+        ["3 the run already has gnb-1, and a phone of this group is called so too"]
+    );
+    let phone = "phones:\n  late-4: {supi: imsi-999700000000201, gnb: gnb-1}";
+    let grown = open.add(phone, NOW).unwrap().grown;
+    assert!(
+        grown
+            .add(&group("late", "imsi-999700000000400"), NOW)
+            .is_ok()
+    );
+}
+
+#[test]
+fn names_of_upfs_and_servers_are_taken_too() {
+    let user_plane = "network:\n  upfs: {edge: {}, far-2: {}}\n  servers: {cache: {}, web-1: {}}\n";
+    let yaml = EXAMPLE.replacen("network:\n", user_plane, 1);
+    assert_ne!(yaml, EXAMPLE);
+    let open = OpenScenario::parse(&yaml).unwrap();
+    for name in ["edge", "cache", "upf"] {
+        let piece = format!("phones:\n\n  {name}: {{supi: imsi-999700000000201, gnb: gnb-1}}");
+        let expected = format!("3 the run already has something named {name}");
+        assert_eq!(problems(&open, &piece), [expected]);
+    }
+    for (group, taken) in [("far", "far-2"), ("web", "web-1")] {
+        let piece = format!(
+            "groups:\n  {group}: {{count: 2, first_supi: imsi-999700000000201, gnbs: [gnb-1]}}"
+        );
+        let expected =
+            format!("2 the run already has {taken}, and a phone of this group is called so too");
+        assert_eq!(problems(&open, &piece), [expected]);
+    }
+}
+
+/// A fault that names a node is not wrong because somebody wants to call a phone like it.
+#[test]
+fn a_taken_name_is_the_only_problem() {
+    let fault = "timeline: {f: {at: 0s, do: drop, who: {interface: n2, from: amf}}}";
+    let open = example().add(fault, NOW).unwrap().grown;
+    for name in [
+        "gnb-1", "amf", "ausf", "udm", "smf", "upf", "internet", "timeline",
+    ] {
+        let piece = format!("phones:\n\n  {name}: {{supi: imsi-999700000000201, gnb: gnb-1}}");
+        let expected = format!("3 the run already has something named {name}");
+        assert_eq!(problems(&open, &piece), [expected]);
+    }
+    // Functions that this run does not have.
+    for name in ["nssf", "pcf"] {
+        let piece = format!("phones: {{{name}: {{supi: imsi-999700000000201, gnb: gnb-1}}}}");
+        assert!(open.add(&piece, NOW).is_ok());
+    }
+    let twice = "timeline:\n  f:\n    at: 0s\n    do: restart\n    who: amf";
+    assert_eq!(
+        problems(&open, twice),
+        ["2 the run already has a step named f"]
+    );
+    let again = "phones: {a: {supi: imsi-999700000000201, gnb: gnb-1}, a: {supi: imsi-999700000000202, gnb: gnb-1}}";
+    assert_eq!(problems(&open, again).len(), 1);
+    let no_map = problems(&open, "phones: 3");
+    assert_eq!(no_map, ["1 expected mapping start"]);
+}
+
+/// A policy starts while one of the run is still there, and the run has that one on its last line.
+#[test]
+fn what_the_run_has_is_only_wrong_because_of_the_piece() {
+    let policy = |name: &str, at: &str| {
+        format!(
+            "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}}}}"
+        )
+    };
+    let yaml = EXAMPLE.replace("network:", "network:\n  pcf: {}");
+    let open = OpenScenario::parse(&yaml).unwrap();
+    let grown = open.add(&policy("b", "5ms"), NOW).unwrap().grown;
+    let found = problems(&grown, &policy("a", "0ms"));
+    assert_eq!(found.len(), 1);
+    assert!(found[0].starts_with("1 "), "{found:?}");
+    // It cannot get such a function either.
+    assert_eq!(
+        problems(&example(), &policy("a", "0ms")),
+        ["1 the network of the run has no pcf, and that cannot change"]
+    );
+}
+
+#[test]
+fn what_was_added_stays() {
+    let open = example();
+    let phone = "phones:\n  late: {supi: imsi-999700000000201, gnb: gnb-1}";
+    let fault = "timeline:\n  odd: {at: 1ms, do: restart, who: amf}";
+    let once = open.add(phone, NOW).unwrap().grown;
+    let twice = once.add(fault, 2 * NOW).unwrap_or_else(|_| panic!()).grown;
+    assert_eq!(
+        problems(&twice, phone),
+        ["2 the run already has a phone named late"]
+    );
+    assert_eq!(
+        problems(&twice, fault),
+        ["2 the run already has a step named odd"]
+    );
+    assert!(open.add(phone, NOW).is_ok(), "the first one did not change");
+}
+
+#[test]
+fn the_size_is_known_before_anything_is_added() {
+    let base = Growth::start(SENSORS_THAT_MOVE).unwrap();
+    assert_eq!(base.size(), Scenario::size(SENSORS_THAT_MOVE).unwrap());
+    let start = base.size();
+    let size = |yaml: &str| base.with(yaml).unwrap().size();
+    assert_eq!(size("{}"), start);
+    let group = |count: u32, mobility: &str| {
+        format!(
+            "{{count: {count}, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
+             mobility: {{{mobility}}}}}"
+        )
+    };
+    let path = "model: path, speed: 36km/h, points: [{x: 0, y: 0}, {x: 100, y: 0}, {x: 0, y: 0}]";
+    let area =
+        "model: random_waypoint, speed: 36km/h, area: {from: {x: 0, y: 0}, to: {x: 1, y: 0}}";
+    // Nobody has looked yet whether it makes sense.
+    let piece = format!(
+        "phones: {{a: {{supi: imsi-999700000000901, gnb: nowhere}}}}\n\
+         groups: {{b: {}, c: {}}}\ntimeline: {{d: {{at: 1s, do: restart, who: amf}}}}",
+        group(20, path),
+        group(300, area)
+    );
+    let found = size(&piece);
+    assert_eq!(found.phones, start.phones + 321);
+    assert_eq!(found.gnbs, start.gnbs);
+    assert_eq!(found.faults, start.faults + 1);
+    assert_eq!(found.points, 3);
+    assert_eq!(found.listed_gnbs, start.listed_gnbs + 2);
+    let slow = size(&format!("groups: {{b: {}}}", group(20, path)));
+    assert_eq!(slow.turns, 360, "every ten seconds");
+    assert!(found.turns > 10_000, "{found:?}");
+    let problem = base.with("phones: 3").err().unwrap();
+    assert_eq!((problem.line, problem.column), (1, 9));
+}
+
+/// Its group lists two gNBs.
+const SENSORS_THAT_MOVE: &str = "
+format: 2
+seed: 3
+network: {plmn: 999-70, slices: ['1'], security: {concealment: profile_a}}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: '000001'}
+  gnb-2: {id: 000002/24, tracking_area: '000001'}
+phones: {one: {supi: imsi-999700000000001, gnb: gnb-1}}
+groups:
+  sensors:
+    count: 3
+    first_supi: imsi-999700000000100
+    gnbs: [gnb-1, gnb-2]
+timeline: {}
+capture: {interfaces: []}
+stop: {at: 1h}
+";
+
+#[test]
+fn the_size_counts_copies_like_groups() {
+    let base = Growth::start(SENSORS_THAT_MOVE).unwrap();
+    let once = base
+        .with("copies: {more: {of: sensors, count: 7}}")
+        .unwrap();
+    assert_eq!(once.size().phones, 11);
+    assert_eq!(once.size().listed_gnbs, 4);
+    // A copy of a copy, and one of a group that was added.
+    let twice = once.with("copies: {most: {of: more, count: 1}}").unwrap();
+    assert_eq!(twice.size().phones, 12);
+    assert_eq!(twice.size().listed_gnbs, 6);
+    let group = GROUP.replace("sensors", "single");
+    let added = base.with(&group).unwrap();
+    let copied = added.with("copies: {b: {of: single, count: 1}}").unwrap();
+    assert_eq!(copied.size().listed_gnbs, 4);
+    // What the size says is what the scenario then has.
+    let mut open = OpenScenario::parse(SENSORS_THAT_MOVE).unwrap();
+    for piece in [
+        "copies: {more: {of: sensors, count: 7}}",
+        "copies: {most: {of: more, count: 1}}",
+    ] {
+        open = open.add(piece, NOW).unwrap_or_else(|_| panic!()).grown;
+    }
+    let grown = open.scenario();
+    assert_eq!(grown.phone_count(), 12);
+    let lists = grown.groups.values().map(|group| group.gnbs.len());
+    assert_eq!(lists.sum::<usize>(), 6);
+}
+
+#[test]
+fn a_group_can_be_copied() {
+    let open = example();
+    let original = open.scenario().groups["sensors"].clone();
+    let added = open
+        .add(
+            "phones: {late: {supi: imsi-999700000000400, gnb: gnb-1}}
+copies:
+  a: {of: sensors, count: 5}
+  b: {of: sensors, count: 2}
+  c: {of: sensors, count: 1, first_supi: imsi-999700000000200}
+timeline: {go: {at: 1ms, who: a-5, do: deregister}}",
+            NOW,
+        )
+        .unwrap_or_else(|_| panic!());
+    let new = &added.new;
+    assert_eq!(new.groups.len(), 3);
+    // After the highest identity, also of what comes with it.
+    for (name, count, first) in [("a", 5, 401), ("b", 2, 406), ("c", 1, 200)] {
+        let mut expected = original.clone();
+        expected.count = count;
+        expected.first_supi = format!("imsi-999700000000{first}").parse().unwrap();
+        assert_eq!(new.groups[name], expected, "{name}");
+    }
+    // Copies can be copied too, and the next ones come after those.
+    let again = added.grown.add("copies: {d: {of: a, count: 1}}", 2 * NOW);
+    let group = &again.unwrap_or_else(|_| panic!()).new.groups["d"];
+    assert_eq!(group.first_supi, "imsi-999700000000408".parse().unwrap());
+}
+
+#[test]
+fn a_copy_can_be_wrong_too() {
+    let open = example();
+    for (piece, expected) in [
+        (
+            "copies:\n  a: {of: nobody, count: 1}",
+            "2 the run has no group named nobody",
+        ),
+        (
+            "copies:\n  a: {of: sensors, count: 1}\n  b: {of: a, count: 1}",
+            "3 the run has no group named a",
+        ),
+        (
+            "copies:\n  a: {of: sensors, count: 0}",
+            "2 a copy has at least one phone",
+        ),
+        (
+            "copies:\n  sensors: {of: sensors, count: 1}",
+            "2 the run already has a group named sensors",
+        ),
+        (
+            "copies:\n  a: {of: sensors, count: 1, first_supi: imsi-999700000000102}",
+            "2 the run already has a phone with a SUPI of this group",
+        ),
+        (
+            "phones: {late: {supi: imsi-999709999999998, gnb: gnb-1}}\ncopies:\n  a: {of: sensors, count: 2}",
+            "3 too few identities are left after the highest one, so give a `first_supi`",
+        ),
+    ] {
+        assert_eq!(problems(&open, piece), [expected], "{piece}");
+    }
+    let both = GROUP.replace("sensors", "a").replace("000100", "000400")
+        + "copies:\n  a: {of: sensors, count: 1}";
+    assert_eq!(
+        problems(&open, &both),
+        ["7 a group and a copy are both called a"]
+    );
+    // The last identity of the network can be used, and nothing says so in a place that nobody wrote.
+    let almost = "phones: {late: {supi: imsi-999709999999998, gnb: gnb-1}}
+copies: {a: {of: sensors, count: 1}}";
+    assert!(open.add(almost, NOW).is_ok());
+    // Only a piece can have them.
+    let copies = "copies: {a: {of: sensors, count: 1}}\ntimeline:";
+    let file = EXAMPLE.replace("timeline:", copies);
+    assert!(Scenario::parse(&file).is_err());
+}
+
+/// One short step can tell many phones something, so their number counts too.
+#[test]
+fn the_size_counts_what_phones_are_told() {
+    let base = Growth::start(SENSORS_THAT_MOVE).unwrap();
+    let start = base.size();
+    let size = |yaml: &str| base.with(yaml).unwrap().size();
+    let one = size("timeline: {go: {at: 0s, who: sensors, do: register}}");
+    assert_eq!(one.phone_steps, start.phone_steps + 3);
+    // Of a group that comes at the same time, and of a copy.
+    for piece in [
+        "groups: {more: {count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1]}}\n",
+        "copies: {more: {of: sensors, count: 20}}\n",
+    ] {
+        let piece = format!("{piece}timeline: {{go: {{at: 0s, who: more, do: register}}}}");
+        assert_eq!(size(&piece).phone_steps, start.phone_steps + 20);
+    }
+}
