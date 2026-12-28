@@ -80,7 +80,8 @@ request.
 - **`CHANGES NEEDED` needs another review** after the fixes, by another fresh
   reviewer.
 - **`PASS` covers the commit it names.** Any later commit needs a new review,
-  except a clean merge from `main`. Whoever merges the pull request confirms
+  except a merge from `main` that is clean or [had a conflict only in the
+  changelog](#a-conflict-in-the-changelog). Whoever merges the pull request confirms
   that the merge commit adds nothing of its own. Its parents must be the
   reviewed commit and a commit on `main`, and the last two commands must print
   the same tree:
@@ -99,6 +100,25 @@ request.
   An author who disagrees with a blocking finding explains why on its thread, and
   the next reviewer confirms or withdraws it. The maintainer is not asked to
   settle disagreements over findings.
+
+### A conflict in the changelog
+
+A `PASS` stays valid if `CHANGELOG.md` was the only file with a conflict when `main` was
+merged in. The maintainer decided this on 2026-12-28. A wrong line there could slip through, but a new review
+for each such conflict cost 30 to 45 minutes. The checks still have to pass on the new commit, and a
+conflict in any other file still needs a new review.
+
+The last two commands above then print different trees. Use these instead:
+
+```sh
+git merge-tree --write-tree --name-only --no-messages REVIEWED_SHA MAIN_PARENT_SHA # A tree, then the files with conflicts
+git diff --name-only TREE MERGE_SHA
+git diff MAIN_PARENT_SHA MERGE_SHA -- CHANGELOG.md
+```
+
+The first must name only `CHANGELOG.md` below the tree, and the second must print only that file. The third
+must show only what the reviewed commit adds or changes in the changelog. Every other line of `main` is still
+there, and no mark of the conflict is left.
 
 ## What this does not give
 
