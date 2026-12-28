@@ -49,9 +49,20 @@ async function visit() {
     button("Run until").click();
     await until("it did not get to the end", () => button("One step on").disabled && /^\d+\.\d+ s/.test(now()));
     if (!page.body.innerText.includes("PingAnswered")) failures.push("nobody answered the ping");
+    // The keys also work next to the list alone, and after the end.
+    button("Messages").click();
+    const press = (key) => page.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    const last = now();
+    press("ArrowLeft");
+    await until("the left arrow does nothing in Messages", () => now() !== last);
+    button("Both").click();
+
+    const address = () => frame.contentWindow.location.search;
+    if (address() !== "?run=one-ping") failures.push(`the address does not name the open scenario: ${address()}`);
     // The file of this scenario comes only when another one is open.
     button("Open another").click();
     await until("the start page is not there", () => button("Write your own"));
+    if (address() !== "") failures.push(`the address still names a scenario after it was closed: ${address()}`);
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
     await until("it does not say that it starts", () => button("Cancel"));
     button("Cancel").click();
@@ -63,6 +74,7 @@ async function visit() {
     if (!button("Play") || !page.querySelector("h1").innerText.includes("one-ping")) {
       failures.push("a scenario that came late took the place of the one that was opened after it");
     }
+    if (address() !== "?run=one-ping") failures.push(`the address names another scenario: ${address()}`);
   } catch (error) {
     failures.push(error.message);
   }

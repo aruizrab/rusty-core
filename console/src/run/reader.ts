@@ -16,6 +16,8 @@ export class Reader {
   readonly #worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
   readonly #waiting = new Map<number, Waiting>();
   #next = 0;
+  /** Why the worker cannot answer any more. */
+  #broken: Error | undefined;
 
   constructor() {
     this.#worker.addEventListener("message", ({ data }: MessageEvent<Answer>) => {
@@ -28,10 +30,10 @@ export class Reader {
     });
     this.#worker.addEventListener("error", (event) => {
       // Only memory that runs out gets here, because the worker answers with every other error.
-      const error = new Error(
+      this.#broken = new Error(
         event.message || "The browser stopped reading the run. It may be too large for its memory.",
       );
-      for (const waiting of this.#waiting.values()) waiting.reject(error);
+      for (const waiting of this.#waiting.values()) waiting.reject(this.#broken);
       this.#waiting.clear();
     });
   }
@@ -69,6 +71,7 @@ export class Reader {
   }
 
   #ask(request: Without<Request, "number">, progress: (share: number) => void = () => {}): Promise<Result> {
+    if (this.#broken) return Promise.reject(this.#broken);
     const number = this.#next++;
     return new Promise((resolve, reject) => {
       this.#waiting.set(number, { resolve, reject, progress });

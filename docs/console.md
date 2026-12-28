@@ -20,8 +20,8 @@ npm run dev       # Serves it on http://127.0.0.1:8123/
 - **A recorded one:** choose its directory, or drop it on the page. It takes `events.parquet` if it is there, which is several times
   faster, and otherwise `events.jsonl`. A small example comes with the page.
 
-A core in the browser runs only a little ahead of what you see, and waits when you pause. *Run until* lets it run
-until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
+A core in the browser runs only a little ahead of what you see, and waits when you pause. If the filters hide what it does, it goes on
+until something happens that they show. *Run until* lets it run until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
 run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
 end. The core has its own [limits](browser.md) for the size of a scenario.
 

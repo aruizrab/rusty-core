@@ -208,6 +208,23 @@ describe("a playback", () => {
     assert.equal(play.missing.value, undefined, "what was found since then ends it");
   });
 
+  test("does not say any more that nothing was found once the playback goes on", () => {
+    play.goTo(NONE);
+    // Nothing comes from this node.
+    const until = { nodes: new Set([run.nodes.length]) };
+    play.runUntil(until);
+    assert.equal(play.missing.value, until);
+    play.stepOn();
+    assert.equal(play.missing.value, undefined);
+    play.goTo(play.steps.value[3] as number);
+    play.runUntil(until);
+    assert.equal(play.missing.value, until);
+    play.moving.value = { is: "silent", row: play.steps.value[4] as number, length: 1e9, share: 0.5 };
+    assert.equal(play.missing.value, undefined, "not in a silence either");
+    play.goTo(play.steps.value[4] as number);
+    assert.equal(play.missing.value, undefined);
+  });
+
   test("ends a playback with the step that moves", () => {
     play.goTo(play.steps.value[0] as number);
     play.play();
