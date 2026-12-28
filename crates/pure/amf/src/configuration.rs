@@ -14,7 +14,12 @@ use rusty_core_node::{Ctx, TimerId};
 use rusty_core_types::{PduSessionId, Snssai, Supi, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Amf, Event, Timer, phones::Reach, slices, waiting::LAST_EXPIRY};
+use crate::{
+    Amf, Event, Timer,
+    phones::Reach,
+    slices,
+    waiting::{LAST_EXPIRY, PHONE_TIMEOUT},
+};
 
 /// What decides the slices of a registered phone, besides which slices there are. It is kept only
 /// if there is an NSSF, because only that changes them.
@@ -299,6 +304,5 @@ impl Amf {
 
 /// Starts T3555.
 fn start_timer(id: AmfUeNgapId, ctx: &mut Ctx<'_, Amf>) -> TimerId {
-    let timer = Timer::Configuration(id);
-    ctx.set_timer(timer.duration(), timer)
+    ctx.set_timer(PHONE_TIMEOUT, Timer::Configuration(id))
 }

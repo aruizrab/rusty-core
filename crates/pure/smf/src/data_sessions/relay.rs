@@ -118,7 +118,12 @@ impl Smf {
     }
 
     /// The phone moves without the packets that it left behind.
-    fn does_not_forward(&self, id: SmContextRef, reason: NotForwarded, ctx: &mut Ctx<'_, Self>) {
+    pub(super) fn does_not_forward(
+        &self,
+        id: SmContextRef,
+        reason: NotForwarded,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         if let Some(data) = self.data_sessions.contexts.get(&id) {
             let (supi, session) = (data.supi, data.session);
             ctx.emit(|| Event::NotForwarded {
@@ -171,10 +176,15 @@ impl Smf {
         });
         self.set_relay(id, ready, ctx);
         if let Some(waiting) = waiting {
-            if created.is_none() {
-                self.does_not_forward(id, NotForwarded::Refused, ctx);
+            let tunnel = created.and_then(rules::relay_tunnel);
+            if tunnel.is_none() {
+                let reason = match created {
+                    None => NotForwarded::Refused,
+                    Some(_) => NotForwarded::Unusable,
+                };
+                self.does_not_forward(id, reason, ctx);
             }
-            answer(waiting, created.and_then(rules::relay_tunnel), ctx);
+            answer(waiting, tunnel, ctx);
         }
         if is_late {
             self.relay_not_needed(id, ctx);

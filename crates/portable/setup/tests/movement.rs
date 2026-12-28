@@ -9,7 +9,7 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
+use rusty_core_setup::{AMF, AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue as ue;
 
@@ -226,8 +226,27 @@ fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
 /// session, and the core finds it where it is now when a packet for it arrives.
 #[test]
 fn a_sleeping_phone_is_called_where_it_is_now() {
-    let area = "    tracking_area: \"000001\"\n";
-    let sleepy = EXAMPLE.replace(area, &format!("{area}    inactivity_timer: 5s\n"));
+    a_sleeping_phone_is_called(EXAMPLE, 0);
+}
+
+/// TS 24.501 §5.5.1.3.2 a: it tells the core that it came to another area, because only the gNBs of
+/// one area call it.
+#[test]
+fn a_sleeping_phone_is_called_in_another_tracking_area() {
+    let (others, east) = EXAMPLE.split_once("  east:").expect("a gNB in the east");
+    let east = east.replacen("000001", "000002", 1);
+    a_sleeping_phone_is_called(&format!("{others}  east:{east}"), 1);
+}
+
+/// It connects this often to update its registration.
+fn a_sleeping_phone_is_called(example: &str, updates: u32) {
+    let mut sleepy = String::new();
+    for line in example.lines() {
+        sleepy.extend([line, "\n"]);
+        if line.starts_with("    tracking_area:") {
+            sleepy.push_str("    inactivity_timer: 5s\n");
+        }
+    }
     let scenario = Scenario::parse(&sleepy).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let node = |name: &str| {
@@ -257,9 +276,8 @@ fn a_sleeping_phone_is_called_where_it_is_now() {
 
     sim.run_until(at(9), &mut log);
     assert_eq!(log.quiet, 1);
-    // It is let go only once, because it is not connected any more.
     sim.run_until(at(70), &mut log);
-    assert_eq!((log.quiet, log.received), (1, 1));
+    assert_eq!((log.quiet, log.received), (1 + updates, 1));
     assert_eq!(log.called, []);
 
     sim.send(INTERNET, UPF, packet, &mut ());
@@ -654,5 +672,71 @@ fn gnbs_that_share_moving_phones_are_connected() {
             let mut others = others.map(|(other, _)| other).filter(|other| *other != id);
             assert!(others.all(|other| gnb.has_xn_with(other)), "{node}");
         }
+    }
+}
+
+/// The gNB in the middle is in an area without the only slice of the phone.
+const WITHOUT_SLICE: &str = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1", "3"]
+  nssf: {}
+radio: {environment: urban_macro}
+gnbs:
+  west:   {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  middle: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, inactivity_timer: 5s}
+  east:   {id: 000003/24, tracking_area: "000003", position: {x: 2000, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, middle, east]
+    slice: "3"
+    open_session_after: 1s
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 2000, y: 30}], speed: 20m/s}
+timeline:
+  arrive: {at: 1s, who: bus, do: register}
+  no-slice: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
+capture: {interfaces: []}
+stop: {at: 4000s}
+"#;
+
+/// The network refuses it there, and it registers again in the next area. Whether it asks for the
+/// slice decides how it is refused.
+#[test]
+fn a_sleeping_phone_survives_an_area_without_its_slice() {
+    let asks = WITHOUT_SLICE.replace(
+        "slice: \"3\"\n    o",
+        "slice: \"3\"\n    requested_slices: [\"3\"]\n    o",
+    );
+    assert_ne!(asks, WITHOUT_SLICE);
+    for yaml in [WITHOUT_SLICE, &asks] {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let phone = node(&simulation, "bus-1");
+        let mut refusals = 0;
+        let mut silent_for = 0;
+        for seconds in 2..4000 {
+            let at = Time::ZERO.after(Duration::from_secs(seconds));
+            simulation.sim.run_until(at, &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone) else {
+                panic!("the phone is gone");
+            };
+            let Some(AnyNode::Amf(amf)) = simulation.sim.node(AMF) else {
+                panic!("the AMF is gone");
+            };
+            if amf.is_registered(phone.supi()) {
+                silent_for = 0;
+            } else {
+                refusals += u32::from(silent_for == 0);
+                silent_for += 1;
+            }
+            // It measures often, and is in another area soon.
+            assert!(silent_for < 60, "at {seconds} s");
+        }
+        assert!(refusals > 0);
     }
 }

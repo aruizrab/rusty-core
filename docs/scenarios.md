@@ -51,8 +51,10 @@ it has to `register` again, with one exception below. A phone
 that left by itself then uses the keys that it has. One that was removed forgets them and is
 authenticated again (TS 24.501 §5.5.2.3.2), unless it had no connection when it was removed:
 the core cannot call it yet, so it does not learn of it. That is the exception: when an
-`open_session` or `close_session` makes it ask the core for a connection, the core tells it to
-register from the start, and it does so by itself. A `register` at the same time as a
+`open_session` or `close_session` makes it ask the core for a connection, or it says that it is
+[still there](#quiet-phones), the core tells it to register from the start, and it does so by
+itself. So with the usual time, a phone that was removed while it slept is registered again
+after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
 `network_deregister` wins, because the core hears of the removal first.
 
 Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
@@ -138,8 +140,9 @@ Every section but `radio` and `groups` is required, and unknown keys are errors,
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`,
-`internet` or `timeline`, or like a phone of a group, such as `sensors-1`. Only a UPF can be called `upf`.
+phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
@@ -256,9 +259,9 @@ another one. This is what happens to phones:
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
   rejects that as long as there is no slice for it. A phone with `requested_slices` tries again after 12 minutes, and
-  others wait until they are told to `register`. Meanwhile the core does not know the phone, but the phone counts as
-  registered at the end of the run, also with the data sessions that the core ended. The rejection does not tell it
-  more (TS 24.501 §5.5.1.3.5, cause 62).
+  others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
+  gNB in another tracking area. With `requested_slices`, it can come back to the area without its slices and be rejected
+  there again, and without, it [keeps away](#quiet-phones).
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
@@ -464,9 +467,34 @@ tracking area, and the UPF keeps the packet meanwhile. The hosts in the data net
 a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
 `inactivity_timer`, a phone stays connected until it leaves.
 
+A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
+and updates its registration, so that the core knows where to call it. Until the core has accepted that, a
+phone without a connection sends nothing else, also if it takes several attempts or the phone goes back.
+
+If none of its slices is in the area, the core rejects it. It then looks for a gNB in another tracking area and
+registers there at once. Data sessions that it lost by that stay closed. It does not come back to the area for 12
+hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in another area, it waits for the 12 hours,
+or until it is told to `register`. A phone with `requested_slices` gets another answer from the core, and [may come
+back](#slices-that-go-away) to the area at any time.
+
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core
-takes it for registered until it comes back ([#404](https://github.com/aruizrab/rusty-core/issues/404)).
+takes it for registered until it comes back or was silent for too long.
+
+A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
+minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
+ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
+times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
+
+A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
+a run, `sim` does not count it as registered, and does not count its data sessions.
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  periodic_update: 10min
+```
 
 ## Groups
 

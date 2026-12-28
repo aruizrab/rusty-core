@@ -674,6 +674,7 @@ impl StepFile {
 
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
+        let first_registrations = self.first_registrations();
         for step in self.timeline.values() {
             if step.at.value.0 >= self.stop.at.0 {
                 problems.add(
@@ -692,7 +693,14 @@ impl File {
                 self.check_ping(step, who, problems);
                 let count = self.groups.get(who).map_or(1, |group| group.count.value);
                 step.check_spread(count, self.stop.at.0, problems);
-                self.check_waits(step, who, count, problems);
+                // Whoever registers again may do so shortly before the end, for example to see
+                // whether that works.
+                let group = self.group_of(who);
+                let first = [Some(who), group.as_ref()].into_iter().flatten();
+                let mut first = first.filter_map(|name| first_registrations.get(name));
+                if first.all(|first| *first >= step.at.value.0) {
+                    self.check_waits(step, who, count, problems);
+                }
             }
         }
         self.check_slices_taken_twice(problems);
@@ -722,6 +730,21 @@ impl File {
             &gnbs,
             problems,
         );
+    }
+
+    /// When each phone or group is told to register for the first time.
+    fn first_registrations(&self) -> BTreeMap<&Name, Duration> {
+        let mut first = BTreeMap::new();
+        for step in self.timeline.values() {
+            if let Some(who) = step
+                .phones()
+                .filter(|_| step.word() == ActionWord::Register)
+            {
+                let at = first.entry(who).or_insert(step.at.value.0);
+                *at = step.at.value.0.min(*at);
+            }
+        }
+        first
     }
 
     /// Reports phones that would open their data session or send traffic too late.
