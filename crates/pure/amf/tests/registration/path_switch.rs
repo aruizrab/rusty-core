@@ -434,6 +434,19 @@ fn a_message_that_missed_the_phone_long_ago_is_not_sent_again() {
     assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
 }
 
+/// The SMFs can take their time after the phone has moved soon enough.
+#[test]
+fn a_message_that_missed_the_phone_waits_for_the_end_of_the_path_switch() {
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    network.n2(told).assert_silent();
+    network.wait(Duration::from_millis(5500));
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    network.wait(Duration::from_millis(900));
+    let log = answer_all(&mut network, &log, [done(1), done(2)]);
+    assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+}
+
 /// The old gNB is the phone's gNB again, but means the time before.
 #[test]
 fn a_phone_that_comes_back_gets_what_missed_it() {

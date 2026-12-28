@@ -638,6 +638,80 @@ fn a_message_that_missed_the_phone_is_sent_again_after_the_handover() {
     assert_eq!(network.n2(first).reported, [Event::NotRepeated(id)]);
 }
 
+/// It waits for six seconds until the handover begins, and then for as long as that takes.
+#[test]
+fn a_message_that_missed_the_phone_before_the_handover_waits_for_its_end() {
+    for (before, during) in [(4, 1), (4, 4), (1, 6)] {
+        let (mut network, mut phone) = with_sessions();
+        let told = not_delivered(&mut network, 1);
+        network.n2(told).assert_silent();
+        network.wait(Duration::from_secs(before));
+        let id = commanded(&mut network);
+        network.wait(Duration::from_secs(during));
+        let log = network.n2_from(OTHER_GNB, arrived(id));
+        assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+    }
+    // The AMF says so if that is too late.
+    let (mut network, _) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    network.n2(told).assert_silent();
+    network.wait(Duration::from_millis(6001));
+    let log = network.n2(required(&network));
+    assert!(log.reported.contains(&Event::NotRepeated(network.id)));
+}
+
+/// Otherwise a gNB could have a phone handle an old message of an SMF for as long as it likes.
+#[test]
+fn a_gnb_can_have_a_message_sent_again_only_once() {
+    let wait = Duration::from_millis(6001);
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    let id = commanded(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(repeated(&mut phone, &log), []);
+    // The old gNB does not confirm that it let the phone go.
+    let log = network.n2(told.clone());
+    assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+    for _ in 0..3 {
+        network.wait(wait);
+        let log = network.n2(told.clone());
+        assert_eq!(repeated(&mut phone, &log), []);
+    }
+
+    // The gNB of the phone prepares handovers and cancels them. It also got the copy.
+    let (mut network, mut phone) = with_sessions();
+    let mut told = not_delivered(&mut network, 1);
+    let cancel = HandoverCancel {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        cause: Some(BETTER_CELL),
+    };
+    for round in 0..4 {
+        commanded(&mut network);
+        let log = network.n2(told.clone());
+        assert_eq!(log.reported.len(), usize::from(round > 0));
+        let log = network.n2(cancel.clone());
+        let copies = log.n2.iter().find_map(|message| match message {
+            ngap::Message::DownlinkNasTransport(it) => Some(it.nas.clone()),
+            _ => None,
+        });
+        assert_eq!(copies.is_some(), round == 0);
+        assert_eq!(repeated(&mut phone, &log).len(), usize::from(round == 0));
+        if let Some(copy) = copies {
+            let copy = NasNonDeliveryIndication {
+                nas: Some(copy),
+                ..told.clone()
+            };
+            commanded(&mut network);
+            let log = network.n2(copy.clone());
+            assert_eq!(log.reported, [Event::NotRepeated(network.id)]);
+            network.n2(cancel.clone());
+            told = copy;
+        }
+        network.wait(wait);
+    }
+}
+
 #[test]
 fn a_message_that_missed_the_phone_is_sent_again_if_it_stays() {
     let (mut network, mut phone) = with_sessions();

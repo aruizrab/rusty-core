@@ -200,10 +200,19 @@ impl Rows {
                 self.limited_by(event.cause?)
             }
             EventKind::Fault {
-                effect: FaultEffect::LostUnderWay { request, .. },
+                effect:
+                    FaultEffect::LostUnderWay {
+                        message, request, ..
+                    },
                 ..
             } => {
-                self.limited_by(*request);
+                // What still waited at a limit has no such entry, but parts before it can have some.
+                let part = stands_for(message.with_keys());
+                let limits = self.limited.get(request)?;
+                let mut next = limits.values().filter_map(|parts| parts.front()?.1);
+                if next.all(|next| Some(next) == part) {
+                    self.limited_by(*request);
+                }
                 None
             }
             _ => None,
@@ -255,6 +264,17 @@ impl Rows {
             _ => return None,
         };
         self.under_way.remove(&sent)
+    }
+}
+
+/// The packets that a message stands for.
+const fn stands_for(message: &Message) -> Option<Example> {
+    match message {
+        Message::Uplink(Uplink::Data { packet, .. })
+        | Message::Downlink(Downlink::Data { packet, .. })
+        | Message::N6(packet) => packet.stands_for,
+        Message::N3(datagram) | Message::XnU(datagram) => datagram.stands_for,
+        _ => None,
     }
 }
 

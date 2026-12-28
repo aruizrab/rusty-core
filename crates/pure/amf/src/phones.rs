@@ -99,6 +99,7 @@ struct Phone {
 /// What can still come after a phone went to another gNB: messages that its old one could not give to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct MoveRest {
+    /// Messages that wait for the phone to be at its new gNB.
     not_delivered: Vec<NotDelivered>,
     /// The gNBs that it left without a new number, its number there, and when.
     left: Vec<(NodeId, RanUeNgapId, Time)>,
@@ -111,20 +112,9 @@ struct MoveRest {
 struct NotDelivered {
     /// The count that it was sent with.
     count: u32,
-    /// As long as it waits for the phone to be at its new gNB. After that, only the count stays, so that a
-    /// gNB cannot have it sent again and again.
-    nas: Option<NasPdu>,
-    /// When the gNB said so, or when it was sent again. `None` if it waits for a handover, whose end counts.
+    nas: NasPdu,
+    /// When the gNB said so. `None` once a handover or path switch goes on, whose end counts.
     since: Option<Time>,
-}
-
-impl MoveRest {
-    /// Forgets what is too old. By then, the AMF has sent again whatever needs an answer.
-    fn clean(&mut self, now: Time) {
-        self.not_delivered
-            .retain(|it| it.since.is_none_or(|since| is_recent(since, now)));
-        self.left.retain(|&(.., since)| is_recent(since, now));
-    }
 }
 
 fn is_recent(since: Time, now: Time) -> bool {
@@ -383,9 +373,38 @@ pub(crate) struct Security {
     #[serde(with = "exposed")]
     pub k_amf: KAmf,
     pub context: SecurityContext,
+    /// The counts of messages that a gNB may not have sent again: those that it did already, and the copies.
+    /// Older ones than these are not accepted at all.
+    not_again: Vec<u32>,
 }
 
 impl Security {
+    /// Security for new keys, with which nothing was sent yet.
+    pub(crate) const fn new(key_set: u8, k_amf: KAmf, context: SecurityContext) -> Self {
+        Self {
+            key_set,
+            k_amf,
+            context,
+            not_again: Vec::new(),
+        }
+    }
+
+    /// A message with this count is sent again at most this once.
+    fn only_once(&mut self, count: u32) {
+        if self.not_again.len() >= SecurityContext::OWN {
+            // One of them is so old that the keys do not open it any more, and that is the lowest.
+            let lowest = self
+                .not_again
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, count)| **count);
+            if let Some((index, _)) = lowest {
+                self.not_again.swap_remove(index);
+            }
+        }
+        self.not_again.push(count);
+    }
+
     /// The key for the gNB. Derive it right after the message that completed the
     /// security mode control or, without one, started the connection
     /// (TS 33.501 §6.8.1.2.2).
@@ -886,7 +905,7 @@ impl Phones {
         };
         let old = core::mem::replace(&mut phone.connection, connection);
         let rest = phone.move_rest.get_or_insert_default();
-        rest.clean(now);
+        rest.left.retain(|&(.., since)| is_recent(since, now));
         // The new gNB has the phone, so it did not leave that.
         let is_now = |gnb, ran_id| (gnb, ran_id) == (connection.gnb, connection.ran_id);
         rest.left.push((old.gnb, old.ran_id, now));
@@ -1346,49 +1365,84 @@ impl Phones {
     }
 
     /// Keeps a message that did not reach the phone, until it is at its new gNB. Returns whether it does: it has
-    /// to be one that the AMF sent and that is not reported yet, and there must be room for it.
+    /// to be one that the AMF sent for the first time and that is not reported yet, and there must be room for it.
     pub(crate) fn hold_not_delivered(&mut self, id: AmfUeNgapId, nas: NasPdu, now: Time) -> bool {
         let phone = self.by_id.get_mut(&id);
         let Some(phone) = phone.filter(|phone| phone.released.is_none()) else {
             return false;
         };
-        let security = phone.security.as_ref();
-        let Some(Ok((count, _))) = security.map(|it| it.context.open_own(&nas.0)) else {
+        let Some(security) = &mut phone.security else {
+            return false;
+        };
+        let Ok((count, _)) = security.context.open_own(&nas.0) else {
             return false;
         };
         let rest = phone.move_rest.get_or_insert_default();
-        rest.clean(now);
         let count = count.into();
-        let is_known = rest.not_delivered.iter().any(|it| it.count == count);
-        if is_known || rest.not_delivered.len() >= MAX_HELD {
+        if security.not_again.contains(&count) || rest.not_delivered.len() >= MAX_HELD {
             return false;
         }
+        security.only_once(count);
+        let is_moving = phone.handover.is_some() || phone.path_switch.is_some();
         rest.not_delivered.push(NotDelivered {
             count,
-            nas: Some(nas),
-            since: phone.handover.is_none().then_some(now),
+            nas,
+            since: (!is_moving).then_some(now),
         });
         true
     }
 
-    /// Takes the messages that did not reach the phone, in the order in which they were sent and without those that
-    /// are too old.
-    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId, now: Time) -> Vec<nas::Message> {
+    /// Forgets the messages that wait for a phone to move, and that has not begun in time. By then, the AMF has sent
+    /// again whatever needs an answer. Returns how many there were.
+    pub(crate) fn drop_not_delivered(&mut self, id: AmfUeNgapId, now: Time) -> usize {
+        let phone = self.by_id.get_mut(&id);
+        let Some(rest) = phone.and_then(|phone| phone.move_rest.as_mut()) else {
+            return 0;
+        };
+        let before = rest.not_delivered.len();
+        rest.not_delivered
+            .retain(|it| it.since.is_none_or(|since| is_recent(since, now)));
+        before - rest.not_delivered.len()
+    }
+
+    /// A phone begins to move, so what waits for that does so until its end.
+    pub(crate) fn keep_not_delivered(&mut self, id: AmfUeNgapId) {
+        let phone = self.by_id.get_mut(&id);
+        if let Some(rest) = phone.and_then(|phone| phone.move_rest.as_mut()) {
+            for it in &mut rest.not_delivered {
+                it.since = None;
+            }
+        }
+    }
+
+    /// Takes the messages that did not reach the phone, in the order in which they were sent. There is `None` for
+    /// each that the phone can't get any more, because it has other keys or got many others since.
+    pub(crate) fn take_not_delivered(&mut self, id: AmfUeNgapId) -> Vec<Option<nas::Message>> {
         let Some(phone) = self.by_id.get_mut(&id) else {
             return Vec::new();
         };
-        let (Some(rest), Some(security)) = (&mut phone.move_rest, &phone.security) else {
+        let Some(rest) = &mut phone.move_rest else {
             return Vec::new();
         };
-        rest.clean(now);
-        rest.not_delivered.sort_unstable_by_key(|it| it.count);
-        let messages = rest.not_delivered.iter_mut().filter_map(|it| {
-            let nas = it.nas.take()?;
-            it.since = Some(now);
-            let (_, message) = security.context.open_own(&nas.0).ok()?;
+        let mut waited = core::mem::take(&mut rest.not_delivered);
+        waited.sort_unstable_by_key(|it| it.count);
+        let security = phone.security.as_ref();
+        let messages = waited.into_iter().map(|it| {
+            let (_, message) = security?.context.open_own(&it.nas.0).ok()?;
             Some(message)
         });
         messages.collect()
+    }
+
+    /// The last message to a phone was a copy of one that did not reach it. That is not sent again if it does not
+    /// reach the phone either.
+    pub(crate) fn sent_a_copy(&mut self, id: AmfUeNgapId) {
+        let phone = self.by_id.get_mut(&id);
+        if let Some(security) = phone.and_then(|phone| phone.security.as_mut())
+            && let Some(count) = security.context.last_sent()
+        {
+            security.only_once(count.into());
+        }
     }
 
     /// Whether something waits for [`Self::take_held`].

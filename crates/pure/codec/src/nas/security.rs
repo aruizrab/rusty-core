@@ -102,6 +102,10 @@ impl SecurityContext {
     /// for new keys. Our choice.
     pub const RENEW_AT: u32 = 1024;
 
+    /// How many of the last messages that this side sent [`open_own`](Self::open_own) can read. A message has only the
+    /// last eight bits of its count (TS 24.501 §4.4.3.1).
+    pub const OWN: usize = 256;
+
     /// Derives the keys and starts both counters at zero.
     ///
     /// Do this once for each `K_AMF`, right after the authentication that made it.
@@ -353,6 +357,12 @@ impl SecurityContext {
     #[must_use]
     pub fn last_received(&self) -> Option<NasCount> {
         self.next_received.previous()
+    }
+
+    /// The count of the last message that this side protected, if it protected one with these keys.
+    #[must_use]
+    pub fn last_sent(&self) -> Option<NasCount> {
+        self.next_sent.previous()
     }
 
     /// Whether one of the counters gets close to its end. The network should then

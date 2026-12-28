@@ -134,3 +134,40 @@ fn the_tables_say_what_waited_and_what_was_dropped() {
     let peer_is_gnb = |row: &&Said| row.peer.as_deref() == Some("gnb-1");
     assert!(received().filter(peer_is_gnb).all(|row| row.data.is_null()));
 }
+
+/// What was on its way when a gNB restarted arrives as without that, and what still waited is lost.
+#[test]
+fn parts_on_their_way_say_the_same_after_a_restart() {
+    let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    let crash = "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}";
+    let [without, with] = [yaml.to_owned(), yaml.replace("timeline:", crash)].map(|yaml| {
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let nodes = simulation.sim.nodes();
+        let mut gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
+        let limits = CellLimits {
+            downlink: NonZeroU64::new(1_000_000),
+            uplink: None,
+            delay: Duration::from_millis(100),
+            queue: Some(2_000_000),
+            phones: None,
+        };
+        let cells = BTreeMap::from([(gnbs.next().unwrap().0, limits)]);
+        drop(gnbs);
+        simulation.limit(&cells, Duration::from_millis(100));
+        let mut watch = Watch {
+            rows: Rows::new(Vec::new(), BTreeMap::new()),
+            names: simulation.names.clone(),
+            said: Vec::new(),
+        };
+        let end = Time::from_nanos(15_099_000_000);
+        simulation.sim.run_until(end, &mut watch);
+        let after = watch.said.into_iter().filter(|row| {
+            let is_part = row.kind == "received" && row.name.as_deref() == Some("Data");
+            is_part && row.node != "gnb-1" && row.time_ns > 15_000_000_000
+        });
+        let parts = after.map(|row| (row.time_ns, row.node, row.data.to_string()));
+        parts.collect::<Vec<_>>()
+    });
+    assert!(without.len() > 1);
+    assert_eq!(without, with);
+}

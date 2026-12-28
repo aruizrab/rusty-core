@@ -218,6 +218,8 @@ impl Amf {
             }
         }
         ctx.emit(|| Event::HandoverStarted { phone: id, gnb });
+        self.drop_not_delivered(id, ctx);
+        self.phones.keep_not_delivered(id);
         self.phones.begin_handover(id, handover.new_id, handover);
         self.go_on(id, ctx);
     }
@@ -689,6 +691,7 @@ impl Amf {
         let id = new_id.unwrap_or(id);
         // For any other reason, the phone gets nothing more, or the AMF sends it again in time.
         let nas = message.nas.filter(|_| is_handover(message.cause));
+        self.drop_not_delivered(id, ctx);
         let is_held = nas.is_some_and(|nas| self.phones.hold_not_delivered(id, nas, ctx.now()));
         if !is_held {
             ctx.emit(|| Event::NotRepeated(id));
@@ -702,8 +705,22 @@ impl Amf {
 
     /// Each message gets a new count (TS 24.501 §4.4.3.1). The phone may have a later one already.
     fn repeat_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
-        for message in self.phones.take_not_delivered(id, ctx.now()) {
-            self.send(id, message, ctx);
+        self.drop_not_delivered(id, ctx);
+        for message in self.phones.take_not_delivered(id) {
+            let nas = message.and_then(|message| self.protect(id, message, ctx));
+            let Some(nas) = nas else {
+                ctx.emit(|| Event::NotRepeated(id));
+                continue;
+            };
+            self.phones.sent_a_copy(id);
+            self.send_nas(id, nas, ctx);
+        }
+    }
+
+    /// Forgets what waited too long for the phone to move, and says so.
+    pub(crate) fn drop_not_delivered(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        for _ in 0..self.phones.drop_not_delivered(id, ctx.now()) {
+            ctx.emit(|| Event::NotRepeated(id));
         }
     }
 
