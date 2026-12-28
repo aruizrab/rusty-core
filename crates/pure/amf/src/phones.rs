@@ -95,35 +95,6 @@ struct Phone {
     is_second: bool,
 }
 
-/// A question to another function.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Question {
-    /// Comes back in the answer.
-    pub id: RequestId,
-    pub to: NodeId,
-    /// The whole question, to repeat it.
-    pub asked: Asked,
-}
-
-/// What the AMF asks about a phone that registers. A whole [`Message`] can be more, and copying
-/// that takes much more code, which a browser has to download.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Asked {
-    Nausf(nausf::Message),
-    Nnssf(nnssf::Message),
-    Nudm(nudm::Message),
-}
-
-impl From<Asked> for Message {
-    fn from(asked: Asked) -> Self {
-        match asked {
-            Asked::Nausf(message) => Self::Nausf(message),
-            Asked::Nnssf(message) => Self::Nnssf(message),
-            Asked::Nudm(message) => Self::Nudm(message),
-        }
-    }
-}
-
 /// Where the next key for the radio comes from (TS 33.501 §6.9.2.1.1). It is made only when a
 /// gNB needs it, which gives the same as to make it in advance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +192,35 @@ struct Numbers {
 impl Numbers {
     fn all(self) -> impl Iterator<Item = Tmsi> {
         self.confirmed.into_iter().chain(self.given)
+    }
+}
+
+/// A question to another function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Question {
+    /// Comes back in the answer.
+    pub id: RequestId,
+    pub to: NodeId,
+    /// The whole question, to repeat it.
+    pub asked: Asked,
+}
+
+/// What the AMF asks about a phone that registers. A whole [`Message`] can be more, and copying
+/// that takes much more code, which a browser has to download.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Asked {
+    Nausf(nausf::Message),
+    Nnssf(nnssf::Message),
+    Nudm(nudm::Message),
+}
+
+impl From<Asked> for Message {
+    fn from(asked: Asked) -> Self {
+        match asked {
+            Asked::Nausf(message) => Self::Nausf(message),
+            Asked::Nnssf(message) => Self::Nnssf(message),
+            Asked::Nudm(message) => Self::Nudm(message),
+        }
     }
 }
 
