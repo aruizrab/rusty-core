@@ -35,6 +35,8 @@ says how a new section is made.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
   message was going.
+- In the web console, *Why it happened* says for a handover how strong both gNBs were, and takes a timer that ran out many
+  times as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
   [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.

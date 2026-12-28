@@ -4,11 +4,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { PROCEDURES } from "../run/derive.ts";
 import { indent } from "../run/json.ts";
 import { messageOf } from "../run/load.ts";
+import { betterAt } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import type { Content } from "../run/source.ts";
-import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival } from "../run/view.ts";
+import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival, withRepeats } from "../run/view.ts";
 import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
-import { count, duration, nameOf, seconds, sentence } from "../text.ts";
+import { count, decibels, duration, nameOf, seconds, sentence } from "../text.ts";
 
 /** More text than this only makes the page slow. */
 const MOST_TEXT = 100_000;
@@ -72,6 +73,7 @@ function Event({ run, row }: { run: Run; row: number }) {
   const label = run.label[row] as number;
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;
   const title = useRef<HTMLHeadingElement>(null);
+  const better = useMemo(() => reasonOf(run, row), [run, row]);
   // What opened this event is not in the page any more if it was a step or the last "Back". Tab goes on from here.
   useLayoutEffect(() => {
     if (document.activeElement === document.body) title.current?.focus({ preventScroll: true });
@@ -83,6 +85,7 @@ function Event({ run, row }: { run: Run; row: number }) {
       <h2 ref={title} tabIndex={-1}>
         {sentence(run, row)}
       </h2>
+      {better && <p>{better}</p>}
       <dl>
         <dt>Time</dt>
         <dd class="mono">{seconds(run.time[row] as number, 9)} s</dd>
@@ -145,10 +148,22 @@ function Event({ run, row }: { run: Run; row: number }) {
   );
 }
 
+/** Why a phone wants another gNB, in words. */
+function reasonOf(run: Run, row: number): string | undefined {
+  const better = betterAt(run, row);
+  if (!better) return undefined;
+  const [from, to] = [run.nodes[better.from], run.nodes[better.to]];
+  const at = (gnb: string | undefined, rsrp: number | undefined) =>
+    rsrp === undefined ? [] : [`${decibels(rsrp)} dBm at ${gnb}`];
+  const signal = [...at(from, better.before), ...at(to, better.after)].join(", then ");
+  return `It heard ${to} clearly better than ${from}${signal && `: ${signal}`}.`;
+}
+
 /** Another event, which can be opened. */
 function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   const later = from === undefined ? 0 : Math.abs((run.time[from] as number) - (run.time[row] as number));
   const on = run.interfaces[run.interface[row] as number];
+  const better = useMemo(() => reasonOf(run, row), [run, row]);
   return (
     <button
       type="button"
@@ -157,6 +172,7 @@ function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
       onClick={() => choose(row)}
     >
       <span>{sentence(run, row)}</span>
+      {better && <small>{better}</small>}
       {later > 0 && (
         <small>
           {duration(later)} {(from as number) > row ? "earlier" : "later"}
@@ -174,8 +190,18 @@ function Causes({ run, row }: { run: Run; row: number }) {
   const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
   const lost = useMemo(() => lostBefore(run, row), [run, row]);
   const most = useSignal(FIRST_STEPS);
-  const isFolded = rows.length > most.value + 1;
-  const steps = isFolded ? rows.slice(0, most.value) : rows;
+  /** The first rows of the repeated timers that somebody opened. */
+  const opened = useSignal<ReadonlySet<number>>(new Set());
+  const parts = useMemo(
+    () =>
+      withRepeats(run, rows).flatMap((part) =>
+        part.length > 1 && opened.value.has(part[0] as number) ? part.map((row) => [row]) : [part],
+      ),
+    [run, rows, opened.value],
+  );
+  const isFolded = parts.length > most.value + 1;
+  const steps = isFolded ? parts.slice(0, most.value) : parts;
+  const last = steps.at(-1)?.at(-1);
   const first = rows.at(-1);
   return (
     <section>
@@ -196,11 +222,27 @@ function Causes({ run, row }: { run: Run; row: number }) {
       )}
       {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
       <ol class="steps">
-        {steps.map((step, at) => (
-          <li key={step}>
-            <Step run={run} row={step} from={at === 0 ? row : (steps[at - 1] as number)} />
-          </li>
-        ))}
+        {steps.map((part, at) => {
+          const [step] = part as [number];
+          const from = steps[at - 1]?.at(-1) ?? row;
+          return (
+            <li key={step}>
+              {part.length === 1 ? (
+                <Step run={run} row={step} from={from} />
+              ) : (
+                <button
+                  type="button"
+                  class="step more"
+                  onClick={() => {
+                    opened.value = new Set([...opened.value, step]);
+                  }}
+                >
+                  {repeated(run, part)}
+                </button>
+              )}
+            </li>
+          );
+        })}
         {isFolded && (
           <li>
             <button
@@ -210,7 +252,7 @@ function Causes({ run, row }: { run: Run; row: number }) {
                 most.value += 100;
               }}
             >
-              {count(rows.length - most.value - 1, "more cause")}
+              {count(rows.length - 1 - rows.indexOf(last as number), "more cause")}
             </button>
           </li>
         )}
@@ -223,6 +265,14 @@ function Causes({ run, row }: { run: Run; row: number }) {
       {!isComplete && <p class="soft">What came before is not among the open events.</p>}
     </section>
   );
+}
+
+/** Such as "The timer Measurement of phone-1 ran out 14 times in 2.6 s". */
+function repeated(run: Run, rows: number[]): string {
+  const [row, first] = [rows[0], rows.at(-1)] as [number, number];
+  const times = rows.filter((row) => run.kind[row] === kinds.timer_expired).length;
+  const length = duration((run.time[row] as number) - (run.time[first] as number));
+  return `The timer ${nameOf(run, row)} of ${run.nodes[run.node[row] as number]} ran out ${count(times, "time")} in ${length}`;
 }
 
 function Effects({ run, row }: { run: Run; row: number }) {
