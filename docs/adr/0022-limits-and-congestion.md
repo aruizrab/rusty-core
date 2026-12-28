@@ -111,8 +111,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   [part of a burst](#one-message-for-many-packets), would be done first if all were sent at once, each with the same
   time on air, goes first. This is fair queueing, and works as real schedulers do, which hand out slots. So a small
   packet does not wait for the large bursts of others, but for one part at most. What goes first in the list
-  interrupts a part, which goes on later. A phone with a weak signal gets
-  less data, and does not slow down the others more than anyone else does.
+  interrupts a part, which goes on later. A phone with a weak signal gets less data, and does not slow down the others
+  more than anyone else does.
 - **What is not sent yet when a phone leaves goes back to the one who sent it.** The gNB forwards it to the new gNB as
   it does with late packets today, and the phone sends it there. Without a new gNB, it is lost. NAS messages of the
   AMF can't go through the tunnel to the new gNB. The old one reports each to the AMF with a NAS Non Delivery
@@ -173,10 +173,12 @@ Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic
   first packet, as a queue does that fills up. If none fits, the message is lost.
 - **A limit sends or handles it in parts, each a message of its own.** A part is as many packets as the limit gets
   done in 10 ms, with the signal that the phone has when its turn begins, and at least one. If more than ten phones
-  wait in a step of a cell, parts are smaller, so that each phone has a turn about every 100 ms, if one packet of
-  each fits in that time. If the limit needs less for a burst, it stays whole. A link of 1 Gbit/s sends 900 packets of 1,358 octets in 10 ms.
+  wait in a step of a cell, parts are smaller, so that each phone has a turn about every 100 ms, if one packet of each
+  fits in that time. If the limit needs less for a burst, it stays whole. A link of 1 Gbit/s sends 900 packets of
+  1,358 octets in 10 ms.
 - **A part, or a burst that stayed whole, also says over what time its packets came**: the time that the limit before
-  needed for it, at most 10 ms. It arrives with its last packet, but the others came before, and the next limit counts that:
+  needed for it, at most 10 ms. It arrives with its last packet, but the others came before, and the next limit counts
+  that:
   - A link or function remembers how much of the last 10 ms it did nothing. What of the part it could have done in
     that time, since the first packet came, is done at once and needs no room in the queue. It uses each moment for
     one message only. So parts that come at the same moment from many cells wait and get lost only if their packets
