@@ -210,3 +210,30 @@ function handoversOf(
   }
   return handovers;
 }
+
+/** What a phone heard when it said that another gNB is better: hundredths of dBm at the old gNB, and then at the new one. */
+export interface Better {
+  from: number;
+  to: number;
+  before?: number;
+  after?: number;
+}
+
+/** What is behind this row if a phone said in it that it hears another gNB better, and a handover followed. */
+export function betterAt({ radio, time }: Run, row: number): Better | undefined {
+  const handover = radio?.handovers.find(({ reason }) => reason === row);
+  if (!radio || !handover) return undefined;
+  const { phone, from, to } = handover;
+  const { measured } = radio;
+  const found: Better = { from, to };
+  for (let at = 0; at < measured.row.length; at++) {
+    if (measured.node[at] !== phone) continue;
+    const gnb = measured.gnb[at];
+    // The phone measures at the same moment, but says it afterwards.
+    if ((time[measured.row[at] as number] as number) <= (time[row] as number)) {
+      if (gnb === from) found.before = measured.rsrp[at] as number;
+    } else if (gnb === to) return { ...found, after: measured.rsrp[at] as number };
+    else if (gnb !== from) break;
+  }
+  return found;
+}

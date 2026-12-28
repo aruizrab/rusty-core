@@ -20,6 +20,7 @@ import {
   proceduresIn,
   show,
   spanOf,
+  withRepeats,
 } from "./view.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
@@ -228,6 +229,29 @@ describe("why something happened", () => {
       ["amf sends DownlinkNasTransport to west"],
     );
     assert.deepEqual(lostBefore(run, find("The timer Burst of bus-1 runs out")), []);
+  });
+
+  test("takes a timer that is set again and again as one", () => {
+    const [set, expired, sent] = [kindNumber.timer_set, kindNumber.timer_expired, kindNumber.sent];
+    // The kind, node and name of each row.
+    const lengths = (...rows: [kind: number, node: number, name: number][]) => {
+      const [kind, node, name] = [0, 1, 2].map((at) => Int32Array.from(rows, (row) => row[at] as number));
+      const all = Array.from(rows, (_, row) => row);
+      const parts = withRepeats({ ...run, kind, node, name } as unknown as typeof run, all);
+      assert.deepEqual(parts.flat(), all);
+      return parts.map((part) => part.length);
+    };
+    const [on, off] = [
+      [set, 1, 1],
+      [expired, 1, 1],
+    ] as [[number, number, number], [number, number, number]];
+    assert.deepEqual(lengths([sent, 1, 1], off, on, off, on, off, [sent, 1, 1]), [1, 5, 1]);
+    // Too few, another node, and another timer.
+    assert.deepEqual(lengths(off, on, off), [1, 1, 1]);
+    assert.deepEqual(lengths(off, on, off, on, [expired, 2, 1], [set, 2, 1]), [4, 1, 1]);
+    assert.deepEqual(lengths(off, on, off, on, [expired, 1, 2], [set, 1, 2]), [4, 1, 1]);
+    assert.deepEqual(lengths([sent, 1, 1], [sent, 1, 1], [sent, 1, 1], [sent, 1, 1]), [1, 1, 1, 1]);
+    assert.deepEqual(lengths(), []);
   });
 
   test("goes forward too", () => {

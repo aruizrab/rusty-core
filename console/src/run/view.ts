@@ -247,6 +247,26 @@ export function causesOf(run: Run, row: number): { rows: number[]; isComplete: b
   return { rows, isComplete: from === NONE };
 }
 
+/** So many steps of the same timer in a row are one line. Fewer say more than a number would. */
+const REPEATS = 4;
+
+/** The same rows, where those of a timer that is set again and again are together. */
+export function withRepeats(run: Run, rows: number[]): number[][] {
+  const isTimer = (row: number) => run.kind[row] === kinds.timer_set || run.kind[row] === kinds.timer_expired;
+  const found: number[][] = [];
+  for (let at = 0; at < rows.length; ) {
+    const row = rows[at] as number;
+    let end = at + 1;
+    const isSame = (other: number) =>
+      isTimer(other) && run.node[other] === run.node[row] && run.name[other] === run.name[row];
+    if (isTimer(row)) while (end < rows.length && isSame(rows[end] as number)) end += 1;
+    if (end - at < REPEATS) end = at + 1;
+    found.push(rows.slice(at, end));
+    at = end;
+  }
+  return found;
+}
+
 /** What an event led to directly. It is complete only if nothing after the last row could belong to it, such as a measurement. */
 export function effectsOf(run: Run, row: number, most: number): { rows: number[]; more: number; isComplete: boolean } {
   const arrival = run.kind[row] === kinds.sent ? (run.message[row] as number) : NONE;

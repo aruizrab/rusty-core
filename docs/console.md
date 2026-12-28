@@ -90,7 +90,8 @@ The canvas plays what the filters let through, and nothing else.
 - **Silence** of a second or more is one line with its length. It also says how many events the filters hide in it.
 - **Routine events** are hidden until you ask for them: heartbeats, measurements, positions, starts, timers that are
   set or cancelled, timers that are due anyway, and what a phone says about its signal while nothing follows from it.
-- **Choose a line** to see why it happened. Each cause can be opened, back to the first. If a timer ran out,
+- **Choose a line** to see why it happened. Each cause can be opened, back to the first. A timer that ran out again and again is
+  one line, which can be opened too. Where a phone asked for another gNB, it says how strong both were. If a timer ran out,
   it also names the message that was sent when the timer was set and never arrived. With the list in focus, the arrow keys go from one
   line to the next.
 - **About this run** has the hash of the scenario, the seed and the version, to [repeat the run](datasets.md#repeat-a-run).
