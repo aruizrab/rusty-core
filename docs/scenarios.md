@@ -188,7 +188,7 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first name wins.
   The core does not know which server a phone is going to use, so give a UPF near the phones all that they need.
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
-  `internet` if absent. `validate` refuses it if no UPF reaches both the gNB and the server, but if the core chooses another
+  `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it if no UPF reaches both the gNB and the server, but if the core chooses another
   UPF than you expect, the packets get no answer.
 - **A data session keeps its UPF.** A phone that moves is not handed over to a gNB that its UPF does not reach. It
   stays at its gNB and keeps its data session, however bad the signal is. If it has no connection when it gets there, it is served, but its data

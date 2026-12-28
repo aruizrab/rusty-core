@@ -360,8 +360,11 @@ fn chooses_the_smf_by_slice() {
         let CreateSmContext {
             slice: sent_slice,
             dnn: sent_dnn,
+            gnb,
             ..
         } = &creation(asked).operation;
+        // Only an SMF that chooses between UPFs learns the gNB.
+        assert_eq!(gnb.is_some(), smf == SMF);
         assert_eq!(*sent_slice, slice.parse().unwrap());
         assert_eq!(*sent_dnn, dnn.parse().unwrap());
     }
