@@ -51,7 +51,8 @@ Only the program for Linux has `run`. `--help` works only without a command befo
   `--record`. The directory must not exist yet, so nothing is overwritten. The directory above it is made if it is missing.
   [Datasets](datasets.md) describes the files.
 - **Exit code:** 0 if it worked, 1 if it did not, and 2 if the command itself is wrong. For `sim`, `play` and `batch`, a
-  run in which a phone or gNB [did not get what it should](scenarios.md#run) counts as failed, unless the scenario has faults.
+  run in which a phone or gNB [did not get what it should](scenarios.md#run) counts as failed, unless the scenario has a step
+  that interferes with messages or nodes, such as a fault or a restart.
 - **Output:** what happens goes to standard output, and problems go to standard error. A large run prints many lines, so
   send them to a file or through `tail`.
 - **No questions:** no command waits for an answer, so all work in scripts. `play`, `restore` and `fork` read their commands
