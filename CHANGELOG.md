@@ -84,7 +84,8 @@ says how a new section is made.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
   another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
-  the radio is new.
+  the radio is new. A gNB
+  reports `ArrivalRefused` for a phone without the key.
 - If a data session does not move with a phone to its new gNB, the phone now asks for its user plane when it needs it,
   instead of sending into nothing. The events name such sessions with `without`.
 - A phone without a connection tells the core every hour that it is still there, and the core gives up one that is
