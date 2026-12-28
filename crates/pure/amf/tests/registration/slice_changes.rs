@@ -331,11 +331,18 @@ fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
         network.uplink(protected(phone, request));
         network.leave();
     };
+    // It could ask for the slice, and does not.
+    let has_it: Before = |network, phone| {
+        confirm(network, phone);
+        command(phone, &only(network, &["1", "2", "3"]));
+        confirm(network, phone);
+    };
     for (before, still_wants) in [
         (connected, true),
         (gone, true),
         (in_doubt, true),
         (left, false),
+        (has_it, false),
     ] {
         let (mut network, mut phone) = registered(&["2", "3"]);
         command(&mut phone, &only(&mut network, &["1", "3"]));
@@ -351,7 +358,9 @@ fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
         let asked = network.ask_for(&mut phone, &["3"]);
         let log = network.select(&asked, Ok(selected(&["3"])));
         open_accept(&mut phone, &log);
-        network.uplink(protected(&mut phone, RegistrationComplete));
+        network
+            .uplink(protected(&mut phone, RegistrationComplete))
+            .assert_silent();
         assert_eq!(allowed(&network), slices(&["3"]));
 
         let log = only(&mut network, &["1", "2", "3"]);
