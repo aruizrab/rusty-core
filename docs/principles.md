@@ -6,10 +6,11 @@ principle leads to a bad result, say so in an issue instead of working around it
 
 ## Product
 
-Rusty Core makes simulations and datasets. Training models is one use of the datasets, not something that it does.
+Rusty Core makes simulations and datasets, and lets outside simulators connect. Training models is one use of the
+datasets, not something that it does.
 
-1. **A run must be right before it is fast.** A wrong or unrepeatable run is worth nothing. What the core cannot
-   do, it refuses and says so. It never pretends.
+1. **A run must be right before it is fast.** A wrong run is worth nothing, and so is a simulation that does not
+   repeat. What the core cannot do, it refuses and says so. It never pretends.
 2. **The user decides what happens in a run.** Topology, phones, timing and faults come from the scenario. What the
    core chooses by itself shows in the recording.
 3. **A feature is finished when it is in the data.** A scenario can use it, and the recording shows it, with labels
@@ -38,7 +39,7 @@ Rusty Core is a tool for labs, not a production network. The [threat model](thre
 
 **We always protect**
 
-- the user's computer and network, from files, phones and websites;
+- the user's computer and network, from everyone whom the threat model does not trust;
 - the keys and identities of real people;
 - the source and the releases.
 
