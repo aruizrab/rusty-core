@@ -273,6 +273,43 @@ fn a_phone_that_did_not_confirm_a_refusal_still_wants_the_slice() {
     assert_eq!(accept.refused_slices, []);
 }
 
+/// A phone that registers again still may not ask for the slice. One that left knows nothing of the
+/// refusal, so it does not want the slice.
+#[test]
+fn a_phone_that_registers_again_while_a_slice_is_away_gets_it_back() {
+    for leaves in [false, true] {
+        let (mut network, mut phone) = registered(&["2", "3"]);
+        only(&mut network, &["1", "3"]);
+        confirm(&mut network, &mut phone);
+        let back = returning(&network);
+        assert_eq!(back.requested_slices, Some(slices(&["3"])));
+        if leaves {
+            let request = deregistration::wish(&network, false);
+            network.uplink(protected(&mut phone, request));
+        }
+        network.leave();
+
+        let log = network.connect_in(1, phone.protect_initial(back).unwrap());
+        assert!(is_recognized(&log));
+        let log = network.answer_registration(&log, Ok(()));
+        let asked = network.answer_access_data(&log);
+        let log = network.select(&asked, Ok(selected(&["3"])));
+        let accept = open_accept(&mut phone, &log);
+        assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+        network
+            .uplink(protected(&mut phone, RegistrationComplete))
+            .assert_silent();
+
+        let log = only(&mut network, &["1", "2", "3"]);
+        if leaves {
+            log.assert_silent();
+        } else {
+            let command = command(&mut phone, &log);
+            assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+        }
+    }
+}
+
 /// TS 24.501 §8.2.6.5: a periodic update names no slices. The phone still wants the same.
 #[test]
 fn a_periodic_update_changes_no_slices() {
