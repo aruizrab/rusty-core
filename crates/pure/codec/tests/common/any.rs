@@ -1902,7 +1902,7 @@ fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
     let target = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
     let released = of(vec(session(), 1..=256));
     let parts = (ids, xnap_cause(), target, released, nas_octets());
-    (parts, 0..7_u8).prop_map(
+    (parts, 0..8_u8).prop_map(
         |(((first_id, second_id, is_known), reason, target, released, octets), kind)| {
             let known = is_known.then_some(second_id);
             let cause = Some(reason);
@@ -1945,6 +1945,16 @@ fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
                     target: xnap::Sender(target),
                     cause,
                     container: octets.into(),
+                }
+                .into(),
+                6 => xnap::ActivityNotification {
+                    first_id,
+                    second_id,
+                    activity: Some(if is_known {
+                        xnap::Activity::Inactive
+                    } else {
+                        xnap::Activity::Reactivated
+                    }),
                 }
                 .into(),
                 _ => xnap::SNodeReconfigurationComplete {

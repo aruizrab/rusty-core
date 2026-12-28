@@ -695,6 +695,7 @@ impl Phone {
     /// The phone finds out why when it wants to use the session. In any other state, it has given
     /// the session up already.
     fn lose_user_plane(&mut self, session: PduSessionId) {
+        self.leaves_second(session);
         if let State::Registered(registered) = &mut self.state {
             registered.sessions.deactivate(&[session]);
         }
@@ -1007,7 +1008,7 @@ impl Node for Phone {
                     self.handle_downlink(downlink, ctx);
                 }
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
-                    self.hear_second(&downlink, ctx);
+                    self.hear_second(downlink, ctx);
                 }
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
                 Message::Downlink(_) | Message::Uplink(_) => {

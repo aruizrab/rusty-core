@@ -31,8 +31,10 @@
 //! A [`Command`] makes the gNB ask another one over Xn to serve a phone too (TS 37.340 §10.2.2). The
 //! first gNB still carries all signaling, and the AMF does not notice the second one. That one gets
 //! some of the sessions, with a key of its own from the first (TS 33.501 §6.10.3), and either of
-//! them can change that, end it or bring in a third gNB. `docs/adr/0024-two-gnbs.md` says why it is
-//! built like this.
+//! them can change that, end it or bring in a third gNB. What the phone sends in those sessions goes
+//! through the second gNB, which has tunnels of its own. That gNB says when the phone is quiet there
+//! (TS 38.423 §8.3.11), so that the first one lets it go only if it is quiet at both.
+//! `docs/adr/0024-two-gnbs.md` says why it is built like this.
 //!
 //! # When N2 fails
 //!
@@ -62,9 +64,11 @@
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
 //! - It learns at once that a phone is gone.
-//! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
-//!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
-//!   gNB, although TS 37.340 §10.7 could keep it.
+//! - Packets for a phone with two gNBs still all come through the first one (issue #742), and nothing
+//!   in a scenario makes a phone use two (issue #743). A handover ends the use of a second gNB,
+//!   although TS 37.340 §10.7 could keep it.
+//! - A second gNB without [`Config::inactivity_timer`] never says that a phone is quiet, so the
+//!   first one does not let it go.
 
 #![no_std]
 
@@ -384,14 +388,19 @@ impl Gnb {
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
-            Uplink::Connect { cause, s_tmsi, nas } => {
+            Uplink::Connect {
+                cause,
+                s_tmsi,
+                nas,
+                can_use_two,
+            } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
                 if !self.admits(cause, ctx) {
                     turn_away(phone, ctx);
                     return;
                 }
-                let ran_ue_id = self.connections.add(phone, ctx.now());
+                let ran_ue_id = self.connections.add(phone, can_use_two, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
                     nas,

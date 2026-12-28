@@ -198,6 +198,7 @@ pub(crate) fn connect() -> Uplink {
         cause: RrcEstablishmentCause::MoSignalling,
         s_tmsi: Some("004100000001".parse().expect("a valid identity")),
         nas: nas(0x41),
+        can_use_two: true,
     }
 }
 
@@ -355,7 +356,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
                 flows,
                 forwarding: vec![Qfi::new(1).unwrap()],
             }],
-            rrc: Transfer(rrc::HANDOVER_PREPARATION.to_vec()),
+            rrc: Transfer(rrc::handover_preparation(true).to_vec()),
         },
         history: Some(History(vec![VisitedCell {
             cell: GlobalCell {

@@ -133,7 +133,7 @@ impl Phone {
             flow,
             packet,
         };
-        ctx.send(self.gnb, Message::Uplink(uplink));
+        ctx.send(self.gnb_for(session), Message::Uplink(uplink));
     }
 
     /// A packet arrived in a session. The phone only understands answers to its pings, and

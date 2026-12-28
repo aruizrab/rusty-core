@@ -380,6 +380,7 @@ impl Phone {
             cause,
             s_tmsi: Some(guti.s_tmsi()),
             nas: octets.into(),
+            can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
         if let Some(service) = &mut registered.service {
