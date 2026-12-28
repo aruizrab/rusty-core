@@ -548,7 +548,18 @@ fn counts_everything_that_phones_are_told() {
         // Each opens a session after that.
         ("at: 5s, do: register, who: {of: people, count: 3}", 6),
         ("at: 5s, do: flood, who: people, every: 1s", 20),
-        ("at: 5s, do: restart, who: gnb-1, every: 1s", 0),
+        (
+            "at: 5s, do: ping, who: {of: people, count: 1}, every: 1ns",
+            5_000_000_000,
+        ),
+        // Others count only if they repeat.
+        ("at: 5s, do: restart, who: gnb-1", 0),
+        ("at: 5s, do: restart, who: gnb-1, every: 1s", 5),
+        ("at: 5s, do: restart, who: [gnb-1, amf], every: 1s", 10),
+        (
+            "at: 5s, for: 1ns, do: drop, who: {interface: n2}, every: 2ns",
+            2_500_000_000,
+        ),
     ] {
         assert_eq!(size(keys), expected, "{keys}");
     }

@@ -115,7 +115,7 @@ message Limits {
   uint32 listed_gnbs = 9;
   // How often a phone turns on its way in a whole run, roughly.
   uint32 turns = 10;
-  // What the steps of one run tell its phones, one by one.
+  // What the steps of one run tell its phones, one by one. Each round of other steps counts too.
   uint32 phone_steps = 11;
 }
 

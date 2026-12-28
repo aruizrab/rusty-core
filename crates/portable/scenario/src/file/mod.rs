@@ -699,9 +699,12 @@ impl File {
     }
 
     /// The most things that this step tells phones, with what they do by themselves after that.
+    /// If it is for others, what it does to them again and again.
     fn phone_steps(&self, step: &StepFile) -> u64 {
+        let rounds = step.all_rounds(self.stop.at.0);
         if step.word().is_for() != For::Phones {
-            return 0;
+            let nodes = self.members(step).of.len().max(1) as u64;
+            return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
         }
         let registers = step.word() == ActionWord::Register;
         // How many phones, and how much each of them does.
@@ -719,7 +722,7 @@ impl File {
         let own = members.map(|(_, own)| own).max().unwrap_or(0);
         let limit = step.most_members().map(|most| u64::from(most) * own);
         let round = all.min(limit.unwrap_or(u64::MAX));
-        round.saturating_mul(step.rounds(self.stop.at.0).into())
+        round.saturating_mul(rounds)
     }
 
     /// Reports things that have the same name, because a step names only one of them.

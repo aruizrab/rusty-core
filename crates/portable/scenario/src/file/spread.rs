@@ -156,13 +156,18 @@ impl StepFile {
     }
 
     /// How many rounds begin before the run stops. At least one.
-    pub(super) fn rounds(&self, stop: Duration) -> u32 {
+    pub(super) fn all_rounds(&self, stop: Duration) -> u64 {
         let Some(Repeat { every, times }) = self.repeat() else {
             return 1;
         };
         let left = stop.saturating_sub(self.at.value.0).as_nanos();
-        let rounds = u32::try_from(left.div_ceil(every.as_nanos())).unwrap_or(u32::MAX);
-        rounds.min(times.unwrap_or(u32::MAX)).max(1)
+        let rounds = u64::try_from(left.div_ceil(every.as_nanos())).unwrap_or(u64::MAX);
+        rounds.min(times.map_or(u64::MAX, u64::from)).max(1)
+    }
+
+    /// The same, but no more than have a number.
+    pub(super) fn rounds(&self, stop: Duration) -> u32 {
+        u32::try_from(self.all_rounds(stop)).unwrap_or(u32::MAX)
     }
 
     /// When the round with this number, from 0, begins.

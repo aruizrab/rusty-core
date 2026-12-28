@@ -10,8 +10,8 @@ The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
 sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 24 MB. Eleven phones never open
-a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
+`cargo run --release`, which writes about 24 MB. Ten phones never open
+a session: eight that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
 `scripts/check-dataset.sh` records this in CI and checks it only with programs of others. Among
@@ -137,7 +137,7 @@ is the number of the node, as in its `started` row.
 
 `name` of a `step` is `Began` or `Undone`, or `NextRound` or `NextStage` for each later [round](scenarios.md#steps-that-repeat)
 or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in the scenario as `step`, whether it is
-a `fault`, the number of the `round` or `stage`, and in `members` for how many phones or nodes this part is. `node` is
+a `fault`, the number of the `round` or `stage` (not with `Undone`, which ends the round that began last), and in `members` for how many phones or nodes this part is. `node` is
 `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has the row of its part as its
 cause, so the rows with this cause also say who did it. If the run ends while a round goes on,
 `members` also counts those whose turn had not come yet. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
