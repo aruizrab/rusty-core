@@ -29,6 +29,12 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
   second tunnel for some of its flows.
 - The phone sends packets of a flow to the gNB that has the flow. It accepts packets from both.
 
+**What the phone can do**
+
+- The phone says whether it can use two gNBs when it connects, and each gNB tells the next one in a
+  handover (TS 38.331 §11.2.2). A gNB never asks one that cannot. Which bands go together is left
+  out, because the radio model does not depend on it.
+
 **What each gNB keeps**
 
 - The first one keeps, for each second gNB of a phone, the numbers that name the phone on Xn, the
@@ -64,6 +70,12 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
 - One lost, repeated or late message about sessions never leaves the two with different sessions. Two
   about the same change can, until the second gNB is ended. SCTP delivers each message once and in
   order (RFC 9260 §1), so only faults that a scenario asks for can do that.
+
+**Quiet phones**
+
+- Only the first gNB lets a phone go that sends and gets nothing. It cannot see the packets at the
+  second one, which therefore says when the phone is quiet there and when not any more (TS 38.423
+  §8.3.11).
 
 **Keys**
 

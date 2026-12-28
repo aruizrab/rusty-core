@@ -18,7 +18,7 @@ use super::{
 use crate::{
     ngap::{
         KGnb, QosFlow, Transfer, Tunnel,
-        aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, write_list},
+        aper::{Aper, Decoder, Read, Unreadable, Write, begin_sequence, enumerated, write_list},
         elements::message_list,
         session::{MAX_FLOWS, MAX_SESSIONS, read_treatment},
     },
@@ -626,5 +626,17 @@ impl Aper for ReleasedSessions {
         begin_sequence(to, [true, false]);
         let sessions: Vec<_> = self.0.iter().copied().map(ReleasedSession).collect();
         write_list(&sessions, MAX_SESSIONS, to)
+    }
+}
+
+enumerated! {
+    /// Whether a phone sends or gets packets at its second gNB (`UserPlaneTrafficActivityReport`,
+    /// §9.2.3.59).
+    pub Activity {
+        /// It has not for a while.
+        Inactive,
+        /// It does again.
+        Reactivated,
+        ...
     }
 }

@@ -1073,6 +1073,7 @@ mod tests {
             cause: RrcEstablishmentCause::MoData,
             s_tmsi: None,
             nas: NasPdu(Vec::new()),
+            can_use_two: false,
         };
         let arrive = Uplink::Arrive {
             identity: 1,

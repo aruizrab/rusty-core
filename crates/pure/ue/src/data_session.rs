@@ -878,6 +878,7 @@ impl Phone {
             has_user_plane: true,
         };
         registered.sessions.all.insert(id, entry);
+        self.leaves_second(id);
     }
 
     /// The network changes an open session (TS 24.501 §6.3.2). A command that cannot be
