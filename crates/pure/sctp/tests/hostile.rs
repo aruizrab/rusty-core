@@ -679,6 +679,67 @@ fn a_peer_that_ran_out_of_room_is_tested_for_as_long_as_it_takes() {
     assert_eq!(script.amf.path_changes(), []);
 }
 
+/// Tests can go to several addresses at once, and the peer answers each.
+#[test]
+fn a_peer_without_room_is_tested_at_all_its_addresses() {
+    let all = ["192.0.2.1", "198.51.100.1", "203.0.113.1"];
+    // The usual heartbeats, or hardly any, whose answers would hide what counts as a failure.
+    let usual = Config::default();
+    let pauses = [usual.heartbeat_interval, Duration::from_hours(3)];
+    let cases = pauses
+        .iter()
+        .flat_map(|&pause| [2, 3].map(|count| (pause, count)));
+    for (heartbeat_interval, count) in cases {
+        let mut parameters = Vec::new();
+        for address in &all[..count] {
+            Parameter::write_address(&mut parameters, ip(address));
+        }
+        let mut script = Script::new(Config {
+            heartbeat_interval,
+            ..usual.clone()
+        });
+        let cookie = script.cookie(&init(&parameters));
+        script.send(&[Chunk::CookieEcho(&cookie)]);
+        // Each new address is tested first (RFC 9260 §5.4).
+        answer_without_room(&mut script, Duration::from_secs(1), 0);
+        let last = send_to_peer(&mut script, 60).wrapping_sub(1);
+        // It has a little room, but not enough for a message.
+        for window in [0, 50] {
+            script.send(&[sack(last, window, &[])]);
+            answer_without_room(&mut script, Duration::from_hours(2), window);
+        }
+        assert_eq!(script.amf.closed(), None, "{count} addresses");
+        assert_eq!(script.amf.path_changes(), [], "{count} addresses");
+    }
+}
+
+/// Lets time pass, in which the peer answers everything at once, but takes no data.
+fn answer_without_room(script: &mut Script, duration: Duration, window: u32) {
+    let end = script.now.after(duration);
+    let last = script.amf_first.wrapping_sub(1);
+    let mut sent = Vec::<Datagram>::new();
+    loop {
+        for datagram in core::mem::take(&mut sent) {
+            script.from = datagram.destination;
+            for chunk in chunks(&[datagram]) {
+                sent.extend(match chunk {
+                    Chunk::Heartbeat(info) => script.send(&[Chunk::HeartbeatAck(info)]),
+                    Chunk::Data(_) => script.send(&[sack(last, window, &[])]),
+                    _ => Vec::new(),
+                });
+            }
+        }
+        if sent.is_empty() {
+            let next = script.amf.endpoint.next_timeout();
+            let Some(next) = next.filter(|next| *next <= end) else {
+                break;
+            };
+            sent = script.wait(next.since(script.now));
+        }
+    }
+    script.now = end;
+}
+
 /// It says that it has no room, and then nothing.
 #[test]
 fn a_peer_without_room_that_falls_silent_is_given_up() {

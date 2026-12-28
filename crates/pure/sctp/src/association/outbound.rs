@@ -44,9 +44,6 @@ pub(crate) struct Outbound {
     /// The last chunk that was sent when a loss was noticed. Until it arrives, further
     /// losses do not count (Fast Recovery, RFC 9260 §7.2.4).
     recovers_at: Option<Number>,
-    /// Whether the peer has said since the last timeout that it has no room for what is on its
-    /// way, which then only tests that (a zero window probe, RFC 9260 §6.1, rule A).
-    refused: bool,
 }
 
 /// A message or a part of one.
@@ -120,7 +117,6 @@ impl Outbound {
             lost: 0,
             arrived: 0,
             recovers_at: None,
-            refused: false,
         }
     }
 
@@ -263,7 +259,10 @@ impl Outbound {
             }
             let window = sack.window as usize;
             self.peer_window = window.saturating_sub(self.in_flight);
-            self.refused = window < self.in_flight;
+            let has_room = window >= self.in_flight;
+            for path in paths.iter_mut() {
+                path.window.refused = !has_room;
+            }
         }
 
         let recovering = self.recovers_at.is_some();
@@ -419,12 +418,6 @@ impl Outbound {
         self.peer_window = self.peer_window.saturating_add(sent.part.payload.len());
     }
 
-    /// Whether the peer has no room for what is on its way, but keeps saying so. If that is not
-    /// acknowledged in time, neither the peer nor a path has failed (RFC 9260 §6.1, rule A).
-    pub(crate) fn is_refused(&self) -> bool {
-        self.refused
-    }
-
     /// Nothing that was sent on a path was acknowledged in time, so everything on it has to
     /// be repeated on `other` (RFC 9260 §6.3.3).
     pub(crate) fn time_out(
@@ -447,7 +440,6 @@ impl Outbound {
         }
         self.sent = all;
         paths[path].collapse(config);
-        self.refused = false;
     }
 
     /// Sends what the windows allow (RFC 9260 §6.1). Lost chunks go first. Takes `sack` if

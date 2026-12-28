@@ -900,7 +900,7 @@ impl Association {
                 .retransmit_at
                 .is_some_and(|at| at <= ctx.now)
             {
-                if self.outbound.is_refused() {
+                if self.paths[path].window.refused {
                     self.paths[path].back_off(config);
                 } else {
                     self.paths[path].failed(&local.addresses, config);
