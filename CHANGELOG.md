@@ -44,6 +44,9 @@ says how a new section is made.
 - Packets can pass [several UPFs](docs/scenarios.md#chains-of-upfs) on their way to a server, if `upfs` of a UPF names those
   to which it is connected. `interfaces` in `capture` and the `interface` of a fault can be `n9`, and six measurements
   count and time the packets between UPFs. See [`chained-upfs.yaml`](scenarios/chained-upfs.yaml).
+- Data sessions can carry [IPv6](docs/scenarios.md#ipv6), alone or with IPv4, if `session_types` in the section `network` says
+  so. Each phone gets a prefix of its own and reports `AddressConfigured`. A group can have a `session_type`, and `ip` of a
+  `ping` chooses between both. A recording of N4 then also has `n4-u.pcapng`. See [`ipv6.yaml`](scenarios/ipv6.yaml).
 - The filter `interfaces` of the control API also takes `nnssf` and `npcf`.
 - `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys

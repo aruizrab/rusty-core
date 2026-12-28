@@ -46,7 +46,7 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
             authentication,
             slices: SubscribedSlices::new(default, other)?,
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            data_networks: data_networks(slices, &scenario.network.session_types),
         };
         known.insert(phone.supi, subscriber);
     }

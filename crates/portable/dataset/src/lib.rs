@@ -29,7 +29,7 @@ use std::net::Ipv4Addr;
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
-use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
+use rusty_core_scenario::{Configuration, Interface, IpVersion, Scenario, TableFormat};
 use rusty_core_setup::{
     AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
 };
@@ -58,6 +58,7 @@ const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
 const N2: &str = "n2.pcapng";
 const N3: &str = "n3.pcapng";
 const N4: &str = "n4.pcapng";
+const N4_U: &str = "n4-u.pcapng";
 const N9: &str = "n9.pcapng";
 const XN: &str = "xn.pcapng";
 const XN_U: &str = "xn-u.pcapng";
@@ -92,6 +93,7 @@ pub struct Recorder<W: Write + Send, F> {
     n2: Option<SctpCapture<Hashing<W>>>,
     n3: Option<UdpCapture<Hashing<W>>>,
     n4: Option<UdpCapture<Hashing<W>>>,
+    n4_u: Option<UdpCapture<Hashing<W>>>,
     n9: Option<UdpCapture<Hashing<W>>>,
     xn: Option<SctpCapture<Hashing<W>>>,
     xn_u: Option<UdpCapture<Hashing<W>>>,
@@ -151,6 +153,12 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             recorder.authentications = Some(Authentications::new(scenario));
         }
         recorder.capture_all(&scenario.capture.interfaces)?;
+        let mut types = scenario.network.session_types.iter();
+        // Otherwise, there is nothing to see.
+        if recorder.n4.is_some() && types.any(|it| it.has(IpVersion::Ipv6)) {
+            let file = Hashing::new((recorder.create)(N4_U)?);
+            recorder.n4_u = Some(UdpCapture::new(file, "n4-u", GTP_U_PORT)?);
+        }
         Ok(recorder)
     }
 
@@ -211,6 +219,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
             n2: None,
             n3: None,
             n4: None,
+            n4_u: None,
             n9: None,
             xn: None,
             xn_u: None,
@@ -329,6 +338,9 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         }
         if let Some(n4) = self.n4.take() {
             self.complete(N4, n4.into_inner())?;
+        }
+        if let Some(n4_u) = self.n4_u.take() {
+            self.complete(N4_U, n4_u.into_inner())?;
         }
         if let Some(n9) = self.n9.take() {
             self.complete(N9, n9.into_inner())?;
@@ -485,6 +497,11 @@ impl<W: Write + Send, F> Recorder<W, F> {
             Message::N4(datagram) => {
                 if let Some(n4) = &mut self.n4 {
                     n4.sent(when, nodes, datagram.into(), &self.addresses, name)?;
+                }
+            }
+            Message::N4u(datagram) => {
+                if let Some(n4_u) = &mut self.n4_u {
+                    n4_u.sent(when, nodes, datagram.into(), &self.addresses, name)?;
                 }
             }
             Message::N9(datagram) => {

@@ -384,6 +384,39 @@ fn captures_have_everything_between_gnb_upf_and_smf() {
     }
 }
 
+/// A packet is a block of type 6, and the length of a block is at both of its ends.
+fn packets_in(capture: &[u8]) -> usize {
+    let (mut at, mut packets) = (0, 0);
+    while at < capture.len() {
+        let word = |from: usize| u32::from_le_bytes(capture[from..from + 4].try_into().unwrap());
+        packets += usize::from(word(at) == 6);
+        at += word(at + 4) as usize;
+    }
+    packets
+}
+
+/// They are on N4, but in a file of their own, because they are no PFCP. Without IPv6 there are none.
+#[test]
+fn questions_for_prefixes_are_captured() {
+    let ipv6 = include_str!("../../../../scenarios/ipv6.yaml");
+    let dataset = record(ipv6, ());
+    let sent = |name| {
+        let rows = rows(&dataset).into_iter();
+        let rows = rows.filter(|row| row["kind"] == "sent" && row["interface"] == "n4");
+        rows.filter(|row| (row["name"] == "Data") == name).count()
+    };
+    // A question and an answer for each phone with IPv6.
+    assert_eq!(sent(true), 8);
+    assert_eq!(packets_in(&dataset.files["n4-u.pcapng"]), 8);
+    assert_eq!(packets_in(&dataset.files["n4.pcapng"]), sent(false));
+
+    for (from, to) in [("[ipv4v6]", "[ipv4]"), ("n3, n4]", "n3]")] {
+        let other = ipv6.replace(from, to).replace(", ip: ipv4", "");
+        assert_ne!(other, ipv6);
+        assert!(!record(&other, ()).files.contains_key("n4-u.pcapng"));
+    }
+}
+
 /// The events have each message between UPFs, and so has the capture, also one that a fault loses.
 #[test]
 fn packets_between_upfs_are_captured() {
@@ -394,14 +427,7 @@ fn packets_between_upfs_are_captured() {
     let of_name = |name: &str| sent.iter().filter(|row| row["name"] == name).count();
     assert!(of_name("Data") > 0 && of_name("EchoRequest") > 0);
     let capture = dataset.files.remove("n9.pcapng").expect("a capture of N9");
-    // A packet is a block of type 6, and the length of a block is at both of its ends.
-    let (mut at, mut packets) = (0, 0);
-    while at < capture.len() {
-        let word = |from: usize| u32::from_le_bytes(capture[from..from + 4].try_into().unwrap());
-        packets += usize::from(word(at) == 6);
-        at += word(at + 4) as usize;
-    }
-    assert_eq!(packets, sent.len());
+    assert_eq!(packets_in(&capture), sent.len());
     for name in ["near-east", "near-west", "regional", "central"] {
         let mut parts = capture.windows(name.len());
         assert!(parts.any(|part| part == name.as_bytes()), "{name}");

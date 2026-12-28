@@ -17,8 +17,8 @@ use super::{
     without_default,
 };
 use crate::{
-    Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What, Withdrawal,
+    Action, FaultInterface, IpVersion, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind,
+    Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
 };
 
@@ -81,7 +81,13 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
     server: Option<Spanned<Name>>,
-    /// What the session of `open_session` should carry. `ipv4` if absent.
+    /// The address of the server that a `ping` uses. If absent, the one of IPv6 if the session has
+    /// that, and the one of IPv4 otherwise.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "IpVersion", transform = without_default)]
+    ip: Option<Spanned<Word<IpVersion>>>,
+    /// What the session of `open_session` should carry. `ipv4` if absent. The network refuses what it
+    /// does not offer in `session_types`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
     session_type: Option<Spanned<Word<SessionType>>>,
@@ -337,10 +343,8 @@ impl StepFile {
     fn check_keys(&self, problems: &mut Problems) {
         let word = self.word();
         let opens = word == ActionWord::OpenSession;
-        let uses = matches!(
-            word,
-            ActionWord::CloseSession | ActionWord::NetworkCloseSession | ActionWord::Ping
-        );
+        let pings = word == ActionWord::Ping;
+        let closes = [ActionWord::CloseSession, ActionWord::NetworkCloseSession].contains(&word);
         let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
@@ -359,15 +363,16 @@ impl StepFile {
             (
                 "session",
                 place(self.session.as_ref()),
-                opens || uses,
+                opens || closes || pings,
                 of_sessions,
             ),
             (
                 "server",
                 place(self.server.as_ref()),
-                word == ActionWord::Ping,
+                pings,
                 "`ping`, and to groups",
             ),
+            ("ip", place(self.ip.as_ref()), pings, "`ping`"),
             (
                 "session_type",
                 place(self.session_type.as_ref()),
@@ -516,6 +521,7 @@ impl StepFile {
             ActionWord::Ping => Action::Ping(Ping {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
+                ip: self.ip.as_ref().map(|ip| ip.value.0),
             }),
             word => word.misbehavior().map_or(Action::Register, misbehave),
         }
@@ -610,11 +616,30 @@ impl File {
             }
             self.check_areas(step, problems);
             self.check_spread(step, problems);
+            if let Some(ip) = &step.ip {
+                self.check_ip(ip, problems);
+            }
             self.check_ping(step, &mut known, problems);
             self.check_waits(step, &first_registrations, problems);
         }
         self.check_slices_taken_twice(problems);
         self.check_phone_rates(problems);
+    }
+
+    /// Reports a version of IP that no data session of the network has.
+    fn check_ip(&self, ip: &Spanned<Word<IpVersion>>, problems: &mut Problems) {
+        let version = ip.value.0;
+        let mut offered = self.network.session_types().into_iter();
+        if !offered.any(|session_type| session_type.has(version)) {
+            let name = match version {
+                IpVersion::Ipv4 => "ipv4",
+                IpVersion::Ipv6 => "ipv6",
+            };
+            let message = format!(
+                "no data session of this network has {name}, so add it to `session_types` of the network"
+            );
+            problems.add(ip.referenced, message);
+        }
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that

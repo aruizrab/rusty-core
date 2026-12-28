@@ -18,7 +18,6 @@ use rusty_core_codec::{
         },
         nsmf::{SmContextRef, ToGnb, Updated},
     },
-    session::SessionType,
 };
 use rusty_core_node::{Ctx, NodeId, Time};
 use serde::{Deserialize, Serialize};
@@ -109,7 +108,7 @@ impl Smf {
         let operation = CreateSmPolicy {
             supi: session.supi,
             session: session.session,
-            session_type: SessionType::Ipv4,
+            session_type: terms.session_type,
             slice: session.slice,
             dnn: session.dnn.clone(),
             plmn: session.plmn,

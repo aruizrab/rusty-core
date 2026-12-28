@@ -106,8 +106,8 @@ stop:
 - Every top-level key of this example except `groups` is required. Without single phones, write `phones: {}`, and if nothing happens, `timeline: {}`.
 - `phones`, `groups` and `timeline` are maps of names, not lists. `who` can be a phone, a whole group, or one phone of it, such as `meters-7`.
 - Files with `format: 1`, which 0.3.0 and older versions read, are refused. `validate` then says for each place what to write instead.
-- **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
-  sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Limits of rates are known to the nodes, but nothing enforces them.
+- **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` in a step is valid, but the core
+  refuses such sessions unless `session_types` of `network` has them, and `ipv4v6` then gives an IPv4 session with exit code 0. Limits of rates are known to the nodes, but nothing enforces them.
 - Phones of a group do nothing until a step tells them to `register`. Then they open a data session after `open_session_after`. If they lose
   it, for example because the AMF restarts, they register again when they next send something, but their traffic stops until a step
   tells them to `open_session` again. Give that step only after they have registered again. Before, they refuse it

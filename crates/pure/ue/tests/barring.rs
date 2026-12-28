@@ -41,7 +41,7 @@ fn connects(did: &[Did]) -> bool {
 fn ping() -> Command {
     Command::Ping {
         session: id(1),
-        to: HOST,
+        to: HOST.into(),
     }
 }
 

@@ -1,10 +1,10 @@
 //! What the UPF, the gNB and the phone are told about a session. It has one flow, for all
 //! packets.
 
-use alloc::{vec, vec::Vec};
-use core::net::Ipv4Addr;
+use alloc::{format, vec, vec::Vec};
 
 use rusty_core_codec::{
+    icmp::ICMP_V6,
     nas::sm::{
         self as nas, EstablishmentAccept, FlowChange, FlowDescription, Matches,
         ModificationCommand, PacketFilter, PduAddress, QosRule,
@@ -17,13 +17,14 @@ use rusty_core_codec::{
         Addresses, ApplyAction, BitRates, CreateFar, CreatePdr, CreateQer, CreatedPdr,
         DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
         LocalTunnel, ModificationFlags, NetworkInstance, OuterHeaderCreation, OuterHeaderRemoval,
-        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, RemoveFar, RemovePdr,
+        Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic, QerId, RemoveFar, RemovePdr, SdfFilter,
         SessionModificationRequest, SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
         UpdateQer,
     },
+    router::ALL_ROUTERS,
     session::{Ambr, SessionType, SscMode},
 };
-use rusty_core_types::{Dnn, Qfi, Snssai};
+use rusty_core_types::{Dnn, Qfi, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
 use crate::{NewSession, policy::Terms};
@@ -37,9 +38,11 @@ const FLOW: Qfi = match Qfi::new(1) {
 /// Precedence of the rule for the phone. The default rule must have the highest value if it
 /// matches all packets (TS 24.501 §6.2.5.1.1.2).
 const RULE_PRECEDENCE: u8 = 255;
-/// Precedence of the detection rules in the UPF. Each direction has only one, so any value
-/// does.
+/// Precedence of the detection rules in the UPF. Each direction has only one for all packets, so any
+/// value does.
 const PDR_PRECEDENCE: u32 = 255;
+/// What a phone asks routers comes before that.
+const QUESTIONS_PRECEDENCE: u32 = 1;
 
 /// Packets from the phone.
 const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
@@ -47,33 +50,39 @@ const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
 const DOWNLINK: (PdrId, FarId) = (PdrId(2), FarId(2));
 /// Packets from the old gNB of the phone to the new one.
 const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
+/// What a phone asks all routers, for the SMF.
+const QUESTIONS: (PdrId, FarId) = (PdrId(4), FarId(4));
+/// The answers of the SMF, which go where all packets to the phone go.
+const ANSWERS: (PdrId, FarId) = (PdrId(5), DOWNLINK.1);
 const LIMITS: QerId = QerId(1);
 
+/// The interface identifier of every phone. Each has a prefix of its own, so no two are on the same
+/// link.
+pub(crate) const PHONE_INTERFACE: u64 = 2;
+
 /// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
-/// [`PlaneChange::Towards`] says where the gNB is.
-pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession {
+/// [`PlaneChange::Towards`] says where the gNB is. A phone with IPv6 asks for its prefix, and
+/// `questions` is the tunnel of the SMF for that.
+pub(crate) fn user_plane(
+    addresses: Addresses,
+    dnn: &Dnn,
+    terms: &Terms,
+    questions: Tunnel,
+) -> NewSession {
     let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
     let phone = |direction| {
         vec![PhoneTraffic {
             direction,
-            address: PhoneAddress::Given(Addresses::V4(address)),
+            address: PhoneAddress::Given(addresses),
         }]
     };
-    let pdr = |(id, far), detection, outer_header_removal| CreatePdr {
-        id,
-        precedence: PDR_PRECEDENCE,
-        detection,
-        outer_header_removal,
-        far: Some(far),
-        urrs: Vec::new(),
-        qers: vec![LIMITS],
-        predefined_rules: Vec::new(),
-    };
+    let has_ipv6 = addresses.v6().is_some();
     let from_phone = Pdi {
         source: SourceInterface::Access,
         tunnel: Some(LocalTunnel::Choose {
             family: Family::V4,
-            same_as: None,
+            // What the phone asks comes in the same tunnel.
+            same_as: has_ipv6.then_some(1),
         }),
         network: None,
         // Another source address would be forged.
@@ -91,8 +100,9 @@ pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession
         application: None,
         flows: Vec::new(),
     };
-    NewSession {
-        pdn_type: PdnType::Ipv4,
+    let for_ipv6 = has_ipv6.then(|| of_router(&from_phone, questions));
+    let mut rules = NewSession {
+        pdn_type: pdn_type(terms.session_type),
         pdrs: vec![
             pdr(UPLINK, from_phone, Some(OuterHeaderRemoval::GtpUdpIpv4)),
             pdr(DOWNLINK, to_phone, None),
@@ -116,14 +126,101 @@ pub(crate) fn user_plane(address: Ipv4Addr, dnn: &Dnn, ambr: Ambr) -> NewSession
                 bar: None,
             },
         ],
-        qers: vec![limits(ambr)],
+        qers: vec![limits(terms.ambr)],
+    };
+    if let Some((pdrs, far)) = for_ipv6 {
+        rules.pdrs.extend(pdrs);
+        rules.fars.push(far);
+    }
+    rules
+}
+
+fn pdr(
+    (id, far): (PdrId, FarId),
+    detection: Pdi,
+    outer_header_removal: Option<OuterHeaderRemoval>,
+) -> CreatePdr {
+    CreatePdr {
+        id,
+        precedence: PDR_PRECEDENCE,
+        detection,
+        outer_header_removal,
+        far: Some(far),
+        urrs: Vec::new(),
+        qers: vec![LIMITS],
+        predefined_rules: Vec::new(),
+    }
+}
+
+/// The rules that connect a phone with the router of its session, which is the SMF: for what it asks
+/// in its tunnel, and for the answers.
+fn of_router(from_phone: &Pdi, questions: Tunnel) -> ([CreatePdr; 2], CreateFar) {
+    let from_smf = Pdi {
+        source: SourceInterface::CpFunction,
+        tunnel: Some(LocalTunnel::Choose {
+            family: Family::V4,
+            same_as: None,
+        }),
+        network: None,
+        phone: Vec::new(),
+        filters: Vec::new(),
+        application: None,
+        flows: Vec::new(),
+    };
+    let to_router = Pdi {
+        phone: Vec::new(),
+        filters: vec![to_all_routers()],
+        ..from_phone.clone()
+    };
+    let without_header = Some(OuterHeaderRemoval::GtpUdpIpv4);
+    let asked = CreatePdr {
+        precedence: QUESTIONS_PRECEDENCE,
+        // They are signaling, so they do not count for the limits.
+        qers: Vec::new(),
+        ..pdr(QUESTIONS, to_router, without_header)
+    };
+    let answered = pdr(ANSWERS, from_smf, without_header);
+    let to_smf = CreateFar {
+        id: QUESTIONS.1,
+        action: ApplyAction::FORW,
+        forwarding: Some(ForwardingParameters {
+            destination: DestinationInterface::CpFunction,
+            network: None,
+            outer_header: Some(OuterHeaderCreation(questions)),
+            transport_level_marking: None,
+        }),
+        bar: None,
+    };
+    ([asked, answered], to_smf)
+}
+
+/// Matches `ICMPv6` of the phone to all routers. A filter describes packets to the phone, so the two
+/// ends are swapped (TS 29.244 §5.2.1A.2A).
+fn to_all_routers() -> SdfFilter {
+    SdfFilter {
+        flow_description: Some(format!("permit out {ICMP_V6} from {ALL_ROUTERS} to any")),
+        traffic_class: None,
+        security_parameter_index: None,
+        flow_label: None,
+        id: None,
+    }
+}
+
+const fn pdn_type(session_type: SessionType) -> PdnType {
+    match session_type {
+        SessionType::Ipv4 => PdnType::Ipv4,
+        SessionType::Ipv6 => PdnType::Ipv6,
+        SessionType::Ipv4v6 => PdnType::Ipv4v6,
+        SessionType::Ethernet => PdnType::Ethernet,
+        SessionType::Unstructured => PdnType::NonIp,
     }
 }
 
 /// The rules for a UPF between a gNB and another UPF, which sends packets from the phone on to this
 /// tunnel. The other way works like in [`user_plane`]. It neither looks into packets nor limits
-/// them: the UPF at the data network does. TS 23.501 §5.7.1.8 leaves that to the SMF. `None` if it cannot use the tunnel.
-pub(crate) fn between(onward: ngap::Tunnel) -> Option<NewSession> {
+/// them: the UPF at the data network does. TS 23.501 §5.7.1.8 leaves that to the SMF. `None` if it
+/// cannot use the tunnel.
+pub(crate) fn between(onward: ngap::Tunnel, session_type: SessionType) -> Option<NewSession> {
     let onward = gnb_tunnel(onward, [FLOW])?;
     let pdr = |(id, far), source| CreatePdr {
         id,
@@ -147,7 +244,7 @@ pub(crate) fn between(onward: ngap::Tunnel) -> Option<NewSession> {
         predefined_rules: Vec::new(),
     };
     Some(NewSession {
-        pdn_type: PdnType::Ipv4,
+        pdn_type: pdn_type(session_type),
         pdrs: vec![
             pdr(UPLINK, SourceInterface::Access),
             pdr(DOWNLINK, SourceInterface::Core),
@@ -211,6 +308,11 @@ pub(crate) fn tunnel_between(created: &[CreatedPdr]) -> Option<Tunnel> {
     gnb_tunnel(chosen_tunnel(created, DOWNLINK.0)?, [FLOW])
 }
 
+/// The tunnel that the UPF at the data network chose for the answers of the SMF.
+pub(crate) fn answers_tunnel(created: &[CreatedPdr]) -> Option<Teid> {
+    Some(chosen_tunnel(created, ANSWERS.0)?.teid)
+}
+
 fn chosen_tunnel(created: &[CreatedPdr], rule: PdrId) -> Option<ngap::Tunnel> {
     let created = created.iter().find(|created| created.id == rule)?;
     let tunnel = created.tunnel?;
@@ -245,8 +347,9 @@ pub(crate) fn gnb_tunnel(
 /// What the UPF has to do in another way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PlaneChange {
-    /// Send packets for the phone to the gNB, or to the next UPF on the way there. If the second value is true, tell the gNB before that
-    /// one that nothing more comes there (TS 23.501 §5.8.2.9.1).
+    /// Send packets for the phone to the gNB, or to the next UPF on the way there. If the second
+    /// value is true, tell the gNB before that one that nothing more comes there (TS 23.501
+    /// §5.8.2.9.1).
     Towards(Tunnel, bool),
     /// Keep packets for the phone and report them, because no gNB takes them (TS 23.502 §4.2.6,
     /// step 6a).
@@ -375,12 +478,13 @@ pub(crate) fn relay_tunnel(created: &[CreatedPdr]) -> Option<ngap::Tunnel> {
 /// What the phone is told (TS 24.501 §6.4.1.3).
 pub(crate) fn accept(
     terms: &Terms,
-    address: Ipv4Addr,
+    addresses: Addresses,
     slice: Snssai,
     dnn: Dnn,
 ) -> EstablishmentAccept {
+    let interface = PHONE_INTERFACE.to_be_bytes();
     EstablishmentAccept {
-        session_type: SessionType::Ipv4,
+        session_type: terms.session_type,
         ssc_mode: SscMode::Mode1,
         qos_rules: vec![QosRule {
             id: 1,
@@ -395,7 +499,11 @@ pub(crate) fn accept(
         }],
         ambr: terms.ambr,
         cause: terms.cause,
-        address: Some(PduAddress::V4(address)),
+        address: Some(match addresses {
+            Addresses::V4(address) => PduAddress::V4(address),
+            Addresses::V6(_) => PduAddress::V6(interface),
+            Addresses::Both(address, _) => PduAddress::V4v6(address, interface),
+        }),
         slice: Some(slice),
         // The number of the flow is not its 5QI.
         flows: vec![description(terms)],
@@ -416,7 +524,7 @@ pub(crate) fn setup_request(terms: &Terms, uplink: ngap::Tunnel) -> SetupRequest
     SetupRequestTransfer {
         ambr: Some(terms.ambr),
         uplink,
-        session_type: SessionType::Ipv4,
+        session_type: terms.session_type,
         flows: vec![flow(terms)],
     }
 }
@@ -445,5 +553,28 @@ pub(crate) fn modification_command(terms: &Terms) -> ModificationCommand {
         cause: None,
         ambr: Some(terms.ambr),
         flows: vec![FlowChange::Modify(description(terms))],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::net::Ipv4Addr;
+
+    use super::*;
+
+    #[test]
+    fn a_upf_on_the_way_learns_the_type_of_the_session_too() {
+        for (session_type, expected) in [
+            (SessionType::Ipv4, PdnType::Ipv4),
+            (SessionType::Ipv6, PdnType::Ipv6),
+            (SessionType::Ipv4v6, PdnType::Ipv4v6),
+        ] {
+            let onward = ngap::Tunnel {
+                address: TunnelAddress::V4(Ipv4Addr::new(192, 0, 2, 4)),
+                teid: Teid(1),
+            };
+            let rules = between(onward, session_type).unwrap();
+            assert_eq!(rules.pdn_type, expected);
+        }
     }
 }

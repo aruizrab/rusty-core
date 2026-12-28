@@ -46,6 +46,10 @@ impl Privacy {
                 hide_in_tunnel(&mut datagram.octets);
                 Message::N9(datagram)
             }
+            Message::N4u(mut datagram) if self.hides_packets => {
+                hide_in_tunnel(&mut datagram.octets);
+                Message::N4u(datagram)
+            }
             Message::XnU(mut datagram) if self.hides_packets => {
                 hide_in_tunnel(&mut datagram.octets);
                 Message::XnU(datagram)
@@ -61,6 +65,7 @@ impl Privacy {
             | Message::Xn(_)
             | Message::XnU(_)
             | Message::N4(_)
+            | Message::N4u(_)
             | Message::N6(_)
             | Message::Namf(_)
             | Message::Nausf(_)

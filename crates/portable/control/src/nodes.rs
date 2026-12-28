@@ -1,8 +1,8 @@
 //! The state of the nodes of a run.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
-use rusty_core_codec::nas::sm::PduAddress;
 use rusty_core_node::NodeId;
 use rusty_core_setup::{AnyNode, Simulation};
 use rusty_core_ue::{DataSession, Phone};
@@ -131,12 +131,12 @@ fn phone_state(simulation: &Simulation, phone: &Phone) -> api::PhoneState {
     }
 }
 
-/// The core only gives out IPv4 so far, and an identifier alone is not an IPv6 address.
+/// The IPv4 address if there is one, so that nothing changes for a phone that also has IPv6. An IPv6
+/// address is known once the network has told its first half.
 fn address(session: &DataSession) -> String {
-    match session.address {
-        Some(PduAddress::V4(address) | PduAddress::V4v6(address, _)) => address.to_string(),
-        Some(PduAddress::V6(_)) | None => String::new(),
-    }
+    let ipv4 = session.ipv4_address().map(IpAddr::V4);
+    let address = ipv4.or_else(|| session.ipv6_address().map(IpAddr::V6));
+    address.map_or_else(String::new, |address| address.to_string())
 }
 
 /// As in the events.

@@ -51,7 +51,10 @@ impl Bench {
 
     fn ping(&mut self, session: u8) -> Vec<Did> {
         let session = id(session);
-        self.tell(Command::Ping { session, to: HOST })
+        self.tell(Command::Ping {
+            session,
+            to: HOST.into(),
+        })
     }
 
     fn ready(&mut self, session: u8) -> Vec<Did> {
@@ -141,7 +144,7 @@ fn asks_for_the_user_plane_and_then_sends() {
     let answer = Echo::decode(&packet.octets).unwrap().reply();
     let answered = Event::PingAnswered {
         session: id(1),
-        by: HOST,
+        by: HOST.into(),
         after: SECOND,
     };
     let did = bench.packet(1, answer.encode().unwrap());
@@ -291,7 +294,7 @@ fn traffic_goes_on_where_it_stopped() {
     };
     bench.tell(Command::StartTraffic {
         session: id(1),
-        to: HOST,
+        to: HOST.into(),
         traffic,
         until: Time::MAX,
     });
@@ -326,7 +329,7 @@ fn traffic_goes_on_where_it_stopped() {
 fn bursts_that_are_replaced_are_reported() {
     let start = |session, bytes| Command::StartTraffic {
         session: id(session),
-        to: HOST,
+        to: HOST.into(),
         traffic: Traffic {
             uplink: Burst::new(1, bytes).unwrap(),
             downlink: None,

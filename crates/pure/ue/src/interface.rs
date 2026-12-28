@@ -1,7 +1,11 @@
 //! What a phone exchanges with others and reports about itself.
 
 use alloc::vec::Vec;
-use core::{fmt, net::Ipv4Addr, time::Duration};
+use core::{
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    time::Duration,
+};
 
 use rusty_core_codec::{
     load::Burst,
@@ -139,7 +143,7 @@ pub enum Command {
         /// The data session to send it in.
         session: PduSessionId,
         /// The host to ask.
-        to: Ipv4Addr,
+        to: Host,
     },
     /// Exchange test traffic with a host from now on, in place of any earlier traffic. It
     /// goes on until the phone is told to leave the network or is switched off, or until the
@@ -148,7 +152,7 @@ pub enum Command {
         /// The data session to use.
         session: PduSessionId,
         /// The host, which has to understand [test traffic](rusty_core_codec::load).
-        to: Ipv4Addr,
+        to: Host,
         /// What to send and when.
         traffic: Traffic,
         /// From when on the phone sends nothing. It still takes what it asked for before.
@@ -168,6 +172,43 @@ pub enum Command {
         /// The time between two of them. The first one goes out at once.
         every: Duration,
     },
+}
+
+/// Whom a phone sends something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Host {
+    /// A host at this address.
+    One(IpAddr),
+    /// A host with two addresses, as a name server gives them. The phone uses the one of IPv6 if its
+    /// session has that.
+    Either {
+        /// Its IPv4 address.
+        ipv4: Ipv4Addr,
+        /// Its IPv6 address.
+        ipv6: Ipv6Addr,
+    },
+}
+
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::One(address) => address.fmt(f),
+            Self::Either { ipv4, ipv6 } => write!(f, "{ipv6} or {ipv4}"),
+        }
+    }
+}
+
+impl From<Ipv4Addr> for Host {
+    fn from(address: Ipv4Addr) -> Self {
+        Self::One(address.into())
+    }
+}
+
+impl From<Ipv6Addr> for Host {
+    fn from(address: Ipv6Addr) -> Self {
+        Self::One(address.into())
+    }
 }
 
 /// What a phone does that no honest one does.
@@ -349,6 +390,8 @@ pub enum Timer {
     ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
+    /// The network did not say which IPv6 prefix this data session has.
+    PrefixAnswer(PduSessionId),
     /// Nobody answered the ping with this number.
     PingAnswer(u16),
     /// Time for the next burst of traffic.
@@ -451,6 +494,13 @@ pub enum Event {
         /// The data network.
         dnn: Option<Dnn>,
     },
+    /// The phone has an IPv6 address in an open data session now.
+    AddressConfigured {
+        /// The number of the session.
+        session: PduSessionId,
+        /// The address.
+        address: Ipv6Addr,
+    },
     /// A data session that the phone was told to open did not open.
     SessionNotOpened {
         /// Its number.
@@ -502,7 +552,7 @@ pub enum Event {
         /// The session that it was sent in.
         session: PduSessionId,
         /// The host.
-        by: Ipv4Addr,
+        by: IpAddr,
         /// How long that took.
         after: Duration,
     },
@@ -511,7 +561,7 @@ pub enum Event {
         /// The session that it was sent in.
         session: PduSessionId,
         /// The host that should have.
-        by: Ipv4Addr,
+        by: IpAddr,
     },
     /// The phone was told to send a ping, and could not.
     PingNotSent {
@@ -593,6 +643,8 @@ pub enum SendFailure {
     NoUserPlane,
     /// The phone has no IPv4 address in the session.
     NoIpv4Address,
+    /// The phone has no IPv6 address in the session, or the network does not tell it the prefix.
+    NoIpv6Address,
     /// The rules of the session do not say in which flow to send it, or not in a way
     /// that the phone understands.
     NoFlow,
@@ -605,6 +657,7 @@ impl fmt::Display for SendFailure {
             Self::NotOpen => "the session is not open",
             Self::NoUserPlane => "the session has no user plane",
             Self::NoIpv4Address => "the phone has no IPv4 address",
+            Self::NoIpv6Address => "the phone has no IPv6 address",
             Self::NoFlow => "the phone does not know which flow to use",
         })
     }

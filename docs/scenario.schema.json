@@ -474,7 +474,7 @@
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
-          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+          "description": "How long after it starts to register each phone opens a data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
         },
         "real_packets": {
           "$ref": "#/$defs/Percent",
@@ -495,6 +495,11 @@
           "$ref": "#/$defs/Name",
           "default": "internet",
           "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "session_type": {
+          "$ref": "#/$defs/IpSessionType",
+          "default": "ipv4",
+          "description": "What each phone wants this data session to carry. With both, its traffic uses IPv6. The\nnetwork refuses what it does not offer in its own `session_types`."
         },
         "slice": {
           "$ref": "#/$defs/SliceText",
@@ -576,6 +581,41 @@
         {
           "const": "xn",
           "description": "Between two gNBs.",
+          "type": "string"
+        }
+      ]
+    },
+    "IpSessionType": {
+      "description": "What a data session of this network can carry: one of the kinds of [`SessionType`] with IP packets.",
+      "oneOf": [
+        {
+          "const": "ipv4",
+          "description": "IPv4 packets.",
+          "type": "string"
+        },
+        {
+          "const": "ipv6",
+          "description": "IPv6 packets.",
+          "type": "string"
+        },
+        {
+          "const": "ipv4v6",
+          "description": "Packets of both.",
+          "type": "string"
+        }
+      ]
+    },
+    "IpVersion": {
+      "description": "A version of the Internet Protocol.",
+      "oneOf": [
+        {
+          "const": "ipv4",
+          "description": "Addresses with 32 bits.",
+          "type": "string"
+        },
+        {
+          "const": "ipv6",
+          "description": "Addresses with 128 bits.",
           "type": "string"
         }
       ]
@@ -718,6 +758,18 @@
             }
           },
           "type": "object"
+        },
+        "session_types": {
+          "default": [
+            "ipv4"
+          ],
+          "description": "What data sessions can carry: `ipv4`, `ipv6`, or both with `ipv4v6`. A phone that wants\nsomething else gets a part of it, or no session.",
+          "items": {
+            "$ref": "#/$defs/IpSessionType"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "slices": {
           "description": "Slices that every gNB supports and every phone may use.",
@@ -1037,6 +1089,10 @@
           "$ref": "#/$defs/Time",
           "description": "They do it one after the other, in the order of their numbers, with this time in between."
         },
+        "ip": {
+          "$ref": "#/$defs/IpVersion",
+          "description": "The address of the server that a `ping` uses. If absent, the one of IPv6 if the session has\nthat, and the one of IPv4 otherwise."
+        },
         "over": {
           "$ref": "#/$defs/Time",
           "description": "Each one does it at a random time of its own before this much has passed."
@@ -1061,7 +1117,7 @@
         "session_type": {
           "$ref": "#/$defs/SessionType",
           "default": "ipv4",
-          "description": "What the session of `open_session` should carry. `ipv4` if absent."
+          "description": "What the session of `open_session` should carry. `ipv4` if absent. The network refuses what it\ndoes not offer in `session_types`."
         },
         "skip": {
           "description": "How many messages pass that would be struck otherwise, before the first one is. None if\nabsent.",

@@ -97,7 +97,7 @@
 //!   next command. In two cases it refuses a change that it should accept, and then ask to delete a
 //!   flow (issue #158): a flow besides the default one in a session of unstructured data (TS 24.501
 //!   §6.3.2.4 a, case 16), and one that lacks a guaranteed rate next to a valid one (b, case 8).
-//! - Pings and test traffic are all that it sends. It drops every packet that it did not ask
+//! - Pings, test traffic and questions for its IPv6 prefix are all that it sends. It drops every packet that it did not ask
 //!   for, and does not notice when traffic that it asked for is lost.
 //! - It cannot tell the flow of a packet if a rule of the network looks into packets.
 //! - It does not know the command of the network to authenticate a session, and answers with
@@ -109,6 +109,7 @@
 
 extern crate alloc;
 
+mod address;
 mod authentication;
 mod barring;
 mod data_session;
@@ -133,8 +134,8 @@ mod waits;
 pub use data_session::DataSession;
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior, SendFailure,
-    SessionEnd, SessionFailure, Timer, Timing, Traffic, Uplink,
+    Command, Departure, Downlink, EapRefusal, Event, Failure, Host, Message, Misbehavior,
+    SendFailure, SessionEnd, SessionFailure, Timer, Timing, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -597,6 +598,7 @@ impl Phone {
                 if registered.has_radio() =>
             {
                 registered.sessions.activate(session);
+                phone.ask_for_prefix(&mut registered, session, ctx);
                 State::Registered(registered)
             }
             // §5.6.1.7 l.
@@ -681,13 +683,8 @@ impl Phone {
             Timer::Arrival => return self.not_arrived(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::Burst => return self.next_burst(ctx),
             _ => {}
-        }
-        if timer == Timer::Burst {
-            if let Some(session) = self.burst_is_due(ctx) {
-                self.send_in(session, What::Burst, ctx);
-            }
-            return;
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
             (State::Deregistered(Deregistered { known, .. }), Timer::ShortPause) => {
@@ -746,6 +743,9 @@ impl Phone {
             (State::Registered(registered), Timer::PeriodicUpdate) => {
                 phone.is_still_there(registered, ctx)
             }
+            (State::Registered(registered), Timer::PrefixAnswer(session)) => {
+                phone.ask_for_prefix_again(registered, session, ctx)
+            }
             (State::Registered(mut registered), Timer::ServicePause) => {
                 service::pause_is_over(&mut registered);
                 phone.stay(registered, ctx)
@@ -773,6 +773,12 @@ impl Phone {
             // The phone cancels a timer when it leaves the state that it belongs to.
             (state, _) => state,
         });
+    }
+
+    fn next_burst(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(session) = self.burst_is_due(ctx) {
+            self.send_in(session, What::Burst, ctx);
+        }
     }
 
     /// Handles a message of the core while the phone is registered.

@@ -1,7 +1,7 @@
 //! Simulated data network, such as the internet: what a phone reaches through a UPF.
 //!
 //! A [`DataNetwork`] is a [`Node`] with one host, which answers pings (IETF RFC 1122
-//! §3.2.2.6) and [test traffic](rusty_core_codec::load), and nothing else. It sends
+//! §3.2.2.6, IETF RFC 4443 §4.2) and [test traffic](rusty_core_codec::load), and nothing else. It sends
 //! everything back through the UPF from which it came, and does not
 //! check whether a phone has the address that a packet comes from.
 
@@ -10,7 +10,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeSet;
-use core::net::Ipv4Addr;
+use core::net::IpAddr;
 
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// The UPFs that lead to the phones. A packet is answered through the one that it came from.
     pub upfs: BTreeSet<NodeId>,
-    /// The address of the host. No phone may have it.
-    pub host: Ipv4Addr,
+    /// The addresses of the host. No phone may have one of them.
+    pub hosts: BTreeSet<IpAddr>,
 }
 
 /// A simulated data network. It has no state, so it can answer any number of phones.
@@ -45,19 +45,19 @@ pub enum Event {
     /// The host answered a ping.
     PingAnswered {
         /// Who sent it.
-        from: Ipv4Addr,
+        from: IpAddr,
     },
     /// Test traffic arrived.
     TrafficReceived {
         /// Who sent it.
-        from: Ipv4Addr,
+        from: IpAddr,
         /// How much it was.
         amount: Amount,
     },
     /// The host sent test traffic, because it was asked to.
     TrafficSent {
         /// Who asked for it.
-        to: Ipv4Addr,
+        to: IpAddr,
         /// How much it was, whether as real packets or as an example.
         amount: Amount,
     },
@@ -79,15 +79,16 @@ impl DataNetwork {
 
     fn receive(&self, upf: NodeId, packet: &IpPacket, ctx: &mut Ctx<'_, Self>) {
         let ping = Echo::decode(&packet.octets)
-            .filter(|echo| echo.kind == EchoKind::Request && echo.destination == self.config.host);
+            .filter(|echo| echo.kind == EchoKind::Request)
+            .filter(|echo| self.config.hosts.contains(&echo.destination));
         // An answer is as long as its ping, so it always fits.
         let Some((from, octets)) =
             ping.and_then(|ping| Some((ping.source, ping.reply().encode()?)))
         else {
             let load = LoadPacket::decode(&packet.octets)
-                .filter(|load| load.destination == self.config.host);
+                .filter(|load| self.config.hosts.contains(&load.destination));
             match load {
-                Some(load) => self.receive_load(load, (upf, packet), ctx),
+                Some(load) => Self::receive_load(load, (upf, packet), ctx),
                 None => ctx.emit(|| Event::Dropped),
             }
             return;
@@ -103,12 +104,7 @@ impl DataNetwork {
 }
 
 impl DataNetwork {
-    fn receive_load(
-        &self,
-        load: LoadPacket,
-        (upf, packet): (NodeId, &IpPacket),
-        ctx: &mut Ctx<'_, Self>,
-    ) {
+    fn receive_load(load: LoadPacket, (upf, packet): (NodeId, &IpPacket), ctx: &mut Ctx<'_, Self>) {
         let from = load.source;
         ctx.emit(|| Event::TrafficReceived {
             from,
@@ -119,12 +115,13 @@ impl DataNetwork {
             // Only the first packet of a burst asks.
             return;
         }
+        let wanted = wanted.fitting(from);
         ctx.emit(|| Event::TrafficSent {
             to: from,
             amount: wanted.amount(),
         });
         let answer = LoadPacket {
-            source: self.config.host,
+            source: load.destination,
             destination: from,
             wanted: None,
         };

@@ -336,7 +336,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",
         Message::Nudm(_) => "Nudm",
-        Message::N4(_) => "N4",
+        Message::N4(_) | Message::N4u(_) => "N4",
         Message::N3(_) => "N3",
         Message::N9(_) => "N9",
         Message::N6(_) => "N6",

@@ -99,7 +99,7 @@ from its own machine. A simulator there usually takes `127.0.0.1` for itself, so
 gNBs are told the addresses, so each has to be one that the machine has, and "any address" is not possible. Before you
 use one that others can reach, read [who may attach](#who-may-attach).
 
-There is one data network, `internet`. Phones get an IPv4 address there.
+There is one data network, `internet`. Phones get an IPv4 address there, and no [IPv6](scenarios.md#ipv6).
 
 The core tells the phone and its gNB that each data session may receive 100 Mbit/s and send 50 Mbit/s, and tells the gNB
 that all those of a phone together may use 1 Gbit/s each way. It does not enforce that itself, but a gNB or phone may.
@@ -132,7 +132,7 @@ What works and what does not:
 | UDP, for example DNS | Yes, but hosts cannot write first, and answers of more than 65,463 octets get lost | Yes |
 | TCP | Yes, but hosts cannot connect to phones | Yes |
 | Everything else in IPv4, packets in fragments | No | Yes, but no packets with IPv4 options |
-| IPv6 | No | No |
+| IPv6 ([#842](https://github.com/aruizrab/rusty-core/issues/842)) | No | No |
 
 A phone does not hear that an address is closed. It only gets no answer. With sockets, the same happens if a host cannot
 be reached by a ping or UDP ([#393](https://github.com/aruizrab/rusty-core/issues/393)). With TCP, the phone hears that the

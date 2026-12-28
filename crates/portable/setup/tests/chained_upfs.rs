@@ -90,7 +90,10 @@ impl Observer<AnyNode> for Watch<'_> {
             EventKind::Reported(Event::Smf(smf::Event::NoUpf { reason, .. })) => {
                 run.choices.push(Err(*reason));
             }
-            EventKind::Reported(Event::Smf(smf::Event::DataSessionOpened { address, .. })) => {
+            EventKind::Reported(Event::Smf(smf::Event::DataSessionOpened {
+                address: Some(address),
+                ..
+            })) => {
                 run.addresses
                     .push((*address, event.time.as_nanos() / 1_000_000));
             }

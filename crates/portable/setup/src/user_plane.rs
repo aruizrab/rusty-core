@@ -2,19 +2,21 @@
 //! and the UPFs are configured for it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use rusty_core_amf::SmfChoice;
 use rusty_core_codec::{
     pfcp::{self, NetworkInstance, Timestamp},
+    router::address_in,
     sbi::nudm::{Allowed, DefaultQos, SessionData},
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType, SscMode},
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, Name};
+use rusty_core_scenario::{self as scenario, IpSessionType, IpVersion, Name};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice, Waypoint};
 use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
+use rusty_core_ue::Host;
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UPF, UPF_NAME};
@@ -23,6 +25,9 @@ use crate::core::{INTERNET as INTERNET_NODE, UPF, UPF_NAME};
 pub(crate) const INTERNET: &str = "internet";
 /// The host in it that answers pings, from a range for documentation (IETF RFC 5737).
 pub(crate) const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+/// The prefixes of phones and servers with IPv6 are in this one for documentation (IETF RFC 3849).
+/// Each has the IPv4 address in it that belongs to the same phone or server.
+const PREFIXES: Ipv6Addr = Ipv6Addr::new(0x2001, 0xDB8, 0, 0, 0, 0, 0, 0);
 /// Private, and apart from the addresses of gNBs and phones, which are in 10.0.0.0/8.
 pub(crate) const N4_ADDRESS_OF_SMF: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 1);
 
@@ -70,6 +75,8 @@ pub(crate) struct Server {
     pub(crate) node: NodeId,
     pub(crate) name: String,
     pub(crate) address: Ipv4Addr,
+    /// If data sessions can have IPv6.
+    pub(crate) ipv6: Option<Ipv6Addr>,
 }
 
 impl UpfPlace {
@@ -96,8 +103,28 @@ impl Server {
             node: INTERNET_NODE,
             name: INTERNET.to_owned(),
             address: HOST,
+            ipv6: None,
         }
     }
+
+    /// All of its addresses.
+    pub(crate) fn addresses(&self) -> BTreeSet<IpAddr> {
+        let ipv6 = self.ipv6.map(IpAddr::V6);
+        [self.address.into()].into_iter().chain(ipv6).collect()
+    }
+
+    /// The address that phones use if they have a choice.
+    pub(crate) fn host(&self) -> Host {
+        let ipv4 = self.address;
+        self.ipv6
+            .map_or(ipv4.into(), |ipv6| Host::Either { ipv4, ipv6 })
+    }
+}
+
+/// The IPv6 address of a server.
+fn server_ipv6(address: Ipv4Addr) -> Ipv6Addr {
+    let prefix = PREFIXES.to_bits() | u128::from(address.to_bits()) << 64;
+    address_in(Ipv6Addr::from_bits(prefix), 1)
 }
 
 /// The hosts in the data network of a scenario.
@@ -110,8 +137,16 @@ pub(crate) fn servers(network: &scenario::Network) -> Vec<Server> {
             node: NodeId::new(INTERNET_NODE.group(), number),
             name: name.to_string(),
             address: after(HOST, number),
+            ipv6: None,
         });
-    [Server::internet()].into_iter().chain(named).collect()
+    let all = [Server::internet()].into_iter().chain(named);
+    let types = network.session_types.iter();
+    let has_ipv6 = types.copied().any(|it| it.has(IpVersion::Ipv6));
+    all.map(|server| Server {
+        ipv6: has_ipv6.then(|| server_ipv6(server.address)),
+        ..server
+    })
+    .collect()
 }
 
 /// The UPFs of a scenario, with the node, identity and address of each gNB.
@@ -184,6 +219,15 @@ fn internet() -> Dnn {
     INTERNET.parse().expect("a valid name")
 }
 
+/// The same type in signaling.
+pub(crate) const fn ip_session_type(session_type: IpSessionType) -> SessionType {
+    match session_type {
+        IpSessionType::Ipv4 => SessionType::Ipv4,
+        IpSessionType::Ipv6 => SessionType::Ipv6,
+        IpSessionType::Ipv4v6 => SessionType::Ipv4v6,
+    }
+}
+
 /// Every slice has the same SMF.
 pub(crate) fn smf_choices(
     slices: &[Snssai],
@@ -201,13 +245,17 @@ pub(crate) fn smf_choices(
     slices.iter().map(choice).collect()
 }
 
-/// What a subscriber may do in every slice: open IPv4 sessions with the data network, on
-/// the terms of the operator.
-pub(crate) fn data_networks(slices: &[Snssai]) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
+/// What a subscriber may do in every slice: open sessions with the data network, of the types that
+/// the network offers and on the terms of the operator.
+pub(crate) fn data_networks(
+    slices: &[Snssai],
+    types: &[IpSessionType],
+) -> SmallMap<Snssai, SmallMap<Dnn, SessionData>> {
+    let mut types = types.iter().map(|&offered| ip_session_type(offered));
     let data = SessionData {
         types: Allowed {
-            default: SessionType::Ipv4,
-            other: Vec::new(),
+            default: types.next().unwrap_or(SessionType::Ipv4),
+            other: types.collect(),
         },
         ssc_modes: Allowed {
             default: SscMode::Mode1,
@@ -227,8 +275,8 @@ pub(crate) fn smf(
     address: Ipv4Addr,
     upfs: &[UpfPlace],
     choice: UpfChoice,
-    udm: NodeId,
-    pcf: Option<NodeId>,
+    types: &[IpSessionType],
+    (udm, pcf): (NodeId, Option<NodeId>),
     epoch: Timestamp,
 ) -> Smf {
     // A session cannot end at a UPF that reaches no server itself.
@@ -251,6 +299,7 @@ pub(crate) fn smf(
         let network = DataNetwork {
             anchors: anchors.collect(),
             choice,
+            types: types.iter().copied().map(ip_session_type).collect(),
             default_qos: DefaultQos {
                 // For traffic without special needs (TS 23.501 §5.7.4).
                 five_qi: FiveQi::new(9).expect("a valid number"),
@@ -284,6 +333,7 @@ pub(crate) fn smf(
         udm,
         pcf,
         networks: networks.collect(),
+        prefixes: PREFIXES,
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")
@@ -316,7 +366,7 @@ pub(crate) fn upf(
             // The SMF names a data network by its DNN.
             name: NetworkInstance(INTERNET.into()),
             // Alone, it stands for everything.
-            hosts: (servers.len() > 1).then(|| [server.address].into()),
+            hosts: (servers.len() > 1).then(|| server.addresses()),
         };
         (server.node, part)
     });

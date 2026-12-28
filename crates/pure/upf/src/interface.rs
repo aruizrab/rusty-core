@@ -24,6 +24,9 @@ fn nanoseconds<S: Serializer>(time: &Duration, serializer: S) -> Result<S::Ok, S
 pub enum Message {
     /// One PFCP message, to or from an SMF.
     N4(Datagram),
+    /// One GTP-U packet with a user packet that the SMF answers itself, or with its answer (TS 29.244
+    /// §5.3).
+    N4u(TunnelDatagram),
     /// One GTP-U packet, to or from a gNB.
     N3(TunnelDatagram),
     /// One GTP-U packet, to or from another UPF.
@@ -36,6 +39,7 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
+            Self::N4u(datagram) => Self::N4u(datagram.without_keys()),
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
             Self::N9(datagram) => Self::N9(datagram.without_keys()),
             Self::N6(packet) => Self::N6(packet.without_keys()),
@@ -105,7 +109,8 @@ pub enum DropReason {
     Rule,
     /// A rule for quality of service lets nothing pass in this direction.
     GateClosed,
-    /// They are not IPv4 packets.
+    /// They are neither IPv4 nor IPv6 packets. The name comes from a time without IPv6, and stays
+    /// because datasets have it.
     NotIpv4,
     /// The rules send them to a gNB, a UPF or a data network that the UPF does not know.
     NoRoute,

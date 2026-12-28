@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use rusty_core_amf as amf;
 use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_node::{NodeId, Time};
-use rusty_core_scenario::{Access, Configuration, KeyFile};
+use rusty_core_scenario::{Access, Configuration, IpSessionType, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
 use rusty_core_smf::UpfChoice;
 use rusty_core_types::Supi;
@@ -94,6 +94,7 @@ impl<R: Randomness> LiveCore<R> {
             checks_senders: true,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
             upf_choice: UpfChoice::default(),
+            session_types: &[IpSessionType::Ipv4],
             servers: vec![Server::internet()],
             smf_address: n4_address_of_smf(configuration.n3_address),
             epoch: Timestamp::from_unix(started_at),
@@ -185,7 +186,7 @@ fn subscribers(keys: &KeyFile) -> Result<BTreeMap<Supi, Subscriber>, InvalidSlic
             slices: SubscribedSlices::new(default, other)?,
             // An outside gNB should get one (TS 38.413 §8.2.1.2).
             ue_ambr: Some(PHONE_LIMIT),
-            data_networks: data_networks(slices),
+            data_networks: data_networks(slices, &[IpSessionType::Ipv4]),
         };
         Ok((supi, subscriber))
     });

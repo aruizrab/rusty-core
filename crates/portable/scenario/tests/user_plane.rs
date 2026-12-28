@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use rusty_core_scenario::{Action, Scenario, What};
+use rusty_core_scenario::{Action, IpSessionType, IpVersion, Scenario, What};
 
 /// Two gNBs with a phone each, a group on both, and a moving one.
 const NETWORK: &str = r#"
@@ -806,4 +806,90 @@ servers:
         &yaml,
         &[("cache", "no UPF brings packets from east to cache")],
     );
+}
+
+#[test]
+fn a_network_says_what_sessions_can_carry() {
+    let types = |lines: &str| json(&parse(&network(lines, &[])))["network"]["session_types"].take();
+    // As before there was a choice.
+    assert!(types("").is_null());
+    assert!(types("session_types: [ipv4]").is_null());
+    let sorted = serde_json::json!(["ipv4", "ipv6"]);
+    assert_eq!(types("session_types: [ipv6, ipv4]"), sorted);
+    let both = serde_json::json!(["ipv4v6"]);
+    assert_eq!(types("session_types: [ipv4v6]"), both);
+
+    for (list, at, message) in [
+        ("[]", "[]", "expected at least one type"),
+        (
+            "[ipv6, ipv4, ipv6]",
+            "ipv6]",
+            "this type is already on line 7",
+        ),
+    ] {
+        let yaml = network(&format!("session_types: {list}"), &[]);
+        rejects(&yaml, &[(at, message)]);
+    }
+    let found = problems(&network("session_types: [ethernet]", &[]));
+    assert!(
+        found[0].1.contains("unknown variant `ethernet`"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn groups_can_open_sessions_with_ipv6() {
+    let session_type = |keys: &str| {
+        let scenario = parse(&with_group("session_types: [ipv4v6]", keys));
+        scenario.groups["many"].session_type
+    };
+    let open = "open_session_after: 1s";
+    for (word, expected) in [
+        ("ipv4", IpSessionType::Ipv4),
+        ("ipv6", IpSessionType::Ipv6),
+        ("ipv4v6", IpSessionType::Ipv4v6),
+    ] {
+        let keys = format!("{open}, session_type: {word}");
+        assert_eq!(session_type(&keys), expected);
+    }
+    assert_eq!(session_type(open), IpSessionType::Ipv4);
+    let hash = |keys: &str| parse(&with_group("", keys)).hash();
+    assert_eq!(hash(open), hash(&format!("{open}, session_type: ipv4")));
+    let message = "`session_type` needs the key `open_session_after`";
+    rejects(&with_group("", "session_type: ipv6"), &[("ipv6", message)]);
+}
+
+#[test]
+fn a_ping_can_choose_the_version_of_ip() {
+    let with = |types: &str, keys: &str| {
+        let step = format!("p: {{at: 2s, who: ann, do: ping{keys}}}");
+        network(&format!("session_types: {types}"), &[&step])
+    };
+    let ip = |keys| {
+        let scenario = parse(&with("[ipv4, ipv6]", keys));
+        let What::Phones {
+            action: Action::Ping(ping),
+            ..
+        } = &scenario.timeline["p"].what
+        else {
+            panic!("{scenario:?}")
+        };
+        ping.ip
+    };
+    assert_eq!(ip(""), None);
+    assert_eq!(ip(", ip: ipv4"), Some(IpVersion::Ipv4));
+    assert_eq!(ip(", ip: ipv6"), Some(IpVersion::Ipv6));
+    let hash = |keys| parse(&with("[ipv4v6]", keys)).hash();
+    assert_ne!(hash(""), hash(", ip: ipv4"));
+    assert_ne!(hash(", ip: ipv6"), hash(", ip: ipv4"));
+
+    for (types, version) in [("[ipv4]", "ipv6"), ("[ipv6]", "ipv4")] {
+        let yaml = with(types, &format!(", ip: {version}"));
+        let message = format!(
+            "no data session of this network has {version}, so add it to `session_types` of the network"
+        );
+        rejects(&yaml, &[(version, &message)]);
+    }
+    let elsewhere = network("", &["p: {at: 2s, who: ann, do: register, ip: ipv4}"]);
+    rejects(&elsewhere, &[("ipv4", "`ip` only belongs to `ping`")]);
 }

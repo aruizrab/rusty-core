@@ -1,13 +1,15 @@
-//! Pings: echo messages of ICMP (IETF RFC 792) in IPv4 packets.
+//! Pings: echo messages of ICMP (IETF RFC 792) in IPv4 packets, and of `ICMPv6` (IETF
+//! RFC 4443 §4) in IPv6 packets.
 
 use alloc::vec::Vec;
-use core::net::Ipv4Addr;
+use core::net::IpAddr;
 
-use crate::traffic::{Ipv4Header, checksum};
+use crate::traffic::{HOPS, IpHeader, checksum, covering_sum, start_packet};
 
 /// The number of ICMP in an IPv4 header (IETF RFC 792).
 const ICMP: u8 = 1;
-const IPV4_HEADER: usize = 20;
+/// The number of `ICMPv6` in an IPv6 header (IETF RFC 4443 §1).
+pub const ICMP_V6: u8 = 58;
 const ECHO_HEADER: usize = 8;
 
 /// Asks a host to answer, or answers.
@@ -16,9 +18,9 @@ pub struct Echo<'a> {
     /// Which of the two.
     pub kind: EchoKind,
     /// Who sent it.
-    pub source: Ipv4Addr,
-    /// Whom it is for.
-    pub destination: Ipv4Addr,
+    pub source: IpAddr,
+    /// Whom it is for. It has the same version of IP as the source.
+    pub destination: IpAddr,
     /// Tells the pings of one sender apart, with the sequence number. An answer has the
     /// same.
     pub identifier: u16,
@@ -41,25 +43,22 @@ impl<'a> Echo<'a> {
     /// Reads a packet. `None` if it is anything else, damaged, or only a fragment.
     #[must_use]
     pub fn decode(packet: &'a [u8]) -> Option<Self> {
-        let header = Ipv4Header::decode(packet)?;
-        let words = packet.first()? & 0x0F;
-        let (ip, icmp) = packet.split_at_checked(4 * usize::from(words))?;
-        // More fragments follow, or the offset of this one.
-        let fragment = u16::from_be_bytes([*ip.get(6)?, *ip.get(7)?]) & 0x3FFF;
-        let is_whole = fragment == 0 && checksum(ip) == 0 && checksum(icmp) == 0;
-        if header.protocol != ICMP || !is_whole {
-            return None;
-        }
+        let (header, icmp) = IpHeader::receive(packet)?;
+        let addresses = (header.source, header.destination);
         let ([kind, 0, _, _, i1, i2, s1, s2], data) = icmp.split_first_chunk::<ECHO_HEADER>()?
         else {
             return None;
         };
+        let kind = match (header.protocol, *kind) {
+            (ICMP, 8) | (ICMP_V6, 128) => EchoKind::Request,
+            (ICMP, 0) | (ICMP_V6, 129) => EchoKind::Reply,
+            _ => return None,
+        };
+        if header.protocol != protocol_of(header.source) || icmp_sum(addresses, icmp)? != 0 {
+            return None;
+        }
         Some(Self {
-            kind: match kind {
-                8 => EchoKind::Request,
-                0 => EchoKind::Reply,
-                _ => return None,
-            },
+            kind,
             source: header.source,
             destination: header.destination,
             identifier: u16::from_be_bytes([*i1, *i2]),
@@ -68,35 +67,22 @@ impl<'a> Echo<'a> {
         })
     }
 
-    /// Writes the packet. `None` if the data is too long for one.
+    /// Writes the packet. `None` if the data is too long for one, or the addresses have different
+    /// versions.
     #[must_use]
     pub fn encode(&self) -> Option<Vec<u8>> {
-        let length = IPV4_HEADER + ECHO_HEADER + self.data.len();
-        let [l1, l2] = u16::try_from(length).ok()?.to_be_bytes();
-        let [s1, s2, s3, s4] = self.source.octets();
-        let [d1, d2, d3, d4] = self.destination.octets();
-        // The bit says not to split the packet, which then needs no number of its own
-        // (IETF RFC 6864 §4.1). 64 is a usual limit on hops.
-        let ip = |[c1, c2]: [u8; 2]| {
-            [
-                0x45, 0, l1, l2, 0, 0, 0x40, 0, 64, ICMP, c1, c2, s1, s2, s3, s4, d1, d2, d3, d4,
-            ]
-        };
-        let kind = match self.kind {
-            EchoKind::Request => 8,
-            EchoKind::Reply => 0,
+        let addresses = (self.source, self.destination);
+        let kind = match (self.kind, self.source) {
+            (EchoKind::Request, IpAddr::V4(_)) => 8,
+            (EchoKind::Reply, IpAddr::V4(_)) => 0,
+            (EchoKind::Request, IpAddr::V6(_)) => 128,
+            (EchoKind::Reply, IpAddr::V6(_)) => 129,
         };
         let ([i1, i2], [n1, n2]) = (self.identifier.to_be_bytes(), self.sequence.to_be_bytes());
-        let icmp = |[c1, c2]: [u8; 2]| {
-            let mut message = Vec::from([kind, 0, c1, c2, i1, i2, n1, n2]);
-            message.extend(self.data);
-            message
-        };
-        // A checksum is computed with zeros in its place.
-        let mut packet = Vec::with_capacity(length);
-        packet.extend(ip(checksum(&ip([0; 2])).to_be_bytes()));
-        packet.extend(icmp(checksum(&icmp([0; 2])).to_be_bytes()));
-        Some(packet)
+        let mut icmp = Vec::with_capacity(ECHO_HEADER + self.data.len());
+        icmp.extend([kind, 0, 0, 0, i1, i2, n1, n2]);
+        icmp.extend(self.data);
+        send_icmp(addresses, icmp, HOPS)
     }
 
     /// The answer to a request.
@@ -111,14 +97,49 @@ impl<'a> Echo<'a> {
     }
 }
 
+/// The one of the two that goes with an address.
+const fn protocol_of(address: IpAddr) -> u8 {
+    match address {
+        IpAddr::V4(_) => ICMP,
+        IpAddr::V6(_) => ICMP_V6,
+    }
+}
+
+/// The checksum of a message, which is 0 if it contains the right one. Only that of `ICMPv6` covers
+/// the addresses (IETF RFC 4443 §2.3).
+pub(crate) fn icmp_sum(addresses: (IpAddr, IpAddr), message: &[u8]) -> Option<u16> {
+    let length = u16::try_from(message.len()).ok()?;
+    Some(match addresses.0 {
+        IpAddr::V4(_) => checksum(message),
+        IpAddr::V6(_) => covering_sum(addresses, (ICMP_V6, length), message),
+    })
+}
+
+/// Writes a packet with a message, which has zeros in the place of its checksum. `None` if it is
+/// too long, or if the addresses have different versions.
+pub(crate) fn send_icmp(
+    addresses: (IpAddr, IpAddr),
+    mut message: Vec<u8>,
+    hops: u8,
+) -> Option<Vec<u8>> {
+    let protocol = protocol_of(addresses.0);
+    let mut packet = start_packet(addresses, (protocol, message.len()), hops)?;
+    let sum = icmp_sum(addresses, &message)?.to_be_bytes();
+    message.get_mut(2..4)?.copy_from_slice(&sum);
+    packet.append(&mut message);
+    Some(packet)
+}
+
 #[cfg(test)]
 mod tests {
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
     use super::*;
 
     const REQUEST: Echo<'_> = Echo {
         kind: EchoKind::Request,
-        source: Ipv4Addr::new(10, 0, 0, 1),
-        destination: Ipv4Addr::new(198, 51, 100, 1),
+        source: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        destination: IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
         identifier: 1,
         sequence: 2,
         data: b"abc",
@@ -133,6 +154,47 @@ mod tests {
         ];
         assert_eq!(REQUEST.encode().unwrap(), expected);
         assert_eq!(Echo::decode(&expected), Some(REQUEST));
+    }
+
+    #[test]
+    fn a_ping_can_be_in_ipv6() {
+        let phone = Ipv6Addr::new(0x2001, 0xDB8, 0xA00, 1, 0, 0, 0, 2);
+        let host = Ipv6Addr::new(0x2001, 0xDB8, 0xC633, 0x6401, 0, 0, 0, 1);
+        let request = Echo {
+            source: phone.into(),
+            destination: host.into(),
+            ..REQUEST
+        };
+        let mut expected = Vec::from([0x60, 0, 0, 0, 0, 11, 58, 64]);
+        expected.extend(phone.octets());
+        expected.extend(host.octets());
+        // The checksum comes from a separate computation in Python.
+        expected.extend([128, 0, 0x2B, 0xA9, 0, 1, 0, 2, b'a', b'b', b'c']);
+        assert_eq!(request.encode().unwrap(), expected);
+        assert_eq!(Echo::decode(&expected), Some(request));
+        for at in 40..expected.len() {
+            let mut damaged = expected.clone();
+            damaged[at] ^= 0x10;
+            assert_eq!(Echo::decode(&damaged), None, "{at}");
+        }
+
+        let reply = request.reply().encode().unwrap();
+        assert_eq!(reply[40], 129);
+        assert_eq!(Echo::decode(&reply), Some(request.reply()));
+        // There is no packet between the two versions.
+        let mixed = Echo {
+            source: REQUEST.source,
+            ..request
+        };
+        assert_eq!(mixed.encode(), None);
+        // The message of one version in a packet of the other.
+        let addresses = (REQUEST.source, REQUEST.destination);
+        let mut message = Vec::from([128, 0, 0, 0, 0, 1, 0, 2]);
+        let sum = checksum(&message).to_be_bytes();
+        message[2..4].copy_from_slice(&sum);
+        let mut packet = start_packet(addresses, (ICMP_V6, 8), HOPS).unwrap();
+        packet.extend(message);
+        assert_eq!(Echo::decode(&packet), None);
     }
 
     #[test]

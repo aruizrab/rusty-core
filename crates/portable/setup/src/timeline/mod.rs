@@ -133,7 +133,7 @@ impl Addition {
             if let Some(wait) = group.open_session_after {
                 let traffic = group.traffic.as_ref();
                 let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
-                let habit = Habit::new(wait, traffic, to, scenario.traffic_end());
+                let habit = Habit::new(group, wait, to, scenario.traffic_end());
                 habits.insert(directory.find(name)?, habit);
             }
         }

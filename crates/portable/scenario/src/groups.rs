@@ -10,7 +10,8 @@ use rusty_core_types::{Snssai, Supi};
 use serde::Serialize;
 
 use crate::{
-    Authentication, Device, GroupTraffic, Movement, Name, Phone, Scenario, Subscription, chance,
+    Authentication, Device, GroupTraffic, IpSessionType, Movement, Name, Phone, Scenario,
+    Subscription, chance,
 };
 
 /// Phones that have the same configuration.
@@ -48,6 +49,9 @@ pub struct Group {
         skip_serializing_if = "Option::is_none"
     )]
     pub open_session_after: Option<Duration>,
+    /// What each phone wants this data session to carry.
+    #[serde(skip_serializing_if = "IpSessionType::is_default")]
+    pub session_type: IpSessionType,
     /// What kind of device its phones are. This is only a label, because `traffic` says what
     /// they send.
     #[serde(skip_serializing_if = "Option::is_none")]

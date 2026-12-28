@@ -15,8 +15,8 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    Authentication, Capture, Gnb, Interface, IpSessionType, MEASURE_EVERY, Name, Network, Nssf,
+    Pcf, Phone, Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
 };
@@ -145,9 +145,46 @@ struct NetworkFile {
     #[serde(default)]
     #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
     servers: ServerFiles,
+    /// What data sessions can carry: `ipv4`, `ipv6`, or both with `ipv4v6`. A phone that wants
+    /// something else gets a part of it, or no session.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "Vec<IpSessionType>",
+        length(min = 1),
+        extend("uniqueItems" = true, "default" = IpSessionType::DEFAULT)
+    )]
+    session_types: Option<Spanned<Vec<Spanned<Word<IpSessionType>>>>>,
     /// How signaling is protected.
     #[serde(default)]
     security: Security,
+}
+
+impl NetworkFile {
+    /// What data sessions can carry, sorted.
+    fn session_types(&self) -> Vec<IpSessionType> {
+        let Some(types) = &self.session_types else {
+            return IpSessionType::DEFAULT.into();
+        };
+        let types: BTreeSet<_> = types.value.iter().map(|found| found.value.0).collect();
+        types.into_iter().collect()
+    }
+
+    /// Reports a list that has no type, or one twice.
+    fn check_session_types(&self, problems: &mut Problems) {
+        let Some(types) = &self.session_types else {
+            return;
+        };
+        if types.value.is_empty() {
+            let message = "expected at least one type".to_owned();
+            problems.add(types.referenced, message);
+        }
+        let each = types.value.iter();
+        problems.repeats(
+            each.map(|found| (found.referenced, found.value.0))
+                .collect(),
+            |_, place| format!("this type is already {place}"),
+        );
+    }
 }
 
 /// The function that tells the core which slices a phone gets.
@@ -759,6 +796,7 @@ impl File {
                 check_requested_slices(requested, problems);
             }
         }
+        self.network.check_session_types(problems);
         self.check_groups(problems);
         self.check_radio(problems);
         if let Some(every) = &self.capture.measure_every
@@ -822,6 +860,7 @@ impl File {
         // With one UPF, there is nothing to choose.
         let upf_choice = self.network.upf_choice.as_ref().filter(|_| upfs.len() > 1);
         let upf_choice = upf_choice.map_or(UpfChoice::Nearest, |choice| choice.value.0);
+        let session_types = self.network.session_types();
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -876,6 +915,7 @@ impl File {
                 upfs,
                 upf_choice,
                 servers: self.network.servers.into_keys().collect(),
+                session_types,
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),

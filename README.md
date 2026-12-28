@@ -46,7 +46,7 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 |---|---|
 | AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
 | Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](docs/goals.md#a-live-core-runs-in-the-browser) |
-| IPv4 data sessions with traffic | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
+| Data sessions with IPv4 and IPv6, and traffic in them | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
 | Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/600) |
 | Recorded runs, and a core in your browser, in a [web console](docs/console.md) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |

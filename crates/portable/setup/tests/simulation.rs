@@ -770,10 +770,10 @@ fn a_ping_goes_through_the_core_and_back() {
             step,
             members: Some(1),
         }),
-        Event::DataNetwork(data_network::Event::PingAnswered { from }),
+        Event::DataNetwork(data_network::Event::PingAnswered { from: from.into() }),
         Event::Phone(ue::Event::PingAnswered {
             session: PduSessionId::new(1).unwrap(),
-            by: Ipv4Addr::new(198, 51, 100, 1),
+            by: Ipv4Addr::new(198, 51, 100, 1).into(),
             after: Duration::ZERO,
         }),
     ];

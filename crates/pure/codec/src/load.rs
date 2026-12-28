@@ -1,22 +1,24 @@
 //! Test traffic between simulated phones and the host in a data network: UDP packets
-//! (IETF RFC 768) in IPv4, in bursts.
+//! (IETF RFC 768), in bursts.
 //!
 //! The first packet of a burst from a phone can ask the host for a burst in return. How it
 //! says so is our own format: the first four octets of the data are the number of packets
 //! and their length, or zeros. All other data is zeros.
 
 use alloc::vec::Vec;
-use core::{fmt, net::Ipv4Addr};
+use core::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::traffic::{Amount, IpPacket, checksum};
-use crate::udp::{Datagram, UDP, sent_sum, udp_sum};
+use crate::traffic::{Amount, IpPacket};
+use crate::udp::Datagram;
 
 /// Where the host waits for test traffic, one of the ports that nobody can reserve
 /// (IETF RFC 6335 §6). The phones use it too.
 const PORT: u16 = 50_000;
-const IPV4_HEADER: usize = 20;
 
 /// Packets of the same length that are sent at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -79,17 +81,32 @@ impl Burst {
         }
     }
 
-    /// The packets to send: all of them if `real`, or else one that stands for them.
+    /// The burst to use between addresses like this one. The header of IPv6 is longer, so its
+    /// shortest packet is too.
+    #[must_use]
+    pub fn fitting(self, address: IpAddr) -> Self {
+        let shortest = match address {
+            IpAddr::V4(_) => Self::MIN_OCTETS,
+            IpAddr::V6(_) => Self::MIN_OCTETS + 20,
+        };
+        Self {
+            octets: self.octets.max(shortest),
+            ..self
+        }
+    }
+
+    /// The packets to send: all of them if `real`, or else one that stands for them. None if the
+    /// addresses have different versions of IP. The burst has to be [fitting](Self::fitting).
     pub fn send(self, mut first: LoadPacket, real: bool) -> impl Iterator<Item = IpPacket> {
         let (count, stands_for) = if real {
             (self.packets, None)
         } else {
             (1, Some(self.amount().into()))
         };
-        (0..count).map(move |_| {
-            let octets = first.encode(self.octets);
+        (0..count).map_while(move |_| {
+            let octets = first.encode(self.octets)?;
             first.wanted = None;
-            IpPacket { octets, stands_for }
+            Some(IpPacket { octets, stands_for })
         })
     }
 }
@@ -98,9 +115,9 @@ impl Burst {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadPacket {
     /// Who sent it.
-    pub source: Ipv4Addr,
+    pub source: IpAddr,
     /// Whom it is for.
-    pub destination: Ipv4Addr,
+    pub destination: IpAddr,
     /// What the receiver should send back.
     pub wanted: Option<Burst>,
 }
@@ -126,56 +143,45 @@ impl LoadPacket {
             (packets, octets) => Some(Burst::new(packets, octets).ok()?),
         };
         Some(Self {
-            source: *source.ip(),
-            destination: *destination.ip(),
+            source: source.ip(),
+            destination: destination.ip(),
             wanted,
         })
     }
 
-    /// Writes the packet with this length, or with [`Burst::MIN_OCTETS`] if it is less.
-    fn encode(&self, octets: u16) -> Vec<u8> {
-        let length = octets.max(Burst::MIN_OCTETS);
-        let [l1, l2] = length.to_be_bytes();
-        let [s1, s2, s3, s4] = self.source.octets();
-        let [d1, d2, d3, d4] = self.destination.octets();
-        // The same fields as in a ping, see `Echo::encode`.
-        let ip = |[c1, c2]: [u8; 2]| {
-            [
-                0x45, 0, l1, l2, 0, 0, 0x40, 0, 64, UDP, c1, c2, s1, s2, s3, s4, d1, d2, d3, d4,
-            ]
-        };
-        let header = u16::try_from(IPV4_HEADER).unwrap_or_default();
-        let [u1, u2] = (length - header).to_be_bytes();
-        let [p1, p2] = PORT.to_be_bytes();
+    /// Writes the packet with this length, or with the shortest that has enough data, if that is
+    /// more. `None` if the addresses have different versions.
+    fn encode(&self, octets: u16) -> Option<Vec<u8>> {
         let (packets, size) = self
             .wanted
             .map_or((0, 0), |wanted| (wanted.packets, wanted.octets));
         let ([n1, n2], [o1, o2]) = (packets.to_be_bytes(), size.to_be_bytes());
-        let start = |[c1, c2]: [u8; 2]| [p1, p2, p1, p2, u1, u2, c1, c2, n1, n2, o1, o2];
-        // The zeros that follow do not change a checksum, which is computed with zeros in
-        // its own place.
-        let sum = sent_sum(udp_sum(
-            self.source,
-            self.destination,
-            length - header,
-            &start([0; 2]),
-        ));
-        let mut packet = Vec::with_capacity(length.into());
-        packet.extend(ip(checksum(&ip([0; 2])).to_be_bytes()));
-        packet.extend(start(sum.to_be_bytes()));
-        packet.resize(length.into(), 0);
-        packet
+        let data = [n1, n2, o1, o2];
+        let headers = if self.source.is_ipv4() { 28 } else { 48 };
+        let length = usize::from(octets).saturating_sub(headers).max(data.len());
+        let start = Datagram {
+            source: SocketAddr::new(self.source, PORT),
+            destination: SocketAddr::new(self.destination, PORT),
+            data: &data,
+        };
+        let mut packet = start.start(length)?;
+        packet.extend(data);
+        packet.resize(headers + length, 0);
+        Some(packet)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::udp::whole_sum;
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
+    use crate::traffic::{checksum, covering_sum};
+    use crate::udp::UDP;
 
     use super::*;
 
-    const PHONE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
-    const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+    const PHONE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    const HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
 
     fn asking() -> LoadPacket {
         LoadPacket {
@@ -193,8 +199,46 @@ mod tests {
             1, //
             0xC3, 0x50, 0xC3, 0x50, 0, 13, 0x44, 0x96, 0, 3, 0, 100, 0,
         ];
-        assert_eq!(asking().encode(33), expected);
+        assert_eq!(asking().encode(33).unwrap(), expected);
         assert_eq!(LoadPacket::decode(&expected), Some(asking()));
+    }
+
+    #[test]
+    fn a_burst_can_be_in_ipv6() {
+        let phone = Ipv6Addr::new(0x2001, 0xDB8, 0xA00, 1, 0, 0, 0, 2).into();
+        let host = Ipv6Addr::new(0x2001, 0xDB8, 0xC633, 0x6401, 0, 0, 0, 1).into();
+        let asking = LoadPacket {
+            source: phone,
+            destination: host,
+            ..asking()
+        };
+        // The checksum comes from a separate computation in Python.
+        let expected = [0xC3, 0x50, 0xC3, 0x50, 0, 13, 0xE9, 0x20, 0, 3, 0, 100, 0];
+        assert_eq!(asking.encode(53).unwrap()[40..], expected);
+
+        // Its header is longer.
+        let shortest = Burst::new(1, 32).unwrap();
+        assert_eq!(shortest.fitting(PHONE), shortest);
+        assert_eq!(shortest.fitting(phone), Burst::new(1, 52).unwrap());
+        for octets in [32, 51, 52, 53, 1358] {
+            let burst = Burst::new(2, octets).unwrap().fitting(phone);
+            let sent: Vec<_> = burst.send(asking, true).collect();
+            let length = sent.iter().map(|packet| packet.octets.len() as u64).sum();
+            assert_eq!(
+                burst.amount(),
+                Amount {
+                    packets: 2,
+                    octets: length
+                }
+            );
+            assert_eq!(LoadPacket::decode(&sent[0].octets), Some(asking));
+        }
+        // There is no packet between the two versions.
+        let mixed = LoadPacket {
+            source: PHONE,
+            ..asking
+        };
+        assert_eq!(shortest.send(mixed, true).count(), 0);
     }
 
     #[test]
@@ -236,14 +280,14 @@ mod tests {
             assert_eq!(Burst::new(packets, octets).is_ok(), valid);
             let burst = Burst { packets, octets };
             let wanted = Some(burst);
-            let packet = LoadPacket { wanted, ..asking() }.encode(100);
+            let packet = LoadPacket { wanted, ..asking() }.encode(100).unwrap();
             assert_eq!(LoadPacket::decode(&packet).is_some(), valid);
         }
     }
 
     #[test]
     fn a_damaged_packet_is_refused() {
-        let octets = asking().encode(60);
+        let octets = asking().encode(60).unwrap();
         for at in 0..octets.len() {
             let mut damaged = octets.clone();
             damaged[at] ^= 0x10;
@@ -256,7 +300,7 @@ mod tests {
     #[test]
     fn other_packets_are_refused() {
         let changed = |changes: &[(usize, u8)]| {
-            let mut packet = asking().encode(60);
+            let mut packet = asking().encode(60).unwrap();
             for &(at, octet) in changes {
                 packet[at] = octet;
             }
@@ -265,7 +309,7 @@ mod tests {
             }
             let sum = checksum(&packet[..20]).to_be_bytes();
             packet[10..12].copy_from_slice(&sum);
-            let sum = whole_sum(PHONE, HOST, &packet[20..]).to_be_bytes();
+            let sum = covering_sum((PHONE, HOST), (UDP, 40), &packet[20..]).to_be_bytes();
             packet[26..28].copy_from_slice(&sum);
             packet
         };

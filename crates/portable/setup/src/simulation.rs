@@ -142,6 +142,7 @@ impl Simulation {
             checks_senders: false,
             upfs,
             upf_choice: user_plane::upf_choice(network),
+            session_types: &network.session_types,
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
@@ -320,7 +321,7 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
-        hosts: servers.map(|it| (it.name, it.address)).collect(),
+        hosts: servers.map(|it| (it.name.clone(), it.host())).collect(),
     }
 }
 

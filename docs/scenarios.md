@@ -60,18 +60,18 @@ itself. So with the usual time, a phone that was removed while it slept is regis
 after an hour at most, and `sim` reports that at the end. A `register` at the same time as a
 `network_deregister` wins, because the core hears of the removal first.
 
-Every slice leads to one data network, `internet`. **Only IPv4 data sessions with it
-work so far.** A phone that asks for `ipv4v6` gets an IPv4 session. The core refuses the
-other types and other data networks, and then the run fails, unless the timeline closes the
-session again. A scenario cannot change what the core uses:
+Every slice leads to one data network, `internet`. **Only data sessions with it work so far**, over IPv4 and, if the
+network offers it, [IPv6](#ipv6). The core refuses `ethernet`, `unstructured` and other data networks, and then the run
+fails, unless the timeline closes the session again. A scenario cannot change what the core uses:
 
 | What | Value |
 |---|---|
 | Phones | 10.0.0.1 to 10.127.255.254, [a part of it](#upfs-and-servers) for each slice and UPF |
+| Phones with IPv6 | A prefix from 2001:db8:a00:1::/64 on, which has an IPv4 address of the line above in its middle. The phone ends its address with `::2` |
 | gNBs, towards the UPFs | From 10.128.0.1 on |
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
-| Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
+| Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names. With IPv6, the first one is also 2001:db8:c633:6401::1, which has the same number in it |
 | Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
@@ -346,6 +346,45 @@ to the one that the core chose at the servers, its anchor. Packets go between th
   the events. If no answer comes, nothing follows from it.
 - **[Faults](#faults) strike N9** with `interface: n9`, if any UPFs are connected. With `delay`, a path can be as long as the real one would be.
 
+## IPv6
+
+The key `session_types` of the section `network` lists what data sessions can carry: `ipv4`, `ipv6`, or both in one
+session with `ipv4v6`, which includes the other two. If absent, it is `[ipv4]`.
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  session_types: [ipv4v6]
+```
+
+A phone says with `session_type` what it wants, in an [`open_session`](#steps) or for a whole [group](#groups). What it
+gets depends on both:
+
+| Phone wants | Network offers | Phone gets |
+|---|---|---|
+| `ipv4v6` | `[ipv4v6]` | Both addresses |
+| `ipv4v6` | `[ipv4]` or `[ipv6]` | Only that one, and the core says that there is no other (causes 50 and 51 of TS 24.501) |
+| `ipv4v6` | `[ipv4, ipv6]` | IPv6. It could open a second session for IPv4, but does not do so by itself |
+| `ipv4` or `ipv6` | Only the other one | No session, and the run fails |
+
+- **Each session with IPv6 has a prefix of 64 bits of its own.** The phone gets only the second half of its address when the
+  session opens. It asks for the first half with a Router Solicitation, as in any network. The UPF passes that on to the
+  SMF, which answers with a Router Advertisement (TS 23.501 §5.8.2.2.3). The phone then reports
+  `AddressConfigured`. If nobody answers, it asks again after 4 seconds, and waits twice as long each time, up to an hour.
+  A phone that sleeps does not wake up for this. It asks at once when it has a connection again.
+- **A phone with both prefers IPv6**, for pings and for the traffic of its group. `ip: ipv4` or `ip: ipv6` in a `ping`
+  chooses. What needs IPv6 waits for the prefix, but not longer than for the first answer.
+- **The address stays** as long as the session: when the phone sleeps, and when it goes to another gNB.
+- **Packets with IPv6 have at least 52 octets** in traffic, because their headers are longer. Smaller ones of a group are made
+  that long.
+- **Gone without:** several prefixes for one session, prefixes that change, DHCPv6, the size of the largest packet
+  (MTU) in the Router Advertisement (TS 23.501 §5.6.10.4), and answers to Neighbor Solicitations
+  (TS 23.501 §5.8.2.2.3). The nodes of the network itself
+  use IPv4 on N3, N4 and N9. [`run`](run.md) offers only IPv4.
+
+[`ipv6.yaml`](../scenarios/ipv6.yaml) shows phones with each type.
+
 ## Slices
 
 A phone asks for the slices in `requested_slices`, a key of `phones` and `groups`, for example `["1", "2"]`.
@@ -526,9 +565,10 @@ A step about a data session has more keys, all optional:
 | Key | Says | If absent |
 |---|---|---|
 | `session` | Number of the data session, from 1 to 15 | 1 |
-| `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
+| `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`, if the network [offers](#ipv6) it. Only for `open_session` | `ipv4` |
 | `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
 | `server` | The [server](#upfs-and-servers) that has to answer. Only for `ping` | `internet` |
+| `ip` | Over which protocol: `ipv4` or `ipv6`. Only for `ping` | [IPv6](#ipv6) if the session has it, otherwise IPv4 |
 
 ```yaml
 timeline:
@@ -745,7 +785,8 @@ timeline:
 | `authentication` | How they prove who they are, as in `phones` | `5g_aka` |
 | `slice` | The only slice in their subscription | All slices of the network |
 | `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
-| `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
+| `open_session_after` | Time from when a phone starts to register until it opens data session 1, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
+| `session_type` | What this session carries: `ipv4`, `ipv6` or `ipv4v6`, if the network [offers](#ipv6) it | `ipv4` |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
 | `server` | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |

@@ -50,6 +50,9 @@ pub struct DataNetwork {
     pub anchors: Vec<Anchor>,
     /// What decides between them.
     pub choice: UpfChoice,
+    /// The types of session that it offers: IPv4, IPv6 and both together. The last one includes the
+    /// other two.
+    pub types: BTreeSet<SessionType>,
     /// How the first flow of a session is treated if the subscription does not say it. Its
     /// 5QI must not stand for a guaranteed rate. TS 23.501 §5.7.2.7 allows one here, but
     /// this SMF has no guaranteed rates yet.
@@ -248,10 +251,11 @@ impl From<EstablishmentRequest> for Wish {
     }
 }
 
-/// What a phone gets: always an IPv4 session with SSC mode 1, the only one that the SMF
-/// has.
+/// What a phone gets: a session with SSC mode 1, the only one that the SMF has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Terms {
+    /// One with IP, because the SMF has no other.
+    pub(crate) session_type: SessionType,
     /// Why that is not the type that the phone asked for.
     pub(crate) cause: Option<SmCause>,
     pub(crate) qos: DefaultQos,
@@ -264,6 +268,7 @@ impl Terms {
     pub(crate) fn with(self, decision: SessionRule) -> Option<Self> {
         let SessionRule { ambr, default_qos } = decision;
         (!default_qos.five_qi.has_guaranteed_rate()).then_some(Self {
+            session_type: self.session_type,
             cause: self.cause,
             qos: default_qos,
             ambr,
@@ -351,7 +356,8 @@ pub(crate) fn decide(
     subscription: &SessionData,
     network: &DataNetwork,
 ) -> Result<Terms, Refusal> {
-    let cause = check_type(wish.session_type, &subscription.types)?;
+    let (session_type, cause) =
+        choose_type(wish.session_type, &subscription.types, &network.types)?;
     check_mode(wish.ssc_mode, &subscription.ssc_modes)?;
     let qos = subscription.default_qos.unwrap_or(network.default_qos);
     // A subscription must not have a guaranteed rate (TS 23.501 §5.7.2.7). For the
@@ -361,37 +367,56 @@ pub(crate) fn decide(
         return Err(Refusal::new(error, SmCause::NetworkFailure));
     }
     let ambr = subscription.ambr.unwrap_or(network.ambr);
-    Ok(Terms { cause, qos, ambr })
+    Ok(Terms {
+        session_type,
+        cause,
+        qos,
+        ambr,
+    })
 }
 
-/// Whether the phone can have an IPv4 session. If so, returns what to tell it about that
-/// type (TS 24.501 §6.4.1.3 and §6.4.1.4.1).
+/// The type of session that the phone gets, and why it is not the one that it asked for (TS 23.501
+/// §5.8.2.2.1, TS 24.501 §6.4.1.3 and §6.4.1.4.1).
 ///
-/// The SMF has no IPv6, so where the subscription only has that, the two together support
-/// neither. That is #28, and not #51, with which the phone would ask for IPv6 in vain.
-///
-/// A subscription to `IPv4v6` is one to IPv4 and to IPv6 too.
-fn check_type(
+/// A subscription to `IPv4v6` is one to IPv4 and to IPv6 too, and so is a network that offers it.
+fn choose_type(
     wish: Option<SessionType>,
     subscribed: &Allowed<SessionType>,
-) -> Result<Option<SmCause>, Refusal> {
-    let has = |session_type| {
-        subscribed.contains(&session_type) || subscribed.contains(&SessionType::Ipv4v6)
+    offered: &BTreeSet<SessionType>,
+) -> Result<(SessionType, Option<SmCause>), Refusal> {
+    use SessionType::{Ipv4, Ipv4v6, Ipv6};
+    let includes = |session_type| match session_type {
+        Ipv4 | Ipv6 => [session_type, Ipv4v6],
+        other => [other; 2],
     };
-    let (ipv4, ipv6) = (has(SessionType::Ipv4), has(SessionType::Ipv6));
+    let is_subscribed = |it| includes(it).iter().any(|it| subscribed.contains(it));
+    let is_offered = |it| includes(it).iter().any(|it| offered.contains(it));
+    let has = |it| is_subscribed(it) && is_offered(it);
+
     let wanted = wish.unwrap_or(subscribed.default);
-    let (is_subscribed, cause) = match wanted {
-        // A phone that does not say what it wants does not miss anything.
-        _ if ipv4 && wish.is_none() => return Ok(None),
-        SessionType::Ipv4 if ipv4 => return Ok(None),
-        SessionType::Ipv4v6 if ipv4 => return Ok(Some(SmCause::OnlyIpv4Allowed)),
-        SessionType::Ipv6 if ipv4 => (ipv6, SmCause::OnlyIpv4Allowed),
-        SessionType::Ipv6 | SessionType::Ipv4v6 => (ipv6, SmCause::UnknownPduSessionType),
-        SessionType::Ipv4 | SessionType::Ethernet | SessionType::Unstructured => {
-            (subscribed.contains(&wanted), SmCause::UnknownPduSessionType)
-        }
+    let is_ip = matches!(wanted, Ipv4 | Ipv6 | Ipv4v6);
+    if is_ip && has(wanted) {
+        return Ok((wanted, None));
+    }
+    let (ipv4, ipv6) = (has(Ipv4), has(Ipv6));
+    // A phone that does not say what it wants does not miss anything.
+    if wish.is_none() && (ipv4 || ipv6) {
+        return Ok((if ipv4 { Ipv4 } else { Ipv6 }, None));
+    }
+    let cause = match (wanted, ipv4, ipv6) {
+        // It can ask for the other in a second session.
+        (Ipv4v6, true, true) => return Ok((Ipv6, None)),
+        (Ipv4v6, true, false) => return Ok((Ipv4, Some(SmCause::OnlyIpv4Allowed))),
+        (Ipv4v6, false, true) => return Ok((Ipv6, Some(SmCause::OnlyIpv6Allowed))),
+        (Ipv6, true, false) => SmCause::OnlyIpv4Allowed,
+        (Ipv4, false, true) => SmCause::OnlyIpv6Allowed,
+        _ => SmCause::UnknownPduSessionType,
     };
-    let error = if is_subscribed {
+    let may_have = match wanted {
+        Ipv4v6 => is_subscribed(Ipv4) || is_subscribed(Ipv6),
+        other => is_subscribed(other),
+    };
+    let error = if may_have {
         nsmf::Error::PduTypeNotSupported
     } else {
         nsmf::Error::PduTypeDenied
@@ -442,15 +467,15 @@ mod tests {
         use SmCause::{OnlyIpv4Allowed as Only4, UnknownPduSessionType as Unknown};
         use nsmf::Error::{PduTypeDenied as Denied, PduTypeNotSupported as NotSupported};
         let cases: &[(Option<SessionType>, &[SessionType], _)] = &[
-            (Some(Ipv4), &[Ipv4], Ok(None)),
-            (Some(Ipv4), &[Ethernet, Ipv4], Ok(None)),
-            (Some(Ipv4), &[Ipv4v6], Ok(None)),
-            (None, &[Ipv4], Ok(None)),
-            (None, &[Ipv4v6], Ok(None)),
-            (None, &[Ipv6, Ipv4], Ok(None)),
+            (Some(Ipv4), &[Ipv4], Ok((Ipv4, None))),
+            (Some(Ipv4), &[Ethernet, Ipv4], Ok((Ipv4, None))),
+            (Some(Ipv4), &[Ipv4v6], Ok((Ipv4, None))),
+            (None, &[Ipv4], Ok((Ipv4, None))),
+            (None, &[Ipv4v6], Ok((Ipv4, None))),
+            (None, &[Ipv6, Ipv4], Ok((Ipv4, None))),
             (None, &[Ipv6], Err((NotSupported, Unknown))),
-            (Some(Ipv4v6), &[Ipv4v6], Ok(Some(Only4))),
-            (Some(Ipv4v6), &[Ipv4], Ok(Some(Only4))),
+            (Some(Ipv4v6), &[Ipv4v6], Ok((Ipv4, Some(Only4)))),
+            (Some(Ipv4v6), &[Ipv4], Ok((Ipv4, Some(Only4)))),
             (Some(Ipv4), &[Ipv6], Err((Denied, Unknown))),
             (Some(Ipv4), &[Ethernet], Err((Denied, Unknown))),
             (Some(Ipv6), &[Ipv4], Err((Denied, Only4))),
@@ -468,9 +493,58 @@ mod tests {
             (None, &[Unstructured], Err((NotSupported, Unknown))),
         ];
         for (wish, subscribed, expected) in cases {
-            let result = check_type(*wish, &allowed(subscribed));
+            let result = choose_type(*wish, &allowed(subscribed), &[Ipv4].into());
             let result = result.map_err(|refusal| (refusal.error, refusal.reject.cause));
             assert_eq!(result, *expected, "{wish:?} with {subscribed:?}");
+        }
+    }
+
+    /// The same with IPv6.
+    #[test]
+    fn a_phone_gets_what_subscription_and_network_have_in_common() {
+        use SmCause::{
+            OnlyIpv4Allowed as Only4, OnlyIpv6Allowed as Only6, UnknownPduSessionType as Unknown,
+        };
+        use nsmf::Error::{PduTypeDenied as Denied, PduTypeNotSupported as NotSupported};
+        type Types<'a> = &'a [SessionType];
+        let cases: &[(Option<SessionType>, Types<'_>, Types<'_>, _)] = &[
+            (Some(Ipv6), &[Ipv6], &[Ipv6], Ok((Ipv6, None))),
+            (Some(Ipv6), &[Ipv4v6], &[Ipv6, Ipv4], Ok((Ipv6, None))),
+            (Some(Ipv6), &[Ipv6], &[Ipv4v6], Ok((Ipv6, None))),
+            (Some(Ipv4), &[Ipv4v6], &[Ipv4v6], Ok((Ipv4, None))),
+            (Some(Ipv4v6), &[Ipv4v6], &[Ipv4v6], Ok((Ipv4v6, None))),
+            // One of them only.
+            (Some(Ipv4v6), &[Ipv4v6], &[Ipv6], Ok((Ipv6, Some(Only6)))),
+            (Some(Ipv4v6), &[Ipv6], &[Ipv4v6], Ok((Ipv6, Some(Only6)))),
+            (Some(Ipv4v6), &[Ipv4], &[Ipv4v6], Ok((Ipv4, Some(Only4)))),
+            (Some(Ipv4), &[Ipv4v6], &[Ipv6], Err((NotSupported, Only6))),
+            (Some(Ipv4), &[Ipv6], &[Ipv4v6], Err((Denied, Only6))),
+            (Some(Ipv6), &[Ipv4], &[Ipv4v6], Err((Denied, Only4))),
+            // Both, but not in one session.
+            (Some(Ipv4v6), &[Ipv4v6], &[Ipv4, Ipv6], Ok((Ipv6, None))),
+            (Some(Ipv4v6), &[Ipv4, Ipv6], &[Ipv4v6], Ok((Ipv6, None))),
+            // Nothing in common.
+            (Some(Ipv4v6), &[Ipv4], &[Ipv6], Err((NotSupported, Unknown))),
+            (Some(Ipv6), &[Ipv4], &[Ipv6], Err((Denied, Unknown))),
+            (None, &[Ipv4], &[Ipv6], Err((NotSupported, Unknown))),
+            // The default of the subscription, or what there is.
+            (None, &[Ipv4v6, Ipv4], &[Ipv4v6], Ok((Ipv4v6, None))),
+            (None, &[Ipv4v6], &[Ipv6], Ok((Ipv6, None))),
+            (None, &[Ipv4v6], &[Ipv4, Ipv6], Ok((Ipv4, None))),
+            (None, &[Ethernet, Ipv6], &[Ipv4v6], Ok((Ipv6, None))),
+            // The SMF has no other types, whatever its configuration says.
+            (
+                Some(Ethernet),
+                &[Ethernet],
+                &[Ethernet],
+                Err((NotSupported, Unknown)),
+            ),
+        ];
+        for (wish, subscribed, offered, expected) in cases {
+            let offered = offered.iter().copied().collect();
+            let result = choose_type(*wish, &allowed(subscribed), &offered);
+            let result = result.map_err(|refusal| (refusal.error, refusal.reject.cause));
+            assert_eq!(result, *expected, "{wish:?}, {subscribed:?}, {offered:?}");
         }
     }
 
@@ -520,6 +594,7 @@ mod tests {
                 addresses: AddressRange::new(address, address).unwrap(),
             }]),
             choice: UpfChoice::Nearest,
+            types: [Ipv4].into(),
             default_qos: qos(five_qi),
             ambr: Ambr {
                 downlink: rate,
@@ -568,6 +643,7 @@ mod tests {
         DataNetwork {
             anchors: anchors.to_vec(),
             choice,
+            types: [Ipv4].into(),
             default_qos: DefaultQos {
                 five_qi: FiveQi::new(9).unwrap(),
                 arp: Arp {

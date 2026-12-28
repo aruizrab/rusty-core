@@ -4,7 +4,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
-use core::net::Ipv4Addr;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use rusty_core_codec::pfcp::{
     Addresses, ApplyAction, BarId, Cause, CreateBar, CreateFar, CreatePdr, CreateQer, CreatedPdr,
@@ -144,7 +144,7 @@ impl Rules {
     }
 
     /// The addresses of the phone that packets from the data network can have.
-    pub(crate) fn phones(&self) -> BTreeSet<Ipv4Addr> {
+    pub(crate) fn phones(&self) -> BTreeSet<PhoneKey> {
         let detections = self.pdrs.values().map(|pdr| &pdr.detection);
         let downlink = detections.filter(|detection| {
             detection.source == SourceInterface::Core && detection.tunnel.is_none()
@@ -152,7 +152,8 @@ impl Rules {
         let phones = downlink.flat_map(|detection| &detection.phone);
         phones
             .filter(|phone| phone.direction == Direction::Destination)
-            .filter_map(given_address)
+            .filter_map(given_addresses)
+            .flat_map(PhoneKey::all_of)
             .collect()
     }
 
@@ -191,12 +192,48 @@ impl Rules {
     }
 }
 
-/// The address of a phone. `None` if it is not IPv4, or not chosen, which the UPF
-/// refuses.
-pub(crate) const fn given_address(phone: &PhoneTraffic) -> Option<Ipv4Addr> {
+/// The addresses of a phone. `None` if they are not chosen, which the UPF refuses.
+const fn given_addresses(phone: &PhoneTraffic) -> Option<Addresses> {
     match phone.address {
-        PhoneAddress::Given(addresses) => addresses.v4(),
+        PhoneAddress::Given(addresses) => Some(addresses),
         PhoneAddress::Choose(_) => None,
+    }
+}
+
+/// Whether this is an address of the phone, which has a whole IPv6 prefix of 64 bits.
+pub(crate) fn has_address(phone: &PhoneTraffic, address: IpAddr) -> bool {
+    given_addresses(phone).is_some_and(|given| match address {
+        IpAddr::V4(address) => given.v4() == Some(address),
+        IpAddr::V6(address) => {
+            let prefix = |address: Ipv6Addr| address.to_bits() >> 64;
+            given.v6().map(prefix) == Some(prefix(address))
+        }
+    })
+}
+
+/// What finds the sessions of an address: IPv4 itself, or the prefix of IPv6. The two could be equal,
+/// but this only narrows the search, and the rules of a session decide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct PhoneKey(u64);
+
+impl From<IpAddr> for PhoneKey {
+    fn from(address: IpAddr) -> Self {
+        match address {
+            IpAddr::V4(address) => Self(address.to_bits().into()),
+            IpAddr::V6(address) => {
+                let [a, b, c, d, ..] = address.segments();
+                let all = [a, b, c, d].map(u64::from).into_iter();
+                Self(all.fold(0, |prefix, part| prefix << 16 | part))
+            }
+        }
+    }
+}
+
+impl PhoneKey {
+    fn all_of(addresses: Addresses) -> impl Iterator<Item = Self> {
+        let v4 = addresses.v4().map(IpAddr::from);
+        let v6 = addresses.v6().map(IpAddr::from);
+        v4.into_iter().chain(v6).map(Self::from)
     }
 }
 
@@ -443,13 +480,17 @@ impl<F: FnMut() -> Teid> Change<F> {
     fn detect(&mut self, id: PdrId, detection: &mut Pdi) -> Result<(), Refusal> {
         let rule = FailedRuleId::Pdr(id);
         let source = detection.source;
-        let known = matches!(source, SourceInterface::Access | SourceInterface::Core);
-        ensure(known, rule)?;
+        let is_known = match source {
+            SourceInterface::Access | SourceInterface::Core => true,
+            // The SMF sends user packets only in a tunnel.
+            SourceInterface::CpFunction => detection.tunnel.is_some(),
+            _ => false,
+        };
+        ensure(is_known, rule)?;
         ensure(detection.application.is_none(), rule)?;
-        // The SMF chooses the addresses of phones, and they are IPv4.
+        // The SMF chooses the addresses of phones.
         let mut phones = detection.phone.iter();
-        let given = |address| matches!(address, PhoneAddress::Given(Addresses::V4(_)));
-        ensure(phones.all(|phone| given(phone.address)), rule)?;
+        ensure(phones.all(|phone| given_addresses(phone).is_some()), rule)?;
 
         match detection.tunnel {
             None => {}
@@ -554,21 +595,24 @@ const fn can_remove_header(header: Option<OuterHeaderRemoval>) -> bool {
     )
 }
 
-/// The UPF can drop packets, keep them, or forward them in a tunnel over IPv4, to phones or to
-/// another UPF, and to data networks without one. The marking goes into the header of the tunnel
+/// The UPF can drop packets, keep them, or forward them in a tunnel over IPv4, to phones, to another
+/// UPF or to the SMF, and to data networks without one. The marking goes into the header of the tunnel
 /// (TS 23.501 §5.8.2.7), so it needs one.
 fn can_apply(far: &CreateFar) -> bool {
     let forwarding = far.forwarding.as_ref();
     let is_known = |forwarding: &ForwardingParameters| {
         let destination = forwarding.destination;
-        let known = [DestinationInterface::Access, DestinationInterface::Core];
+        let known = [
+            DestinationInterface::Access,
+            DestinationInterface::Core,
+            DestinationInterface::CpFunction,
+        ];
         let mut tunnel = forwarding.outer_header.iter();
         known.contains(&destination) && tunnel.all(|header| header.0.addresses.v4().is_some())
     };
     let is_complete = |forwarding: &ForwardingParameters| {
-        let to_phone = forwarding.destination == DestinationInterface::Access;
-        forwarding.outer_header.is_some()
-            || !to_phone && forwarding.transport_level_marking.is_none()
+        let to_core = forwarding.destination == DestinationInterface::Core;
+        forwarding.outer_header.is_some() || to_core && forwarding.transport_level_marking.is_none()
     };
     let action = match far.action {
         ApplyAction::DROP | ApplyAction::BUFF => true,

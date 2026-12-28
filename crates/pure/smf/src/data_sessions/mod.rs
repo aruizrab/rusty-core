@@ -7,6 +7,7 @@ mod modification;
 mod open;
 mod relay;
 mod release;
+mod router;
 mod suspend;
 mod updates;
 mod wake;
@@ -38,12 +39,14 @@ use crate::{
     Event, Message, NotSent, Operation, Smf, Timer,
     policy::{Terms, Wish, refusal_by_upf},
     pool::Pool,
+    rules,
 };
 use chain::Chain;
 use handover::Handover;
 use modification::{Notice, Policy};
 use relay::Relay;
 use release::Release;
+use router::Router;
 
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +264,8 @@ struct UserPlane {
     dnn: Dnn,
     /// The address of the phone, if this is the UPF at the data network.
     address: Option<Ipv4Addr>,
+    /// The rest, if the phone has IPv6. Then the address may be only a number for its prefix.
+    router: Option<Box<Router>>,
 }
 
 /// What became of a user plane.
@@ -605,7 +610,17 @@ impl Smf {
             return;
         };
         match change {
-            Change::Created(created) => self.chain_goes_on(id, created, ctx),
+            Change::Created(created) => {
+                let plane = self.data_sessions.user_planes.get_mut(&seid);
+                if let Some(router) = plane.and_then(|plane| plane.router.as_deref_mut()) {
+                    router.answers = rules::answers_tunnel(created);
+                    if router.answers.is_none() {
+                        // The phone would never learn its prefix.
+                        return self.user_plane_failed(id, SmCause::NetworkFailure, ctx);
+                    }
+                }
+                self.chain_goes_on(id, created, ctx);
+            }
             Change::Modified => {
                 if !self.chain_modified(id, seid, ctx) {
                     self.user_plane_modified(id, ctx);

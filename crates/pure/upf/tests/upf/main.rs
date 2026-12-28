@@ -10,6 +10,7 @@ mod buffering;
 mod early;
 mod end_markers;
 mod forwarding;
+mod ipv6;
 mod n4;
 mod n9;
 mod relays;

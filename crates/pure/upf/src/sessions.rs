@@ -177,8 +177,11 @@ impl Upf {
         whole: bool,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(Seid, Vec<CreatedPdr>), Refusal> {
-        let is_ipv4 = matches!(request.pdn_type, None | Some(PdnType::Ipv4));
-        if !whole || !is_ipv4 || request.inactivity_timer.is_some() {
+        let is_ip = matches!(
+            request.pdn_type,
+            None | Some(PdnType::Ipv4 | PdnType::Ipv6 | PdnType::Ipv4v6)
+        );
+        if !whole || !is_ip || request.inactivity_timer.is_some() {
             return Err(Cause::ServiceNotSupported.into());
         }
         let mut change = self.change(Rules::default(), ctx);

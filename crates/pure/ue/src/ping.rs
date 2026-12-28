@@ -1,18 +1,18 @@
 //! Pings to hosts in data networks (IETF RFC 792).
 
 use alloc::collections::BTreeMap;
-use core::{net::Ipv4Addr, time::Duration};
+use core::{net::IpAddr, time::Duration};
 
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
-    nas::sm::{Direction, Matches, PduAddress, QosRule},
+    nas::sm::{Direction, Matches, QosRule},
     traffic::IpPacket,
 };
 use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DataSession, Event, Message, Phone, SendFailure, State, Timer, Uplink};
+use crate::{Ctx, DataSession, Event, Host, Message, Phone, SendFailure, State, Timer, Uplink};
 
 /// How long the phone waits for an answer. This is our choice.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,8 +33,8 @@ pub(crate) struct Pings {
 struct Waiting {
     session: PduSessionId,
     /// The address of the phone in that session.
-    from: Ipv4Addr,
-    to: Ipv4Addr,
+    from: IpAddr,
+    to: IpAddr,
     /// When the phone was told to send it.
     asked: Time,
     answer_due: TimerId,
@@ -51,7 +51,7 @@ impl Pings {
 ///
 /// `None` if no rule matches, or if it depends on a filter that looks into the packet,
 /// which the phone cannot do yet.
-fn flow_of(rules: &[QosRule]) -> Option<Qfi> {
+pub(crate) fn flow_of(rules: &[QosRule]) -> Option<Qfi> {
     let uplink = rules.iter().filter_map(|rule| {
         let filters = rule.filters.iter();
         let filters = filters.filter(|filter| filter.direction != Direction::Downlink);
@@ -63,18 +63,19 @@ fn flow_of(rules: &[QosRule]) -> Option<Qfi> {
     is_certain.then_some(rule.flow)
 }
 
-impl DataSession {
-    const fn ipv4_address(&self) -> Option<Ipv4Addr> {
-        match self.address {
-            Some(PduAddress::V4(address) | PduAddress::V4v6(address, _)) => Some(address),
-            Some(PduAddress::V6(_)) | None => None,
-        }
-    }
+/// How a phone sends packets to a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WayOut {
+    /// The address of the phone.
+    pub(crate) from: IpAddr,
+    /// The address of the host, of the same version.
+    pub(crate) to: IpAddr,
+    pub(crate) flow: Qfi,
 }
 
 impl Phone {
     /// An open session that can carry packets.
-    fn usable_session(&self, id: PduSessionId) -> Result<&DataSession, SendFailure> {
+    pub(crate) fn usable_session(&self, id: PduSessionId) -> Result<&DataSession, SendFailure> {
         let State::Registered(registered) = &self.state else {
             return Err(SendFailure::NotRegistered);
         };
@@ -86,20 +87,28 @@ impl Phone {
             .ok_or(SendFailure::NoUserPlane)
     }
 
-    /// The address and the flow for IPv4 packets that the phone sends in a session.
-    pub(crate) fn way_out(&self, session: PduSessionId) -> Result<(Ipv4Addr, Qfi), SendFailure> {
+    /// How the phone sends packets in a session.
+    pub(crate) fn way_out(&self, session: PduSessionId, host: Host) -> Result<WayOut, SendFailure> {
         let open = self.usable_session(session)?;
-        let from = open.ipv4_address().ok_or(SendFailure::NoIpv4Address)?;
+        let to = open.choose(host);
+        let from = match to {
+            IpAddr::V4(_) => open.ipv4_address().map(IpAddr::from),
+            IpAddr::V6(_) => open.ipv6_address().map(IpAddr::from),
+        };
+        let from = from.ok_or(match to {
+            IpAddr::V4(_) => SendFailure::NoIpv4Address,
+            IpAddr::V6(_) => SendFailure::NoIpv6Address,
+        })?;
         let flow = flow_of(&open.qos_rules).ok_or(SendFailure::NoFlow)?;
-        Ok((from, flow))
+        Ok(WayOut { from, to, flow })
     }
 
     /// Sends a ping, which the phone was told to send at `asked`.
     pub(crate) fn ping(
         &mut self,
-        (session, to): (PduSessionId, Ipv4Addr),
+        session: PduSessionId,
         asked: Time,
-        (from, flow): (Ipv4Addr, Qfi),
+        WayOut { from, to, flow }: WayOut,
         ctx: &mut Ctx<'_>,
     ) {
         self.pings.last = self.pings.last.wrapping_add(1);
@@ -136,8 +145,8 @@ impl Phone {
         ctx.send(self.gnb, Message::Uplink(uplink));
     }
 
-    /// A packet arrived in a session. The phone only understands answers to its pings, and
-    /// traffic that it asked for.
+    /// A packet arrived in a session. The phone only understands answers to its pings and to its
+    /// question for a prefix, and traffic that it asked for.
     pub(crate) fn receive_packet(
         &mut self,
         session: PduSessionId,
@@ -149,7 +158,9 @@ impl Phone {
             _ => None,
         };
         let Some(ping) = answered else {
-            if !self.receive_traffic(session, packet, ctx) {
+            let is_known = self.receive_traffic(session, packet, ctx)
+                || self.receive_prefix(session, packet, ctx);
+            if !is_known {
                 ctx.emit(|| Event::PacketDropped { session });
             }
             return;

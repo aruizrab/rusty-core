@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Phone, Registered, SessionEnd, SessionFailure, State as PhoneState, Timer,
-    service::Errand, session::Session,
+    address::Ipv6, service::Errand, session::Session,
 };
 
 /// How long T3580 and T3582 run (TS 24.501 §10.3).
@@ -40,6 +40,8 @@ pub struct DataSession {
     pub ssc_mode: SscMode,
     /// The address of the phone. Only a session that carries IP packets has one.
     pub address: Option<PduAddress>,
+    /// The rest of the address with IPv6.
+    pub(crate) ipv6: Option<Box<Ipv6>>,
     /// The data network.
     pub dnn: Option<Dnn>,
     /// The slice.
@@ -155,6 +157,20 @@ impl DataSessions {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
     }
 
+    /// Whether a session is open and can carry packets.
+    pub(crate) fn is_open_with_user_plane(&self, id: PduSessionId) -> bool {
+        let entry = self.all.get(&id);
+        entry.is_some_and(|it| matches!(it.state, State::Open(_)) && it.has_user_plane)
+    }
+
+    /// A session that is open, also if the phone wants to close it.
+    pub(crate) fn kept_mut(&mut self, id: PduSessionId) -> Option<&mut DataSession> {
+        match &mut self.all.get_mut(&id)?.state {
+            State::Open(session) | State::Closing(_, Some(session)) => Some(session),
+            State::Opening(_) | State::Closing(_, None) => None,
+        }
+    }
+
     /// The network brought the user plane of a session back.
     pub(crate) fn activate(&mut self, id: PduSessionId) {
         if let Some(entry) = self.all.get_mut(&id) {
@@ -241,6 +257,11 @@ impl DataSessions {
         let entry = self.all.remove(&id)?;
         if let Some(procedure) = entry.state.procedure() {
             ctx.cancel_timer(procedure.answer_due);
+        }
+        if let State::Open(session) | State::Closing(_, Some(session)) = &entry.state
+            && let Some(ipv6) = &session.ipv6
+        {
+            ipv6.stop(ctx);
         }
         Some(entry)
     }
@@ -859,6 +880,7 @@ impl Phone {
             session_type: accept.session_type,
             ssc_mode: accept.ssc_mode,
             address: accept.address,
+            ipv6: Ipv6::new(accept.session_type, accept.address),
             dnn: accept.dnn,
             slice: accept.slice,
             qos_rules: accept.qos_rules,
@@ -878,6 +900,7 @@ impl Phone {
             has_user_plane: true,
         };
         registered.sessions.all.insert(id, entry);
+        self.ask_for_prefix(registered, id, ctx);
     }
 
     /// The network changes an open session (TS 24.501 §6.3.2). A command that cannot be

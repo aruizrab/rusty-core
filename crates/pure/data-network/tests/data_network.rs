@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
@@ -20,8 +20,10 @@ const NETWORK: NodeId = NodeId::new(1, 0);
 const UPF: NodeId = NodeId::new(2, 0);
 const OTHER_UPF: NodeId = NodeId::new(2, 1);
 const OTHER: NodeId = NodeId::new(3, 0);
-const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
-const PHONE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+const HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+const PHONE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+const HOST_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xDB8, 1, 0, 0, 0, 0, 1));
+const PHONE_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0xDB8, 2, 0, 0, 0, 0, 2));
 
 const PING: Echo<'_> = Echo {
     kind: EchoKind::Request,
@@ -57,7 +59,7 @@ fn packet(octets: Vec<u8>, stands_for: Option<Amount>) -> IpPacket {
 fn after(from: NodeId, packet: IpPacket) -> Log {
     let network = DataNetwork::new(Config {
         upfs: [UPF, OTHER_UPF].into(),
-        host: HOST,
+        hosts: [HOST, HOST_V6].into(),
     });
     let mut sim = Sim::new(1);
     sim.insert(NETWORK, network, Time::ZERO).unwrap();
@@ -173,9 +175,41 @@ fn traffic_that_asks_for_nothing_gets_nothing() {
 }
 
 #[test]
+fn a_host_answers_ipv6_from_its_ipv6_address() {
+    let ping = Echo {
+        source: PHONE_V6,
+        destination: HOST_V6,
+        ..PING
+    };
+    let log = after(UPF, packet(ping.encode().unwrap(), None));
+    let reply = packet(ping.reply().encode().unwrap(), None);
+    assert_eq!(log.sent, [(UPF, reply)]);
+    assert_eq!(log.reports, [Event::PingAnswered { from: PHONE_V6 }]);
+
+    let asking = LoadPacket {
+        source: PHONE_V6,
+        destination: HOST_V6,
+        wanted: Some(burst(1, 32)),
+    };
+    let log = after(UPF, load(asking, true));
+    let answer = LoadPacket {
+        source: HOST_V6,
+        destination: PHONE_V6,
+        wanted: None,
+    };
+    // Test packets of IPv6 are larger than the smallest ones of IPv4.
+    let wanted = burst(1, 32).fitting(PHONE_V6);
+    let answers: Vec<_> = wanted.send(answer, true).collect();
+    assert_eq!(log.sent, [(UPF, answers[0].clone())]);
+    let to = PHONE_V6;
+    let amount = wanted.amount();
+    assert_eq!(log.reports[1], Event::TrafficSent { to, amount });
+}
+
+#[test]
 fn everything_else_is_dropped() {
     let to_nobody = Echo {
-        destination: Ipv4Addr::new(198, 51, 100, 2),
+        destination: IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)),
         ..PING
     };
     let to_itself = Echo {
@@ -183,7 +217,7 @@ fn everything_else_is_dropped() {
         destination: HOST,
         ..PING.reply()
     };
-    let destination = Ipv4Addr::new(198, 51, 100, 2);
+    let destination = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2));
     let elsewhere = LoadPacket {
         destination,
         wanted: Some(burst(3, 200)),

@@ -108,6 +108,6 @@ pub(crate) fn open_session() -> Command {
 pub(crate) fn ping() -> Command {
     Command::Ping {
         session: PduSessionId::new(1).unwrap(),
-        to: Ipv4Addr::new(198, 51, 100, 1),
+        to: Ipv4Addr::new(198, 51, 100, 1).into(),
     }
 }

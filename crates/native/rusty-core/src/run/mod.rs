@@ -180,7 +180,9 @@ impl<W: Write> Observer<AnyNode> for Observers<'_, W> {
             && let EventKind::Reported(Event::Smf(smf::Event::DataSessionOpened {
                 supi,
                 session,
-                address,
+                address: Some(address),
+                // The network offers no IPv6.
+                prefix: _,
             })) = event.kind
         {
             gateway.opened(*supi, *session, *address);

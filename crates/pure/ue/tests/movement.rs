@@ -565,7 +565,7 @@ fn asks_for_a_session_that_did_not_move_with_it() {
         run(sim, 0);
         let ping = Command::Ping {
             session: id(1),
-            to: online::HOST,
+            to: online::HOST.into(),
         };
         let sent = tell(sim, ping).sent;
         let is_right = match &sent[..] {

@@ -622,6 +622,7 @@ impl Sent {
             Message::N2Lost => in_words("n2", tagged(&Message::N2Lost)?),
             Message::N3(datagram) => in_tunnel("n3", datagram)?,
             Message::N9(datagram) => in_tunnel("n9", datagram)?,
+            Message::N4u(datagram) => in_tunnel("n4", datagram)?,
             Message::XnU(datagram) => in_tunnel("xn", datagram)?,
             Message::N4(Datagram(octets)) => {
                 let name =

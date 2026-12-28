@@ -13,7 +13,7 @@ use rusty_core_smf::ChangeFailure;
 
 use super::*;
 
-const PCF: NodeId = NodeId::new(7, 0);
+pub(super) const PCF: NodeId = NodeId::new(7, 0);
 
 /// T3591 (TS 24.501 §10.3).
 const PHONE_TIMEOUT: Duration = Duration::from_secs(16);
