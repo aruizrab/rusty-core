@@ -184,8 +184,9 @@ struct KnownAmf {
     set: Option<AmfSet>,
     /// What it supports in each area.
     supported: BTreeMap<Tac, BTreeSet<Snssai>>,
-    /// The areas for which it wants to know when that changes.
-    subscribed: BTreeSet<Tac>,
+    /// The areas for which it wants to know when that changes, and the number of the request that
+    /// said so.
+    subscription: Option<(RequestId, BTreeSet<Tac>)>,
     /// When it made its last request about these things, and the number of that.
     latest: Option<(Duration, RequestId)>,
 }
@@ -318,9 +319,10 @@ impl Nssf {
         let areas = operation.areas.iter().map(|area| self.area(*area));
         let areas = areas.collect::<Result<BTreeSet<_>, _>>()?;
         // If it has not said yet what it supports, there is nothing to tell it before it does.
-        self.amfs.entry(from).or_default().subscribed = areas;
+        self.amfs.entry(from).or_default().subscription = Some((*id, areas));
         Ok((self.amfs.get(&from))
-            .map_or_default(|amf| self.authorized(amf, |area| amf.subscribed.contains(&area))))
+            .and_then(|amf| self.known_to(amf))
+            .map_or_default(|notice| notice.authorized))
     }
 
     /// The number of an area in the network that this function serves.
@@ -347,13 +349,19 @@ impl Nssf {
         areas.filter(|area| !area.slices.is_empty()).collect()
     }
 
-    /// What each AMF has to know: nothing if it did not subscribe.
-    fn known_to_amfs(&self) -> BTreeMap<NodeId, Vec<AreaSlices>> {
+    /// What an AMF has to know, if it subscribed.
+    fn known_to(&self, amf: &KnownAmf) -> Option<Notify> {
+        let (subscription, areas) = amf.subscription.as_ref()?;
+        Some(Notify {
+            subscription: *subscription,
+            authorized: self.authorized(amf, |area| areas.contains(&area)),
+        })
+    }
+
+    /// What each AMF that subscribed has to know.
+    fn known_to_amfs(&self) -> BTreeMap<NodeId, Notify> {
         (self.amfs.iter())
-            .map(|(id, amf)| {
-                let authorized = self.authorized(amf, |area| amf.subscribed.contains(&area));
-                (*id, authorized)
-            })
+            .filter_map(|(id, amf)| Some((*id, self.known_to(amf)?)))
             .collect()
     }
 
@@ -383,11 +391,10 @@ impl Nssf {
                 ctx.emit(|| Event::SliceRestored { slice, areas });
             }
         }
-        for (amf, authorized) in self.known_to_amfs() {
-            if before.get(&amf) != Some(&authorized) {
+        for (amf, operation) in self.known_to_amfs() {
+            if before.get(&amf) != Some(&operation) {
                 let id = RequestId(self.next_request);
                 self.next_request += 1;
-                let operation = Notify { authorized };
                 let message = nnssf::Message::Notify(Request { id, operation });
                 ctx.send(amf, Message::Nnssf(message));
             }

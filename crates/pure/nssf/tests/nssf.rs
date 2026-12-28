@@ -208,7 +208,10 @@ fn selected(allowed: &[u8], not_in_network: &[u8], not_in_area: &[u8]) -> Select
 /// The only message in the log: what an AMF is told.
 fn told(log: &Log) -> &[AreaSlices] {
     match &log.sent[..] {
-        [(AMF, nnssf::Message::Notify(notify))] => &notify.operation.authorized,
+        [(AMF, nnssf::Message::Notify(notify))] => {
+            assert_eq!(notify.operation.subscription, ID);
+            &notify.operation.authorized
+        }
         other => panic!("unexpected {other:?}"),
     }
 }
@@ -479,7 +482,7 @@ fn refuses_what_is_older_than_the_last_request() {
     };
     let mut network = Network::new();
     network.ask(AMF, update(5, 5));
-    network.ask(AMF, subscribe(5, 6));
+    network.ask(AMF, subscribe(5, ID.0));
     let late = [Event::Refused(Error::LateOverlappingRequest)];
     for message in [
         update(4, 7),
@@ -492,7 +495,7 @@ fn refuses_what_is_older_than_the_last_request() {
     }
     assert_eq!(told(&network.withdraw(1, None)), []);
     // The same again is not older, and each AMF counts for itself.
-    assert_eq!(network.ask(AMF, subscribe(5, 6)).1, []);
+    assert_eq!(network.ask(AMF, subscribe(5, ID.0)).1, []);
     let known = [Event::AvailabilityUpdated(set())];
     assert_eq!(network.ask(OTHER_AMF, update(1, 1)).1, known);
     assert_eq!(network.ask(AMF, update(6, 1)).1, known);
@@ -513,7 +516,10 @@ fn does_not_answer_answers() {
     assert_eq!((log.sent, log.reported), (vec![], vec![]));
 
     let authorized = vec![];
-    let operation = Notify { authorized };
+    let operation = Notify {
+        subscription: ID,
+        authorized,
+    };
     let message = nnssf::Message::Notify(Request { id: ID, operation });
     let log = network.send(AMF, Message::Nnssf(message));
     assert_eq!((log.sent, log.reported), (vec![], vec![Event::Ignored]));

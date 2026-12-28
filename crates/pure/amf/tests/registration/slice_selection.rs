@@ -36,10 +36,15 @@ pub(crate) fn network() -> Network {
 pub(crate) fn settled() -> Network {
     let mut network = network();
     let log = network.n2(setup(1, "999-70"));
-    let all = reported(&log).operation.supported.clone();
-    let log = answer(&mut network, &log, all.clone());
-    answer(&mut network, &log, all);
+    settle(&mut network, &log);
     network
+}
+
+/// The NSSF answers this report, and the subscription after it. All slices are there.
+pub(crate) fn settle(network: &mut Network, log: &Log) {
+    let all = reported(log).operation.supported.clone();
+    let log = answer(network, log, all.clone());
+    answer(network, &log, all);
 }
 
 fn own_set() -> AmfSet {
@@ -75,12 +80,20 @@ impl Network {
 
     /// The NSSF says on its own what there is now.
     pub(crate) fn notify(&mut self, authorized: Vec<AreaSlices>) -> Log {
-        self.notify_with(3, authorized)
+        self.notify_with(3, self.subscription, authorized)
     }
 
-    /// The same, with the number of the notice.
-    fn notify_with(&mut self, number: u64, authorized: Vec<AreaSlices>) -> Log {
-        let operation = Notify { authorized };
+    /// The same, with the numbers of the notice and of its subscription. That is 99 if the AMF has none.
+    pub(crate) fn notify_with(
+        &mut self,
+        number: u64,
+        subscription: Option<RequestId>,
+        authorized: Vec<AreaSlices>,
+    ) -> Log {
+        let operation = Notify {
+            subscription: subscription.unwrap_or(RequestId(99)),
+            authorized,
+        };
         let id = RequestId(number);
         let mut log = self.nssf_says(nnssf::Message::Notify(Request { id, operation }));
         let answers = core::mem::take(&mut log.nssf);
@@ -153,7 +166,11 @@ pub(crate) fn answer(network: &mut Network, log: &Log, slices: Vec<AreaSlices>) 
         }
         other => panic!("unexpected {other:?}"),
     };
-    network.nssf_says(answer)
+    let log = network.nssf_says(answer);
+    if let [nnssf::Message::Subscribe(subscribe)] = &log.nssf[..] {
+        network.subscription = Some(subscribe.id);
+    }
+    log
 }
 
 /// A gNB that also has slice 9, which the AMF does not have, and that alone in area 3.
@@ -265,7 +282,7 @@ fn a_phone_gets_no_slice_that_the_gnb_does_not_have() {
 #[test]
 fn a_phone_gets_its_default_slice_if_the_gnb_has_no_other() {
     for is_there in [true, false] {
-        let (mut network, mut phone) = network().secure();
+        let (mut network, mut phone) = settled().secure();
         let available = if is_there { &["1", "2"][..] } else { &["2"] };
         network.notify(there(&[(1, available)]));
         let asked = network.ask_for(&mut phone, &["4"]);
@@ -328,7 +345,7 @@ fn a_phone_without_any_slice_is_rejected() {
             &[],
         ),
     ] {
-        let (mut network, mut phone) = network().secure();
+        let (mut network, mut phone) = settled().secure();
         let asked = network.ask_for(&mut phone, requested);
         let log = network.select(&asked, Err(error));
         let reject = RegistrationReject {
@@ -338,6 +355,27 @@ fn a_phone_without_any_slice_is_rejected() {
         assert_eq!(phone.open(log.nas()), Ok(reject.into()));
         assert_eq!(log.failure(), Failure::Rejected(cause));
         network.assert_released();
+    }
+}
+
+/// The report about the area is late, so the NSSF finds nothing there. Then the phone gets what there
+/// is, also if the answer to the report comes first.
+#[test]
+fn a_phone_registers_before_the_nssf_knows_its_area() {
+    for is_answered in [false, true] {
+        let (mut network, mut phone) = network().secure();
+        let asked = network.ask_for(&mut phone, &["2", "3", "9"]);
+        let mut expected = vec![refused("9", SliceRefusal::NotInNetwork)];
+        if is_answered {
+            let log = network.wait(REPORT_TIMEOUT);
+            answer(&mut network, &log, there(&[(1, &["1", "2"])]));
+            expected.insert(0, refused("3", SliceRefusal::NotInArea));
+        }
+        let log = network.select(&asked, Err(Error::SnssaiNotSupported));
+        let accept = open_accept(&mut phone, &log);
+        let allowed: &[&str] = if is_answered { &["2"] } else { &["2", "3"] };
+        assert_eq!(accept.allowed_slices, Some(slices(allowed)));
+        assert_eq!(accept.refused_slices, expected);
     }
 }
 
@@ -357,7 +395,7 @@ fn a_silent_nssf_ends_the_registration() {
 /// Once the NSSF took slice 2 away, an update takes it from the phone too.
 #[test]
 fn an_update_takes_slices_that_went_away() {
-    let (mut network, mut phone) = network().secure();
+    let (mut network, mut phone) = settled().secure();
     let asked = network.ask_for(&mut phone, &["2", "3"]);
     let log = network.select(&asked, Ok(selected(&["2", "3"])));
     open_accept(&mut phone, &log);
@@ -532,34 +570,55 @@ fn deletes_its_report_when_the_last_gnb_is_gone() {
     assert_eq!(log.reported, []);
 }
 
-/// Nobody knows which is newer.
+/// TS 29.531 §6.2.6.2.10: a notice names its subscription. The AMF only hears of its new area with
+/// the next one.
 #[test]
-fn asks_again_if_a_notice_crosses_an_answer() {
+fn a_notice_of_an_earlier_subscription_does_not_count() {
+    let mut network = settled();
+    let earlier = network.subscription;
+    let (old, new) = (there(&[(1, &["1"])]), there(&[(1, &["1"]), (2, &["2"])]));
+
+    let log = network.n2(gnb());
+    let late = network.notify_with(3, earlier, old.clone());
+    assert_eq!(late.reported, [], "before the answer to the report");
+    let log = answer(&mut network, &log, new.clone());
+    subscribed(&log);
+    assert_eq!(log.reported, [Event::SlicesAvailable(new.clone())]);
+    let late = network.notify_with(4, earlier, old.clone());
+    assert_eq!(late.reported, [], "before the answer to the subscription");
+    assert_eq!(network.wait(REPORT_TIMEOUT).nssf, log.nssf);
+    answer(&mut network, &log, new.clone()).assert_silent();
+    let late = network.notify_with(5, earlier, old);
+    assert_eq!(late.reported, [], "after it");
+
+    // The numbers of notices that do not count do not matter.
+    let log = network.notify_with(3, network.subscription, vec![]);
+    assert_eq!(log.reported, [Event::SlicesAvailable(vec![])]);
+}
+
+/// The answer is lost or slower.
+#[test]
+fn a_notice_answers_its_subscription() {
     let mut network = network();
     let (all, some) = (there(&[(1, &["1", "2"])]), there(&[(1, &["1"])]));
     let log = network.n2(gnb());
-    network.notify(some.clone());
-    let log = answer(&mut network, &log, all.clone());
-    subscribed(&log);
-    assert_eq!(log.reported, []);
-    let old = there(&[(1, &["3"])]);
-    network.notify_with(4, some.clone());
-    let log = answer(&mut network, &log, old);
-    subscribed(&log);
-    assert_eq!(log.reported, []);
-    let log = answer(&mut network, &log, all.clone());
-    assert_eq!(log.reported, [Event::SlicesAvailable(all)]);
-    log.assert_silent();
+    let subscribe = answer(&mut network, &log, all.clone());
+    let log = network.notify(some.clone());
+    assert_eq!(log.reported, [Event::SlicesAvailable(some)]);
+    assert_eq!(answer(&mut network, &subscribe, all).reported, []);
+    network.wait(FOREVER).assert_silent();
 }
 
 #[test]
 fn an_older_notice_does_not_replace_a_newer_one() {
-    let mut network = network();
+    let mut network = settled();
+    let subscription = network.subscription;
     let (new, old) = (there(&[(1, &["1"])]), there(&[(1, &["2"])]));
-    let log = network.notify_with(6, new.clone());
+    let log = network.notify_with(6, subscription, new.clone());
     assert_eq!(log.reported, [Event::SlicesAvailable(new)]);
-    assert_eq!(network.notify_with(5, old.clone()).reported, []);
-    let log = network.notify_with(7, old.clone());
+    let log = network.notify_with(5, subscription, old.clone());
+    assert_eq!(log.reported, []);
+    let log = network.notify_with(7, subscription, old.clone());
     assert_eq!(log.reported, [Event::SlicesAvailable(old)]);
 }
 

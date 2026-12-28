@@ -50,6 +50,9 @@ pub(crate) struct Availability {
     is_reported: bool,
     /// What the NSSF has not answered yet. An answer to anything earlier is out of date.
     open: Option<Open>,
+    /// The number of the subscription to the areas of the last report, once the AMF asked for it.
+    /// Notices that name another one leave out areas, or name some that are gone.
+    subscription: Option<RequestId>,
     /// The newest notice of the NSSF that arrived.
     last_notice: Option<RequestId>,
 }
@@ -62,8 +65,6 @@ struct Open {
     message: nnssf::Message,
     timer: TimerId,
     expiries: u8,
-    /// Whether a notice arrived meanwhile. Nobody knows whether that is newer than the answer.
-    is_doubtful: bool,
 }
 
 impl Availability {
@@ -81,20 +82,17 @@ impl Availability {
     fn report(&mut self, areas: BTreeSet<Tac>) {
         self.known.retain(|area| areas.contains(area));
         self.reported = areas;
+        self.subscription = None;
     }
 
-    /// Takes over what the NSSF says about all areas that it knows. Returns whether that is new.
-    fn take(&mut self, authorized: &[AreaSlices], answers_report: bool) -> bool {
+    /// Takes over what the NSSF says about all areas of the last report. Returns whether that is new.
+    fn take(&mut self, authorized: &[AreaSlices]) -> bool {
         let areas = authorized.iter();
         let areas = areas.map(|area| (area.area.tac, area.slices.iter().copied().collect()));
         let authorized: BTreeMap<_, _> = areas.collect();
-        let mut known = self.known.clone();
-        if answers_report {
-            known.clone_from(&self.reported);
-        }
-        known.extend(authorized.keys());
-        let is_new = (&self.authorized, &self.known) != (&authorized, &known);
-        (self.authorized, self.known) = (authorized, known);
+        let is_new = (&self.authorized, &self.known) != (&authorized, &self.reported);
+        self.authorized = authorized;
+        self.known.clone_from(&self.reported);
         is_new
     }
 }
@@ -152,18 +150,16 @@ impl Amf {
             originated: ctx.now().since(Time::ZERO),
         };
         let subscribe = |id| nnssf::Message::Subscribe(sbi::Request { id, operation });
-        self.tell_nssf(subscribe, ctx);
+        self.availability.subscription = self.tell_nssf(subscribe, ctx);
     }
 
-    /// Sends a request about all areas, instead of the one that has no answer yet.
+    /// Sends a request about all areas, instead of the one that has no answer yet. Returns its number.
     fn tell_nssf(
         &mut self,
         message: impl FnOnce(RequestId) -> nnssf::Message,
         ctx: &mut Ctx<'_, Self>,
-    ) {
-        let Some(nssf) = self.config.nssf else {
-            return;
-        };
+    ) -> Option<RequestId> {
+        let nssf = self.config.nssf?;
         let id = self.phones.new_question();
         let message = message(id);
         ctx.send(nssf, Message::Nnssf(message.clone()));
@@ -172,11 +168,11 @@ impl Amf {
             message,
             timer: ctx.set_timer(REPORT_TIMEOUT, Timer::Report),
             expiries: 0,
-            is_doubtful: false,
         };
         if let Some(old) = self.availability.open.replace(open) {
             ctx.cancel_timer(old.timer);
         }
+        Some(id)
     }
 
     /// The NSSF did not answer, so the request or the answer may be lost.
@@ -198,11 +194,10 @@ impl Amf {
         }
     }
 
-    /// The request that this answers, if the AMF still waits for that.
-    fn answered_by_nssf(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) -> Option<Open> {
-        let open = self.availability.open.take_if(|open| open.id == id)?;
-        ctx.cancel_timer(open.timer);
-        Some(open)
+    /// Whether the AMF still waited for an answer to this request. Now it does not any more.
+    fn answered_by_nssf(&mut self, id: RequestId, ctx: &mut Ctx<'_, Self>) -> bool {
+        let open = self.availability.open.take_if(|open| open.id == id);
+        open.map(|open| ctx.cancel_timer(open.timer)).is_some()
     }
 
     pub(crate) fn receive_nnssf(
@@ -220,19 +215,37 @@ impl Amf {
                     request,
                     k_gnb,
                     subscribed,
+                    is_known,
                 } = step
                 else {
                     return self.wrong_answer(id, step, ctx);
                 };
-                self.accept_selected(id, request, &k_gnb, &subscribed, response.result, ctx);
+                match response.result {
+                    Ok(selected) => {
+                        self.accept_selected(id, request, &k_gnb, &subscribed, selected, ctx);
+                    }
+                    // The answer does not say why. The AMF knows it, because it hears of each change.
+                    Err(nnssf::Error::SnssaiNotSupported) => {
+                        let available = if is_known {
+                            BTreeSet::new()
+                        } else {
+                            // The report about the area was late, so the NSSF could not say.
+                            self.slices_at(id)
+                        };
+                        self.accept_with(id, request, &k_gnb, &subscribed, &available, ctx);
+                    }
+                    Err(
+                        nnssf::Error::MandatoryIeIncorrect
+                        | nnssf::Error::ResourceNotFound
+                        | nnssf::Error::LateOverlappingRequest,
+                    ) => self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx),
+                }
             }
             nnssf::Message::UpdateAvailabilityResponse(response) => {
-                if let Some(open) = self.answered_by_nssf(response.id, ctx) {
+                if self.answered_by_nssf(response.id, ctx) {
                     match response.result {
                         Ok(authorized) => {
-                            if !open.is_doubtful {
-                                self.take_availability(authorized, true, ctx);
-                            }
+                            self.take_availability(authorized, ctx);
                             self.subscribe_to_slices(ctx);
                         }
                         Err(_) => ctx.emit(|| Event::Ignored),
@@ -240,17 +253,16 @@ impl Amf {
                 }
             }
             nnssf::Message::SubscribeResponse(response) => {
-                if let Some(open) = self.answered_by_nssf(response.id, ctx) {
+                if self.answered_by_nssf(response.id, ctx) {
                     match response.result {
-                        Ok(_) if open.is_doubtful => self.subscribe_to_slices(ctx),
-                        Ok(authorized) => self.take_availability(authorized, true, ctx),
+                        Ok(authorized) => self.take_availability(authorized, ctx),
                         Err(_) => ctx.emit(|| Event::Ignored),
                     }
                 }
             }
             // Also if the NSSF has nothing to delete, for example because it answers a copy.
             nnssf::Message::DeleteAvailabilityResponse(response) => {
-                if self.answered_by_nssf(response.id, ctx).is_some() {
+                if self.answered_by_nssf(response.id, ctx) {
                     self.availability.is_reported = false;
                 }
             }
@@ -268,29 +280,29 @@ impl Amf {
     }
 
     /// The NSSF took slices away or brought them back (§5.3.2.5).
+    ///
+    /// A notice of an earlier subscription says nothing about new areas. The AMF does not need it:
+    /// the NSSF sent it before it had the current subscription, so the answer to that is newer.
     fn receive_notice(&mut self, notice: sbi::Request<Notify>, ctx: &mut Ctx<'_, Self>) {
         let availability = &mut self.availability;
-        if availability.last_notice > Some(notice.id) {
+        let Notify {
+            subscription,
+            authorized,
+        } = notice.operation;
+        if availability.last_notice > Some(notice.id)
+            || availability.subscription != Some(subscription)
+        {
             return;
         }
         availability.last_notice = Some(notice.id);
-        if let Some(open) = &mut availability.open {
-            open.is_doubtful = true;
-        }
-        // Without gNBs, it is about areas that the AMF does not serve any more.
-        if !availability.reported.is_empty() {
-            self.take_availability(notice.operation.authorized, false, ctx);
-        }
+        // The NSSF has the subscription, and its answer is older than this.
+        self.answered_by_nssf(subscription, ctx);
+        self.take_availability(authorized, ctx);
     }
 
     /// Goes on with what the NSSF says about all areas.
-    fn take_availability(
-        &mut self,
-        authorized: Vec<AreaSlices>,
-        answers_report: bool,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        if self.availability.take(&authorized, answers_report) {
+    fn take_availability(&mut self, authorized: Vec<AreaSlices>, ctx: &mut Ctx<'_, Self>) {
+        if self.availability.take(&authorized) {
             ctx.emit(|| Event::SlicesAvailable(authorized));
             self.update_slices_of_all(ctx);
         }
@@ -317,6 +329,7 @@ impl Amf {
             request,
             k_gnb,
             subscribed,
+            is_known: self.availability.is_known(connection.tracking_area.tac),
         };
         self.enter(id, step, ctx);
         let question = sbi::Request {
@@ -334,23 +347,9 @@ impl Amf {
         mut request: Request,
         k_gnb: &KGnb,
         subscribed: &SubscribedSlices,
-        result: Result<SelectedSlices, nnssf::Error>,
+        selected: SelectedSlices,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let selected = match result {
-            Ok(selected) => selected,
-            // The answer does not say why. The AMF knows it, because it hears of each change.
-            Err(nnssf::Error::SnssaiNotSupported) => {
-                return self.accept_with(id, request, k_gnb, subscribed, &BTreeSet::new(), ctx);
-            }
-            Err(
-                nnssf::Error::MandatoryIeIncorrect
-                | nnssf::Error::ResourceNotFound
-                | nnssf::Error::LateOverlappingRequest,
-            ) => {
-                return self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx);
-            }
-        };
         if let Some(set) = selected.amf_set
             && set != self.config.guami.into()
         {

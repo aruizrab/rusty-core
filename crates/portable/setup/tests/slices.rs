@@ -168,6 +168,65 @@ fn a_lost_report_or_answer_is_made_up_for() {
     }
 }
 
+/// A slice goes away in the first area just when the gNB of the second one is back. That does not
+/// concern the phones there, whichever message about all areas is late or lost.
+#[test]
+fn a_change_elsewhere_takes_nothing_from_phones_at_a_new_gnb() {
+    let to_nssf = "{interface: sbi, from: amf, to: nssf}";
+    let to_amf = "{interface: sbi, from: nssf, to: amf}";
+    let mut cases = vec![
+        (
+            "4500ms",
+            format!("at: 3s, do: delay, by: 300ms, who: {to_nssf}"),
+        ),
+        (
+            "4500ms",
+            format!("at: 3s, do: delay, by: 300ms, who: {to_amf}"),
+        ),
+        (
+            "3900ms",
+            format!("at: 3800ms, for: 150ms, do: delay, by: 1s, who: {to_amf}"),
+        ),
+    ];
+    for who in [to_nssf, to_amf] {
+        let first = format!("at: 3s, do: drop, who: {who}, count: 1");
+        let others = (1..4).map(|skip| format!("{first}, skip: {skip}"));
+        cases.extend(others.map(|lost| ("4500ms", lost)));
+        cases.push(("4500ms", first));
+    }
+    for (away, fault) in cases {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: [\"1\", \"2\", \"3\"]
+  nssf: {{}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000002\"}}
+phones: {{}}
+groups:
+  far:
+    count: 2
+    first_supi: imsi-999700000000101
+    gnbs: [gnb-2]
+    requested_slices: [\"1\", \"2\"]
+timeline:
+  cut: {{at: 3s, who: gnb-2, do: disconnect}}
+  fault: {{{fault}}}
+  far: {{at: 4100ms, who: far, do: register}}
+  away: {{at: {away}, who: nssf, do: withdraw_slice, slice: \"3\", tracking_areas: [\"000001\"]}}
+capture: {{interfaces: [], export_keys: false}}
+stop: {{at: 12s}}
+"
+        );
+        let (log, ..) = run(&yaml);
+        assert_eq!((log.registered, log.rejected), (2, 0), "{fault}");
+        assert!(log.changes.is_empty(), "{fault}");
+    }
+}
+
 /// Those that register while their only slice is away stay outside. Those that have it register
 /// again, and are rejected. Nobody expected more.
 #[test]

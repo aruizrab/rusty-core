@@ -25,7 +25,7 @@ use crate::{
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
     service,
-    slice_selection::{answer, network, refused, reported, selected, settled, there},
+    slice_selection::{answer, refused, reported, selected, settle, settled, there},
     update::changed,
 };
 
@@ -614,18 +614,29 @@ fn a_phone_that_comes_back_does_not_use_a_slice_that_is_away() {
     assert_eq!(to_release(&sent_to_smfs(&log)), [SmContextRef(5)]);
 }
 
-/// The NSSF says nothing about an area of which it does not know.
+/// The NSSF says nothing about an area that the subscription does not have, whether the report, the
+/// next subscription or the notice is late.
 #[test]
-fn a_lost_report_takes_no_slice_from_a_phone() {
-    let (mut network, mut phone) = registered_in(network(), &["1", "2"]);
-    let log = network.n2_from(OTHER_GNB, setup(2, "999-70"));
-    reported(&log);
+fn a_notice_about_other_areas_takes_no_slice_from_a_phone() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let earlier = network.subscription;
     let elsewhere = there(&[(2, &["2"])]);
-    assert_eq!(network.notify(elsewhere.clone()).n2, []);
+    let log = network.n2_from(OTHER_GNB, setup(2, "999-70"));
+    let all = reported(&log).operation.supported.clone();
+    network
+        .notify_with(3, earlier, elsewhere.clone())
+        .assert_silent();
+    let subscribe = answer(&mut network, &log, all.clone());
+    network
+        .notify_with(4, earlier, elsewhere.clone())
+        .assert_silent();
+    answer(&mut network, &subscribe, all).assert_silent();
+    network
+        .notify_with(5, earlier, elsewhere.clone())
+        .assert_silent();
 
-    // If it knows the area, there really is no slice.
-    let subscribe = answer(&mut network, &log, elsewhere.clone());
-    let log = answer(&mut network, &subscribe, elsewhere);
+    // If the subscription has the area, there really is no slice.
+    let log = network.notify(elsewhere);
     assert!(command(&mut phone, &log).register);
 }
 
@@ -689,7 +700,8 @@ fn a_phone_that_moved_hears_of_the_slices_of_its_new_area() {
     let (mut network, mut phone) = movable();
     let mut setup = setup(2, "999-70");
     setup.tracking_areas[1].plmns[0].slices = slices(&["1", "2"]);
-    network.n2_from(OTHER_GNB, setup);
+    let log = network.n2_from(OTHER_GNB, setup);
+    settle(&mut network, &log);
     let areas = |second| there(&[(1, &["1", "2"]), (2, second)]);
     network.notify(areas(&["2"])).assert_silent();
     let new = commanded(&mut network);
