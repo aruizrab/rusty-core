@@ -145,8 +145,8 @@ impl Amf {
             // The question or the answer may be lost.
             Timer::Function(_) if expiries < LAST_EXPIRY => {
                 self.wait_again(id, timer, ctx);
-                if let Some(Question { to, message, .. }) = self.phones.question(id) {
-                    ctx.send(*to, message.clone());
+                if let Some(Question { to, asked, .. }) = self.phones.question(id) {
+                    ctx.send(*to, asked.clone().into());
                 }
             }
             Timer::Function(_) => {

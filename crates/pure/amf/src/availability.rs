@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Amf, Event, Message, Timer,
-    phones::{Request, Step},
+    phones::{Asked, Request, Step},
     waiting::LAST_EXPIRY,
 };
 
@@ -333,7 +333,7 @@ impl Amf {
         };
         self.enter(id, step, ctx);
         let question =
-            |id| Message::Nnssf(nnssf::Message::SelectSlices(sbi::Request { id, operation }));
+            |id| Asked::Nnssf(nnssf::Message::SelectSlices(sbi::Request { id, operation }));
         self.ask(id, nssf, question, ctx);
     }
 

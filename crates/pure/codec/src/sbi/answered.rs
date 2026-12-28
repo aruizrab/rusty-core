@@ -1,4 +1,4 @@
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::{NodeId, Time};
@@ -12,7 +12,7 @@ const LIFETIME: Duration = Duration::from_mins(1);
 /// So long it is remembered in any case, however many there are, because its sender may still repeat
 /// it. An AMF does so for 8 seconds.
 const REPEATED: Duration = Duration::from_secs(10);
-/// How many requests are remembered for longer than that. Our choice.
+/// How many requests of a sender are remembered for longer than that. Our choice.
 const MAX_REQUESTS: usize = 16_384;
 
 /// The latest requests to a function, with its answers, so that it carries out each one only
@@ -29,10 +29,19 @@ const MAX_REQUESTS: usize = 16_384;
 /// is done again, does not need this.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnsweredRequests<A> {
-    /// The answer to each one, or `None` until there is one.
-    by_sender: BTreeMap<NodeId, BTreeMap<RequestId, Option<A>>>,
-    /// When each one arrived, the oldest first.
-    arrivals: VecDeque<(Time, NodeId, RequestId)>,
+    /// The senders are few, so a list is quick enough, and less code than a map.
+    ///
+    /// The requests are in the order of their numbers. That is nearly the order in which they
+    /// arrived, because a sender counts up.
+    by_sender: Vec<(NodeId, VecDeque<Remembered<A>>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Remembered<A> {
+    id: RequestId,
+    arrived: Time,
+    /// `None` until there is one.
+    answer: Option<A>,
 }
 
 /// What a request is to the function that receives it.
@@ -49,8 +58,7 @@ pub enum Arrival<A> {
 impl<A> Default for AnsweredRequests<A> {
     fn default() -> Self {
         Self {
-            by_sender: BTreeMap::new(),
-            arrivals: VecDeque::new(),
+            by_sender: Vec::new(),
         }
     }
 }
@@ -58,44 +66,50 @@ impl<A> Default for AnsweredRequests<A> {
 impl<A: Clone> AnsweredRequests<A> {
     /// Looks whether a request is a copy, and remembers it if not.
     pub fn receive(&mut self, from: NodeId, id: RequestId, now: Time) -> Arrival<A> {
-        self.forget_old(now);
-        let known = self.by_sender.get(&from).and_then(|known| known.get(&id));
-        if let Some(answer) = known {
-            return answer.clone().map_or(Arrival::Open, Arrival::Answered);
+        let known = self
+            .by_sender
+            .iter()
+            .position(|(sender, _)| *sender == from);
+        let sender = known.unwrap_or_else(|| {
+            self.by_sender.push((from, VecDeque::new()));
+            self.by_sender.len() - 1
+        });
+        let Some((_, requests)) = self.by_sender.get_mut(sender) else {
+            return Arrival::New;
+        };
+        while let Some(oldest) = requests.front() {
+            let is_full = requests.len() >= MAX_REQUESTS;
+            let lifetime = if is_full { REPEATED } else { LIFETIME };
+            if now.since(oldest.arrived) < lifetime {
+                break;
+            }
+            requests.pop_front();
         }
-        self.arrivals.push_back((now, from, id));
-        self.by_sender.entry(from).or_default().insert(id, None);
-        Arrival::New
+        match requests.binary_search_by_key(&id, |it| it.id) {
+            Ok(known) => {
+                let answer = requests.get(known).and_then(|it| it.answer.clone());
+                answer.map_or(Arrival::Open, Arrival::Answered)
+            }
+            Err(place) => {
+                let request = Remembered {
+                    id,
+                    arrived: now,
+                    answer: None,
+                };
+                requests.insert(place, request);
+                Arrival::New
+            }
+        }
     }
 
     /// Remembers the answer to a request, for its copies.
     pub fn answer(&mut self, to: NodeId, id: RequestId, answer: A) {
-        let of_sender = self.by_sender.get_mut(&to);
-        if let Some(remembered) = of_sender.and_then(|known| known.get_mut(&id)) {
-            *remembered = Some(answer);
-        }
-    }
-
-    fn forget_old(&mut self, now: Time) {
-        while let Some((since, ..)) = self.arrivals.front() {
-            let is_full = self.arrivals.len() >= MAX_REQUESTS;
-            let lifetime = if is_full { REPEATED } else { LIFETIME };
-            if now.since(*since) < lifetime {
-                break;
-            }
-            self.forget_oldest();
-        }
-    }
-
-    fn forget_oldest(&mut self) {
-        let Some((_, from, id)) = self.arrivals.pop_front() else {
-            return;
-        };
-        if let Some(of_sender) = self.by_sender.get_mut(&from) {
-            of_sender.remove(&id);
-            if of_sender.is_empty() {
-                self.by_sender.remove(&from);
-            }
+        let sender = self.by_sender.iter_mut().find(|(sender, _)| *sender == to);
+        if let Some((_, requests)) = sender
+            && let Ok(known) = requests.binary_search_by_key(&id, |it| it.id)
+            && let Some(request) = requests.get_mut(known)
+        {
+            request.answer = Some(answer);
         }
     }
 }
@@ -138,8 +152,6 @@ mod tests {
         // A copy does not make it younger.
         assert_eq!(requests.receive(AMF, ID, at(59)), Arrival::Open);
         assert_eq!(requests.receive(AMF, ID, at(60)), Arrival::New);
-        requests.forget_old(at(120));
-        assert_eq!(requests, AnsweredRequests::default());
     }
 
     #[test]
@@ -150,9 +162,23 @@ mod tests {
         }
         let (first, last) = (RequestId(0), RequestId(2 * MAX_REQUESTS as u64 - 1));
         assert_eq!(requests.receive(AMF, first, at(9)), Arrival::Open);
-        requests.receive(OTHER, ID, at(10));
-        assert_eq!(requests.arrivals.len(), MAX_REQUESTS);
+        assert_eq!(requests.receive(AMF, last, at(10)), Arrival::Open);
+        assert_eq!(requests.by_sender[0].1.len(), MAX_REQUESTS - 1);
         assert_eq!(requests.receive(AMF, last, at(59)), Arrival::Open);
         assert_eq!(requests.receive(AMF, first, at(59)), Arrival::New);
+    }
+
+    #[test]
+    fn one_that_arrives_after_a_later_one_is_remembered_too() {
+        let mut requests = AnsweredRequests::default();
+        requests.receive(AMF, RequestId(8), at(0));
+        assert_eq!(requests.receive(AMF, ID, at(5)), Arrival::New);
+        requests.answer(AMF, ID, "late");
+        requests.answer(AMF, RequestId(8), "early");
+        let late = Arrival::Answered("late");
+        assert_eq!(requests.receive(AMF, ID, at(64)), late);
+        let early = Arrival::Answered("early");
+        assert_eq!(requests.receive(AMF, RequestId(8), at(64)), early);
+        assert_eq!(requests.receive(AMF, ID, at(65)), Arrival::New);
     }
 }

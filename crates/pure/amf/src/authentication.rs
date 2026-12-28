@@ -21,7 +21,7 @@ use rusty_core_types::Supi;
 use crate::{
     Amf, Event,
     nas_transport::not_sent,
-    phones::{Repaired, Request, Security, Step},
+    phones::{Asked, Repaired, Request, Security, Step},
     registration::{octets_of, registration_asked_for},
 };
 
@@ -63,7 +63,8 @@ impl Amf {
             resynchronization,
         };
         self.enter(id, Step::Challenge { request, identity }, ctx);
-        let question = |id| nausf::Message::Authenticate(sbi::Request { id, operation }).into();
+        let question =
+            |id| Asked::Nausf(nausf::Message::Authenticate(sbi::Request { id, operation }));
         self.ask(id, self.config.ausf, question, ctx);
     }
 
@@ -223,12 +224,13 @@ impl Amf {
     }
 
     fn continue_eap(&mut self, id: AmfUeNgapId, operation: ContinueEap, ctx: &mut Ctx<'_, Self>) {
-        let question = |id| nausf::Message::ContinueEap(sbi::Request { id, operation }).into();
+        let question =
+            |id| Asked::Nausf(nausf::Message::ContinueEap(sbi::Request { id, operation }));
         self.ask(id, self.config.ausf, question, ctx);
     }
 
     fn confirm(&mut self, id: AmfUeNgapId, operation: Confirm, ctx: &mut Ctx<'_, Self>) {
-        let question = |id| nausf::Message::Confirm(sbi::Request { id, operation }).into();
+        let question = |id| Asked::Nausf(nausf::Message::Confirm(sbi::Request { id, operation }));
         self.ask(id, self.config.ausf, question, ctx);
     }
 

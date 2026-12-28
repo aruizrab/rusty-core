@@ -13,7 +13,8 @@ use rusty_core_codec::{
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, RanUeNgapId},
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
-        nausf::{AuthCtxId, Authentication},
+        nausf::{self, AuthCtxId, Authentication},
+        nnssf, nudm,
     },
     session::Ambr,
 };
@@ -101,7 +102,26 @@ pub(crate) struct Question {
     pub id: RequestId,
     pub to: NodeId,
     /// The whole question, to repeat it.
-    pub message: Message,
+    pub asked: Asked,
+}
+
+/// What the AMF asks about a phone that registers. A whole [`Message`] can be more, and copying
+/// that takes much more code, which a browser has to download.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Asked {
+    Nausf(nausf::Message),
+    Nnssf(nnssf::Message),
+    Nudm(nudm::Message),
+}
+
+impl From<Asked> for Message {
+    fn from(asked: Asked) -> Self {
+        match asked {
+            Asked::Nausf(message) => Self::Nausf(message),
+            Asked::Nnssf(message) => Self::Nnssf(message),
+            Asked::Nudm(message) => Self::Nudm(message),
+        }
+    }
 }
 
 /// Where the next key for the radio comes from (TS 33.501 §6.9.2.1.1). It is made only when a
@@ -1396,6 +1416,8 @@ impl Phones {
 mod tests {
     use std::format;
 
+    use rusty_core_codec::sbi;
+
     use super::*;
 
     fn connect(phones: &mut Phones) -> AmfUeNgapId {
@@ -1452,7 +1474,10 @@ mod tests {
             Question {
                 id: question,
                 to: NodeId::new(2, 0),
-                message: Message::N2Lost,
+                asked: Asked::Nudm(nudm::Message::GetAccessData(sbi::Request {
+                    id: question,
+                    operation: nudm::GetAccessData { supi: supi(1) },
+                })),
             },
         );
 

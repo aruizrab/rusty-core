@@ -23,12 +23,12 @@ use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Guti, Snssai, Tmsi};
 
 use crate::{
-    Amf, Event, Failure, Message, Timer,
+    Amf, Event, Failure, Timer,
     configuration::Entitlement,
     deregistration::leaves_this_access,
     n2::send_ngap,
     nas_transport::{FirstRequest, first_request, read_unverified, uses_new_keys},
-    phones::{Question, Registration, Repaired, Request, Step},
+    phones::{Asked, Question, Registration, Repaired, Request, Step},
     reachability::for_phones,
     refusal::{no_slices, refusal_by_ausf, refusal_by_udm},
     slices,
@@ -608,7 +608,7 @@ impl Amf {
             guami: self.config.guami,
             recovery_time: self.recovery_time,
         };
-        let question = |id| nudm::Message::RegisterAmf(sbi::Request { id, operation }).into();
+        let question = |id| Asked::Nudm(nudm::Message::RegisterAmf(sbi::Request { id, operation }));
         self.ask(id, self.config.udm, question, ctx);
     }
 
@@ -625,7 +625,8 @@ impl Amf {
         };
         self.enter(id, Step::AccessData { request, k_gnb }, ctx);
         let operation = GetAccessData { supi };
-        let question = |id| nudm::Message::GetAccessData(sbi::Request { id, operation }).into();
+        let question =
+            |id| Asked::Nudm(nudm::Message::GetAccessData(sbi::Request { id, operation }));
         self.ask(id, self.config.udm, question, ctx);
     }
 
@@ -828,13 +829,13 @@ impl Amf {
         &mut self,
         phone: AmfUeNgapId,
         to: NodeId,
-        question: impl FnOnce(sbi::RequestId) -> Message,
+        question: impl FnOnce(sbi::RequestId) -> Asked,
         ctx: &mut Ctx<'_, Self>,
     ) {
         let id = self.phones.new_question();
-        let message = question(id);
-        ctx.send(to, message.clone());
-        self.phones.ask(phone, Question { id, to, message });
+        let asked = question(id);
+        ctx.send(to, asked.clone().into());
+        self.phones.ask(phone, Question { id, to, asked });
     }
 }
 
