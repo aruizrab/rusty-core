@@ -8,6 +8,11 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- Phones, groups, steps of phones and faults can be [added to a run](docs/control-api.md) of `serve` while it plays,
+  also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
+  run repeats it.
+- A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+
 ## [0.3.0] - 2026-12-28
 
 Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real
@@ -48,9 +53,9 @@ Everything that is new or different:
   stopped. `fork` does so as a new run, whose dataset names its parent. See
   [Playing](docs/playing.md).
 - The new command `serve` offers runs to other programs over gRPC and REST: they start a scenario,
-  play, pause and step through it, save, restore and fork it, add phones and faults to it, and
-  read its state and events while it runs. It listens on this machine only, unless it has a TLS
-  certificate, and every call needs a token. See
+  play, pause and step through it, save, restore and fork it, and read its state and events while
+  it runs. It listens on this machine only, unless it has a TLS certificate, and every call needs
+  a token. See
   [The control API](docs/control-api.md).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge of 5G-AKA in
