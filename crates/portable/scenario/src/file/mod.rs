@@ -370,7 +370,8 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
     formats
 }
 
-/// Reads a scenario, or says what has to change in one of an older format.
+/// Reads a scenario, or says what has to change in one of an older format, also if only its
+/// `format` is new.
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
     let file = read::<File>(yaml);
     match file {

@@ -242,3 +242,48 @@ fn a_new_file_with_the_old_format_number_hears_about_the_number_only() {
     let yaml = yaml.replace("format: 2", "format: 1");
     assert_eq!(problems(&yaml).len(), 1);
 }
+
+/// The first message says to write the new number, so the others still have to be there then.
+#[test]
+fn the_places_are_still_named_after_the_number_is_new() {
+    let new = OLD.replace("format: 1", "format: 2");
+    assert_eq!(problems(&new), problems(OLD)[1..]);
+
+    // One after the other, in any order.
+    let (before, rest) = new.split_once("timeline:\n").expect("a timeline");
+    let (_, after) = rest.split_once("capture:").expect("a capture");
+    let without_list = format!("{before}timeline: {{}}\ncapture:{after}");
+    let left = problems(&without_list);
+    assert_eq!(left.len(), problems(&new).len() - 5);
+    assert!(
+        left.iter()
+            .all(|problem| problem.message.contains("rite `"))
+    );
+}
+
+#[test]
+fn sections_that_are_gone_are_named_also_without_anything_in_them() {
+    let yaml = NEW.replace(
+        "nssf: {}, pcf: {}",
+        "nssf: {outages: []}, pcf: {changes: []}",
+    );
+    for format in [1, 2] {
+        let yaml = yaml.replace("format: 2", &format!("format: {format}")) + " {}\nfaults: {}\n";
+        let found = problems(&yaml);
+        let gone: Vec<_> = found.iter().map(|problem| &*problem.message).collect();
+        let expected = [
+            "`outages` is gone. Remove it",
+            "`changes` is gone. Remove it",
+            "`faults` is gone. Remove it",
+        ];
+        assert_eq!(gone[gone.len() - 3..], expected, "{found:?}");
+        assert_eq!(gone.len(), if format == 1 { 4 } else { 3 });
+    }
+}
+
+/// A file of this format has problems of its own.
+#[test]
+fn a_new_file_hears_what_is_wrong_in_it() {
+    let found = problems(&format!("{NEW}  a: {{at: 1s, who: one, do: dance}}\n"));
+    assert!(found[0].message.contains("dance"), "{found:?}");
+}

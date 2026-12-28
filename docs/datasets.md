@@ -124,7 +124,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
-| `step` | A [step](scenarios.md#steps) of the scenario begins, is undone or never begins | None |
+| `step` | A [step](scenarios.md#steps) of the scenario begins, is undone or never begins, or one with `fault: false` struck a message or node | None if it struck nothing, otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is

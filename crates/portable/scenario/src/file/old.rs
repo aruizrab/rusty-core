@@ -2,82 +2,127 @@
 //! This reads just enough of them to say what to write instead.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::time::Duration;
 
-use serde::Deserialize;
-use serde_json::{Map, Value};
-use serde_saphyr::Spanned;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
+use serde_saphyr::{Location, Spanned};
 
 use super::{FORMAT, Problems, Time, read};
 use crate::{Name, Problem};
 
-#[derive(Deserialize)]
-struct AnyFormat {
-    format: Spanned<u32>,
+/// Any YAML, with the place of everything in it. A type for each section would make the program for
+/// browsers larger.
+enum Yaml {
+    Map(BTreeMap<String, Spanned<Self>>),
+    List(Vec<Spanned<Self>>),
+    /// A text, a number, `true`, `false` or nothing.
+    Plain(Value),
 }
 
-/// What format 2 has somewhere else.
-#[derive(Deserialize)]
-struct Old {
-    #[serde(default)]
-    network: Network,
-    #[serde(default)]
-    groups: BTreeMap<String, Group>,
-    #[serde(default)]
-    timeline: Option<Spanned<Vec<Entry>>>,
-    #[serde(default)]
-    faults: BTreeMap<String, Entry>,
-}
-
-type Entry = Spanned<Map<String, Value>>;
-
-#[derive(Default, Deserialize)]
-struct Network {
-    #[serde(default)]
-    nssf: Nssf,
-    #[serde(default)]
-    pcf: Pcf,
-}
-
-#[derive(Default, Deserialize)]
-struct Nssf {
-    #[serde(default)]
-    outages: Vec<Entry>,
-}
-
-#[derive(Default, Deserialize)]
-struct Pcf {
-    #[serde(default)]
-    changes: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-struct Group {
-    #[serde(default)]
-    arrival: Option<Entry>,
-}
-
-/// What to change in a file of another format. `None` if it has this one, or none at all.
-pub(super) fn problems(yaml: &str) -> Option<Vec<Problem>> {
-    let AnyFormat { format } = read(yaml).ok()?;
-    let found = format.value;
-    if found == FORMAT {
-        return None;
+impl Yaml {
+    fn get(&self, key: &str) -> Option<&Spanned<Self>> {
+        match self {
+            Self::Map(map) => map.get(key),
+            Self::List(_) | Self::Plain(_) => None,
+        }
     }
+
+    /// What it has under each key. Nothing if it is no map.
+    fn entries(&self) -> impl Iterator<Item = (&String, &Spanned<Self>)> {
+        let map = match self {
+            Self::Map(map) => Some(map),
+            Self::List(_) | Self::Plain(_) => None,
+        };
+        map.into_iter().flatten()
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Map(map) => map.is_empty(),
+            Self::List(list) => list.is_empty(),
+            Self::Plain(value) => value.is_null(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Yaml {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Any;
+        impl<'de> Visitor<'de> for Any {
+            type Value = Yaml;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any YAML")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Yaml, A::Error> {
+                let mut found = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry()? {
+                    found.insert(key, value);
+                }
+                Ok(Yaml::Map(found))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Yaml, A::Error> {
+                let mut found = Vec::new();
+                while let Some(value) = list.next_element()? {
+                    found.push(value);
+                }
+                Ok(Yaml::List(found))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Yaml, E> {
+                Ok(Yaml::Plain(value.into()))
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Yaml, E> {
+                Ok(Yaml::Plain(value.into()))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Yaml, E> {
+                Ok(Yaml::Plain(value.into()))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Yaml, E> {
+                Ok(Yaml::Plain(value.into()))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Yaml, E> {
+                Ok(Yaml::Plain(value.into()))
+            }
+
+            fn visit_unit<E>(self) -> Result<Yaml, E> {
+                Ok(Yaml::Plain(Value::Null))
+            }
+        }
+        deserializer.deserialize_any(Any)
+    }
+}
+
+/// What to change in a file of another format, or in one that only says that it has this one.
+/// `None` if nothing in it looks like another format.
+pub(super) fn problems(yaml: &str) -> Option<Vec<Problem>> {
+    let file: Yaml = read(yaml).ok()?;
+    let format = file.get("format")?;
+    let Yaml::Plain(Value::Number(found)) = &format.value else {
+        return None;
+    };
     let mut problems = Problems::default();
-    if found == 1 {
+    let is_new = found.as_u64() == Some(FORMAT.into());
+    if found.as_u64() == Some(1) {
         let message = "format 1 is not supported any more. Everything that happens is now a step \
                        with a name in `timeline`. Write `format: 2` here, and change what else is \
                        listed";
         problems.add(format.referenced, message.to_owned());
-        if let Ok(old) = read::<Old>(yaml) {
-            old.say_what_to_change(&mut problems);
-        }
-    } else {
+    } else if !is_new {
         let message =
             format!("format {found} is not supported, this version reads format {FORMAT}");
         problems.add(format.referenced, message);
+        return problems.into_result().err();
     }
+    say_what_to_change(&file, &mut problems);
     problems.into_result().err()
 }
 
@@ -88,7 +133,7 @@ struct Written {
 }
 
 impl Written {
-    fn new(name: String, at: Option<&Value>, who: String, action: &str) -> Self {
+    fn new(name: String, at: Option<&Spanned<Yaml>>, who: String, action: &str) -> Self {
         let at = at.map_or_else(|| "0s".to_owned(), text);
         let keys = [("at", at), ("who", who), ("do", action.to_owned())];
         Self {
@@ -102,16 +147,16 @@ impl Written {
     }
 
     /// Adds these keys as they are, if they are there.
-    fn keep(&mut self, from: &Map<String, Value>, keys: &[&'static str]) {
+    fn keep(&mut self, from: &Yaml, keys: &[&'static str]) {
         for key in keys {
-            self.add(key, from.get(*key).map(text));
+            self.add(key, from.get(key).map(text));
         }
     }
 }
 
 /// `{name: {key: value, …}}` without the outer braces.
-impl std::fmt::Display for Written {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Written {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.name, in_braces(&self.keys))
     }
 }
@@ -141,66 +186,80 @@ impl Names {
     }
 }
 
-impl Old {
-    fn say_what_to_change(&self, problems: &mut Problems) {
-        let mut names = Names::default();
-        // Faults have names already, so they keep them.
-        for (name, fault) in &self.faults {
-            let step = of_fault(names.take(name), &fault.value);
-            let message = format!("a fault is a step like others. In `timeline`, write `{step}`");
-            problems.add(fault.referenced, message);
+fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
+    let mut names = Names::default();
+    let mut remove = |at: Location, key: &str| {
+        problems.add(at, format!("`{key}` is gone. Remove it"));
+    };
+    // Faults have names already, so they keep them.
+    let faults = file.get("faults");
+    if let Some(faults) = faults.filter(|faults| faults.value.is_empty()) {
+        remove(faults.referenced, "faults");
+    }
+    let network = file.get("network");
+    let settings = [
+        ("nssf", "outages", "withdraw_slice"),
+        ("pcf", "changes", "change_policy"),
+    ];
+    let settings = settings.map(|(function, key, action)| {
+        let entries = network.and_then(|network| network.value.get(function)?.value.get(key));
+        (function, key, action, entries)
+    });
+    for (_, key, _, entries) in settings {
+        if let Some(entries) = entries.filter(|entries| entries.value.is_empty()) {
+            remove(entries.referenced, key);
         }
-        if let Some(timeline) = &self.timeline {
-            say_steps(timeline, &mut names, problems);
+    }
+
+    let faults = faults.into_iter().flat_map(|faults| faults.value.entries());
+    for (name, fault) in faults {
+        let step = of_fault(names.take(name), &fault.value);
+        let message = format!("a fault is a step like others. In `timeline`, write `{step}`");
+        problems.add(fault.referenced, message);
+    }
+    if let Some(timeline) = file.get("timeline")
+        && let Yaml::List(steps) = &timeline.value
+    {
+        if steps.is_empty() {
+            let message =
+                "`timeline` is not a list any more. Write `timeline: {}` if nothing happens";
+            problems.add(timeline.referenced, message.to_owned());
         }
-        for (name, group) in &self.groups {
-            if let Some(arrival) = &group.arrival {
-                let step = of_arrival(
-                    names.take(&format!("{name}-register")),
-                    name,
-                    &arrival.value,
-                );
-                let message = format!(
-                    "a group registers in a step. Remove `arrival`, and in `timeline`, write \
-                     `{step}`"
-                );
-                problems.add(arrival.referenced, message);
-            }
+        say_steps(steps, &mut names, problems);
+    }
+    let groups = file.get("groups").into_iter();
+    for (name, group) in groups.flat_map(|groups| groups.value.entries()) {
+        if let Some(arrival) = group.value.get("arrival") {
+            let step = names.take(&format!("{name}-register"));
+            let step = of_arrival(step, name, &arrival.value);
+            let message = format!(
+                "a group registers in a step. Remove `arrival`, and in `timeline`, write `{step}`"
+            );
+            problems.add(arrival.referenced, message);
         }
-        let settings = [
-            (
-                &self.network.nssf.outages,
-                "nssf",
-                "outages",
-                "withdraw_slice",
-            ),
-            (&self.network.pcf.changes, "pcf", "changes", "change_policy"),
-        ];
-        for (entries, function, key, action) in settings {
-            for entry in entries {
-                let name = names.take(action);
-                let step = of_setting(name, function, action, &entry.value);
-                let message = format!(
-                    "this is a step now. Remove `{key}`, so that `{function}: {{}}` is left, and \
-                     in `timeline`, write `{step}`"
-                );
-                problems.add(entry.referenced, message);
-            }
+    }
+    for (function, key, action, entries) in settings {
+        let Some(Yaml::List(entries)) = entries.map(|entries| &entries.value) else {
+            continue;
+        };
+        for entry in entries {
+            let step = of_setting(names.take(action), function, action, &entry.value);
+            let message = format!(
+                "this is a step now. Remove `{key}`, so that `{function}: {{}}` is left, and in \
+                 `timeline`, write `{step}`"
+            );
+            problems.add(entry.referenced, message);
         }
     }
 }
 
-fn say_steps(timeline: &Spanned<Vec<Entry>>, names: &mut Names, problems: &mut Problems) {
-    if timeline.value.is_empty() {
-        let message = "`timeline` is not a list any more. Write `timeline: {}` if nothing happens";
-        problems.add(timeline.referenced, message.to_owned());
-    }
+fn say_steps(steps: &[Spanned<Yaml>], names: &mut Names, problems: &mut Problems) {
     let mut of_phones = BTreeMap::<String, usize>::new();
-    for step in &timeline.value {
+    for step in steps {
         *of_phones.entry(who(&step.value)).or_default() += 1;
     }
     let mut so_far = BTreeMap::<String, usize>::new();
-    for step in &timeline.value {
+    for step in steps {
         let who = who(&step.value);
         // The number keeps the order of steps at the same moment.
         let number = so_far.entry(who.clone()).or_default();
@@ -223,11 +282,11 @@ fn say_steps(timeline: &Spanned<Vec<Entry>>, names: &mut Names, problems: &mut P
     }
 }
 
-fn who(step: &Map<String, Value>) -> String {
+fn who(step: &Yaml) -> String {
     step.get("phone").map_or_default(text)
 }
 
-fn of_fault(name: String, fault: &Map<String, Value>) -> Written {
+fn of_fault(name: String, fault: &Yaml) -> Written {
     let action = fault.get("do").map_or_default(text);
     let who = fault.get("node").map_or_else(
         || {
@@ -242,7 +301,7 @@ fn of_fault(name: String, fault: &Map<String, Value>) -> Written {
     step
 }
 
-fn of_arrival(name: String, group: &str, arrival: &Map<String, Value>) -> Written {
+fn of_arrival(name: String, group: &str, arrival: &Yaml) -> Written {
     let at = arrival.get("start");
     let mut step = Written::new(name, at, group.to_owned(), "register");
     let not_zero = |key| {
@@ -254,7 +313,7 @@ fn of_arrival(name: String, group: &str, arrival: &Map<String, Value>) -> Writte
     step
 }
 
-fn of_setting(name: String, who: &str, action: &str, setting: &Map<String, Value>) -> Written {
+fn of_setting(name: String, who: &str, action: &str, setting: &Yaml) -> Written {
     let from = setting.get("from");
     let mut step = Written::new(name, from, who.to_owned(), action);
     let until = setting.get("until").and_then(time);
@@ -266,8 +325,11 @@ fn of_setting(name: String, who: &str, action: &str, setting: &Map<String, Value
     step
 }
 
-fn time(value: &Value) -> Option<Duration> {
-    let Time(time) = value.as_str()?.to_owned().try_into().ok()?;
+fn time(value: &Spanned<Yaml>) -> Option<Duration> {
+    let Yaml::Plain(Value::String(text)) = &value.value else {
+        return None;
+    };
+    let Time(time) = text.clone().try_into().ok()?;
     Some(time)
 }
 
@@ -288,9 +350,9 @@ fn in_units(time: Duration) -> String {
 }
 
 /// A value in YAML, in quotes if it would mean something else without.
-fn text(value: &Value) -> String {
-    match value {
-        Value::String(text) => {
+fn text(value: &Spanned<Yaml>) -> String {
+    match &value.value {
+        Yaml::Plain(Value::String(text)) => {
             let is_word = |octet: u8| octet.is_ascii_alphanumeric() || b"-_.".contains(&octet);
             let is_plain = text.starts_with(|first: char| first.is_ascii_alphanumeric())
                 && text.bytes().all(is_word)
@@ -300,13 +362,14 @@ fn text(value: &Value) -> String {
             if is_plain {
                 text.clone()
             } else {
-                value.to_string()
+                Value::from(&**text).to_string()
             }
         }
-        Value::Array(values) => {
+        Yaml::Plain(value) => value.to_string(),
+        Yaml::List(values) => {
             let values = values.iter().map(text);
             format!("[{}]", values.collect::<Vec<_>>().join(", "))
         }
-        value => value.to_string(),
+        Yaml::Map(_) => "{}".to_owned(),
     }
 }

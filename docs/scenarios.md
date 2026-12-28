@@ -29,8 +29,8 @@ A run fails if, at the end:
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
 
-With [faults](#faults), nobody can say what should happen. So the run succeeds even then,
-and its last line names what would be wrong without faults.
+With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
+succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
@@ -420,7 +420,9 @@ If `who` is a group, each of its phones does the step. Without another key, all 
 | `gap` | They do it one after the other, in the order of their numbers, with this time in between |
 | `over` | Each does it at a random time of its own, before this much has passed. The seed decides |
 
-`gap` and `over` exclude each other, and the last phone has to be done before the end of the run.
+`gap` and `over` exclude each other, and the last phone has to be done before the end of the run. If the phones
+[misbehave](#misbehaving-phones) again and again with `every`, neither `over` nor the whole queue of `gap` may take longer
+than that, so that rounds do not overlap.
 
 ### Misbehaving phones
 
@@ -762,7 +764,8 @@ short:
 | `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
 
 Steps at the same moment were in the order of the list and are now in that of their names. A recorded run has other
-bytes than before, because the steps have events of their own.
+bytes than before, because the steps have events of their own. With `over`, the phones also register at other random times
+than with `pattern: random`, although the time in which they do is the same.
 
 ## Protection of signaling
 
