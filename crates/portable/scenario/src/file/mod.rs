@@ -14,14 +14,15 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, faults::DATA_NETWORK,
-    groups::LAST_ANSWERS,
+    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, events::TIMELINE,
+    faults::DATA_NETWORK, groups::LAST_ANSWERS,
 };
 
 mod groups;
 mod old;
 mod order;
 mod radio;
+mod start;
 mod timeline;
 mod values;
 
@@ -42,8 +43,6 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
     Err(_) => panic!("1 is a valid number"),
 };
 
-/// What the recording calls the one who tells the others what to do.
-const TIMELINE: &str = "timeline";
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 /// Our choice. With less, the phone could be let go while the core still answers it.

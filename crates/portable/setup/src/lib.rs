@@ -15,6 +15,7 @@
 
 mod antennas;
 mod between;
+mod changes;
 mod ciphering;
 mod core;
 mod faults;
@@ -22,11 +23,13 @@ mod home_network;
 mod keys;
 mod live;
 mod measurements;
+mod names;
 mod nodes;
 mod simulation;
 mod subscribers;
 mod timeline;
 mod user_plane;
+mod waiting;
 
 pub use antennas::{Antenna, Reach, antennas};
 pub use between::Between;

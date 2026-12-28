@@ -16,15 +16,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+mod events;
 mod faults;
 mod file;
 mod groups;
 mod live;
 mod radio;
 mod server;
+mod start;
 mod timeline;
 mod traffic;
 
+pub use events::{
+    EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
+};
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use groups::Group;
 pub use live::{
@@ -33,6 +38,7 @@ pub use live::{
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
+pub use start::{Anchor, Span, Start, When};
 pub use timeline::{NamedStep, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
 pub use traffic::{Device, GroupTraffic, Timing, Traffic};
 

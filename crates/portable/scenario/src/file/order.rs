@@ -7,14 +7,18 @@ use rusty_core_types::PduSessionId;
 use serde_saphyr::Location;
 
 use super::DEFAULT_SESSION;
+use super::start::Window;
 use super::timeline::{ActionWord, StepFile};
 use crate::{Name, Spread};
+
+/// A step with its place among those at the same moment, and when it can begin.
+pub(super) type Timed<'a> = (usize, &'a StepFile, Window);
 
 /// A step of one phone, or of all phones of a group.
 pub(super) struct Planned<'a> {
     step: &'a StepFile,
-    /// Its place among the names of all steps.
-    number: usize,
+    /// Which of the steps at one moment goes first.
+    rank: usize,
     /// The first and the last moment at which it can happen.
     first: Duration,
     last: Duration,
@@ -23,13 +27,7 @@ pub(super) struct Planned<'a> {
 impl<'a> Planned<'a> {
     /// `position` is the one of the phone, from 0, if this is a step of its group and only this
     /// phone matters. `count` says how many do the step.
-    pub(super) fn new(
-        step: &'a StepFile,
-        number: usize,
-        position: Option<u32>,
-        count: u32,
-    ) -> Self {
-        let at = step.at.value.0;
+    pub(super) fn new((rank, step, window): Timed<'a>, position: Option<u32>, count: u32) -> Self {
         let spread = step.spread();
         let (first, last) = match (spread, position) {
             (Spread::Gap(gap), Some(position)) => {
@@ -40,9 +38,13 @@ impl<'a> Planned<'a> {
         };
         Self {
             step,
-            number,
-            first: at.saturating_add(first),
-            last: at.saturating_add(last),
+            rank,
+            first: window.first.saturating_add(first),
+            last: if window.is_open {
+                Duration::MAX
+            } else {
+                window.last.saturating_add(last)
+            },
         }
     }
 }
@@ -66,7 +68,7 @@ pub(super) fn check(
     mut steps: Vec<Planned<'_>>,
     opens_by_itself: bool,
 ) -> Vec<(Location, String)> {
-    steps.sort_by_key(|step| (step.first, step.number));
+    steps.sort_by_key(|step| (step.first, step.rank));
     let mut possible = Possible::default();
     let mut found = Vec::new();
     // Until when an earlier step that takes some time can still happen.

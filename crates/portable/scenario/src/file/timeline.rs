@@ -11,7 +11,8 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
-use super::order::{self, Planned};
+use super::order::{self, Planned, Timed};
+use super::start::{SpanFile, WhenFile, Window};
 use super::values::{FiveQiNumber, Rate, TacText};
 use super::{
     DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, no_gnb, present,
@@ -20,6 +21,7 @@ use super::{
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
     OpenSession, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
+    events::Kind,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
@@ -30,9 +32,41 @@ const ONLY_ONCE: Duration = Duration::from_millis(100);
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StepFile {
-    /// Virtual time since the start of the run, such as "250ms".
-    #[schemars(with = "Time")]
-    pub(super) at: Spanned<Time>,
+    /// It begins at this time since the start of the run, such as "250ms", or at a random one in a
+    /// range.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SpanFile", transform = without_default)]
+    pub(super) at: Option<Spanned<SpanFile>>,
+    /// It begins when this other step is over: all of the time that the file gives that one has
+    /// passed.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) after: Option<Spanned<Name>>,
+    /// It begins when this other step begins.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) with: Option<Spanned<Name>>,
+    /// Everybody who did this other step does this one too, each when their own part of that is
+    /// over.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    pub(super) each_after: Option<Spanned<Name>>,
+    /// It begins when this happens. It looks from the start of the run, or from when `at`, `after`
+    /// or `with` says.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "WhenFile", transform = without_default)]
+    pub(super) when: Option<Spanned<WhenFile>>,
+    /// It begins this much later than the other keys say, or a random time in a range.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "SpanFile", transform = without_default)]
+    pub(super) wait: Option<Spanned<SpanFile>>,
+    /// How long it waits for what `when` says. Until the end of the run if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) within: Option<Spanned<Time>>,
+    /// Whether it is fine if it never begins, because what it waits for does not happen.
+    #[serde(default)]
+    pub(super) optional: bool,
     /// Who does it, or to whom it happens: a phone, a group of phones, a gNB or a core function
     /// by its name, or for `drop`, `delay`, `change` and `duplicate` a link.
     #[schemars(with = "Who")]
@@ -42,10 +76,10 @@ pub(super) struct StepFile {
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
     /// After how long it is undone: messages are safe again, a slice comes back, or a policy
-    /// ends. Until the end of the run if absent.
+    /// ends. It can be a range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
-    #[schemars(with = "Time", transform = without_default)]
-    lasts: Option<Spanned<Time>>,
+    #[schemars(with = "SpanFile", transform = without_default)]
+    pub(super) lasts: Option<Spanned<SpanFile>>,
     /// Whether it counts as a fault, so that the recording marks what follows from it. If absent,
     /// that depends on what it does.
     #[serde(default, deserialize_with = "present")]
@@ -287,15 +321,6 @@ impl ActionWord {
     }
 }
 
-/// The kinds of nodes, as far as interfaces tell them apart.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Phone,
-    Gnb,
-    /// By its name.
-    Other(&'static str),
-}
-
 /// Between which nodes an interface is. On the SBI, everyone talks to everyone.
 fn ends(interface: FaultInterface) -> &'static [Kind] {
     use Kind::{Gnb, Other, Phone};
@@ -354,26 +379,16 @@ impl StepFile {
         matches!(self.word().is_for(), For::Links | For::Nodes | For::Gnbs)
     }
 
-    /// When it is undone, or the end of time.
-    fn end(&self) -> Duration {
-        let lasts = time(self.lasts.as_ref()).unwrap_or(Duration::MAX);
-        self.at.value.0.saturating_add(lasts)
+    /// Whether it goes on until the run ends, so that it is never over.
+    pub(super) const fn goes_on(&self) -> bool {
+        self.every.is_some() && self.times.is_none()
     }
 
-    /// Whether both are there at the same moment at some time.
-    fn overlaps(&self, other: &Self) -> bool {
-        self.at.value.0 < other.end() && other.at.value.0 < self.end()
-    }
-
-    /// Whether there is a tracking area in which both apply.
-    fn shares_areas_with(&self, other: &Self) -> bool {
-        match (&self.tracking_areas, &other.tracking_areas) {
-            (Some(own), Some(others)) => {
-                let mut own = own.value.iter();
-                own.any(|area| others.value.iter().any(|other| other.value == area.value))
-            }
-            _ => true,
-        }
+    /// How much later than the first round the last one begins, if there is a last one.
+    pub(super) fn rounds(&self) -> Duration {
+        let every = time(self.every.as_ref()).unwrap_or_default();
+        let times = self.times.as_ref().map_or(1, |times| times.value);
+        every.saturating_mul(times.saturating_sub(1))
     }
 
     /// Reports the keys that mean nothing in this step or are missing.
@@ -503,8 +518,13 @@ impl StepFile {
 
     /// Reports numbers with which the step, or the key itself, would never do anything.
     fn check_numbers(&self, problems: &mut Problems) {
+        if let Some(lasts) = self.lasts.as_ref()
+            && lasts.value.span().from.is_zero()
+        {
+            let message = "`for` has to be more than zero".to_owned();
+            problems.add(lasts.referenced, message);
+        }
         for (key, found) in [
-            ("for", &self.lasts),
             ("gap", &self.gap),
             ("over", &self.over),
             ("every", &self.every),
@@ -541,11 +561,24 @@ impl StepFile {
     }
 
     /// Reports times with which not all of `count` phones do it during the run, or not in turns.
-    fn check_spread(&self, count: u32, stop: Duration, problems: &mut Problems) {
+    fn check_spread(
+        &self,
+        count: u32,
+        window: Option<Window>,
+        stop: Duration,
+        problems: &mut Problems,
+    ) {
         let longest = self.spread().longest(count);
-        if self.at.value.0 < stop && self.at.value.0.saturating_add(longest) >= stop {
-            let message = "the run stops before all of these phones have done this".to_owned();
-            problems.add(self.at.referenced, message);
+        if let Some(window) = window
+            && window.last < stop
+            && window.last.saturating_add(longest) >= stop
+        {
+            let message = if window.is_certain() {
+                "the run stops before all of these phones have done this"
+            } else {
+                "the run can stop before all of these phones have done this"
+            };
+            problems.add(self.start_place(), message.to_owned());
         }
         let repeats = self.times.as_ref().is_none_or(|times| times.value > 1);
         let (key, whole) = match self.spread() {
@@ -608,7 +641,9 @@ impl StepFile {
             ActionWord::Duplicate => Some(MessageEffect::Duplicate(by.unwrap_or_default())),
             _ => None,
         };
-        let (at, lasts) = (self.at.value.0, time(self.lasts.as_ref()));
+        let start = self.start();
+        let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
+        let optional = self.optional;
         let fault = self.fault.unwrap_or_else(|| word.is_fault());
         let slice = self.slice.as_ref().map(|slice| slice.value);
         let what = match word.is_for() {
@@ -648,9 +683,10 @@ impl StepFile {
             }),
         };
         Some(Step {
-            at,
+            start,
             lasts,
             fault,
+            optional,
             what,
         })
     }
@@ -658,12 +694,12 @@ impl StepFile {
 
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
-        for step in self.timeline.values() {
-            if step.at.value.0 >= self.stop.at.0 {
-                problems.add(
-                    step.at.referenced,
-                    "this step never happens, because the run stops first".to_owned(),
-                );
+        self.check_starts(problems);
+        let windows = self.windows();
+        for (name, step) in &self.timeline {
+            let window = windows.get(name).copied();
+            if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
+                problems.add(step.start_place(), message.to_owned());
             }
             step.check_keys(problems);
             step.check_numbers(problems);
@@ -674,23 +710,30 @@ impl File {
             self.check_areas(step, problems);
             if let Some(who) = step.phones() {
                 let count = self.groups.get(who).map_or(1, |group| group.count.value);
-                step.check_spread(count, self.stop.at.0, problems);
-                self.check_waits(step, who, count, problems);
+                step.check_spread(count, window, self.stop.at.0, problems);
+                if let Some(window) = window {
+                    self.check_waits(step, who, (count, window), problems);
+                }
             }
         }
-        self.check_slices_taken_twice(problems);
-        self.check_order(problems);
+        self.check_order(&windows, problems);
     }
 
     /// Reports phones that would open their data session or send traffic too late.
-    fn check_waits(&self, step: &StepFile, who: &Name, count: u32, problems: &mut Problems) {
+    fn check_waits(
+        &self,
+        step: &StepFile,
+        who: &Name,
+        (count, window): (u32, Window),
+        problems: &mut Problems,
+    ) {
         let group = self.group_of(who);
         let group = self.groups.get(group.as_ref().unwrap_or(who));
         let wait = group.and_then(|group| Some((group, group.open_session_after.as_ref()?)));
         let Some((group, wait)) = wait.filter(|_| step.word() == ActionWord::Register) else {
             return;
         };
-        let last = step.at.value.0.saturating_add(step.spread().longest(count));
+        let last = window.last.saturating_add(step.spread().longest(count));
         if last >= self.stop.at.0 {
             // This has been reported already.
             return;
@@ -703,7 +746,7 @@ impl File {
         } else {
             return;
         };
-        problems.add(step.at.referenced, message.to_owned());
+        problems.add(step.start_place(), message.to_owned());
     }
 
     /// Reports a step for somebody who does not exist or cannot do it.
@@ -793,7 +836,7 @@ impl File {
         FUNCTIONS.into_iter().chain(nssf).chain(pcf)
     }
 
-    fn kind_of(&self, name: &Name) -> Option<Kind> {
+    pub(super) fn kind_of(&self, name: &Name) -> Option<Kind> {
         if self.gnbs.contains_key(name) {
             return Some(Kind::Gnb);
         }
@@ -837,46 +880,17 @@ impl File {
         );
     }
 
-    /// Reports steps that take the same slice away, or change the same policy, at the same time.
-    fn check_slices_taken_twice(&self, problems: &mut Problems) {
-        let steps = self.timeline.values();
-        let of_slices = steps.filter_map(|step| Some((step, step.slice.as_ref()?)));
-        let mut of_slices: Vec<_> = of_slices
-            .filter(|(step, _)| matches!(step.word().is_for(), For::Function(_)))
-            .collect();
-        of_slices.sort_by_key(|(_, slice)| (slice.referenced.line(), slice.referenced.column()));
-        for (number, (step, slice)) in of_slices.iter().enumerate() {
-            let word = step.word();
-            let mut earlier = of_slices.iter().take(number);
-            let other = earlier.find(|(other, other_slice)| {
-                other.word() == word
-                    && other_slice.value == slice.value
-                    && other.shares_areas_with(step)
-                    && other.overlaps(step)
-            });
-            if let Some((_, other)) = other {
-                let (slice_id, line) = (slice.value, other.referenced.line());
-                let message = if word == ActionWord::WithdrawSlice {
-                    format!(
-                        "slice {slice_id} is already away then, because of the step on line {line}"
-                    )
-                } else {
-                    format!(
-                        "slice {slice_id} has another change at that time already, on line {line}"
-                    )
-                };
-                problems.add(slice.referenced, message);
-            }
-        }
-    }
-
     /// Reports what a phone cannot do because of its steps before that, such as to leave a
     /// network in which it is not.
-    fn check_order(&self, problems: &mut Problems) {
-        let mut by_who = BTreeMap::<&Name, Vec<(usize, &StepFile)>>::new();
-        for (number, step) in self.timeline.values().enumerate() {
-            if let Some(who) = step.phones() {
-                by_who.entry(who).or_default().push((number, step));
+    fn check_order(&self, windows: &BTreeMap<&Name, Window>, problems: &mut Problems) {
+        let mut by_who = BTreeMap::<&Name, Vec<Timed<'_>>>::new();
+        let steps: Vec<_> = self.timeline.iter().collect();
+        for (rank, number) in self.in_order().into_iter().enumerate() {
+            let (name, step) = steps[number];
+            if let Some(who) = step.phones()
+                && let Some(window) = windows.get(name).copied()
+            {
+                by_who.entry(who).or_default().push((rank, step, window));
             }
         }
         // By their place, because a step of a group can be wrong for several who have steps of
@@ -911,12 +925,12 @@ impl File {
     }
 }
 
-/// Steps with their numbers, see [`Planned::new`].
+/// Steps with their places and times, see [`Planned::new`].
 fn planned<'a>(
-    steps: &'a [(usize, &'a StepFile)],
+    steps: &'a [Timed<'a>],
     position: Option<u32>,
     count: u32,
 ) -> impl Iterator<Item = Planned<'a>> {
     let steps = steps.iter();
-    steps.map(move |(number, step)| Planned::new(step, *number, position, count))
+    steps.map(move |step| Planned::new(*step, position, count))
 }

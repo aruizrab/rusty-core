@@ -230,7 +230,7 @@ impl Plan<'_> {
         sim: &Sim<AnyNode, Between>,
         find: impl Fn(&Name) -> Result<NodeId, SetupError>,
     ) -> Result<(), SetupError> {
-        let at = Time::ZERO.after(step.at);
+        let at = Time::ZERO.after(step.planned());
         let turn = match step.what {
             What::Messages(_) if at == Time::ZERO => Turn::LinksAtStart,
             _ => Turn::Begun,
@@ -248,7 +248,7 @@ impl Plan<'_> {
         // Also for associations that other steps cut at the same time.
         let cut = |gnb, happens: &mut dyn FnMut(Happens)| {
             let restarts = |other: &Step| {
-                other.at == step.at
+                other.planned() == step.planned()
                     && matches!(&other.what, What::Restart(node) if find(node) == Ok(AMF))
             };
             let tells_amf = !self.scenario.timeline.values().any(restarts);
@@ -327,7 +327,7 @@ impl Plan<'_> {
     fn changes_at(&self, at: std::time::Duration, change: &PolicyChange) -> bool {
         let mut steps = self.scenario.timeline.values();
         steps.any(|step| {
-            step.at == at
+            step.planned() == at
                 && matches!(&step.what, What::ChangePolicy(other) if other.slice == change.slice)
         })
     }

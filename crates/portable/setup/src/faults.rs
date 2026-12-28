@@ -70,7 +70,7 @@ impl Faults {
                 continue;
             };
             let end = step.end().unwrap_or(scenario.stop.at);
-            let time = [step.at, end.min(scenario.stop.at)].map(|at| Time::ZERO.after(at));
+            let time = [step.planned(), end.min(scenario.stop.at)].map(|at| Time::ZERO.after(at));
             let ends = [&fault.from, &fault.to];
             let [from, to] = ends.map(|end| end.as_ref().map(&find).transpose());
             let random = random_streams(scenario.seed, name);

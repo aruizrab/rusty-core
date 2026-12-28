@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_scenario::{PolicyChange, Problem, Scenario, What};
+use rusty_core_scenario::{Anchor, PolicyChange, Problem, Scenario, Span, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/policy-changes.yaml");
 
@@ -59,7 +59,8 @@ fn reads_changes() {
     assert!(scenario.network.pcf.is_some());
     let step = &scenario.timeline["limit"];
     let millis = Duration::from_millis;
-    assert_eq!((step.at, step.lasts), (millis(3500), Some(millis(4000))));
+    assert_eq!(step.start.from, Anchor::At(Span::fixed(millis(3500))));
+    assert_eq!(step.lasts, Some(Span::fixed(millis(4000))));
     assert!(!step.fault);
     let change = change(&scenario, "limit");
     assert_eq!(change.slice, "2".parse().unwrap());
@@ -115,7 +116,6 @@ fn rejects_changes_that_make_no_sense() {
     let known = "5, 6, 7, 8, 9, 10, 69, 70, 79, 80";
     let guaranteed =
         |number| format!("no 5QI {number} without a guaranteed rate, expected one of {known}");
-    let twice = "slice 2 has another change at that time already, on line 38";
     let nothing = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
     for (steps, word, message) in [
         (
@@ -141,31 +141,23 @@ fn rejects_changes_that_make_no_sense() {
             "[",
             "`tracking_areas` only belongs to `withdraw_slice`",
         ),
-        (
-            &[
-                "slice: 2, at: 1s, five_qi: 5",
-                "slice: 2, at: 2s, uplink: 1Mbps",
-            ],
-            "2, at: 2s",
-            twice,
-        ),
-        (
-            &[
-                "slice: 2, at: 2s, five_qi: 5",
-                "slice: 2, at: 1s, for: 2s, five_qi: 6",
-            ],
-            "2, at: 1s",
-            twice,
-        ),
     ] {
         rejects(&with(steps), word, message);
     }
 }
 
 #[test]
-fn changes_that_do_not_meet_are_fine() {
+fn a_policy_can_change_several_times() {
     for steps in [
         &[][..],
+        &[
+            "slice: 2, at: 1s, five_qi: 5",
+            "slice: 2, at: 2s, uplink: 1Mbps",
+        ],
+        &[
+            "slice: 2, at: 2s, five_qi: 5",
+            "slice: 2, at: 1s, for: 2s, five_qi: 6",
+        ],
         &[
             "slice: 2, at: 1s, for: 2s, five_qi: 5",
             "slice: 2, at: 3s, five_qi: 6",

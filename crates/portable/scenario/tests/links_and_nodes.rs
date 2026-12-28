@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{FaultInterface, MessageEffect, Name, Problem, Scenario, Step, What};
+use rusty_core_scenario::{
+    Anchor, FaultInterface, MessageEffect, Name, Problem, Scenario, Span, Step, What,
+};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/two-groups.yaml");
 
@@ -66,7 +68,8 @@ fn reads_steps_for_links() {
         .collect();
     let second = Duration::from_secs;
 
-    assert_eq!((found[0].at, found[0].lasts), (second(1), None));
+    assert_eq!(found[0].start.from, Anchor::At(Span::fixed(second(1))));
+    assert_eq!(found[0].lasts, None);
     assert_eq!((found[0].end(), found[0].fault), (None, true));
     let a = messages[0];
     assert_eq!(a.effect, MessageEffect::Drop);
@@ -83,7 +86,7 @@ fn reads_steps_for_links() {
     assert_eq!((b.chance, b.skip, b.count), (5, Some(3), Some(4)));
 
     // It may last longer than the run.
-    assert_eq!(found[2].lasts, Some(second(1000)));
+    assert_eq!(found[2].lasts, Some(Span::fixed(second(1000))));
     assert!(!found[2].fault);
     assert_eq!(messages[2].effect, MessageEffect::Change);
 

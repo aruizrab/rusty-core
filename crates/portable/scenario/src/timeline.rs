@@ -8,28 +8,27 @@ use rusty_core_types::{Snssai, Supi, Tac};
 use serde::Serialize;
 
 use crate::{
-    Action, Group, MessageFault, Misbehavior, Name, OpenSession, Scenario, SessionType, Traffic,
-    as_nanos, as_nanos_if_there,
+    Action, Group, MessageFault, Misbehavior, Name, OpenSession, Scenario, SessionType, Span,
+    Start, Traffic, as_nanos,
     file::DEFAULT_SESSION,
     groups::{LAST_ANSWERS, is_real, random_time},
+    is_off,
 };
 
 /// Something that happens, under its name in [`Scenario::timeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Step {
-    /// When it begins, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub at: Duration,
+    /// When it begins.
+    pub start: Start,
     /// After how long it is undone. Never if absent.
-    #[serde(
-        rename = "for",
-        serialize_with = "as_nanos_if_there",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub lasts: Option<Duration>,
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub lasts: Option<Span>,
     /// Whether the recording marks what follows from it.
     pub fault: bool,
+    /// Whether it is fine if it never begins.
+    #[serde(skip_serializing_if = "is_off")]
+    pub optional: bool,
     /// What happens, and to whom.
     #[serde(rename = "do")]
     pub what: What,
@@ -131,10 +130,20 @@ pub struct NamedStep {
 }
 
 impl Step {
+    /// TODO(#681): goes away with the engine of #683.
+    #[must_use]
+    pub fn planned(&self) -> Duration {
+        match self.start.from {
+            crate::Anchor::At(at) => at.from,
+            _ => Duration::ZERO,
+        }
+    }
+
     /// When it is undone, as time since the start of the run.
     #[must_use]
     pub fn end(&self) -> Option<Duration> {
-        self.lasts.map(|lasts| self.at.saturating_add(lasts))
+        self.lasts
+            .map(|lasts| self.planned().saturating_add(lasts.from))
     }
 
     /// Whether it gets in the way of nodes that do what they should, so that nobody can say what
@@ -229,7 +238,7 @@ impl<'a> StepsByWho<'a> {
                 steps.entry(who).or_default().push(ByPhones {
                     number,
                     name,
-                    at: step.at,
+                    at: step.planned(),
                     is_for_one: !scenario.groups.contains_key(who),
                     spread: *spread,
                     action,
