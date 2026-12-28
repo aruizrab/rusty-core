@@ -109,7 +109,7 @@ impl Phone {
         self.behave(ctx);
         let last = self.misbehaving.as_ref().and_then(|own| own.last);
         if last == Some(ctx.now()) {
-            self.advance(|phone, state| {
+            self.advance(ctx, |phone, state, ctx| {
                 let known = phone.stop_everything(state, ctx);
                 State::Deregistered(Deregistered {
                     known,
@@ -134,7 +134,7 @@ impl Phone {
         ctx.emit(|| Event::Misbehaves(how));
         if how == Misbehavior::Flood {
             // It leaves its connection for new ones, and does not care for the answers.
-            self.advance(|phone, state| {
+            self.advance(ctx, |phone, state, ctx| {
                 let known = phone.stop_everything(state, ctx);
                 State::Deregistered(Deregistered {
                     known,

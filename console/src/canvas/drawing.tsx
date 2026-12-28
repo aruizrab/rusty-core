@@ -1,4 +1,4 @@
-import { useComputed, useSignal } from "@preact/signals";
+import { useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { causesOf, lostBefore } from "../run/view.ts";
@@ -6,6 +6,7 @@ import { duration, nameOf } from "../text.ts";
 import { Card } from "./card.tsx";
 import { Hand } from "./fingers.ts";
 import { fitWithWords, roomFor, type View, wordsAt } from "./fit.ts";
+import { useFrom } from "./follow.ts";
 import { linesNow, linksOfPhones, strikesNow } from "./lines.ts";
 import { Aside, Away, Coverage, Crowd, Legend } from "./map.tsx";
 import { MarkOf, Now, nameAt, STILL, Struck, Wire } from "./marks.tsx";
@@ -44,16 +45,16 @@ export function NetworkCanvas({ play, phone, onFollow, chosen, onChoose, onProce
   past.seek(seen);
 
   // These change with each event and not with each frame.
-  const moving = useComputed(() => play.moving.value?.row).value;
-  const silence = useComputed(() => (play.moving.value?.is === "silent" ? play.moving.value.length : undefined)).value;
+  const moving = useFrom(play, (from) => from.moving.value?.row);
+  const silence = useFrom(play, (from) => (from.moving.value?.is === "silent" ? from.moving.value.length : undefined));
   const row = silence === undefined ? moving : undefined;
   const isStill = !play.isPlaying.value && moving === undefined;
   /** The place in the run in nanoseconds. While nothing else happens, phones on the map still move. */
-  const time = useComputed(() => {
-    const now = play.moving.value;
-    if (now?.is === "silent" && !STILL.matches) return (run.time[now.row] as number) - now.length * (1 - now.share);
-    return play.seen.value === NONE ? (run.time[0] as number) : (run.time[play.seen.value] as number);
-  }).value;
+  const time = useFrom(play, ({ moving, seen, run: { time } }) => {
+    const now = moving.value;
+    if (now?.is === "silent" && !STILL.matches) return (time[now.row] as number) - now.length * (1 - now.share);
+    return time[Math.max(seen.value, 0)] as number;
+  });
 
   // A phone of a group that does something now gets a mark at its place on the map until the next event.
   const about = row ?? (isStill ? chosen : undefined);
