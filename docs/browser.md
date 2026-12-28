@@ -32,20 +32,26 @@ Chrome, and Firefox 162 was tried by hand. Safari and the oldest versions were n
 ## Use it
 
 ```js
-import { Core, CoreError } from "./core.js";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { ControlService } from "./generated/rusty_core/control/v1alpha1/control_pb.js";
+import { Core } from "./core.js";
+
+const { createRun, play, streamEvents } = ControlService.method;
+const encode = (method, request) => toBinary(method.input, create(method.input, request));
 
 const core = new Core();
-const run = Run.decode(await core.call("CreateRun", CreateRunRequest.encode({ scenario }).finish()));
-await core.call("Play", PlayRequest.encode({ run: run.run, speed: 1 }).finish());
-for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encode({ run: run.run }).finish())) {
-  show(StreamEventsResponse.decode(answer).events);
+const { run } = fromBinary(createRun.output, await core.call(createRun.name, encode(createRun, { scenario })));
+await core.call(play.name, encode(play, { run, speed: 1 }));
+for await (const answer of core.stream(streamEvents.name, encode(streamEvents, { run }))) {
+  show(fromBinary(streamEvents.output, answer).events);
 }
 ```
 
 - **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
   for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
-  make from the definition. Here it is that of ts-proto.
+  make from the definition. Here it is that of [Protobuf-ES](https://github.com/bufbuild/protobuf-es), as in the
+  [console](../console/src/core).
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
