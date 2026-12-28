@@ -318,6 +318,25 @@ mod tests {
     }
 
     #[test]
+    fn programs_that_share_a_directory_get_other_names() {
+        const EACH: usize = 20;
+        let ours = shelf("shared", MEBIBYTE, u64::MAX);
+        let names = std::thread::scope(|scope| {
+            let programs = [(); 2].map(|()| {
+                let mut shelf = shelf("shared", MEBIBYTE, u64::MAX);
+                scope.spawn(move || {
+                    let names = (0..EACH).map(|_| start(&mut shelf).unwrap().name().to_owned());
+                    names.collect::<Vec<_>>()
+                })
+            });
+            programs.map(|program| program.join().unwrap()).concat()
+        });
+        let different: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(different.len(), 2 * EACH, "{names:?}");
+        remove(&ours);
+    }
+
+    #[test]
     fn all_recordings_together_have_a_limit() {
         let mut shelf = shelf("all", 4 * MEBIBYTE, 10 * MEBIBYTE);
         let room = |shelf: &Shelf| shelf.room().map(|room| room / MEBIBYTE).ok();
@@ -367,6 +386,8 @@ mod tests {
 
     #[test]
     fn a_recording_says_when_it_is_full() {
+        // Less than this run has.
+        const SMALL: u64 = 20_000;
         // Its size is only known once the other thread has written something.
         let state = |limit: u64, keep_free: u64| {
             let mut shelf = shelf(&format!("full-{limit}-{keep_free}"), limit, u64::MAX);
@@ -374,13 +395,13 @@ mod tests {
             let mut recording = shelf.start(&run, &history).unwrap();
             assert_eq!(recording.state(), State::Open);
             run.advance(Until::Steps(3000), u64::MAX, &mut Watch(&mut *recording));
-            let before = recording.octets();
             recording.rest();
             // Everything was handed over, and is recorded in a moment.
             let since = std::time::Instant::now();
-            while recording.octets() == before && since.elapsed().as_secs() < 20 {
+            while recording.octets() < SMALL && since.elapsed().as_secs() < 20 {
                 std::thread::yield_now();
             }
+            assert!(recording.octets() >= SMALL);
             let state = recording.state();
             let recorded = recording.finish(&run, Rest::Unrecorded).unwrap();
             assert_eq!(recorded.invalid, [""; 0]);
@@ -391,7 +412,7 @@ mod tests {
             state
         };
         assert_eq!(state(100 * MEBIBYTE, 0), State::Open);
-        assert_eq!(state(20_000, 0), State::Full);
+        assert_eq!(state(SMALL, 0), State::Full);
     }
 
     fn size_of_all(shelf: &Shelf) -> u64 {
