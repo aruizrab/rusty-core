@@ -46,6 +46,9 @@ struct Pending {
 struct RadioSession {
     /// Whether the gNB has the session, going by its answers.
     is_there: bool,
+    /// Whether the gNB said that it let the session go. If it then refuses to set it up, that message
+    /// was about an earlier session with the same number, and it still has this one.
+    was_let_go: bool,
     /// In the order in which they were sent.
     pending: VecDeque<Pending>,
     /// What sets the session up again once the gNB has confirmed that it let go of it.
@@ -58,6 +61,11 @@ impl RadioSession {
         let mut tasks = self.pending.iter().rev().map(|told| told.task);
         let last = tasks.find(|task| *task != Task::Modify);
         self.next.is_some() || last.map_or(self.is_there, |task| task == Task::SetUp)
+    }
+
+    /// Whether the gNB may have the session, or was told something about it.
+    fn is_known(&self) -> bool {
+        self.is_there || !self.pending.is_empty() || self.next.is_some()
     }
 }
 
@@ -132,7 +140,8 @@ impl RadioSessions {
     /// gNB has not answered for.
     pub(crate) fn take(&mut self) -> Vec<PduSessionId> {
         let all = core::mem::take(&mut self.0);
-        all.keys().copied().collect()
+        let known = all.iter().filter(|(_, radio)| radio.is_known());
+        known.map(|(session, _)| *session).collect()
     }
 
     /// The gNB lets go of a session by itself.
@@ -151,7 +160,8 @@ impl RadioSessions {
         if (radio.pending.iter()).any(|told| told.task == Task::Release) {
             return false;
         }
-        self.lost(session);
+        radio.was_let_go = true;
+        radio.pending.clear();
         is_set_up
     }
 
@@ -179,11 +189,14 @@ impl RadioSessions {
         let told = radio.pending.drain(..=position).next_back()?;
         match task {
             // A gNB that refuses a session can have it already (TS 38.413 §8.2.1.4).
-            Task::SetUp => radio.is_there |= succeeded,
+            Task::SetUp => {
+                radio.is_there |= succeeded || radio.was_let_go;
+                radio.was_let_go = false;
+            }
             Task::Modify => {}
             Task::Release => radio.is_there = false,
         }
-        if radio.pending.is_empty() && !radio.is_there && radio.next.is_none() {
+        if !radio.is_known() {
             self.0.remove(&session);
         }
         Some(told.client)

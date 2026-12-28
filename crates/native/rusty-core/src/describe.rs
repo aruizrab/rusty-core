@@ -680,7 +680,7 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("learned that session {session} of a phone is gone")
         }
         amf::Event::Unreadable(error) => format!("got a message it cannot read: {error}"),
-        amf::Event::Ignored => "ignored a message that it does not handle yet".to_owned(),
+        amf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
         amf::Event::NotSent(error) => format!("could not send a message: {error}"),
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),

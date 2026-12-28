@@ -1560,8 +1560,9 @@ fn an_smf_learns_which_sessions_a_gnb_let_go() {
     assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
     assert_eq!(log.n2, []);
     // Only once, also when the connection ends.
-    let log = network.n2(let_go(&network, &[5]));
-    assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+    let log = network.n2(let_go(&network, &[5, 6]));
+    let twice = vec![Event::Ignored, Event::Ignored];
+    assert_eq!((log.smf, log.reported), (vec![], twice));
     assert_eq!(suspended(&network.disconnect().smf), []);
     let nothing = PduSessionResourceNotify {
         amf_ue_id: network.id,
@@ -1597,4 +1598,44 @@ fn a_gnb_cannot_let_sessions_of_another_gnb_go() {
         (vec![], vec![Event::WrongPhone(cause)])
     );
     assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
+}
+
+/// A copy that comes too late is about an earlier session with the same number.
+#[test]
+fn a_gnb_that_still_has_a_session_that_it_let_go_gets_it_anew() {
+    let (mut network, _) = with_sessions();
+    let set_up = |network: &mut Network| transfer(network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+    gnb_set_up(&mut network, &[5, 6], &[]);
+    network.n2(let_go(&network, &[5]));
+    // The AMF believes it at first.
+    let log = set_up(&mut network);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+    let log = gnb_set_up(&mut network, &[], &[5]);
+    let failed = FromGnb::NotSetUp(Transfer(vec![5]));
+    assert_eq!(update(&log.smf).operation, from_gnb(FIRST, failed));
+
+    let log = set_up(&mut network);
+    assert_eq!(log.n2, [own_release(&network, 5)]);
+    let log = gnb_released(&mut network, &[5]);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+    let log = gnb_set_up(&mut network, &[5], &[]);
+    assert_eq!(
+        update(&log.smf).operation,
+        from_gnb(FIRST, FromGnb::SetUp(Transfer(vec![5])))
+    );
+    // Both know that it is gone, so what was said before does not count any more.
+    set_up(&mut network);
+    gnb_released(&mut network, &[5]);
+    gnb_set_up(&mut network, &[], &[5]);
+    let log = set_up(&mut network);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
 }
