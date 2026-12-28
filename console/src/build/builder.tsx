@@ -19,6 +19,7 @@ import {
   type Content,
   changed,
   connect,
+  endAt,
   type Kind,
   move,
   type Piece,
@@ -48,7 +49,7 @@ const PARTS: readonly { kind: Kind; name: string; words: string }[] = [
   { kind: "groups", name: "Group", words: "Many phones that are alike" },
 ];
 
-const NOTHING: Content = { pieces: [], core: [], hasRadio: false, pieceAt: () => undefined };
+const NOTHING: Content = { pieces: [], core: [], hasRadio: false, steps: [], end: "", pieceAt: () => undefined };
 
 /** People place gNBs and phones here. Whatever they do changes the text of the scenario, which is next to it. */
 export function Builder({ name, history }: Draft) {
@@ -71,7 +72,7 @@ export function Builder({ name, history }: Draft) {
     }
   }, [text, isLarge]);
   if (content) last.current = content;
-  const { pieces: elements, core, hasRadio: isMap } = last.current;
+  const { pieces: elements, core, hasRadio: isMap, steps, end } = last.current;
 
   const set = (next: Draft["history"]) => {
     draft.value = { name, history: next };
@@ -261,13 +262,39 @@ export function Builder({ name, history }: Draft) {
             />
           ))}
         </fieldset>
-        <button type="button" disabled={history.at === 0} onClick={() => go(undone)}>
-          Undo
+        <button
+          type="button"
+          aria-label="Undo"
+          title="Undo (Ctrl+Z)"
+          disabled={history.at === 0}
+          onClick={() => go(undone)}
+        >
+          <Sign d="M6 3 2.5 6.5 6 10M3 6.5H9.5A3.5 3.5 0 0 1 9.5 13.5H6" />
         </button>
-        <button type="button" disabled={history.at === history.texts.length - 1} onClick={() => go(redone)}>
-          Redo
+        <button
+          type="button"
+          aria-label="Redo"
+          title="Redo (Ctrl+Y)"
+          disabled={history.at === history.texts.length - 1}
+          onClick={() => go(redone)}
+        >
+          <Sign d="M10 3 13.5 6.5 10 10M13 6.5H6.5A3.5 3.5 0 0 0 6.5 13.5H10" />
         </button>
         <span class="gap" />
+        {!isLarge && (
+          <label title="The run ends then, such as 30s or 2min">
+            Ends at{" "}
+            <input
+              type="text"
+              class="time"
+              value={end}
+              onChange={({ currentTarget }) => {
+                const typed = currentTarget.value.trim();
+                if (typed !== end && !apply((now) => endAt(now, typed))) currentTarget.value = end;
+              }}
+            />
+          </label>
+        )}
         <button type="button" onClick={() => saveFile(new Blob([text], { type: "application/yaml" }), fileName(name))}>
           Save the file
         </button>
@@ -343,6 +370,7 @@ export function Builder({ name, history }: Draft) {
           <ElementCard
             key={selected.value}
             element={chosen}
+            steps={steps.filter(({ who }) => who === chosen.name)}
             gnbs={elements.filter(isGnb).map((element) => element.name)}
             isMap={isMap}
             problems={byElement.get(keyOf(chosen)) ?? []}
