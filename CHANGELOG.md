@@ -8,7 +8,6 @@ says how a new section is made.
 
 ## [Unreleased]
 
-- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -29,6 +28,8 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
+- The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 
 ## [0.3.0] - 2026-12-28
 
