@@ -331,5 +331,5 @@ expect "so does a slow download, before anything is installed" "slow update,slow
   "$(packages --download-only "" install x)"
 expect "so does a mirror that fails" "slow download,good download" "$(packages download "exit 100" download x)"
 expect "the slow mirror comes last then" "good last slow" "$(cut -f 1 mirrors | paste -sd ' ')"
-sed -i 's/$mirror == slow && //' bin/apt-get
+sed -i 's|.mirror == slow && ||' bin/apt-get # Now every mirror is broken.
 expect "a package that no mirror has is an error" failed "$(packages install "exit 100" install x | head -n 1)"
