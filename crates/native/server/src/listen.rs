@@ -728,27 +728,26 @@ mod tests {
 
     #[tokio::test]
     async fn answers_over_http2_count_until_they_are_sent() {
-        let (mut client, server, _running) = serve_one(3 * CALL);
-        let busy = Arc::default();
-        let _other = server.budget.start(&busy, 0).unwrap();
+        // There is room for more, because a refusal would be so short that the connection takes it.
+        let (mut client, server, _running) = serve_one(1 << 20);
         client.write_all(&start_of_http2(60_000)).await.unwrap();
         for stream in [1, 3] {
             let hello = hello_of_http2(stream, TOKEN, JSON);
             client.write_all(&hello).await.unwrap();
         }
-        let is_full = || server.budget.start(&busy, 0).is_err();
-        let filled = timeout(LONG, async {
-            while !is_full() {
+        let hold_both = || server.budget.held() >= 2 * CALL;
+        let begun = timeout(LONG, async {
+            while !hold_both() {
                 sleep(Duration::from_millis(1)).await;
             }
         });
-        filled.await.expect("both are answered");
+        begun.await.expect("both are answered");
         // There is a window for all answers, so the connection has taken them long ago.
         sleep(Duration::from_millis(200)).await;
-        assert!(is_full(), "nobody has read them");
+        assert!(hold_both(), "nobody has read them");
         drop(client);
         let emptied = timeout(LONG, async {
-            while is_full() {
+            while server.budget.held() > 0 {
                 sleep(Duration::from_millis(1)).await;
             }
         });
