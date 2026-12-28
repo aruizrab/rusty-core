@@ -114,7 +114,7 @@ fn rejects_steps_that_make_no_sense() {
         (
             &["slice: 2, at: 3s, uplink: 1Mbps"],
             "1Mbps",
-            "`uplink` only belongs to `change_policy`",
+            "`uplink` only belongs to `change_policy` and `change_limits`",
         ),
         (
             &["slice: 2, at: 3s, tracking_areas: []"],

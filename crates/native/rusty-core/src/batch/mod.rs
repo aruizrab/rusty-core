@@ -401,7 +401,8 @@ fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
         [first, others @ ..] => format!("{first}, and {} more", others.len()),
     };
     if is_right {
-        let text = format!("{totals}, without faults this would be wrong: {wrong}");
+        let without = sim::without(scenario);
+        let text = format!("{totals}, {without} this would be wrong: {wrong}");
         return (text, true);
     }
     (wrong, false)

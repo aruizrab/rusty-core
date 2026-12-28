@@ -23,6 +23,7 @@ use crate::{
 
 mod groups;
 mod growth;
+mod limits;
 mod old;
 mod open;
 mod order;
@@ -35,6 +36,7 @@ mod who;
 
 use groups::GroupFile;
 pub use growth::Growth;
+use limits::{GnbLimitsFile, LimitsFile};
 pub use open::{Added, OpenScenario};
 use radio::{PositionFile, RadioFile};
 use timeline::StepFile;
@@ -53,6 +55,7 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
     Err(_) => panic!("1 is a valid number"),
 };
 
+const NO_XN: &str = "`xn` needs the section `radio`, because only moving phones need it";
 /// What the recording calls the one who tells the others what to do.
 const TIMELINE: &str = "timeline";
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
@@ -80,6 +83,11 @@ pub(crate) struct File {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RadioFile", transform = without_default)]
     radio: Option<RadioFile>,
+    /// What the network can carry, so that it can get full. If absent, everything arrives at once and nothing gets
+    /// lost.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "LimitsFile", transform = without_default)]
+    limits: Option<LimitsFile>,
     /// Simulated base stations by name.
     gnbs: BTreeMap<Name, GnbFile>,
     /// Simulated phones by name.
@@ -196,6 +204,10 @@ struct GnbFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 10, max = 150), transform = without_default)]
     height: Option<Spanned<u8>>,
+    /// What its cell and links can carry, where that is not as in the section `limits`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "GnbLimitsFile", transform = without_default)]
+    limits: Option<GnbLimitsFile>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -517,6 +529,14 @@ impl Problems {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        self.found.is_empty()
+    }
+
+    fn append(&mut self, mut others: Self) {
+        self.found.append(&mut others.found);
+    }
+
     pub(crate) fn add(&mut self, at: Location, message: String) {
         let (line, column) = (at.line(), at.column());
         self.found.push(Problem {
@@ -568,6 +588,10 @@ impl Problems {
             }
         }
     }
+}
+
+fn place<T>(found: Option<&Spanned<T>>) -> Option<Location> {
+    found.map(|found| found.referenced)
 }
 
 pub(crate) fn foreign_supi(plmn: Plmn) -> String {
@@ -667,8 +691,7 @@ impl File {
         for (name, gnb) in &self.gnbs {
             let Some(others) = &gnb.xn else { continue };
             if self.radio.is_none() {
-                let message = "`xn` needs the section `radio`, because only moving phones need it";
-                problems.add(others.referenced, message.to_owned());
+                problems.add(others.referenced, NO_XN.to_owned());
             }
             let others = others.value.iter();
             problems.repeats(
@@ -761,6 +784,7 @@ impl File {
         }
         self.check_groups(problems);
         self.check_radio(problems);
+        self.check_limits(problems);
         if let Some(every) = &self.capture.measure_every
             && every.value.0 < MIN_MEASURE_EVERY
         {
@@ -818,6 +842,7 @@ impl File {
 
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
+        let limits = self.usual_limits();
         let upfs = self.all_upfs();
         // With one UPF, there is nothing to choose.
         let upf_choice = self.network.upf_choice.as_ref().filter(|_| upfs.len() > 1);
@@ -843,6 +868,7 @@ impl File {
                 xn: xn.remove(&name),
                 inactivity_timer: gnb.inactivity_timer.as_ref().map(|time| time.value.0),
                 site: gnb.site(radio.as_ref()),
+                limits: gnb.own_limits(&limits.all),
                 id: gnb.id.value,
                 tracking_area: gnb.tracking_area.value,
             };
@@ -880,6 +906,7 @@ impl File {
             },
             gnbs: gnbs.collect(),
             radio,
+            limits,
             phones: phones.collect(),
             groups: groups.collect(),
             timeline: timeline.collect(),

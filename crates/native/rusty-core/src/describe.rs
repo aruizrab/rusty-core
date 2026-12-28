@@ -223,6 +223,12 @@ fn message_name(message: &Message) -> String {
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
             format!("command to end session {session} of a phone: {cause:?}")
         }
+        Message::GnbCommand(gnb::Command::TakePhones(Some(most))) => {
+            format!("command to take at most {most} phones")
+        }
+        Message::GnbCommand(gnb::Command::TakePhones(None)) => {
+            "command to take any number of phones".to_owned()
+        }
         Message::PcfCommand(pcf::Command::Change { slice, change }) => {
             format!(
                 "command to change the policy for slice {slice}: {}",

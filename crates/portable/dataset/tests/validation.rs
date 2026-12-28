@@ -430,3 +430,26 @@ fn a_step_with_nobody_in_any_stage_makes_a_run_invalid() {
         ["steps: the step `parts` had nobody to do it"]
     );
 }
+
+/// Nobody can say what happens in a network with limits, but a step that changes one strikes nothing.
+#[test]
+fn limits_do_not_make_a_run_invalid() {
+    let slow = "who: {interface: n6}, do: change_limits, delay: 30s";
+    for step in [
+        format!("  slow: {{at: 2500ms, {slow}}}"),
+        // It holds after the last message.
+        format!("  slow: {{at: 4900ms, {slow}, fault: true}}"),
+    ] {
+        let (dataset, report) = record(&with_steps(&step), None);
+
+        assert_eq!(dataset.problems, [""; 0], "{report}");
+        assert_eq!(results(&report), ["passed"; 4]);
+    }
+    let yaml = with_steps(&format!("  slow: {{at: 2500ms, {slow}}}"));
+    let (_, report) = record(&yaml, None);
+    assert_eq!(
+        report["checks"]["outcome"]["notes"],
+        json!(["phone-1 has 0 of 2 answers to its pings"]),
+        "{report}"
+    );
+}

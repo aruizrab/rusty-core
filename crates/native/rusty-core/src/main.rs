@@ -236,7 +236,8 @@ fn judge(path: &Path, scenario: &Scenario, failed: &[String]) -> Result<(), Stri
         return Ok(());
     }
     print(format_args!(
-        "without faults, this would be wrong: {wrong}\n"
+        "{}, this would be wrong: {wrong}\n",
+        sim::without(scenario)
     ))
 }
 

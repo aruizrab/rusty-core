@@ -72,7 +72,7 @@ session again. A scenario cannot change what the core uses:
 | SMF | 172.16.0.1 |
 | UPFs | From 172.16.0.2 on, in the order of their names |
 | Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
-| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
+| Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing holds a session to these rates yet, but [cells and links](#limits) can have limits |
 
 With a directory, the run is also [recorded](datasets.md) there.
 
@@ -223,6 +223,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `seed` | Start of all random streams |
 | `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), and how it protects signaling |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
+| `limits` | What cells and links [can carry](#limits). Can be absent, and then nothing has a limit |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
 | `groups` | [Groups](#groups) of phones that are alike. Can be absent |
@@ -234,7 +235,7 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio` and `groups` is required, and unknown keys are errors, so a file never relies
+Every section but `radio`, `limits` and `groups` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
@@ -464,7 +465,7 @@ timeline:
 | `at` | When it begins, from the start of the run | Required |
 | `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required |
 | `do` | What happens | Required |
-| `for` | After how long it is undone. Only for messages, slices and policies | At the end of the run |
+| `for` | After how long it is undone. Only for messages, slices, policies and limits | At the end of the run |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -476,6 +477,7 @@ What `do` can say depends on `who`:
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
 | A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| A gNB, or a link | `change_limits`, see [Limits](#limits-that-change) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
@@ -894,10 +896,91 @@ has [fewer packets](datasets.md#capture). The seed decides which phones send eve
 with a larger share, those phones still do. The share is the chance of each phone, so a small
 group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
 
+If a cell or link is full, bursts lose about as many packets in total as real packets do, but not the same phones: one
+can lose half of what it would, or double, or even more ([ADR 22](adr/0022-limits-and-congestion.md#one-message-for-many-packets)).
+So a study of which phone suffers needs `real_packets: "100%"`.
+
 The traffic starts when the phone opens the data session, and ends one second before the run,
 so that everything arrives. A phone that cannot send a burst, for example because its
 session is not open yet, reports that and drops it. That is not a failure of the run, but
 its last line says how many there were.
+
+## Limits
+
+Usually every message arrives at once, however much there is. With the section `limits`, cells and links can carry only
+so much, as in a real network. Then messages wait for each other, get lost, or a gNB turns phones away. Try
+[`crowded-cell.yaml`](../scenarios/crowded-cell.yaml).
+
+```yaml
+limits:
+  cell: {downlink: 400Mbps, uplink: 50Mbps, delay: 4ms, queue: 1MB, phones: 200}
+  links:
+    n2: {delay: 5ms}
+    n3: {rate: 1Gbps, delay: 5ms, queue: 2MB}
+
+gnbs:
+  village:
+    id: 000002/24
+    tracking_area: "000001"
+    limits:
+      cell: {downlink: 80Mbps, phones: 18}
+      links: {n3: {rate: 100Mbps}}
+```
+
+`cell` holds for the cell of each gNB:
+
+| Key | Says | If absent |
+|---|---|---|
+| `downlink`, `uplink` | What it carries to and from phones with the best signal. The phones share it, and a weaker signal takes more of it, for groups that [move](#movement) | No limit |
+| `delay` | How long everything takes from when it is sent until it arrives | No time |
+| `queue` | How much can wait for each phone, and how much from it. What finds no room is lost, but never signaling. At least `2kB` | No limit |
+| `phones` | The most phones that can be connected. The gNB sends others away for 1 to 16 seconds. Emergency calls, priority users and phones that the network calls get in anyway | No limit |
+
+`links` has a key for each interface: `n2`, `n3`, `n4`, `n6`, `xn`, and `sbi` for the calls between core functions. It
+holds for every link of this kind, and each direction has all of it for itself:
+
+| Key | Says | If absent |
+|---|---|---|
+| `rate` | What it carries, with the headers of tunnels | No limit |
+| `delay` | How long everything takes from when it is sent until it arrives. This is the only key of `sbi` | No time |
+| `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
+
+- **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
+- **A gNB can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
+  sends. Each number that it does not have is that of the section, and `none` takes a limit away.
+- **A queue needs a rate**, because nothing waits without one. A rate without a queue loses nothing, but the longer it is
+  too much, the longer everything waits.
+- **Signaling goes before user packets** in cells and on links.
+- **`full_after`** in `limits` says after how long something that waits makes a limit [count as
+  full](datasets.md#limits), `100ms` if absent.
+- **Phones do not react yet.** Their traffic goes on as before, also if much of it gets lost.
+- **There is no measurement behind these numbers.** Choose what fits your study. For the reasons behind the model, see
+  [ADR 22](adr/0022-limits-and-congestion.md).
+
+As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
+wrong without them.
+
+### Limits that change
+
+A step with `change_limits` changes numbers for a while:
+
+```yaml
+timeline:
+  # Half of what the file says, for ten seconds.
+  digger: {at: 5s, for: 10s, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%", fault: true}
+  concert: {at: 20s, who: village, do: change_limits, phones: 5, uplink: 1Mbps}
+```
+
+The step can [repeat](#steps-that-repeat). A gNB as `who` means its cell, and a step is for one gNB. Links are named as for a [fault](#faults), also without `from` or `to` for all of them. The
+keys are the same as above, and a number that the step does not name stays as it is. Each can be:
+
+- **a new value**, also where there was no limit;
+- **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit;
+- **`none`** for no limit.
+
+What waits already is not lost, but goes on at the new rate. If `phones` falls, nobody has to leave. Two steps cannot
+change the same number at the same time, unless one ends when the other begins. The step is a fault only with
+`fault: true`. Then what gets full or lost at this limit has its [label](datasets.md#labels).
 
 ## Faults
 

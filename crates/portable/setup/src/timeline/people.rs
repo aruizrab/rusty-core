@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{Name, Part, chance};
+use rusty_core_scenario::{CellLimits, Name, Part, chance};
 use rusty_core_sim::Nodes;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,8 @@ pub(crate) struct Directory {
     pub(crate) phones: Vec<Row>,
     /// The addresses of the hosts in the data network.
     pub(crate) hosts: BTreeMap<String, Ipv4Addr>,
+    /// What the cell of each gNB can usually carry.
+    pub(crate) cells: BTreeMap<NodeId, CellLimits>,
 }
 
 /// Those who can do a step, and how to choose among them.

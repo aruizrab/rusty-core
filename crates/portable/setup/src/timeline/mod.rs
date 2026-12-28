@@ -23,7 +23,9 @@ pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
 use steps::{Does, Habit, Pace, Planned};
 
-use crate::{AnyNode, Between, Event, Expected, Faults, Message, SetupError, core::AMF};
+use crate::{
+    AnyNode, Between, Event, Expected, Faults, Message, SetupError, core::AMF, limits::Limits,
+};
 
 /// The user of all phones and the operator of the network, who do what the scenario says. No node
 /// has this number, but messages and events do.
@@ -150,6 +152,12 @@ impl Addition {
             fresh,
         })
     }
+}
+
+/// What strikes or slows messages on their way.
+pub(crate) struct Links<'a> {
+    pub(crate) faults: &'a mut Faults,
+    pub(crate) limits: &'a mut Limits,
 }
 
 /// Everything that is still to come. It is saved with the run.
@@ -295,7 +303,7 @@ impl Timeline {
         self.fresh.extend(fresh);
         for (at, step) in steps {
             let number = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
-            let turn = if matches!(step.does, Does::Strike) && at == now {
+            let turn = if step.does.is_between_nodes() && at == now {
                 Turn::LinksAtStart
             } else {
                 Turn::Begun
@@ -377,7 +385,7 @@ impl Timeline {
         &mut self,
         now: Time,
         nodes: &dyn Nodes<AnyNode>,
-        faults: &mut Faults,
+        links: &mut Links<'_>,
         expected: &mut Expected,
     ) -> Option<Action<AnyNode>> {
         self.now = now;
@@ -388,14 +396,14 @@ impl Timeline {
                 self.starting = None;
             }
             match happens {
-                Happens::Begins(step) => return self.begin(step, nodes, faults),
+                Happens::Begins(step) => return self.begin(step, nodes, links),
                 Happens::NextRound(round, step, members) => {
-                    return self.start_round(round, step, members, faults);
+                    return self.start_round(round, step, members, links);
                 }
                 Happens::NextStage(stage, step, parts) => {
                     return self.start_stage(stage, step, parts);
                 }
-                Happens::Ends(step) => return self.end(step, faults),
+                Happens::Ends(step) => return self.end(step, links),
                 Happens::Next(line) => self.go_on(place, line, nodes, expected),
                 Happens::Opens(phone, cause) => {
                     // Unless something ended this registration.
@@ -473,12 +481,12 @@ impl Timeline {
         &mut self,
         number: u32,
         nodes: &dyn Nodes<AnyNode>,
-        faults: &mut Faults,
+        links: &mut Links<'_>,
     ) -> Option<Action<AnyNode>> {
         let step = self.step(number)?;
         let members = self.members(step, nodes);
         if step.stages.is_empty() {
-            return self.start_round(1, number, members, faults);
+            return self.start_round(1, number, members, links);
         }
         let parts = self.parts(step, &members);
         self.start_stage(1, number, parts.into())
@@ -501,21 +509,22 @@ impl Timeline {
         round: u32,
         number: u32,
         nodes: Vec<NodeId>,
-        faults: &mut Faults,
+        links: &mut Links<'_>,
     ) -> Option<Action<AnyNode>> {
         let now = self.now;
         let step = self.step(number)?;
         let times = step.pace.times(&nodes, now, round, step.dice(self.seed));
-        let is_link = matches!(step.does, Does::Strike);
-        let members = (!is_link && !step.does.is_of_function()).then_some(nodes.len());
+        let members = step.does.is_for_many().then_some(nodes.len());
         let name = step.name.clone();
         let end = step.lasts.map(|lasts| now.after(lasts));
         let next = step.repeat.and_then(|(every, rounds)| {
             let is_last = rounds.is_some_and(|rounds| round >= rounds);
             (!is_last).then(|| now.after(every))
         });
-        if is_link {
-            faults.start(number);
+        match step.does {
+            Does::Strike => links.faults.start(number),
+            Does::ChangeLimits(_) => links.limits.step(now, number, true),
+            _ => {}
         }
         if let Some(end) = end.filter(|end| *end < self.stop) {
             self.enqueue(end, Turn::Undone, number, Happens::Ends(number));
@@ -584,7 +593,7 @@ impl Timeline {
     }
 
     /// What the step did is undone now.
-    fn end(&mut self, number: u32, faults: &mut Faults) -> Option<Action<AnyNode>> {
+    fn end(&mut self, number: u32, links: &mut Links<'_>) -> Option<Action<AnyNode>> {
         let step = self.step(number)?;
         let name = step.name.clone();
         let (node, times) = match step.does {
@@ -595,8 +604,13 @@ impl Timeline {
                 (node, (!is_replaced).then_some((self.now, node)))
             }
             Does::Strike => {
-                faults.stop(number);
+                links.faults.stop(number);
                 (TIMELINE, None)
+            }
+            Does::ChangeLimits(_) => {
+                links.limits.step(self.now, number, false);
+                let node = step.who.first();
+                (node.unwrap_or(TIMELINE), node.map(|node| (self.now, node)))
             }
             Does::Tell(_) | Does::Restart | Does::Disconnect => (TIMELINE, None),
         };
@@ -666,6 +680,7 @@ impl Timeline {
         let message = match self.step(step).map(|step| &step.does) {
             Some(Does::Withdraw(_, restore)) => restore.clone().into(),
             Some(Does::ChangePolicy(_, revert)) => (*revert).into(),
+            Some(Does::ChangeLimits(Some((_, revert)))) => (*revert).into(),
             _ => return,
         };
         let to = node;
@@ -720,7 +735,8 @@ impl Timeline {
                     tells_amf,
                 });
             }
-            Does::Strike => {}
+            Does::ChangeLimits(Some((change, _))) => self.due.push_back(told(change.into())),
+            Does::ChangeLimits(None) | Does::Strike => {}
         }
     }
 

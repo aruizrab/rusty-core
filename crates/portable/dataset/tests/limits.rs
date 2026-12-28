@@ -239,6 +239,71 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
     assert_eq!(without, with);
 }
 
+/// The digger is a fault, and the village is small without any step.
+#[test]
+fn the_tables_name_the_steps_that_change_a_limit() {
+    let yaml = include_str!("../../../../scenarios/crowded-cell.yaml");
+    let slow = "timeline:\n  busy: {at: 9s, who: {interface: n3}, do: change_limits, delay: 6ms}\n  \
+                fewer: {at: 1s, who: village, do: change_limits, phones: 9, fault: true}";
+    let scenario = Scenario::parse(&yaml.replace("timeline:", slow)).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut watch = Watch {
+        rows: Rows::new(scenario.named_steps(), BTreeMap::new()),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    let end = Time::from_nanos(20_000_000_000);
+    simulation.sim.run_until(end, &mut watch);
+
+    let step = |name: &str, step: &str| {
+        let mut rows = watch.said.iter().filter(|row| row.kind == "step");
+        let row = rows.find(|row| row.name.as_deref() == Some(name) && row.data["step"] == step);
+        row.unwrap_or_else(|| panic!("no {name} of {step}"))
+    };
+    let (digger, over) = (step("Began", "digger"), step("Undone", "digger"));
+    let limit = |name, limit: &'static str| {
+        let rows = watch.said.iter();
+        let rows = rows.filter(move |row| row.data["limit"] == limit);
+        rows.filter(move |row| row.name.as_deref() == Some(name))
+    };
+    let mut lost = 0;
+    for row in limit("Dropped", "N3") {
+        assert_eq!(row.data["steps"], json!(["busy", "digger"]));
+        assert_eq!(row.label, Some(digger.id));
+        lost += 1;
+    }
+    assert!(lost > 100);
+    let full = limit("Full", "N3").next().unwrap();
+    assert_eq!(
+        (full.cause, full.label, &full.data["steps"]),
+        (None, Some(digger.id), &json!(["busy", "digger"]))
+    );
+    // It is free again only after the step, which has no part in that any more.
+    let free = limit("Free", "N3").next().unwrap();
+    assert!(free.time_ns > over.time_ns);
+    assert_eq!((free.label, &free.data["steps"]), (None, &json!(["busy"])));
+
+    let turned_away = limit("Full", "Phones").next().unwrap();
+    assert_eq!(turned_away.data["steps"], json!(["fewer"]));
+    assert_eq!(turned_away.label, Some(step("Began", "fewer").id));
+
+    // The cell of the village gets full by itself.
+    let full = limit("Full", "Downlink").next().unwrap();
+    assert_eq!(
+        (full.label, &full.data),
+        (None, &json!({"limit": "Downlink"}))
+    );
+
+    // What only waits says where, and gets no label from that.
+    let digger = digger.time_ns..over.time_ns;
+    let received = watch.said.iter().filter(|row| row.kind == "received");
+    let mut waited = received.filter(|row| row.data["waited"]["N3"].is_u64());
+    let row =
+        waited.find(|row| row.node == "town" && digger.contains(&(row.time_ns - 100_000_000)));
+    let row = row.unwrap();
+    assert_eq!(row.data["steps"], json!(["busy", "digger"]));
+}
+
 /// What a fault delays before it comes to a cell can leave it in many parts, and all go back to the fault.
 #[test]
 fn every_part_has_the_label_of_the_fault_behind_it() {

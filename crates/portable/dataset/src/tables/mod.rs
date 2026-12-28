@@ -2,12 +2,13 @@
 //!
 //! `docs/datasets.md` describes the columns. Each format has the same rows.
 
+mod held;
 mod jsonl;
 mod labels;
 pub(crate) mod parquet;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -26,7 +27,12 @@ use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Mess
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
+use self::{
+    held::{Held, Place},
+    jsonl::Lines,
+    labels::Labels,
+    parquet::ParquetTable,
+};
 use crate::node_name;
 use crate::private::Names;
 use crate::sctp::Stream;
@@ -99,6 +105,19 @@ struct Says {
     is_about_phone: bool,
 }
 
+/// The limit that an event is about, if there is one.
+const fn place_of(event: &RunEvent<'_, Message, Timer, Event>) -> Option<Place> {
+    match &event.kind {
+        EventKind::Reported(Event::Limit(limit)) => {
+            Some(Place::Between(limit.limit(), event.node, limit.peer()))
+        }
+        EventKind::Reported(Event::Gnb(gnb::Event::Full | gnb::Event::Free)) => {
+            Some(Place::Phones(event.node))
+        }
+        _ => None,
+    }
+}
+
 /// The interface and the name of a message.
 type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
@@ -118,6 +137,8 @@ pub struct Rows {
     /// that causes their arrival. In the order of these events, and the parts of each limit in the order in which they
     /// arrive.
     limited: VecDeque<(EventId, Turn)>,
+    /// The steps that change limits now.
+    held: Held,
 }
 
 /// What a limit did to something that waited there, or to a part of it.
@@ -128,6 +149,8 @@ struct Turn {
     waited: u64,
     /// What it is if it is a part.
     part: Option<Example>,
+    /// The numbers of the steps that held for the limit.
+    steps: Vec<usize>,
 }
 
 /// What limits did to a message that arrives.
@@ -137,6 +160,8 @@ struct Limited {
     waited: Map<String, Value>,
     /// What arrives, if it is only a part.
     part: Option<Example>,
+    /// The numbers of the steps that held for limits where it waited.
+    steps: BTreeSet<usize>,
 }
 
 impl Rows {
@@ -150,6 +175,7 @@ impl Rows {
             labels: Labels::default(),
             under_way: BTreeMap::new(),
             limited: VecDeque::new(),
+            held: Held::default(),
         };
         rows.add_steps(steps);
         rows
@@ -158,6 +184,7 @@ impl Rows {
     /// Steps that were added to the run, whose numbers come after those of the others.
     pub fn add_steps(&mut self, steps: Vec<NamedStep>) {
         self.labels.learn(&steps);
+        self.held.learn(&steps, self.steps.len());
         self.steps.extend(steps);
     }
 
@@ -188,33 +215,75 @@ impl Rows {
         })) = event.kind
             && let Some(cause) = event.cause
         {
+            let steps = place_of(event).map(|place| self.held.at(place, &self.steps, names));
             let turn = Turn {
                 limit: *limit,
                 waited: *nanos,
                 part: *part,
+                steps: steps.unwrap_or_default(),
             };
             let end = self.limited.partition_point(|(other, _)| *other <= cause);
             self.limited.insert(end, (cause, turn));
             // They count the parts that are under way.
-            self.labels.next(event, &self.steps);
+            self.labels.next(event, &self.steps, None);
             return Ok(None);
         }
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, self)?;
-        if let Some(Limited { waited, part }) = self.limited(event) {
+        if let Some(Limited {
+            waited,
+            part,
+            steps,
+        }) = self.limited(event)
+        {
             let waited = (!waited.is_empty()).then_some(waited);
             let waited = waited.map_or(Value::Null, Value::Object);
-            row.content.data = present([("waited", waited), ("stands_for", json!(part))])?;
+            row.content.data = present([
+                ("waited", waited),
+                ("steps", self.names_of(steps)),
+                ("stands_for", json!(part)),
+            ])?;
         }
+        self.held.follow(event);
+        let place = place_of(event);
+        let from_limit = place
+            .filter(|_| {
+                !matches!(
+                    event.kind,
+                    EventKind::Reported(Event::Limit(LimitEvent::Returned { .. }))
+                )
+            })
+            .and_then(|place| self.held.label(place, &self.steps, names));
         row.label = self
             .labels
-            .next(event, &self.steps)
-            .filter(|_| row.cause.is_some());
+            .next(event, &self.steps, from_limit)
+            .filter(|_| row.cause.is_some() || from_limit.is_some());
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
         }
         Ok(Some(row))
+    }
+
+    /// The names of these steps, or null if there are none.
+    fn names_of(&self, steps: impl IntoIterator<Item = usize>) -> Value {
+        let steps = steps.into_iter().filter_map(|step| self.steps.get(step));
+        let names: Vec<_> = steps.map(|step| &step.name).collect();
+        if names.is_empty() {
+            Value::Null
+        } else {
+            json!(names)
+        }
+    }
+
+    /// The names of the steps that hold for the limit of this event.
+    fn steps_at(
+        &self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> Value {
+        let place = place_of(event).map(|place| self.held.at(place, &self.steps, names));
+        self.names_of(place.unwrap_or_default())
     }
 
     /// What limits did to a message, if it arrives with this event.
@@ -256,6 +325,7 @@ impl Rows {
             if turn.waited > 0 {
                 let limit = format!("{:?}", turn.limit);
                 limited.waited.insert(limit, turn.waited.into());
+                limited.steps.extend(turn.steps);
             }
         }
         Some(limited)
@@ -483,7 +553,7 @@ impl<'a> Row<'a> {
                     }
                     _ => "reported",
                 };
-                row.content = report_content(report)?;
+                row.content = report_content(report, &run.steps_at(event, names))?;
             }
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
@@ -807,7 +877,8 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
     }
 }
 
-fn report_content(report: &Event) -> io::Result<Content> {
+/// `steps` are those that hold for the limit that it is about.
+fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
     match report {
         Event::Amf(event) => tagged(event),
         Event::Ausf(event) => tagged(event),
@@ -819,7 +890,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::DataNetwork(event) => tagged(event),
         Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Free)) => {
             let mut content = tagged(event)?;
-            content.data = present([("limit", json!("Phones"))])?;
+            content.data = present([("limit", json!("Phones")), ("steps", steps.clone())])?;
             Ok(content)
         }
         Event::Gnb(event) => tagged(event),
@@ -828,11 +899,11 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Changed(change) => change_content(change),
         Event::Misdirected { .. } => tagged(report),
         Event::Measured(measured) => measured_content(measured),
-        Event::Limit(event) => limit_content(event),
+        Event::Limit(event) => limit_content(event, steps),
     }
 }
 
-fn limit_content(event: &LimitEvent) -> io::Result<Content> {
+fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
     let mut at_ns = None;
     let (name, limit, amount, rest) = match event {
         LimitEvent::Dropped {
@@ -858,6 +929,7 @@ fn limit_content(event: &LimitEvent) -> io::Result<Content> {
         name: Some(name.into()),
         data: present([
             ("limit", json!(limit)),
+            ("steps", steps.clone()),
             ("amount", json!(amount)),
             ("rest", json!(rest)),
             ("at_ns", json!(at_ns)),

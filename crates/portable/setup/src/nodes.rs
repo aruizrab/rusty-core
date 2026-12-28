@@ -185,10 +185,13 @@ impl HideKeys for Message {
                 })
                 | pcf::Command::EndLimit,
             )
-            | Self::GnbCommand(gnb::Command::AddNeighbor {
-                gnb: _,
-                neighbor: _,
-            }) => self.clone(),
+            | Self::GnbCommand(
+                gnb::Command::AddNeighbor {
+                    gnb: _,
+                    neighbor: _,
+                }
+                | gnb::Command::TakePhones(_),
+            ) => self.clone(),
         }
     }
 }
@@ -824,6 +827,12 @@ impl From<amf::Message> for Message {
 impl From<amf::Command> for Message {
     fn from(command: amf::Command) -> Self {
         Self::AmfCommand(command)
+    }
+}
+
+impl From<gnb::Command> for Message {
+    fn from(command: gnb::Command) -> Self {
+        Self::GnbCommand(command)
     }
 }
 

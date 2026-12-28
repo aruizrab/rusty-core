@@ -57,6 +57,15 @@ pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
     !wrong.is_empty() && !scenario.has_interference()
 }
 
+/// Without what a run would end as it should, in words.
+pub(crate) fn without(scenario: &Scenario) -> &'static str {
+    if scenario.has_limits() {
+        "without limits and faults"
+    } else {
+        "without faults"
+    }
+}
+
 /// The name of a node, or its number if it has none.
 pub(crate) fn name(names: &BTreeMap<NodeId, String>, id: NodeId) -> String {
     names

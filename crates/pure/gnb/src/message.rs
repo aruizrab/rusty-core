@@ -30,6 +30,8 @@ pub enum Command {
         /// What it is like.
         neighbor: Neighbor,
     },
+    /// It takes this many phones from now on, or any number. If there are more, they stay.
+    TakePhones(Option<u32>),
 }
 
 /// What a gNB receives and sends.
@@ -62,7 +64,9 @@ impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
             // It carries no key.
-            Self::Command(command @ Command::AddNeighbor { .. }) => Self::Command(*command),
+            Self::Command(command @ (Command::AddNeighbor { .. } | Command::TakePhones(_))) => {
+                Self::Command(*command)
+            }
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),

@@ -2,12 +2,13 @@
 
 use std::{net::Ipv4Addr, time::Duration};
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, CellChange, CellLimits, GroupTraffic, LimitChange, MisbehaviorKind,
+    Name, PhoneRate, PolicyChange, Repeat, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -68,6 +69,9 @@ pub(super) enum Does {
     ChangePolicy(pcf::Command, pcf::Command),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
     Strike,
+    /// It changes limits, which is done elsewhere too. The commands tell the gNB how many phones it takes then and
+    /// after it, if that changes.
+    ChangeLimits(Option<(gnb::Command, gnb::Command)>),
 }
 
 /// What a phone is told, or the network about it.
@@ -111,6 +115,14 @@ impl Planned {
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
+            What::ChangeLimits(LimitChange::Links { .. }) => {
+                (Choice::default(), Does::ChangeLimits(None))
+            }
+            What::ChangeLimits(LimitChange::Cell { gnb, change }) => {
+                let gnb = directory.node(gnb)?;
+                let commands = take_phones(directory, gnb, change);
+                (Choice::only(gnb), Does::ChangeLimits(commands))
+            }
             What::WithdrawSlice(Withdrawal {
                 slice,
                 tracking_areas: areas,
@@ -187,10 +199,27 @@ impl Planned {
     }
 }
 
+/// If a step changes how many phones a gNB takes, what tells it so, and what ends that.
+fn take_phones(
+    directory: &Directory,
+    gnb: NodeId,
+    change: &CellChange,
+) -> Option<(gnb::Command, gnb::Command)> {
+    change.phones?;
+    let usual = *directory.cells.get(&gnb)?;
+    let command = |limits: CellLimits| gnb::Command::TakePhones(limits.phones);
+    Some((command(usual.changed(change)), command(usual)))
+}
+
 impl Does {
-    /// Whether only one function can do it.
-    pub(super) const fn is_of_function(&self) -> bool {
-        matches!(self, Self::Withdraw(..) | Self::ChangePolicy(..))
+    /// Whether it is something that several can do.
+    pub(super) const fn is_for_many(&self) -> bool {
+        matches!(self, Self::Tell(_) | Self::Restart | Self::Disconnect)
+    }
+
+    /// Whether it is about links or cells, and not about what nodes do.
+    pub(super) const fn is_between_nodes(&self) -> bool {
+        matches!(self, Self::Strike | Self::ChangeLimits(_))
     }
 }
 

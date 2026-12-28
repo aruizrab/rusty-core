@@ -487,6 +487,10 @@ impl Node for Gnb {
                 Message::NotSent(downlink) if from != self.config.amf => {
                     self.take_back(from, downlink, ctx);
                 }
+                Message::Command(Command::TakePhones(most)) => {
+                    self.set_most_phones(most);
+                    self.check_room(ctx);
+                }
                 Message::N2(_)
                 | Message::N2Lost
                 | Message::N3(_)

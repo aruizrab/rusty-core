@@ -7,7 +7,7 @@ use rusty_core_codec::session::{BitRate, FiveQi};
 use rusty_core_types::{Snssai, Tac};
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, MessageFault, Name, Scenario, as_nanos, as_nanos_if_there};
+use crate::{Action, LimitChange, MessageFault, Name, Scenario, as_nanos, as_nanos_if_there};
 
 /// Something that happens, under its name in [`Scenario::timeline`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +65,8 @@ pub enum What {
     /// All phones may use something else in all their data sessions together. No two steps do that
     /// at the same time.
     ChangePhoneRate(PhoneRate),
+    /// A cell or links carry something else. No two steps change the same number at the same time.
+    ChangeLimits(LimitChange),
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -187,7 +189,9 @@ pub struct NamedStep {
     /// Whether what it does says itself that something strikes or misbehaves. Otherwise, the step
     /// is all that says so.
     pub shows_itself: bool,
-    /// As [`Step::interferes`].
+    /// The limit that it changes, if it does that.
+    pub limits: Option<LimitChange>,
+    /// As [`Step::interferes`], but not if it changes a limit.
     pub interferes: bool,
 }
 
@@ -197,7 +201,9 @@ impl Step {
     #[must_use]
     pub const fn interferes(&self) -> bool {
         match self.what {
-            What::Messages(_) | What::Restart(_) | What::Disconnect(_) => true,
+            What::Messages(_) | What::Restart(_) | What::Disconnect(_) | What::ChangeLimits(_) => {
+                true
+            }
             What::Phones { .. }
             | What::WithdrawSlice(_)
             | What::ChangePolicy(_)
@@ -230,11 +236,21 @@ impl Who {
 }
 
 impl Scenario {
-    /// Whether something gets in the way of nodes that do what they should, so that nobody can say
-    /// what comes out of the run.
+    /// Whether something gets in the way of nodes that do what they should, or the network has limits, so that nobody
+    /// can say what comes out of the run.
     #[must_use]
     pub fn has_interference(&self) -> bool {
-        self.timeline.values().any(Step::interferes)
+        self.has_limits() || self.timeline.values().any(Step::interferes)
+    }
+
+    /// Whether something in the network has a limit or takes time, from the start or because of a step.
+    #[must_use]
+    pub fn has_limits(&self) -> bool {
+        let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
+        let mut limits = own.chain([&self.limits.all]);
+        let mut steps = self.timeline.values();
+        limits.any(|limits| !limits.is_empty())
+            || steps.any(|step| matches!(step.what, What::ChangeLimits(_)))
     }
 
     /// How the recording calls each step, at the place of its number.
@@ -244,15 +260,19 @@ impl Scenario {
         let steps = steps.map(|(name, step)| NamedStep {
             name: name.to_string(),
             fault: step.fault,
-            interferes: step.interferes(),
-            shows_itself: step.interferes()
-                || matches!(
-                    step.what,
-                    What::Phones {
-                        action: Action::Misbehave(_),
-                        ..
-                    }
-                ),
+            limits: match &step.what {
+                What::ChangeLimits(change) => Some(change.clone()),
+                _ => None,
+            },
+            interferes: step.interferes() && !matches!(step.what, What::ChangeLimits(_)),
+            shows_itself: match step.what {
+                What::Phones {
+                    action: Action::Misbehave(_),
+                    ..
+                } => true,
+                What::ChangeLimits(_) => false,
+                _ => step.interferes(),
+            },
         });
         steps.collect()
     }

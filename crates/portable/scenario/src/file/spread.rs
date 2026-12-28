@@ -6,7 +6,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
-use super::timeline::{For, StepFile, place, time};
+use super::place;
+use super::timeline::{For, StepFile, time};
 use super::who::{check_count, check_share};
 use super::{File, Percent, Problems, Time, present, without_default};
 use crate::{Part, Repeat, Spread, Stage};
@@ -273,7 +274,10 @@ impl StepFile {
             let message = "`times` needs the key `every`, the time from one to the next";
             problems.add(times.referenced, message.to_owned());
         }
-        let ends = matches!(self.word().is_for(), For::Links | For::Function(_));
+        let ends = matches!(
+            self.word().is_for(),
+            For::Links | For::Function(_) | For::Limits
+        );
         if let (Some(every), None) = (&self.every, &self.lasts)
             && ends
         {

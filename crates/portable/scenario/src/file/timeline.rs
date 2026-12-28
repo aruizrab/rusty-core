@@ -6,24 +6,29 @@ use std::time::Duration;
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Spanned;
 
+use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
 use super::spread::{StageFile, check_more_than_zero};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, TacText};
-use super::who::{Link, WhoFile};
+use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::who::{Link, Names, WhoFile};
 use super::{
-    DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, TIMELINE, Time, Word, present,
-    without_default,
+    DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
+    place, present, without_default,
 };
 use crate::{
-    Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What, Withdrawal,
+    Action, FaultInterface, LimitChange, LinkLimits, MessageEffect, MessageFault, Misbehavior,
+    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What,
+    Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
 };
 
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
+
+const ENDING: &str = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and \
+                      `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -33,7 +38,8 @@ pub(super) struct StepFile {
     #[schemars(with = "Time")]
     pub(super) at: Spanned<Time>,
     /// Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by
-    /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link.
+    /// their names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For
+    /// `change_limits` a link, or a gNB for its cell.
     #[schemars(with = "WhoFile")]
     pub(super) who: Spanned<WhoFile>,
     /// What happens.
@@ -121,14 +127,34 @@ pub(super) struct StepFile {
         transform = without_default
     )]
     tracking_areas: Option<Spanned<Vec<Spanned<Tac>>>>,
-    /// The most that a data session may send after `change_policy`. As before if absent.
+    /// The most that a data session may send after `change_policy`, or that a cell carries from phones after
+    /// `change_limits`. As before if absent. Only `change_limits` takes a share or `none`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Rate", transform = without_default)]
-    uplink: Option<Spanned<Rate>>,
-    /// The most that a data session may receive after `change_policy`. As before if absent.
+    #[schemars(with = "ChangedSchema<Rate>", transform = without_default)]
+    uplink: Option<Spanned<Changed<Rate>>>,
+    /// The most that a data session may receive after `change_policy`, or that a cell carries to phones after
+    /// `change_limits`. As before if absent. Only `change_limits` takes a share or `none`.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Rate", transform = without_default)]
-    downlink: Option<Spanned<Rate>>,
+    #[schemars(with = "ChangedSchema<Rate>", transform = without_default)]
+    downlink: Option<Spanned<Changed<Rate>>>,
+    /// What each link carries in each direction after `change_limits`: a rate, a share of the usual one, such as
+    /// "50%", or `none`. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChangedSchema<Rate>", transform = without_default)]
+    rate: Option<Spanned<Changed<Rate>>>,
+    /// How long everything takes on the link or in the cell after `change_limits`. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChangedSchema<Time>", transform = without_default)]
+    delay: Option<Spanned<Changed<Time>>>,
+    /// How much can wait after `change_limits`, for a link or for each phone of a cell. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChangedSchema<Size>", transform = without_default)]
+    queue: Option<Spanned<Changed<Size>>>,
+    /// The most phones that can be connected to the gNB after `change_limits`. As before if absent. Nobody has to
+    /// leave.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChangedSchema<Phones>", transform = without_default)]
+    phones: Option<Spanned<Changed<Phones>>>,
     /// The number that says how `change_policy` lets traffic be treated (5QI). As before if
     /// absent.
     #[serde(default, deserialize_with = "present")]
@@ -208,6 +234,9 @@ pub(super) enum ActionWord {
     /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
     /// or less, with `phone_rate`.
     ChangePolicy,
+    /// A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for
+    /// a cell, and of `rate`, `delay` and `queue` for links.
+    ChangeLimits,
 }
 
 /// Whom a word is for.
@@ -218,6 +247,8 @@ pub(super) enum For {
     Nodes,
     Gnbs,
     Function(&'static str),
+    /// A link, or a gNB for its cell.
+    Limits,
 }
 
 impl ActionWord {
@@ -241,6 +272,7 @@ impl ActionWord {
             Self::Disconnect => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
+            Self::ChangeLimits => For::Limits,
         }
     }
 
@@ -262,7 +294,7 @@ impl ActionWord {
 
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
-        matches!(self.is_for(), For::Links | For::Function(_))
+        matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
     }
 }
 
@@ -298,10 +330,6 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
     }
 }
 
-pub(super) fn place<T>(found: Option<&Spanned<T>>) -> Option<Location> {
-    found.map(|found| found.referenced)
-}
-
 pub(super) fn time(found: Option<&Spanned<Time>>) -> Option<Duration> {
     found.map(|time| time.value.0)
 }
@@ -316,9 +344,12 @@ impl StepFile {
         written.unwrap_or(DEFAULT_SESSION)
     }
 
-    /// Whether it strikes messages, or restarts or disconnects a node.
+    /// Whether it strikes messages, restarts or disconnects a node, or changes a limit.
     pub(super) fn interferes(&self) -> bool {
-        matches!(self.word().is_for(), For::Links | For::Nodes | For::Gnbs)
+        matches!(
+            self.word().is_for(),
+            For::Links | For::Nodes | For::Gnbs | For::Limits
+        )
     }
 
     /// Whether there is a tracking area in which both apply.
@@ -344,14 +375,15 @@ impl StepFile {
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
+        let rates = changes || word == ActionWord::ChangeLimits;
         let of_many = "what phones do, and to `restart` and `disconnect`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
-        let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
+        let changing = "`change_policy` and `change_limits`";
         let slices = "`withdraw_slice` and `change_policy`";
         let policy = "`change_policy`";
         for (key, found, allowed, only) in [
-            ("for", place(self.lasts.as_ref()), word.can_end(), ending),
+            ("for", place(self.lasts.as_ref()), word.can_end(), ENDING),
             ("gap", place(self.gap.as_ref()), many, of_many),
             ("over", place(self.over.as_ref()), many, of_many),
             ("stages", place(self.stages.as_ref()), many, of_many),
@@ -395,8 +427,8 @@ impl StepFile {
                 withdraws,
                 "`withdraw_slice`",
             ),
-            ("uplink", place(self.uplink.as_ref()), changes, policy),
-            ("downlink", place(self.downlink.as_ref()), changes, policy),
+            ("uplink", place(self.uplink.as_ref()), rates, changing),
+            ("downlink", place(self.downlink.as_ref()), rates, changing),
             ("five_qi", place(self.five_qi.as_ref()), changes, policy),
             (
                 "phone_rate",
@@ -414,6 +446,18 @@ impl StepFile {
         self.check_combinations(problems);
     }
 
+    /// Reports keys that only a changed limit has.
+    fn check_no_limits(&self, problems: &mut Problems) {
+        if self.word() == ActionWord::ChangeLimits {
+            return;
+        }
+        for (key, at) in self.limits().keys() {
+            if !matches!(key, "uplink" | "downlink") {
+                problems.add(at, format!("`{key}` only belongs to `change_limits`"));
+            }
+        }
+    }
+
     /// Reports keys that need another one, or exclude it.
     fn check_combinations(&self, problems: &mut Problems) {
         self.check_spreading_keys(problems);
@@ -422,6 +466,12 @@ impl StepFile {
         let at = self.action.referenced;
         if word == ActionWord::Delay && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
+        }
+        for rate in [&self.uplink, &self.downlink].into_iter().flatten() {
+            if changes && !matches!(rate.value, Changed::Is(_)) {
+                let message = "`change_policy` needs a rate here, such as 10Mbps".to_owned();
+                problems.add(rate.referenced, message);
+            }
         }
         let rates = self.uplink.is_some() || self.downlink.is_some();
         let for_sessions = rates || self.five_qi.is_some();
@@ -520,6 +570,53 @@ impl StepFile {
         }
     }
 
+    fn limits(&self) -> ChangeFile<'_> {
+        ChangeFile {
+            downlink: self.downlink.as_ref(),
+            uplink: self.uplink.as_ref(),
+            rate: self.rate.as_ref(),
+            delay: self.delay.as_ref(),
+            queue: self.queue.as_ref(),
+            phones: self.phones.as_ref(),
+        }
+    }
+
+    /// The cell or links that it changes, if it does that.
+    fn limited(&self) -> Option<Place<'_>> {
+        if self.word() != ActionWord::ChangeLimits {
+            return None;
+        }
+        Some(match &self.who.value {
+            WhoFile::Named(Names::One(gnb)) => Place::Cell(gnb),
+            WhoFile::Named(Names::Several(_)) | WhoFile::Choice(_) => return None,
+            WhoFile::Link(link) => Place::Links {
+                interface: link.interface.value.0,
+                from: link.from.as_ref().map(|name| &name.value),
+                to: link.to.as_ref().map(|name| &name.value),
+            },
+        })
+    }
+
+    fn limit_change(&self) -> Option<LimitChange> {
+        let limits = self.limits();
+        Some(match self.limited()? {
+            Place::Cell(gnb) => LimitChange::Cell {
+                gnb: gnb.clone(),
+                change: limits.of_cell(),
+            },
+            Place::Links {
+                interface,
+                from,
+                to,
+            } => LimitChange::Links {
+                interface,
+                from: from.cloned(),
+                to: to.cloned(),
+                change: limits.of_link(),
+            },
+        })
+    }
+
     /// `None` if something is missing or does not fit, which has been reported then.
     pub(super) fn into_step(self) -> Option<Step> {
         let word = self.word();
@@ -534,10 +631,12 @@ impl StepFile {
         let action = (word.is_for() == For::Phones).then(|| self.action());
         let (at, lasts) = (self.at.value.0, time(self.lasts.as_ref()));
         let (spread, repeat) = (self.spread(), self.repeat());
+        let limits = self.limit_change();
         let stages = Self::into_stages(self.stages)?;
         let fault = self.fault.unwrap_or_else(|| word.is_fault());
         let slice = self.slice.as_ref().map(|slice| slice.value);
         let what = match word.is_for() {
+            For::Limits => What::ChangeLimits(limits?),
             For::Phones => What::Phones {
                 who: self.who.value.into_who()?,
                 action: action?,
@@ -572,8 +671,8 @@ impl StepFile {
                 }),
                 None => What::ChangePolicy(PolicyChange {
                     slice: slice?,
-                    uplink: self.uplink.map(|rate| rate.value.0),
-                    downlink: self.downlink.map(|rate| rate.value.0),
+                    uplink: self.uplink.and_then(|rate| rate.value.value()),
+                    downlink: self.downlink.and_then(|rate| rate.value.value()),
                     five_qi: self.five_qi.map(|number| number.value.0),
                 }),
             },
@@ -602,6 +701,7 @@ impl File {
                 );
             }
             step.check_keys(problems);
+            step.check_no_limits(problems);
             step.check_numbers(problems);
             self.check_who(name, step, problems);
             if let Some(slice) = &step.slice {
@@ -614,6 +714,7 @@ impl File {
         }
         self.check_slices_taken_twice(problems);
         self.check_phone_rates(problems);
+        self.check_limit_steps(problems);
     }
 
     /// Reports a ping to a server to which there is no way. If the step is for some of many, that
@@ -754,8 +855,12 @@ impl File {
             problems.add(at, message);
         }
         if interface == FaultInterface::Xn && self.radio.is_none() {
-            let message = "`xn` needs the section `radio`, because only moving phones need it";
-            problems.add(link.interface.referenced, message.to_owned());
+            problems.add(link.interface.referenced, NO_XN.to_owned());
+        }
+        if interface == FaultInterface::Radio && step.word() == ActionWord::ChangeLimits {
+            let message = "for the radio of a gNB, write only its name".to_owned();
+            problems.add(link.interface.referenced, message);
+            return;
         }
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
@@ -831,6 +936,103 @@ impl File {
         self.functions()
             .find(|other| *other == name.as_str())
             .map(Kind::Other)
+    }
+
+    /// Reports what `change_limits` cannot do.
+    fn check_limit_steps(&self, problems: &mut Problems) {
+        let usual = self.usual_limits().all;
+        let none = LinkLimits::default();
+        let own: BTreeMap<_, _> = (self.gnbs.iter())
+            .map(|(name, gnb)| (name, gnb.limits(&usual)))
+            .collect();
+        let steps = self.timeline.values();
+        let steps = steps.filter_map(|step| Some((step, step.limited()?)));
+        let mut steps: Vec<_> = steps.collect();
+        steps.sort_by_key(|(step, _)| (step.at.referenced.line(), step.at.referenced.column()));
+        for (number, &(step, place)) in steps.iter().enumerate() {
+            let limits = step.limits();
+            limits.check_keys(place, step.action.referenced, problems);
+            match place {
+                Place::Cell(name) => {
+                    if let Some(own) = own.get(name) {
+                        let of = format!("the cell of {name}");
+                        limits.check_values(&of, Usual::Cell(&own.cell), problems);
+                    }
+                }
+                Place::Links {
+                    interface,
+                    from,
+                    to,
+                } => {
+                    let of_gnbs = match interface {
+                        FaultInterface::N2 | FaultInterface::N3 => [from, to],
+                        FaultInterface::Xn => [from, None],
+                        _ => {
+                            let usual = usual.links.get(&interface).unwrap_or(&none);
+                            limits.check_values("this link", Usual::Link(usual), problems);
+                            [None; 2]
+                        }
+                    };
+                    let is_named = |name: &&Name| of_gnbs.contains(&Some(*name));
+                    let has_name = own.keys().any(&is_named);
+                    let has_gnb = matches!(
+                        interface,
+                        FaultInterface::N2 | FaultInterface::N3 | FaultInterface::Xn
+                    );
+                    for (name, own) in own.iter().filter(|_| has_gnb) {
+                        if has_name && !is_named(name) {
+                            continue;
+                        }
+                        let own = own.links.get(&interface).unwrap_or(&none);
+                        // What is wrong for one is wrong for the step.
+                        let mut found = Problems::default();
+                        let of = format!("this link of {name}");
+                        limits.check_values(&of, Usual::Link(own), &mut found);
+                        if !found.is_empty() {
+                            problems.append(found);
+                            break;
+                        }
+                    }
+                }
+            }
+            let earlier = steps.iter().take(number);
+            let earlier = earlier.filter(|(other, _)| other.overlaps(step, self.stop.at.0));
+            let earlier: Vec<_> = earlier
+                .filter(|(_, other)| self.can_meet(*other, place))
+                .flat_map(|(other, _)| other.limits().keys())
+                .collect();
+            for (key, at) in limits.keys() {
+                if let Some((_, other)) = earlier.iter().find(|(other, _)| *other == key) {
+                    let place = problems.place(*other);
+                    let message =
+                        format!("another step changes `{key}` here at that time already, {place}");
+                    problems.add(at, message);
+                }
+            }
+        }
+    }
+
+    /// Whether a message can belong to both.
+    fn can_meet(&self, one: Place<'_>, other: Place<'_>) -> bool {
+        if !one.meets(&other) {
+            return false;
+        }
+        let ends = |place| match place {
+            Place::Links { from, to, .. } => (from, to),
+            Place::Cell(_) => (None, None),
+        };
+        let ((from, to), (other_from, other_to)) = (ends(one), ends(other));
+        let (Some(from), Some(to)) = (from.or(other_from), to.or(other_to)) else {
+            return true;
+        };
+        let Place::Links { interface, .. } = one else {
+            return true;
+        };
+        match interface {
+            FaultInterface::Xn | FaultInterface::Sbi => from != to,
+            // All others have two different ends.
+            _ => self.kind_of(from) != self.kind_of(to),
+        }
     }
 
     /// The slice has to be one of the network.

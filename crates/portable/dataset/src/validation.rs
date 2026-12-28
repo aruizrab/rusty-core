@@ -275,6 +275,7 @@ impl Seen {
             let slice = expected.slice_that_goes_away(node);
             let is_open = undone == Undone::Burst
                 || excuses.struck
+                || expected.has_limits
                 || (excuses.misbehaved && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };
@@ -304,9 +305,9 @@ impl Seen {
     }
 }
 
-/// Whether a step gets in the way of nodes that do what they should.
+/// Whether a step or a limit gets in the way of nodes that do what they should.
 fn is_interfered(end: &Simulation) -> bool {
-    end.steps.iter().any(|step| step.interferes)
+    end.expected().has_limits || end.steps.iter().any(|step| step.interferes)
 }
 
 /// Whether the run ended as its scenario says. A run that was stopped did not get there.

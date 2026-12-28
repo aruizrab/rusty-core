@@ -25,7 +25,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, SMF, UDM, UPF},
     home_network_key,
-    limits::{Limits, NetworkLimits},
+    limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
@@ -88,6 +88,8 @@ impl Simulation {
             simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
         let refused = refused(scenario, &directory)?;
+        let mut limits = Limits::new(&network_limits(scenario), scenario.limits.full_after);
+        limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused),
             timeline,
@@ -98,7 +100,7 @@ impl Simulation {
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
-            limits: Limits::default(),
+            limits,
         };
         Ok(simulation)
     }
@@ -158,7 +160,7 @@ impl Simulation {
                 n3_address: gnb_address(number),
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
-                most_phones: None,
+                most_phones: limits_of(scenario, gnb).cell.phones,
                 neighbors: neighbors(scenario, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -168,8 +170,9 @@ impl Simulation {
         Ok(simulation)
     }
 
-    /// Limits what cells and links carry, and how many phones cells take, before the run starts. A cell or link is full
-    /// when it drops something, or when something waits there for longer than `full_after`.
+    /// Limits what cells and links carry, and how many phones cells take, before the run starts and instead of what the
+    /// scenario says, also in its steps. A cell or link is full when it drops something, or when something waits there for
+    /// longer than `full_after`.
     pub fn limit(&mut self, limits: &NetworkLimits, full_after: Duration) {
         self.sim.hook_mut().limits = Limits::new(limits, full_after);
         for (&id, limits) in &limits.cells {
@@ -186,8 +189,9 @@ impl Simulation {
     }
 
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
-    /// replay that, and who has begun each step.
+    /// replay that, who has begun each step, and what links and cells need if a step changes their limits.
     pub fn remember(&mut self) {
+        self.sim.hook_mut().limits.remember();
         let ids: Vec<_> = self.sim.nodes().map(|(id, _)| id).collect();
         for id in ids {
             if let Some(AnyNode::Phone(phone)) = self.sim.node_mut(id) {
@@ -233,6 +237,7 @@ impl Simulation {
         let steps = Addition::new(new, &directory, |name| added.number_of(name), fresh)?;
         let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
         let faults = Faults::new(new, first, |name| directory.node(name))?;
+        let changes = Changes::new(new, first, |name| directory.node(name))?;
         let refused = refused(new, &directory)?;
 
         let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
@@ -264,6 +269,7 @@ impl Simulation {
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
+        between.limits.add(changes);
         between.timeline.add(steps, now, Some(event));
         between.timeline.add_subscribers(&subscribers);
         between.expected.change(&all, refused, now);
@@ -308,6 +314,8 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
         (name, Row { first, count })
     });
     let phones: Vec<_> = phones.chain(groups).collect();
+    let gnbs = scenario.gnbs.values();
+    let cells = gnbs.map(|gnb| (gnb_node(gnb.id), limits_of(scenario, gnb).cell));
     let others = names.iter();
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
     let mut names: BTreeMap<Name, Row> = others.collect();
@@ -316,6 +324,7 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
         hosts: servers.map(|it| (it.name, it.address)).collect(),
+        cells: cells.collect(),
     }
 }
 
