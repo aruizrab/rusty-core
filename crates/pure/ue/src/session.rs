@@ -283,11 +283,12 @@ impl Phone {
     /// Reads what the network sent, and deals with all that is about keys.
     ///
     /// `request` is the request of the registration that is under way, without
-    /// protection.
+    /// protection. `is_served` says whether the gNB has a key for the phone already.
     pub(crate) fn receive(
         &mut self,
         session: &mut Session,
         request: Option<&[u8]>,
+        is_served: bool,
         octets: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> Outcome {
@@ -296,7 +297,7 @@ impl Phone {
         {
             // It is not ciphered. `check` finds out whether it is authentic.
             let command = Nas::decode(envelope.payload()).ok();
-            return self.start_security(session, request, command.as_ref(), octets, ctx);
+            return self.start_security(session, request, is_served, command.as_ref(), octets, ctx);
         }
         match self.read(session, octets, ctx) {
             Some(Nas::AuthenticationRequest(challenge)) => {
@@ -493,6 +494,7 @@ impl Phone {
         &mut self,
         session: &mut Session,
         request: Option<&[u8]>,
+        is_served: bool,
         command: Option<&Nas>,
         octets: &[u8],
         ctx: &mut Ctx<'_>,
@@ -511,10 +513,8 @@ impl Phone {
                 // The command may be a repeated one for the keys in use. Then the
                 // new ones still wait for theirs.
                 let key_set = security.key_set;
-                if (session.new_keys)
-                    .take_if(|keys| keys.key_set == key_set)
-                    .is_some()
-                {
+                let new_keys = (session.new_keys).take_if(|keys| keys.key_set == key_set);
+                if new_keys.is_some() {
                     session.offered = None;
                 }
                 session.old_security = None;
@@ -525,6 +525,10 @@ impl Phone {
                 // check, so it goes again (§4.4.6, §5.4.2.3).
                 let container = request.map(|request| NasContainer(Vec::from(request)));
                 self.send(SecurityModeComplete { container }, session, ctx);
+                if let Some(security) = &session.security {
+                    let k_amf = new_keys.map(|keys| keys.k_amf);
+                    self.secured_with(k_amf, &security.context, is_served);
+                }
                 ctx.emit(|| Event::Secured { ciphering });
                 Outcome::Answered
             }

@@ -8,6 +8,7 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -21,6 +22,10 @@ says how a new section is made.
   the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
   server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
 - `sim` names the UPF that the SMF lost or cannot use, and says why.
+- A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
+  shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
+  another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
+  the radio is new. A gNB reports `ArrivalRefused` for a phone without the key.
 - The PCF can also limit how much all data sessions of a phone may use together, with
   [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
   `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
