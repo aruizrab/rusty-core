@@ -74,7 +74,8 @@ risks we accept for that reason.
 | Measurements for Prometheus (TCP 9464) | Only in `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine. `run` warns if others can | [run.md](run.md#prometheus) |
 | Recordings opened in the [console](console.md) | Files that the user chose, read in the page. Whoever made the recording can write anything into them | [console.md](console.md) |
 | Release files | Signed programs for Linux, published since v0.2.0 | [README.md](../README.md#download-and-verify) |
-| Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it, and the core for a page has no network access | [landing-page.md](landing-page.md) |
+| Core in the [console](console.md) | The page runs scenarios that the user writes or picks, inside the browser's sandbox. A link can start only those that come with the page. The core has no network access, so a scenario cannot reach another server | [console.md](console.md) |
+| Core on the landing page | The page runs only its own scenario, with faults that the visitor picks, inside the browser's sandbox. It has no way to reach another server: its content security policy forbids it. That does not hold for the worker with the core, but the core for a page has no network access | [landing-page.md](landing-page.md) |
 | Container image | Published with each release after v0.2.0, for `linux/amd64` and `linux/arm64`, with the signed programs of that release. It has no shell, runs as a normal user and can use only `NET_RAW`. The keys in `deploy` are public, for simulators on the same machine | [container.md](container.md) |
 
 ### Planned

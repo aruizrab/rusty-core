@@ -25,6 +25,8 @@ export interface About {
   isExact: boolean;
   end: number;
   manifest?: Manifest;
+  /** Where the core of a live run is, such as "in this browser". */
+  place?: string;
   /** What is wrong with the dataset, in sentences for the user. */
   notes: string[];
 }
@@ -162,7 +164,11 @@ async function read(
   );
   if (table.count === 0) throw new Error(NOTHING);
   const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
-  const run = derive(table.finish(), earlier, isCut || (span !== undefined && span.to < source.end));
+  const run = derive(
+    table.finish(),
+    earlier,
+    isCut || source.goesOn === true || (span !== undefined && span.to < source.end),
+  );
   const { numbers, sites } = await startsOf(run, source, earlier);
   await nameByNumber(run, source, numbers);
   return { run, isCut, notes, numbers, sites };

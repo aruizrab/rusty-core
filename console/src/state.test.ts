@@ -52,6 +52,30 @@ describe("the place in the run", () => {
     assert.deepEqual(places(), nowhere);
   });
 
+  test("waits for a live run only if what comes can be in the span that is shown", () => {
+    const { start, end } = spanOf(run);
+    screen.value = { is: "run", about, part: {}, ...loaded, isLive: true };
+    assert.ok(player().isLive);
+    player().goTo(step(2));
+    span.value = { from: start, to: end - 1 };
+    assert.ok(!player().isLive);
+    assert.equal(player().row.value, step(2), "the playback stays where it is");
+    player().play();
+    player().tick(1e9);
+    assert.ok(!player().isPlaying.value, "it stops at the end of the span");
+    span.value = { from: start, to: end };
+    assert.ok(player().isLive);
+  });
+
+  test("stops waiting when the span is made shorter", () => {
+    const { start, end } = spanOf(run);
+    screen.value = { is: "run", about, part: {}, ...loaded, isLive: true };
+    player().runUntil("end");
+    assert.ok(player().wanted.value);
+    span.value = { from: start, to: end - 1 };
+    assert.equal(player().wanted.value, undefined);
+  });
+
   test("goes to an event that was open before, too", () => {
     choose(step(5));
     player().play();

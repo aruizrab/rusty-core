@@ -5,6 +5,7 @@ import type { About, Part } from "../run/load.ts";
 import { LIMIT, SEARCHED } from "../run/run.ts";
 import { close, openDataset, openPart, problem, screen } from "../state.ts";
 import { count, duration } from "../text.ts";
+import { Scenarios } from "./scenarios.tsx";
 
 const EXAMPLE = "example";
 
@@ -88,11 +89,11 @@ export function useDrop(): boolean {
 }
 
 /** A button that lets the user pick files, or one directory with everything in it. */
-function Pick({ label, directory, main }: { label: string; directory?: boolean; main?: boolean }) {
+function Pick({ label, directory }: { label: string; directory?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <button type="button" class={main ? "main" : ""} onClick={() => input.current?.click()}>
+      <button type="button" onClick={() => input.current?.click()}>
         {label}
       </button>
       <input
@@ -117,18 +118,19 @@ function Pick({ label, directory, main }: { label: string; directory?: boolean; 
 export function Start() {
   return (
     <main class="page">
-      <h2>Open a recorded run</h2>
-      <p>
-        See what happened to a phone, message by message, and why. A run is the directory that the command{" "}
-        <code>sim</code> or <code>run</code> writes. You can also drop it here.
-      </p>
       {problem.value && (
         <p class="problem" role="alert">
           <b>It did not open.</b> {problem.value}
         </p>
       )}
+      <Scenarios />
+      <h2>Open a recorded run</h2>
+      <p>
+        See what happened to a phone, message by message, and why. A run is the directory that the command{" "}
+        <code>sim</code> or <code>run</code> writes. You can also drop it here.
+      </p>
       <div class="choices">
-        <Pick label="Choose a directory" directory main />
+        <Pick label="Choose a directory" directory />
         <Pick label="Choose files" />
         <button type="button" onClick={openExample}>
           Open the example
@@ -162,11 +164,13 @@ export function Choose({ datasets }: { datasets: Dataset[] }) {
   );
 }
 
-export function Reading({ name, share }: { name: string; share: number }) {
+export function Reading({ name, share }: { name: string; share: number | undefined }) {
   return (
     <main class="page">
-      <h2>Reading {name}</h2>
-      <progress max="1" value={share} aria-label="How much of the run is read" />
+      <h2>
+        {share === undefined ? "Starting" : "Reading"} {name}
+      </h2>
+      <progress max="1" {...(share !== undefined && { value: share })} aria-label="How much of the run is read" />
       <button type="button" onClick={close}>
         Cancel
       </button>
