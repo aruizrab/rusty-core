@@ -1,5 +1,4 @@
 use std::fmt;
-use std::io::{self, Write};
 
 use rusty_core_dataset::{Parent, VERSION};
 use rusty_core_node::Observer;
@@ -7,6 +6,7 @@ use rusty_core_setup::AnyNode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::state::{Refused, StateHash};
 use crate::{ChangeError, Place, Playback, Recorded, StartError};
 
 /// Version of the file. A release needs another one if [`Snapshot`] is not what it was in the
@@ -44,7 +44,7 @@ struct AnyFormat {
 
 /// The state of a run cannot be written down. That is a mistake in this program.
 #[derive(Debug)]
-pub struct SaveError(serde_json::Error);
+pub struct SaveError(Refused);
 
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -180,15 +180,12 @@ impl Playback {
             actions: self.actions().to_vec(),
             check: String::new(),
         };
-        let mut hash = Hash(Sha256::new());
-        hash.0.update(snapshot.to_json());
-        // It gets many short pieces, and hashing is faster in long ones.
-        let mut out = io::BufWriter::new(&mut hash);
-        serde_json::to_writer(&mut out, &self.simulation().sim)
-            .and_then(|()| out.flush().map_err(serde_json::Error::io))
+        let mut state = StateHash::new(Sha256::new_with_prefix(snapshot.to_json()));
+        self.simulation()
+            .sim
+            .serialize(&mut state)
             .map_err(SaveError)?;
-        drop(out);
-        snapshot.check = hexadecimal(&hash.0.finalize());
+        snapshot.check = hexadecimal(&state.finish().finalize());
         Ok(snapshot)
     }
 }
@@ -276,18 +273,4 @@ impl Restoring {
 fn hexadecimal(octets: &[u8]) -> String {
     let digits: Vec<_> = octets.iter().map(|octet| format!("{octet:02x}")).collect();
     digits.concat()
-}
-
-/// Hashes what is written to it.
-struct Hash(Sha256);
-
-impl Write for Hash {
-    fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
-        self.0.update(octets);
-        Ok(octets.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
