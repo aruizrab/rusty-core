@@ -3,7 +3,7 @@
 `play` runs a scenario like [`sim`](scenarios.md#run), but you say when it goes on:
 
 ```sh
-cargo run -- play scenarios/one-ping.yaml runs/played
+rusty-core play scenarios/one-ping.yaml runs/played
 ```
 
 Without a directory, nothing is recorded. Enter commands, one on each line:
@@ -36,8 +36,8 @@ earlier, the dataset is complete up to there, and its [manifest](datasets.md#rep
 ## Save and restore
 
 ```sh
-printf 'to 1.5\nsave run.json\nquit\n' | cargo run -- play scenarios/one-ping.yaml
-cargo run -- restore run.json runs/restored
+printf 'to 1.5\nsave run.json\nquit\n' | rusty-core play scenarios/one-ping.yaml
+rusty-core restore run.json runs/restored
 ```
 
 `restore` takes the same commands as `play`. A snapshot holds the scenario and the place in its run. To
@@ -56,8 +56,8 @@ nothing is recorded and there is no directory.
 ## Fork
 
 ```sh
-cargo run -- fork run.json runs/one
-cargo run -- fork run.json runs/other
+rusty-core fork run.json runs/one
+rusty-core fork run.json runs/other
 ```
 
 `fork` does the same as `restore`, but as a new run. The manifest of its dataset names the snapshot

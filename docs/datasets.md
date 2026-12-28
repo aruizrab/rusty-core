@@ -3,14 +3,13 @@
 `sim` and [`run`](run.md) record a run in a directory that stands on its own:
 
 ```sh
-cargo run -- sim scenarios/one-ping.yaml runs/first
+rusty-core sim scenarios/one-ping.yaml runs/first
 ```
 
 The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
-sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 24 MB. Eleven phones never open
+sessions and traffic, six faults and four phones that misbehave. Its recording has about 24 MB. Eleven phones never open
 a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
