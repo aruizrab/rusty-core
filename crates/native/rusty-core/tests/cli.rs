@@ -1003,12 +1003,16 @@ mod then {
             "then-left",
             "echo x >>\"$0.log\"; mkdir \"$1/a\"; echo >\"$1/a/b\"; chmod 555 \"$1/a\"",
         );
-        let (succeeded, out, err) = batch.run(&[PING, "--then-delete"]);
-        if succeeded {
+        let closed = Path::new(&batch.directory).join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o555)).unwrap();
+        if std::fs::write(closed.join("a"), "").is_ok() {
             return; // Nothing is in the way of root.
         }
+        let (succeeded, out, err) = batch.run(&[PING, "--then-delete"]);
+        assert!(!succeeded);
         assert!(out.contains("one-ping: failed: cannot delete "), "{out}");
-        let expected = "\nthese datasets were taken, but could not be deleted: one-ping\n";
+        let expected = "or they could not be deleted: one-ping\n";
         assert!(err.ends_with(expected), "{err}");
 
         // Another program would get only a part of it.

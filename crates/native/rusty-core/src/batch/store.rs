@@ -60,7 +60,8 @@ pub(super) struct Record {
 /// Why something is left to do about a dataset that a program of the user should get.
 pub(super) enum Left {
     NotTaken(String),
-    NotDeleted(String),
+    /// It was taken, but that could not be written down, or it could not be deleted.
+    NotFinished(String),
 }
 
 impl Record {
@@ -205,8 +206,7 @@ impl Store {
         let path = self.record_of(name);
         let cannot = |error| Left::NotTaken(format!("cannot lock {}: {error}", path.display()));
         // Another process may do the same now, and only replaces this file while it has this lock.
-        let lock = open_to_lock(&path).map_err(cannot)?;
-        lock.lock().map_err(cannot)?;
+        let _lock = lock_current(&path).map_err(cannot)?;
         let found = self.find(name, scenario).map_err(Left::NotTaken)?;
         let mut record = found.ok_or_else(|| cannot(ErrorKind::NotFound.into()))?;
         let dataset = self.directory.join(name);
@@ -224,12 +224,12 @@ impl Store {
         record.deleted |= delete;
         if takes_it || is_new {
             self.write(&record).map_err(|error| {
-                Left::NotTaken(format!("cannot write {}: {error}", path.display()))
+                Left::NotFinished(format!("cannot write {}: {error}", path.display()))
             })?;
         }
         if delete {
             remove(&dataset).map_err(|error| {
-                Left::NotDeleted(format!("cannot delete {}: {error}", dataset.display()))
+                Left::NotFinished(format!("cannot delete {}: {error}", dataset.display()))
             })?;
         }
         Ok(())
@@ -258,6 +258,32 @@ fn open_to_lock(path: &Path) -> io::Result<File> {
         Err(error) if error.kind() == ErrorKind::PermissionDenied => File::open(path),
         file => file,
     }
+}
+
+/// Locks a file that whoever has the lock may replace by another.
+fn lock_current(path: &Path) -> io::Result<File> {
+    loop {
+        let file = open_to_lock(path)?;
+        file.lock()?;
+        // If it was replaced while this waited, its lock keeps nobody out who comes later. Opening
+        // it again asks a network file system too, which may remember what was there before.
+        if is_one_file(&file, &File::open(path)?)? {
+            return Ok(file);
+        }
+    }
+}
+
+/// Only Unix says it. Elsewhere, this takes them for the same.
+fn is_one_file(one: &File, other: &File) -> io::Result<bool> {
+    let [one, other] = [one.metadata()?, other.metadata()?];
+    #[cfg(unix)]
+    let is_one = {
+        use std::os::unix::fs::MetadataExt as _;
+        (one.dev(), one.ino()) == (other.dev(), other.ino())
+    };
+    #[cfg(not(unix))]
+    let is_one = one.is_file() == other.is_file();
+    Ok(is_one)
 }
 
 /// Whether a directory has each file of a dataset. Only `host.json` may differ, as it always does.
@@ -415,6 +441,10 @@ fn unless_gone(result: io::Result<()>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
 
     fn directory(name: &str) -> PathBuf {
@@ -438,6 +468,39 @@ mod tests {
             handed_over: Vec::new(),
             deleted: false,
         }
+    }
+
+    #[test]
+    fn programs_get_a_dataset_one_after_the_other() {
+        let store = Store::open(&directory("one-by-one")).unwrap();
+        let example = include_str!("../../../../../scenarios/one-ping.yaml");
+        let scenario = Scenario::parse(example).unwrap();
+        let mut record = make(&store, "a");
+        (record.scenario, record.seed) = (scenario.hash(), scenario.seed);
+        store.keep(record).unwrap();
+        let inside = AtomicUsize::new(0);
+        let take = |dataset: &Path| {
+            let others = inside.fetch_add(1, Ordering::SeqCst);
+            // Some wait already when the first one writes, and others come only after that.
+            thread::sleep(Duration::from_millis(20));
+            let is_there = dataset.join("manifest.json").exists();
+            inside.fetch_sub(1, Ordering::SeqCst);
+            assert!(others == 0 && is_there);
+            Ok(())
+        };
+        thread::scope(|scope| {
+            for number in 0..16 {
+                let (store, scenario, take) = (&store, &scenario, &take);
+                scope.spawn(move || {
+                    let name = format!("program {number}");
+                    let is_last = number == 15;
+                    let result = store.hand_over("run", scenario, &name, is_last, take);
+                    assert!(result.is_ok());
+                });
+                thread::sleep(Duration::from_millis(7));
+            }
+        });
+        assert!(!store.directory.join("run").exists());
     }
 
     #[test]

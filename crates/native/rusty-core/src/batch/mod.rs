@@ -164,7 +164,7 @@ impl Batch {
 
         let started = Instant::now();
         let (mut failed, mut before) = (0_usize, 0_usize);
-        let (mut not_taken, mut not_deleted) = (Vec::new(), Vec::new());
+        let (mut not_taken, mut not_finished) = (Vec::new(), Vec::new());
         let mut simulated = Duration::ZERO;
         let mut out = io::stdout().lock();
         let threads = side_by_side(
@@ -189,8 +189,8 @@ impl Batch {
                                 not_taken.push(name.clone());
                                 why
                             }
-                            Left::NotDeleted(why) => {
-                                not_deleted.push(name.clone());
+                            Left::NotFinished(why) => {
+                                not_finished.push(name.clone());
                                 why
                             }
                         });
@@ -232,10 +232,10 @@ impl Batch {
             let (program, names) = (program.display(), not_taken.join(" "));
             problems.push(format!("{program} did not take these datasets: {names}"));
         }
-        if !not_deleted.is_empty() {
-            let names = not_deleted.join(" ");
+        if !not_finished.is_empty() {
+            let names = not_finished.join(" ");
             problems.push(format!(
-                "these datasets were taken, but could not be deleted: {names}"
+                "these datasets were taken, but that could not be noted or they could not be deleted: {names}"
             ));
         }
         Err(problems.join("\n"))
