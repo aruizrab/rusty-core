@@ -7,7 +7,7 @@ use rusty_core_playback::{
     Pace, Playback, Progress, RestoreError, Restoring, Snapshot, Speed, StartError, Until,
 };
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::{AnyNode, Simulation, antennas};
 
 use crate::events::{Events, Watch};
 use crate::{Code, Error, Limits, v1alpha1 as api};
@@ -340,7 +340,8 @@ impl Play {
 fn events(run: &Playback, limits: &Limits) -> Events {
     let simulation = run.simulation();
     let (faults, names) = (simulation.faults.clone(), simulation.names.clone());
-    Events::new(faults, names, limits.event_octets)
+    let antennas = antennas(run.scenario());
+    Events::new(faults, antennas, names, limits.event_octets)
 }
 
 /// Refuses a scenario that is beyond the limits, before it takes any memory.

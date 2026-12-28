@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const SECOND: u64 = 1_000_000_000;
 
 fn call<A: Message + Default>(
@@ -198,6 +199,23 @@ fn row(event: &Event) -> Value {
         .unwrap()
         .retain(|_, value| !value.is_null());
     row
+}
+
+#[test]
+fn a_gnb_says_where_its_antenna_is_as_in_the_recording() {
+    let started = |rows: Vec<Value>| -> Vec<Value> {
+        let rows = rows.into_iter();
+        rows.filter(|row| row["kind"] == "started" && row["data"]["antenna"].is_object())
+            .collect()
+    };
+    let recorded = started(recorded(MOVING));
+    assert_eq!(recorded.len(), 3);
+    let mut control = Control::default();
+    create(&mut control, MOVING).unwrap();
+    play(&mut control, "run-1", None, Some(SECOND)).unwrap();
+    advance(&mut control, 1000);
+    let streamed = events(&control, &all("run-1"));
+    assert_eq!(started(streamed.iter().map(row).collect()), recorded);
 }
 
 /// However the run is played.
