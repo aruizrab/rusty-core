@@ -1,0 +1,558 @@
+//! The steps of a scenario in the form in which a run keeps them.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use rusty_core_node::{NodeId, Time};
+use rusty_core_pcf as pcf;
+use rusty_core_scenario::{
+    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PolicyChange, Repeat, Scenario,
+    Span, Spread, Step, What, Withdrawal, chance,
+};
+use rusty_core_types::PduSessionId;
+use rusty_core_ue::{self as ue, Command};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    StepName,
+    people::{Choice, Dice, Directory},
+};
+use crate::{
+    Message, SetupError,
+    changes::Setting,
+    core::{AMF, NSSF, PCF, SMF},
+    simulation::{Identity, RELEASED, REMOVED, supi},
+    user_plane::HOST,
+};
+
+/// The data session of the phones in a group.
+const SESSION_OF_GROUP: PduSessionId = match PduSessionId::new(1) {
+    Ok(session) => session,
+    Err(_) => panic!("1 is a valid number"),
+};
+
+/// A step that will happen, or did.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Planned {
+    pub(super) name: StepName,
+    pub(super) who: Choice,
+    pub(super) does: Does,
+    pub(super) pace: Pace,
+    /// How many have done it after each stage, and how long after the one before each begins.
+    pub(super) stages: Vec<Stage>,
+    /// The time from one round to the next, and how many there are.
+    pub(super) repeat: Option<(Duration, Option<u32>)>,
+    /// The shortest and the longest time after which each round is undone.
+    lasts: Option<(Duration, Duration)>,
+    /// Whether other steps choose by who has begun this one.
+    pub(super) is_asked_about: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Stage {
+    pub(super) until: scenario::Part,
+    pub(super) wait: Duration,
+    pub(super) pace: Pace,
+}
+
+/// See [`Spread`].
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum Pace {
+    Together,
+    Gap(Duration),
+    Over(Duration),
+}
+
+/// What a step does to each of those whom it concerns.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Does {
+    Tell(Order),
+    Restart,
+    Disconnect,
+    /// Only one function has this setting.
+    Set(Setting),
+    /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
+    Strike,
+}
+
+/// What a phone is told, or the network about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Order {
+    Phone(Command),
+    /// Until the end of the run if `times` is absent.
+    Misbehave {
+        how: ue::Misbehavior,
+        times: Option<u32>,
+        every: Duration,
+    },
+    NetworkDeregister,
+    NetworkCloseSession(PduSessionId),
+}
+
+/// What each phone of a group does by itself once it registers.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Habit {
+    /// After how long it opens its data session.
+    pub(super) wait: Duration,
+    /// What it sends then, and which share of the phones sends every packet.
+    traffic: Option<(ue::Traffic, u8)>,
+    /// Until when.
+    until: Time,
+}
+
+impl Planned {
+    pub(super) fn new(
+        (name, step): (&Name, &Step),
+        scenario: &Scenario,
+        directory: &Directory,
+    ) -> Result<Self, SetupError> {
+        let steps = || scenario.timeline.keys().zip(0..);
+        let number = |name: &Name| {
+            let mut steps = steps();
+            steps
+                .find(|(other, _)| *other == name)
+                .map(|(_, number)| number)
+        };
+        let choice = |who| Choice::new(who, directory, number);
+        let (who, does) = match &step.what {
+            What::Phones { who, action } => (choice(who)?, Does::Tell(Order::new(action))),
+            What::Restart(who) => (choice(who)?, Does::Restart),
+            What::Disconnect(who) => (choice(who)?, Does::Disconnect),
+            What::Messages(_) => (Choice::default(), Does::Strike),
+            What::WithdrawSlice(Withdrawal {
+                slice,
+                tracking_areas: areas,
+                ..
+            }) => {
+                let away = Setting::Away(*slice, areas.clone());
+                (Choice::only(NSSF), Does::Set(away))
+            }
+            What::ChangePolicy(PolicyChange {
+                slice,
+                uplink,
+                downlink,
+                five_qi,
+                ..
+            }) => {
+                let change = pcf::Change {
+                    uplink: *uplink,
+                    downlink: *downlink,
+                    five_qi: *five_qi,
+                };
+                (
+                    Choice::only(PCF),
+                    Does::Set(Setting::Policy(*slice, change)),
+                )
+            }
+        };
+        let asks = |other: &Step| match &other.what {
+            What::Phones { who, .. } | What::Restart(who) | What::Disconnect(who) => {
+                who.step.as_ref() == Some(name) || who.except.as_ref() == Some(name)
+            }
+            What::Messages(_) | What::WithdrawSlice(_) | What::ChangePolicy(_) => false,
+        };
+        let stages = step.stages.iter().map(|stage| Stage {
+            until: stage.until,
+            wait: stage.wait,
+            pace: stage.spread.into(),
+        });
+        Ok(Self {
+            name: StepName {
+                step: name.to_string(),
+                fault: step.fault,
+            },
+            who,
+            does,
+            pace: step.spread.into(),
+            stages: stages.collect(),
+            repeat: step
+                .repeat
+                .map(|Repeat { every, times, .. }| (every, times)),
+            lasts: step.lasts.map(|lasts| (lasts.from, lasts.to)),
+            is_asked_about: scenario.timeline.values().any(asks),
+        })
+    }
+
+    /// Whether the AMF does it as soon as it begins.
+    pub(super) fn starts_with_amf(&self) -> bool {
+        match self.pace {
+            Pace::Together => self.who.can_have(AMF),
+            Pace::Gap(_) => self.who.first() == Some(AMF),
+            Pace::Over(_) => false,
+        }
+    }
+
+    /// When the step is over if it begins now with these, or in these parts if there are stages.
+    /// `None` if it goes on until the run ends.
+    pub(super) fn over(
+        &self,
+        now: Time,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        seed: u64,
+    ) -> Option<Time> {
+        let (rounds, round) = self.last_round()?;
+        let lasts = self
+            .lasts(round, seed)
+            .map_or(Duration::ZERO, |(time, _)| time);
+        let mut stages = self.stages.iter().zip(parts);
+        let Some((_, first)) = stages.next() else {
+            let length = self.pace.length(members.len());
+            return Some(members.last(now).after(rounds).after(length).after(lasts));
+        };
+        let own = self
+            .stages
+            .first()
+            .map(|stage| stage.pace.length(first.len()));
+        let mut start = now;
+        let mut over = now.after(own.unwrap_or_default());
+        for (stage, part) in stages {
+            start = start.after(stage.wait);
+            over = over.max(start.after(stage.pace.length(part.len())));
+        }
+        Some(over.after(lasts))
+    }
+
+    /// When the part of each member is over, like [`Self::over`].
+    pub(super) fn over_for_each(
+        &self,
+        now: Time,
+        members: &Members,
+        parts: &[Vec<NodeId>],
+        seed: u64,
+    ) -> BTreeMap<NodeId, Time> {
+        let Some((rounds, round)) = self.last_round() else {
+            return BTreeMap::new();
+        };
+        let lasts = self
+            .lasts(round, seed)
+            .map_or(Duration::ZERO, |(time, _)| time);
+        let dice = self.dice(seed);
+        let times = if self.stages.is_empty() {
+            members.times(self.pace, now, round, dice)
+        } else {
+            let mut start = now;
+            let mut times = Vec::new();
+            for ((stage, part), place) in self.stages.iter().zip(parts).zip(0..) {
+                if place > 0 {
+                    start = start.after(stage.wait);
+                }
+                times.extend(stage.pace.times(part, start, 1, dice));
+            }
+            times
+        };
+        let times = times.into_iter();
+        times
+            .map(|(at, node)| (node, at.after(rounds).after(lasts)))
+            .collect()
+    }
+
+    /// How much later than the first round the last one begins, and its number. `None` if there is
+    /// no last one.
+    fn last_round(&self) -> Option<(Duration, u32)> {
+        if let Does::Tell(Order::Misbehave { times, every, .. }) = &self.does {
+            // They do all rounds by themselves.
+            return Some((every.saturating_mul((*times)?.saturating_sub(1)), 1));
+        }
+        let Some((every, rounds)) = self.repeat else {
+            return Some((Duration::ZERO, 1));
+        };
+        let rounds = rounds?;
+        Some((every.saturating_mul(rounds.saturating_sub(1)), rounds))
+    }
+
+    /// After how long this round is undone, and whether that was drawn from a range.
+    pub(super) fn lasts(&self, round: u32, seed: u64) -> Option<(Duration, bool)> {
+        let (from, to) = self.lasts?;
+        let span = Span::between(from, to);
+        let step = &self.name.step;
+        let time = match round {
+            1 => span.draw("for", seed, step),
+            _ => span.draw(&format!("for/{round}"), seed, step),
+        };
+        Some((time, !span.is_fixed()))
+    }
+
+    pub(super) fn dice(&self, seed: u64) -> Dice<'_> {
+        Dice {
+            seed,
+            step: &self.name.step,
+        }
+    }
+}
+
+impl Does {
+    /// Whether only one function can do it.
+    pub(super) const fn is_of_function(&self) -> bool {
+        matches!(self, Self::Set(_))
+    }
+}
+
+impl From<Spread> for Pace {
+    fn from(spread: Spread) -> Self {
+        match spread {
+            Spread::Together => Self::Together,
+            Spread::Gap(gap) => Self::Gap(gap),
+            Spread::Over(time) => Self::Over(time),
+        }
+    }
+}
+
+/// Those who do a step, or a round of it.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Members {
+    /// They begin together.
+    Together(Vec<NodeId>),
+    /// Each has a moment of its own to begin.
+    Each(Vec<(Time, NodeId)>),
+}
+
+impl Members {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Together(nodes) => nodes.len(),
+            Self::Each(nodes) => nodes.len(),
+        }
+    }
+
+    pub(super) fn contains(&self, node: NodeId) -> bool {
+        match self {
+            Self::Together(nodes) => nodes.contains(&node),
+            Self::Each(nodes) => nodes.iter().any(|(_, other)| *other == node),
+        }
+    }
+
+    /// The same ones, this much later.
+    pub(super) fn later(self, by: Duration) -> Self {
+        match self {
+            Self::Together(nodes) => Self::Together(nodes),
+            Self::Each(mut nodes) => {
+                for (at, _) in &mut nodes {
+                    *at = at.after(by);
+                }
+                Self::Each(nodes)
+            }
+        }
+    }
+
+    /// When each does it in this round, the last one first. Those who begin together do so at
+    /// `start`.
+    pub(super) fn times(
+        &self,
+        pace: Pace,
+        start: Time,
+        round: u32,
+        dice: Dice<'_>,
+    ) -> Vec<(Time, NodeId)> {
+        let own = match self {
+            Self::Together(nodes) => return pace.times(nodes, start, round, dice),
+            Self::Each(own) => own,
+        };
+        // What it adds to the moment of each.
+        let nodes: Vec<_> = own.iter().map(|(_, node)| *node).collect();
+        let added = match pace {
+            Pace::Over(_) => pace.times(&nodes, Time::ZERO, round, dice),
+            Pace::Together | Pace::Gap(_) => Vec::new(),
+        };
+        let added: BTreeMap<_, _> = added.into_iter().map(|(time, node)| (node, time)).collect();
+        let time = |(at, node): &(Time, NodeId)| {
+            let added = added.get(node).map(|time| time.since(Time::ZERO));
+            (at.after(added.unwrap_or_default()), *node)
+        };
+        let mut times: Vec<_> = own.iter().map(time).collect();
+        times.sort_by_key(|(time, _)| *time);
+        times.reverse();
+        times
+    }
+
+    /// The last moment at which one of them begins.
+    fn last(&self, start: Time) -> Time {
+        match self {
+            Self::Together(_) => start,
+            Self::Each(nodes) => {
+                let times = nodes.iter().map(|(at, _)| *at);
+                times.max().unwrap_or(start).max(start)
+            }
+        }
+    }
+}
+
+impl Pace {
+    /// How long it takes until so many have done it.
+    pub(super) fn length(self, count: usize) -> Duration {
+        match self {
+            Self::Together => Duration::ZERO,
+            Self::Gap(gap) => {
+                let before_last = u32::try_from(count.saturating_sub(1));
+                gap.saturating_mul(before_last.unwrap_or(u32::MAX))
+            }
+            Self::Over(time) => time,
+        }
+    }
+
+    /// When each of these does it, the last one first. They queue in the order in which they are.
+    /// `round` counts from 1.
+    pub(super) fn times(
+        self,
+        nodes: &[NodeId],
+        start: Time,
+        round: u32,
+        dice: Dice<'_>,
+    ) -> Vec<(Time, NodeId)> {
+        let mut times: Vec<_> = match self {
+            Self::Together => nodes.iter().map(|node| (start, *node)).collect(),
+            Self::Gap(gap) => {
+                let nodes = nodes.iter().zip(0..);
+                let times =
+                    nodes.map(|(node, place)| (start.after(gap.saturating_mul(place)), *node));
+                times.collect()
+            }
+            Self::Over(limit) => {
+                let purpose = match round {
+                    1 => dice.purpose("over"),
+                    _ => dice.purpose(format_args!("over/{round}")),
+                };
+                let time = |node| chance::time(&purpose, dice.seed, &Identity(node), limit);
+                let times = nodes.iter().map(|node| (start.after(time(*node)), *node));
+                let mut times: Vec<_> = times.collect();
+                // Those with the same time keep their order.
+                times.sort_by_key(|(time, _)| *time);
+                times
+            }
+        };
+        times.reverse();
+        times
+    }
+}
+
+impl Order {
+    fn new(action: &Action) -> Self {
+        Self::Phone(match action {
+            Action::Register => Command::Register,
+            Action::Deregister => Command::Deregister,
+            Action::SwitchOff => Command::SwitchOff,
+            Action::OpenSession(open) => open_session(open),
+            Action::CloseSession(session) => Command::CloseSession(*session),
+            Action::Ping(session) => {
+                let (session, to) = (*session, HOST);
+                Command::Ping { session, to }
+            }
+            Action::NetworkDeregister => return Self::NetworkDeregister,
+            Action::NetworkCloseSession(session) => return Self::NetworkCloseSession(*session),
+            Action::Misbehave(misbehavior) => {
+                return Self::Misbehave {
+                    how: match misbehavior.how {
+                        MisbehaviorKind::Replay => ue::Misbehavior::Replay,
+                        MisbehaviorKind::Flood => ue::Misbehavior::Flood,
+                        MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
+                        MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+                    },
+                    times: misbehavior.times,
+                    every: misbehavior.every,
+                };
+            }
+        })
+    }
+
+    /// Whether a phone that is registering or registered begins anew or leaves with this.
+    pub(super) const fn ends_registration(&self) -> bool {
+        matches!(
+            self,
+            Self::NetworkDeregister
+                | Self::Phone(Command::Register | Command::Deregister | Command::SwitchOff)
+        )
+    }
+
+    /// Whom to tell what, if this is about `phone`. The run ends at `stop`.
+    pub(super) fn message(&self, phone: NodeId, now: Time, stop: Time) -> (NodeId, Message) {
+        match self {
+            Self::Phone(command) => (phone, command.clone().into()),
+            Self::Misbehave { how, times, every } => {
+                let command = Command::Misbehave {
+                    how: *how,
+                    count: times.unwrap_or_else(|| rounds(stop.since(now), *every)),
+                    every: *every,
+                };
+                (phone, command.into())
+            }
+            Self::NetworkDeregister => {
+                let (supi, cause) = (supi(phone), REMOVED);
+                let command = rusty_core_amf::Command::Deregister { supi, cause };
+                (AMF, command.into())
+            }
+            Self::NetworkCloseSession(session) => {
+                let command = rusty_core_smf::Command::ReleaseSession {
+                    supi: supi(phone),
+                    session: *session,
+                    cause: RELEASED,
+                };
+                (SMF, command.into())
+            }
+        }
+    }
+}
+
+/// How often something that repeats happens in the time that is left.
+fn rounds(left: Duration, every: Duration) -> u32 {
+    let rounds = left.as_nanos().div_ceil(every.as_nanos().max(1));
+    u32::try_from(rounds).unwrap_or(u32::MAX)
+}
+
+impl Habit {
+    pub(super) fn new(wait: Duration, traffic: Option<GroupTraffic>, until: Duration) -> Self {
+        let traffic = traffic.map(|traffic| {
+            let of_phone = ue::Traffic {
+                every: traffic.every,
+                timing: match traffic.timing {
+                    scenario::Timing::Random => ue::Timing::Random,
+                    scenario::Timing::Steady => ue::Timing::Steady,
+                },
+                uplink: traffic.uplink,
+                downlink: traffic.downlink,
+                real: false,
+            };
+            (of_phone, traffic.real_percent)
+        });
+        Self {
+            wait,
+            traffic,
+            until: Time::ZERO.after(until),
+        }
+    }
+
+    /// What this phone does then.
+    pub(super) fn orders(&self, seed: u64, phone: NodeId) -> impl Iterator<Item = Order> {
+        let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
+        let traffic = self.traffic.as_ref().map(|(traffic, real_percent)| {
+            let bits = chance::bits("real packets", seed, &Identity(phone));
+            Command::StartTraffic {
+                session: SESSION_OF_GROUP,
+                to: HOST,
+                traffic: ue::Traffic {
+                    real: chance::is_in_share(*real_percent, bits),
+                    ..*traffic
+                },
+                until: self.until,
+            }
+        });
+        [Some(open), traffic]
+            .into_iter()
+            .flatten()
+            .map(Order::Phone)
+    }
+}
+
+fn open_session(open: &scenario::OpenSession) -> Command {
+    use rusty_core_codec::session::SessionType;
+    Command::OpenSession {
+        session: open.session,
+        session_type: match open.session_type {
+            scenario::SessionType::Ipv4 => SessionType::Ipv4,
+            scenario::SessionType::Ipv6 => SessionType::Ipv6,
+            scenario::SessionType::Ipv4v6 => SessionType::Ipv4v6,
+            scenario::SessionType::Ethernet => SessionType::Ethernet,
+            scenario::SessionType::Unstructured => SessionType::Unstructured,
+        },
+        dnn: open.dnn.clone(),
+    }
+}

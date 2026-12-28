@@ -325,7 +325,7 @@ impl File {
         let steps: Vec<_> = self.timeline.values().collect();
         let named = steps.iter().zip(self.named_steps()).map(|(step, named)| {
             let named = named?;
-            let can_meet = step.start().can_meet(steps[named].spread());
+            let can_meet = step.start().can_meet(steps[named].is_together());
             can_meet.then_some(named)
         });
         in_order(&named.collect::<Vec<_>>())
@@ -345,6 +345,16 @@ impl File {
             }
             if let Some(when) = &step.when {
                 self.check_event(&when.value, problems);
+            }
+            if let Some(other) = &step.each_after
+                && let Some(before) = self.timeline.get(&other.value)
+                && !step.can_share_members(before)
+            {
+                let message = format!(
+                    "nobody who does this step does {} too, so use `after` instead",
+                    other.value
+                );
+                problems.add(other.referenced, message);
             }
             if let Some(other) = step.each_after.as_ref().or(step.after.as_ref())
                 && let Some(before) = self.timeline.get(&other.value)

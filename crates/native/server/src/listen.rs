@@ -492,7 +492,7 @@ mod tests {
         const EVENTS: &str = "GET /v1alpha1/runs/run-1/events?stop_at_newest=true";
         let scenario = include_str!("../../../../scenarios/two-groups.yaml")
             .replace("count: 30", "count: 600")
-            .replace("every: 100ms", "every: 10ms");
+            .replace("gap: 100ms", "gap: 10ms");
         let short = serde_json::json!({ "scenario": scenario }).to_string();
         let padded = format!("{scenario}\n# {}", "x".repeat(20_000));
         let long = serde_json::json!({ "scenario": padded }).to_string();

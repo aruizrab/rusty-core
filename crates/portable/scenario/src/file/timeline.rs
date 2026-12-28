@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
+    OpenSession, PolicyChange, SessionType, Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
@@ -69,8 +69,8 @@ pub(super) struct StepFile {
     pub(super) optional: bool,
     /// Who does it, or to whom it happens: a phone, a group of phones, a gNB or a core function
     /// by its name, or for `drop`, `delay`, `change` and `duplicate` a link.
-    #[schemars(with = "Who")]
-    who: Spanned<Who>,
+    #[schemars(with = "WhoFile")]
+    who: Spanned<WhoFile>,
     /// What happens.
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
@@ -164,8 +164,8 @@ pub(super) struct StepFile {
 
 /// Who does a step.
 #[derive(JsonSchema)]
-#[schemars(untagged)]
-enum Who {
+#[schemars(untagged, rename = "Who")]
+enum WhoFile {
     /// A name.
     Named(Name),
     /// All messages between some nodes.
@@ -191,25 +191,25 @@ struct Link {
 }
 
 /// An untagged enum of Serde would lose the places of what is in it.
-impl<'de> Deserialize<'de> for Who {
+impl<'de> Deserialize<'de> for WhoFile {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct NameOrLink;
 
         impl<'de> Visitor<'de> for NameOrLink {
-            type Value = Who;
+            type Value = WhoFile;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a name in text, or a link such as {interface: n2, to: amf}")
             }
 
-            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Who, E> {
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WhoFile, E> {
                 Name::try_from(name.to_owned())
-                    .map(Who::Named)
+                    .map(WhoFile::Named)
                     .map_err(E::custom)
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Who, A::Error> {
-                Link::deserialize(MapAccessDeserializer::new(map)).map(Who::Link)
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WhoFile, A::Error> {
+                Link::deserialize(MapAccessDeserializer::new(map)).map(WhoFile::Link)
             }
         }
 
@@ -358,9 +358,22 @@ impl StepFile {
     /// The phone or group that does it, if it is for them.
     pub(super) fn phones(&self) -> Option<&Name> {
         match &self.who.value {
-            Who::Named(name) if self.word().is_for() == For::Phones => Some(name),
+            WhoFile::Named(name) if self.word().is_for() == For::Phones => Some(name),
             _ => None,
         }
+    }
+
+    /// Whether somebody can do both this step and the other one.
+    pub(super) fn can_share_members(&self, other: &Self) -> bool {
+        let (WhoFile::Named(one), WhoFile::Named(two)) = (&self.who.value, &other.who.value) else {
+            return false;
+        };
+        let has = |group: &Name, member: &Name| {
+            member
+                .as_phone_of_group()
+                .is_some_and(|(of, _)| of == *group)
+        };
+        one == two || has(one, two) || has(two, one)
     }
 
     pub(super) fn session(&self) -> PduSessionId {
@@ -372,6 +385,11 @@ impl StepFile {
         let gap = time(self.gap.as_ref()).map(Spread::Gap);
         let over = time(self.over.as_ref()).map(Spread::Over);
         gap.or(over).unwrap_or_default()
+    }
+
+    /// Whether it does everything at the moment when it begins.
+    pub(super) fn is_together(&self) -> bool {
+        self.spread() == Spread::Together && self.every.is_none()
     }
 
     /// Whether it strikes messages, or restarts or disconnects a node.
@@ -631,8 +649,8 @@ impl StepFile {
         let word = self.word();
         let by = time(self.by.as_ref());
         let named = match &self.who.value {
-            Who::Named(name) => Some(name.clone()),
-            Who::Link(_) => None,
+            WhoFile::Named(name) => Some(name.clone()),
+            WhoFile::Link(_) => None,
         };
         let effect = match word {
             ActionWord::Drop => Some(MessageEffect::Drop),
@@ -644,16 +662,16 @@ impl StepFile {
         let start = self.start();
         let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
         let optional = self.optional;
+        let spread = self.spread();
         let fault = self.fault.unwrap_or_else(|| word.is_fault());
         let slice = self.slice.as_ref().map(|slice| slice.value);
         let what = match word.is_for() {
             For::Phones => What::Phones {
-                who: named?,
+                who: Who::all_of(vec![named?]),
                 action: self.action(),
-                spread: self.spread(),
             },
             For::Links => {
-                let Who::Link(link) = self.who.value else {
+                let WhoFile::Link(link) = self.who.value else {
                     return None;
                 };
                 What::Messages(MessageFault {
@@ -666,8 +684,8 @@ impl StepFile {
                     count: self.count.map(|count| count.value),
                 })
             }
-            For::Nodes => What::Restart(named?),
-            For::Gnbs => What::Disconnect(named?),
+            For::Nodes => What::Restart(Who::all_of(vec![named?])),
+            For::Gnbs => What::Disconnect(Who::all_of(vec![named?])),
             For::Function(NSSF) => What::WithdrawSlice(Withdrawal {
                 slice: slice?,
                 tracking_areas: self.tracking_areas.map(|areas| {
@@ -687,6 +705,9 @@ impl StepFile {
             lasts,
             fault,
             optional,
+            spread,
+            stages: Vec::new(),
+            repeat: None,
             what,
         })
     }
@@ -753,16 +774,16 @@ impl File {
     fn check_who(&self, step: &StepFile, problems: &mut Problems) {
         let is_for = step.word().is_for();
         let message = match (&step.who.value, is_for) {
-            (Who::Link(link), For::Links) => {
+            (WhoFile::Link(link), For::Links) => {
                 self.check_ends(step, link, problems);
                 return;
             }
-            (Who::Link(_), _) => "this step is not for a link, so write a name here".to_owned(),
-            (Who::Named(_), For::Links) => {
+            (WhoFile::Link(_), _) => "this step is not for a link, so write a name here".to_owned(),
+            (WhoFile::Named(_), For::Links) => {
                 "this step is for a link, such as `{interface: n2, from: amf, to: gnb-1}`"
                     .to_owned()
             }
-            (Who::Named(name), _) => {
+            (WhoFile::Named(name), _) => {
                 let is_group = self.groups.contains_key(name);
                 let kind = self.kind_of(name);
                 match (is_for, kind) {

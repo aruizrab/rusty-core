@@ -1,6 +1,11 @@
 //! A step of a scenario waits for an event in the words of the event tables. So both have to use
 //! the same ones, and the scenario has to know all of them.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_dataset::Rows;

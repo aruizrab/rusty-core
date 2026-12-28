@@ -140,6 +140,18 @@ whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something o
 row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
 
+`data` of `Began` also has these, if they apply:
+
+| In `data` | Says |
+|---|---|
+| `members` | How many phones or nodes do the step |
+| `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
+| `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
+
+`NeverBegan` comes when a step gives up, or at the end of the run. Its `data` says with `optional` whether that is fine,
+and with `missing` what was missing: an `event`, with how often it had to happen (`nth`) and how often it did (`seen`), a
+`step` that never began, or `time`, because the run ended before the step could begin.
+
 `data` of a `fault` row has the name of the step as `fault`. A step with
 [`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:
 

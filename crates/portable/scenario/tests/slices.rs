@@ -71,7 +71,6 @@ fn reads_what_goes_away() {
     let (step, withdrawal) = self::withdrawal(&scenario, "no-slice-2");
     assert_eq!(step.start.from, Anchor::At(Span::fixed(seconds(3))));
     assert_eq!(step.lasts, Some(Span::fixed(seconds(4))));
-    assert_eq!(step.end(), Some(seconds(7)));
     assert_eq!(withdrawal.slice, "2".parse().unwrap());
     assert_eq!(withdrawal.tracking_areas, None);
 }

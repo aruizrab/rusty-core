@@ -167,7 +167,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         let out = BufWriter::new(io::stdout().lock());
         result = conclude(playback.simulation(), out)
             .map_err(cannot_write_output)
-            .and_then(|failed| judge(path, &scenario, &failed));
+            .and_then(|wrong| judge(path, &scenario, wrong));
     }
     let (Some(directory), Some(mut recording)) = (directory, recording.take()) else {
         return result;

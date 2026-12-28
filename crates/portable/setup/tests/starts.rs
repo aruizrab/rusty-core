@@ -40,7 +40,7 @@ struct Log {
 
 impl Observer<AnyNode> for Log {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let milliseconds = event.time.as_duration().as_secs_f64() * 1000.0;
+        let milliseconds = event.time.since(Time::ZERO).as_secs_f64() * 1000.0;
         match &event.kind {
             EventKind::Reported(Event::Step(said)) => {
                 let Value::Object(said) = serde_json::to_value(said).unwrap() else {
@@ -89,7 +89,7 @@ impl Log {
     fn all(&self, name: &str) -> Vec<(f64, u64)> {
         let events = self.events.iter().filter(|(.., other)| other == name);
         events
-            .map(|(id, at, _)| (at.as_duration().as_secs_f64() * 1000.0, id.as_u64()))
+            .map(|(id, at, _)| (at.since(Time::ZERO).as_secs_f64() * 1000.0, id.as_u64()))
             .collect()
     }
 }
@@ -196,7 +196,7 @@ fn a_step_that_waits_in_vain_says_so() {
   back: {after: crash, who: phone-1, do: register}
   way-back: {at: 5s, when: {kind: reported, node: phone-1, name: Deregistered}, optional: true, who: smf, do: restart}
   way-back-2: {with: way-back, who: ausf, do: restart}
-  late: {when: {kind: reported, node: phone-1, name: Registered}, wait: 20s, who: udm, do: restart}
+  late: {when: {kind: reported, node: phone-1, name: Registered}, wait: 9900ms, who: udm, do: restart}
 ");
     let (at, more) = log.said("NeverBegan", "crash");
     assert_eq!(at, 3000.0);
@@ -268,7 +268,7 @@ fn the_seed_draws_times() {
     for time in [go, wait, lasts] {
         assert!((1000.0..2000.0).contains(&time), "{time}");
     }
-    assert!(go != wait && wait != lasts);
+    assert_ne!([go, wait], [wait, lasts]);
     assert_eq!(times(&yaml), [go, wait, lasts]);
     assert_ne!(
         times(&yaml.replace("seed: 1", "seed: 2")),
@@ -326,7 +326,7 @@ fn settings(log: &Log) -> Vec<(f64, &str)> {
     let events = log.events.iter();
     let events = events.filter(|(.., name)| names.contains(&name.as_str()));
     let events =
-        events.map(|(_, at, name)| (at.as_duration().as_secs_f64().floor(), name.as_str()));
+        events.map(|(_, at, name)| (at.since(Time::ZERO).as_secs_f64().floor(), name.as_str()));
     events.collect()
 }
 

@@ -13,7 +13,7 @@ use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name}
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
-use crate::describe::describe;
+use crate::describe::{describe, missing};
 
 /// Runs until `end` and writes what happens to `out`, while `observer` watches too. Then does
 /// what [`conclude`] says.
@@ -26,7 +26,7 @@ pub(crate) fn run(
     end: Time,
     out: impl Write,
     observer: impl Observer<AnyNode>,
-) -> io::Result<Vec<String>> {
+) -> io::Result<Wrong> {
     let printer = Printer::new(&simulation.names, &simulation.steps, out);
     let mut observers = (printer, observer);
     simulation.sim.run_until(end, &mut observers);
@@ -43,31 +43,23 @@ pub(crate) fn run(
 /// connected to the core, a phone or data session that is not registered or open and
 /// should be, or the other way around, a phone that got more or fewer answers to its
 /// pings than it should, or one that did not get all the traffic that it asked for, except what was
-/// lost while it went to another gNB. If it is empty, the run was a success.
+/// lost while it went to another gNB. It also has the steps that never began and are not optional.
+/// If it is empty, the run was a success.
 ///
 /// # Errors
 ///
 /// If `out` cannot be written to.
-pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Vec<String>> {
-    let (totals, failed) = outcome(simulation);
+pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Wrong> {
+    let (totals, wrong) = outcome(simulation);
     writeln!(out, "{}  end: {totals}", simulation.sim.now())?;
     out.flush()?;
-    Ok(failed)
+    Ok(wrong)
 }
 
 /// What there is at the end of a run, and what is not as it should be, as in [`conclude`].
-pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
-    let Simulation {
-        sim,
-        names,
-        registered_at_end,
-        sessions_at_end,
-        answered_pings: expected_answers,
-        unpredictable,
-        uncounted_pings,
-        uncounted_traffic,
-        ..
-    } = simulation;
+pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Wrong) {
+    let Simulation { sim, names, .. } = simulation;
+    let expected = simulation.expected();
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -102,8 +94,8 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
                 totals.registered += u32::from(phone.is_registered());
-                let is_predictable = !unpredictable.contains(&id);
-                match (phone.is_registered(), registered_at_end.contains(&id)) {
+                let is_predictable = !expected.unpredictable.contains(&id);
+                match (phone.is_registered(), expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) => failed.push(format!("{} is not registered", name())),
                     (true, false) => failed.push(format!("{} is registered", name())),
@@ -117,18 +109,19 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 }
                 let answers = phone.answered_pings();
                 totals.answers += answers;
-                let expected = expected_answers.get(&id).copied().unwrap_or(0);
-                if answers != expected && !uncounted_pings.contains(&id) {
+                let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
+                if answers != wanted && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
-                        "{name} has {answers} of {expected} answers to its pings"
+                        "{name} has {answers} of {wanted} answers to its pings"
                     ));
                 }
                 let traffic = phone.traffic();
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
                 let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all && !uncounted_traffic.contains(&id) {
+                if got != all && got.plus(lost) != all && !expected.uncounted_traffic.contains(&id)
+                {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -146,14 +139,36 @@ pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    (totals, failed)
+    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
+    let missed = expected.missed.iter();
+    let steps = missed.map(|(step, why)| format!("step {step} never began, {}", missing(why)));
+    let wrong = Wrong {
+        steps: steps.collect(),
+        nodes: failed,
+    };
+    (totals, wrong)
 }
 
-/// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
-/// happen. That it ends is all that is certain.
-pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
-    !wrong.is_empty() && !scenario.has_interference()
+/// What is not as it should be at the end of a run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Wrong {
+    /// The steps that never began, and why.
+    steps: Vec<String>,
+    /// What is wrong with nodes, as in [`conclude`].
+    nodes: Vec<String>,
+}
+
+impl Wrong {
+    /// What makes the run a failure, and what does not. With faults, nobody can say what should
+    /// happen to the nodes. That the steps begin that are not optional is certain also then.
+    pub(crate) fn judge(self, scenario: &Scenario) -> (Vec<String>, Vec<String>) {
+        let Self { mut steps, nodes } = self;
+        if scenario.has_interference() {
+            return (steps, nodes);
+        }
+        steps.extend(nodes);
+        (steps, Vec::new())
+    }
 }
 
 /// What there is at the end of a run.
@@ -308,7 +323,7 @@ fn wrong_sessions(
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_setup::Between;
+    use rusty_core_setup::{Between, Expected};
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -328,7 +343,7 @@ mod tests {
         let scenario = Scenario::parse(&example.replacen("timeline:", fault, 1));
         let mut simulation = Simulation::new(&scenario.unwrap()).unwrap();
         let end = Time::from_nanos(500_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
         let of_gnbs = failed.iter().filter(|it| it.contains("over Xn"));
         let expected = [
             "west is not connected over Xn to middle, east",
@@ -348,10 +363,11 @@ mod tests {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
             }
         }
+        *without_amf.hook_mut() = simulation.sim.hook().clone();
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
-        let failed = run(&mut simulation, END, &mut out, ()).unwrap();
+        let failed = run(&mut simulation, END, &mut out, ()).unwrap().nodes;
 
         let expected = [
             "gnb-1 is not connected to the core",
@@ -364,12 +380,41 @@ mod tests {
         assert!(text.ends_with(end), "{text}");
     }
 
-    /// No scenario leads to this either, so the test changes what should happen.
+    /// No scenario leads to this, so the test changes what should happen. A first run says when
+    /// everything is known.
+    fn end_differently(yaml: &str, end: Time, change: impl FnOnce(&mut Expected)) -> Vec<String> {
+        let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+        simulation.sim.run_until(end, &mut ());
+        change(&mut simulation.sim.hook_mut().expected);
+        outcome(&simulation).1.nodes
+    }
+
+    /// Also if something else goes wrong on purpose, because that is no reason for it.
+    #[test]
+    fn a_step_that_never_began_makes_a_run_fail() {
+        let judged = |timeline: &str| {
+            let yaml = EXAMPLE.replacen("timeline:", timeline, 1);
+            let scenario = Scenario::parse(&yaml).unwrap();
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::ZERO.after(scenario.stop.at);
+            simulation.sim.run_until(end, &mut ());
+            outcome(&simulation).1.judge(&scenario).0
+        };
+        let steps = "timeline:
+  crash: {when: {kind: reported, node: phone-1, name: Registered, nth: 7}, who: amf, do: restart}
+  after-that: {after: crash, who: amf, do: restart}";
+        let expected = [
+            "step after-that never began, because step crash never began",
+            "step crash never began, because Registered happened 1 of 7 times in time",
+        ];
+        assert_eq!(judged(steps), expected);
+        let optional = steps.replace("nth: 7}", "nth: 7}, optional: true");
+        assert_eq!(judged(&optional), [""; 0]);
+    }
+
     #[test]
     fn names_a_phone_that_should_not_be_registered() {
-        let mut simulation = example();
-        simulation.registered_at_end.clear();
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| expected.registered.clear());
         assert_eq!(failed, ["phone-1 is registered"]);
     }
 
@@ -392,17 +437,15 @@ mod tests {
 
     #[test]
     fn names_a_phone_with_too_few_or_too_many_answers() {
-        let mut simulation = example();
-        let phone = *simulation.registered_at_end.first().unwrap();
-        simulation.answered_pings.insert(phone, 2);
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| {
+            let phone = *expected.registered.first().unwrap();
+            expected.answered_pings.insert(phone, 2);
+        });
         assert_eq!(failed, ["phone-1 has 0 of 2 answers to its pings"]);
 
         let ping = include_str!("../../../../scenarios/one-ping.yaml");
-        let mut simulation = Simulation::new(&Scenario::parse(ping).unwrap()).unwrap();
-        simulation.answered_pings.clear();
         let end = Time::from_nanos(5_000_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = end_differently(ping, end, |expected| expected.answered_pings.clear());
         assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
     }
 
@@ -414,7 +457,7 @@ mod tests {
         let mut simulation = Simulation::new(&scenario).unwrap();
         let end = Time::from_nanos(3_500_000_000);
         let mut out = Vec::new();
-        let failed = run(&mut simulation, end, &mut out, ()).unwrap();
+        let failed = run(&mut simulation, end, &mut out, ()).unwrap().nodes;
         // Some phones are still to come.
         let is_about_traffic = |problem: &String| problem.contains("traffic");
         assert!(!failed.iter().any(is_about_traffic), "{failed:?}");
@@ -438,7 +481,7 @@ mod tests {
             }
         }
         simulation.sim = without;
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap().nodes;
         let expected = "cameras-1 got 0 of 5 packets of the traffic that it asked for".to_owned();
         assert!(failed.contains(&expected), "{failed:?}");
     }
@@ -465,7 +508,7 @@ mod tests {
             &mut out,
             (),
         );
-        assert_eq!(failed.unwrap(), Vec::<String>::new());
+        assert_eq!(failed.unwrap(), Wrong::default());
         let text = String::from_utf8(out).unwrap();
         let last = text.lines().last().unwrap();
         assert!(last.contains(" packets lost in handovers"), "{last}");
@@ -482,7 +525,7 @@ mod tests {
 
         let failed = run(&mut simulation, END, &mut out, ()).unwrap();
 
-        assert_eq!(failed, ["phone-1 does not have data session 1"]);
+        assert_eq!(failed.nodes, ["phone-1 does not have data session 1"]);
         let text = String::from_utf8(out).unwrap();
         for line in [
             "1.500000000  timeline  sends command to open data session 1 to phone-1\n",

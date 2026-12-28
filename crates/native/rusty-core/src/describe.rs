@@ -28,7 +28,7 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
+use rusty_core_setup::{Event, Message, Missing, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -64,12 +64,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
-        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
-            format!("step {step} begins")
-        }
-        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
-            format!("step {step} is undone")
-        }
+        EventKind::Reported(Event::Step(event)) => step_event(event),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
@@ -404,6 +399,52 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
         ue::Misbehavior::Flood => "flood the core with registrations",
         ue::Misbehavior::Malformed => "send malformed messages",
         ue::Misbehavior::WrongKeys => "use wrong keys",
+    }
+}
+
+fn step_event(event: &StepEvent) -> String {
+    // One is what everybody expects.
+    let members = |members: Option<usize>| match members {
+        None | Some(1) => String::new(),
+        Some(members) => format!(" for {members}"),
+    };
+    let StepName { step, .. } = event.step();
+    match event {
+        StepEvent::Began { members: count, .. } => {
+            format!("step {step} begins{}", members(*count))
+        }
+        StepEvent::NextRound {
+            round,
+            members: count,
+            ..
+        } => format!("round {round} of step {step} begins{}", members(*count)),
+        StepEvent::NextStage {
+            stage,
+            members: count,
+            ..
+        } => format!(
+            "stage {stage} of step {step} begins{}",
+            members(Some(*count))
+        ),
+        StepEvent::Undone(_) => format!("step {step} is undone"),
+        StepEvent::NeverBegan { missing: why, .. } => {
+            format!("step {step} never begins, {}", missing(why))
+        }
+    }
+}
+
+/// Why a step never began.
+pub(crate) fn missing(why: &Missing) -> String {
+    match why {
+        Missing::Event { event, nth, seen } => {
+            let what = event.name.as_deref().unwrap_or("what it waited for");
+            match (nth, seen) {
+                (1, _) => format!("because {what} did not happen in time"),
+                _ => format!("because {what} happened {seen} of {nth} times in time"),
+            }
+        }
+        Missing::Step(step) => format!("because step {step} never began"),
+        Missing::Time => "because the run ended first".to_owned(),
     }
 }
 

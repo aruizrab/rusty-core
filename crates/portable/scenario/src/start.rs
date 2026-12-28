@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::time::Duration;
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
-use sha2::{Digest, Sha256};
 
-use crate::{EventPattern, Name, Scenario, Spread, Step, What, as_nanos, as_nanos_if_there};
+use crate::{EventPattern, Name, Scenario, Spread, Step, as_nanos, as_nanos_if_there, chance};
 
 /// When a step begins: at some moment, or once something happens after it, and then
 /// [`wait`](Self::wait) later.
@@ -99,6 +98,12 @@ impl Span {
         }
     }
 
+    /// One of the times from the first up to the second.
+    #[must_use]
+    pub const fn between(from: Duration, to: Duration) -> Self {
+        Self { from, to }
+    }
+
     /// Whether there is only one time in it.
     #[must_use]
     pub fn is_fixed(self) -> bool {
@@ -123,16 +128,11 @@ impl Span {
     ///
     /// It comes from a hash, so that it depends on nothing else in the scenario.
     #[must_use]
-    pub fn draw(self, purpose: &str, seed: u64, step: &Name) -> Duration {
-        if self.is_fixed() {
-            return self.from;
-        }
-        let hash = Sha256::digest(format!("rusty-core step {step}/{purpose}/{seed}"));
-        let bits = u64::from_be_bytes(std::array::from_fn(|i| hash[i]));
-        let length = self.to.saturating_sub(self.from).as_nanos();
-        let drawn = (u128::from(bits) * length) >> 64;
-        let drawn = Duration::from_nanos(u64::try_from(drawn).unwrap_or(u64::MAX));
-        self.from.saturating_add(drawn)
+    pub fn draw(self, purpose: &str, seed: u64, step: &str) -> Duration {
+        let length = self.to.saturating_sub(self.from);
+        let purpose = format!("step {step}/{purpose}");
+        self.from
+            .saturating_add(chance::time(&purpose, seed, &"all", length))
     }
 }
 
@@ -162,19 +162,17 @@ pub(crate) fn in_order(named: &[Option<usize>]) -> Vec<usize> {
 
 impl Start {
     /// Whether a step that begins like this can do something at a moment at which the one that it
-    /// names does something too, if that one spreads in this way.
-    pub(crate) fn can_meet(&self, named: Spread) -> bool {
+    /// names does something too. `is_together` says whether that one does everything at once.
+    pub(crate) fn can_meet(&self, is_together: bool) -> bool {
         let begins_with_it = matches!(self.from, Anchor::With(_) | Anchor::EachAfter(_));
-        self.wait.from.is_zero() || (begins_with_it && named != Spread::Together)
+        self.wait.from.is_zero() || (begins_with_it && !is_together)
     }
 }
 
 impl Step {
-    const fn spread(&self) -> Spread {
-        match &self.what {
-            What::Phones { spread, .. } => *spread,
-            _ => Spread::Together,
-        }
+    /// Whether it does everything at the moment when it begins.
+    fn is_together(&self) -> bool {
+        self.spread == Spread::Together && self.stages.is_empty() && self.repeat.is_none()
     }
 }
 
@@ -192,7 +190,7 @@ impl Scenario {
             let other = self.timeline.get(name)?;
             // Otherwise, it would come after steps with which it has nothing to do.
             step.start
-                .can_meet(other.spread())
+                .can_meet(other.is_together())
                 .then(|| numbers.get(name).copied())?
         });
         let order = in_order(&named.collect::<Vec<_>>());

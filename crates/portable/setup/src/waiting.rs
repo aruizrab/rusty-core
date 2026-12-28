@@ -1,7 +1,6 @@
 //! When the steps of a scenario begin.
 
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent, Time};
@@ -10,7 +9,7 @@ use rusty_core_scenario::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, Message, SetupError, Timer};
+use crate::{Event, Message, SetupError, Timer, timeline::Row};
 
 /// The steps that have not begun yet, and what they wait for. It is saved with the run.
 ///
@@ -30,12 +29,12 @@ pub(crate) struct Waiting {
 pub(crate) struct Due {
     pub(crate) at: Time,
     pub(crate) step: u32,
-    pub(crate) turn: Turn,
+    pub(crate) next: Next,
 }
 
 /// What a step does at a moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Turn {
+pub(crate) enum Next {
     /// It starts to wait for its event.
     Watches,
     /// It begins.
@@ -45,7 +44,7 @@ pub(crate) enum Turn {
 }
 
 /// Why a step never began.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missing {
     /// It did not happen often enough while the step waited for it.
@@ -65,7 +64,7 @@ pub enum Missing {
 }
 
 /// A step that never begins.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Never {
     pub(crate) step: u32,
     /// Whether that is fine, because it is optional, or what it waited for is.
@@ -79,14 +78,28 @@ struct Waiter {
     optional: bool,
     /// The step that has to begin first.
     named: Option<u32>,
-    /// Whether it counts from the end of that step.
-    after: bool,
+    from: From,
     /// When it can begin, or start to wait, if it names no step.
     at: Time,
     watch: Option<Watch>,
     /// How much later it begins.
     wait: Duration,
+    /// Whether that comes from a range.
+    is_drawn: bool,
     state: State,
+}
+
+/// From when a step counts.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum From {
+    /// A moment of its own.
+    Moment,
+    /// The beginning of the step that it names.
+    Beginning,
+    /// The end of that step.
+    End,
+    /// For each member on its own, the end of what they do in that step.
+    EndOfEach,
 }
 
 /// The event that a step waits for.
@@ -94,8 +107,8 @@ struct Waiter {
 struct Watch {
     event: EventPattern,
     /// Who has the name in the pattern.
-    node: Option<RangeInclusive<NodeId>>,
-    peer: Option<RangeInclusive<NodeId>>,
+    node: Option<Row>,
+    peer: Option<Row>,
     nth: u32,
     within: Option<Duration>,
     seen: u32,
@@ -108,7 +121,8 @@ enum State {
     Watches,
     /// Nothing is missing but time.
     Comes(Option<EventId>),
-    Began,
+    /// Because of this event, if it waited for one.
+    Began(Option<EventId>),
     Never,
 }
 
@@ -120,7 +134,7 @@ impl Waiting {
     /// If a name belongs to nothing.
     pub(crate) fn new(
         scenario: &Scenario,
-        nodes: impl Fn(&Name) -> Result<RangeInclusive<NodeId>, SetupError>,
+        nodes: impl Fn(&Name) -> Result<Row, SetupError>,
     ) -> Result<Self, SetupError> {
         let numbers: BTreeMap<_, _> = scenario.timeline.keys().zip(0..).collect();
         let steps = scenario.timeline.iter().map(|(name, step)| {
@@ -154,7 +168,7 @@ impl Waiting {
             return Some(Due {
                 at: at.after(step.wait),
                 step: number,
-                turn: Turn::Begins,
+                next: Next::Begins,
             });
         }
         if at <= now {
@@ -164,7 +178,7 @@ impl Waiting {
         Some(Due {
             at,
             step: number,
-            turn: Turn::Watches,
+            next: Next::Watches,
         })
     }
 
@@ -178,7 +192,7 @@ impl Waiting {
         Some(Due {
             at: now.after(within?),
             step: number,
-            turn: Turn::GivesUp,
+            next: Next::GivesUp,
         })
     }
 
@@ -186,20 +200,53 @@ impl Waiting {
     /// is known because of that.
     pub(crate) fn began(&mut self, number: u32, now: Time, over: Time) -> Vec<Due> {
         if let Some(step) = self.step(number) {
-            step.state = State::Began;
+            step.state = match step.state {
+                State::Comes(event) => State::Began(event),
+                _ => State::Began(None),
+            };
         }
-        let behind = self.numbers(|step| step.named == Some(number));
+        let behind =
+            self.numbers(|step| step.named == Some(number) && step.from != From::EndOfEach);
         let due = behind.into_iter().filter_map(|behind| {
-            let at = if self.step(behind)?.after { over } else { now };
+            let at = if self.step(behind)?.from == From::End {
+                over
+            } else {
+                now
+            };
             self.counts_from(behind, at, now)
         });
         due.collect()
     }
 
+    /// The steps that each member of this one goes on with, and how much later. They come now.
+    pub(crate) fn each_after(&mut self, number: u32) -> Vec<(u32, Duration)> {
+        let steps = (0..).zip(&mut self.steps);
+        let behind =
+            steps.filter(|(_, step)| step.named == Some(number) && step.from == From::EndOfEach);
+        let behind = behind.map(|(number, step)| {
+            step.state = State::Comes(None);
+            (number, step.wait)
+        });
+        behind.collect()
+    }
+
+    /// Whether every step is sure to begin, because the file says when.
+    pub(crate) fn is_certain(&self) -> bool {
+        self.steps
+            .iter()
+            .all(|step| step.named.is_none() && step.watch.is_none())
+    }
+
+    /// How long this step waited, if that was drawn from a range.
+    pub(crate) fn drawn_wait(&self, number: u32) -> Option<Duration> {
+        let step = self.steps.get(usize::try_from(number).ok()?)?;
+        step.is_drawn.then_some(step.wait)
+    }
+
     /// The event for which the step waited, once it has happened.
     pub(crate) fn event(&self, number: u32) -> Option<EventId> {
         match self.steps.get(usize::try_from(number).ok()?)?.state {
-            State::Comes(event) => event,
+            State::Comes(event) | State::Began(event) => event,
             _ => None,
         }
     }
@@ -233,7 +280,7 @@ impl Waiting {
             due.push(Due {
                 at: event.time.after(step.wait),
                 step: *number,
-                turn: Turn::Begins,
+                next: Next::Begins,
             });
             false
         });
@@ -267,7 +314,7 @@ impl Waiting {
     /// Adds this step and those behind it, as far as they have not begun.
     fn unfinished(&mut self, number: u32, never: &mut Vec<Never>) {
         match self.step(number).map(|step| step.state) {
-            Some(State::Began) => {
+            Some(State::Began(_)) => {
                 for behind in self.numbers(|step| step.named == Some(number)) {
                     self.unfinished(behind, never);
                 }
@@ -334,21 +381,27 @@ impl Waiter {
         step: &Step,
         named: Option<u32>,
         seed: u64,
-        nodes: impl Fn(&Name) -> Result<RangeInclusive<NodeId>, SetupError>,
+        nodes: impl Fn(&Name) -> Result<Row, SetupError>,
     ) -> Result<Self, SetupError> {
-        let draw = |purpose, span: Span| span.draw(purpose, seed, name);
+        let draw = |purpose, span: Span| span.draw(purpose, seed, name.as_str());
         let watch = step.start.when.as_ref();
         Ok(Self {
             name: name.clone(),
             optional: step.optional,
             named,
-            after: matches!(step.start.from, Anchor::After(_)),
+            from: match step.start.from {
+                Anchor::At(_) => From::Moment,
+                Anchor::With(_) => From::Beginning,
+                Anchor::After(_) => From::End,
+                Anchor::EachAfter(_) => From::EndOfEach,
+            },
             at: match step.start.from {
                 Anchor::At(at) => Time::ZERO.after(draw("at", at)),
                 _ => Time::ZERO,
             },
             watch: watch.map(|when| Watch::new(when, nodes)).transpose()?,
             wait: draw("wait", step.start.wait),
+            is_drawn: !step.start.wait.is_fixed(),
             state: State::Waits,
         })
     }
@@ -357,7 +410,7 @@ impl Waiter {
 impl Watch {
     fn new(
         when: &When,
-        nodes: impl Fn(&Name) -> Result<RangeInclusive<NodeId>, SetupError>,
+        nodes: impl Fn(&Name) -> Result<Row, SetupError>,
     ) -> Result<Self, SetupError> {
         let nodes = |name: &Option<Name>| name.as_ref().map(&nodes).transpose();
         Ok(Self {
@@ -372,13 +425,12 @@ impl Watch {
 
     /// Whether this is what the step waits for. The name comes last, because it takes the longest.
     fn fits(&self, seen: &mut Seen<'_>) -> bool {
-        let is_one = |wanted: &Option<RangeInclusive<NodeId>>, node: Option<NodeId>| {
-            let is = |wanted: &RangeInclusive<_>| node.is_some_and(|node| wanted.contains(&node));
-            wanted.as_ref().is_none_or(is)
+        let is_one = |wanted: Option<Row>, node: Option<NodeId>| {
+            wanted.is_none_or(|wanted| node.is_some_and(|node| wanted.has(node)))
         };
         self.event.kind == seen.kind
-            && is_one(&self.node, Some(seen.node))
-            && is_one(&self.peer, seen.peer)
+            && is_one(self.node, Some(seen.node))
+            && is_one(self.peer, seen.peer)
             && (self.event.interface.is_none() || self.event.interface == seen.interface)
             && (self.event.name.is_none() || self.event.name.as_deref() == seen.name())
     }

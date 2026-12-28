@@ -234,6 +234,11 @@ fn rejects_steps_that_do_not_say_when() {
             "`within` only belongs to `when`",
         ),
         (
+            "each_after: bus-starts, ",
+            "bus-starts",
+            "nobody who does this step does bus-starts too, so use `after` instead",
+        ),
+        (
             &format!("{when}, within: 0s, "),
             "0s",
             "`within` has to be more than zero",
@@ -361,11 +366,11 @@ fn a_range_can_leave_the_order_open() {
 #[test]
 fn a_drawn_time_depends_only_on_the_seed_and_the_step() {
     let span = seconds(2, 9);
-    let drawn = |seed, step: &str| span.draw("at", seed, &name(step));
+    let drawn = |seed, step: &str| span.draw("at", seed, step);
     assert_eq!(drawn(1, "a"), drawn(1, "a"));
     assert_ne!(drawn(1, "a"), drawn(2, "a"));
     assert_ne!(drawn(1, "a"), drawn(1, "b"));
-    assert_ne!(drawn(1, "a"), span.draw("wait", 1, &name("a")));
+    assert_ne!(drawn(1, "a"), span.draw("wait", 1, "a"));
     let all: Vec<_> = (0..200).map(|seed| drawn(seed, "a")).collect();
     assert!(all.iter().all(|time| (span.from..span.to).contains(time)));
     let early = all
@@ -376,8 +381,5 @@ fn a_drawn_time_depends_only_on_the_seed_and_the_step() {
         (70..130).contains(&early),
         "{early} of 200 are in the first half"
     );
-    assert_eq!(
-        seconds(3, 3).draw("at", 1, &name("a")),
-        Duration::from_secs(3)
-    );
+    assert_eq!(seconds(3, 3).draw("at", 1, "a"), Duration::from_secs(3));
 }
