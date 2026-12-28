@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
+  Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
+  where it was, and no longer fails for each recording that is there.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
