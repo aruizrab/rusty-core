@@ -50,9 +50,20 @@ the runtime starts the program directly: that setting makes Linux ignore the fil
 wrapper starts it.
 
 The rows of this table were tried in pods on containerd 2.3 with a prototype. The program itself is tested in a
-virtual machine, as a normal user with and without `NET_RAW`.
+virtual machine, as a normal user with and without `NET_RAW`. On every pull request, UERANSIM and PacketRusher connect to
+both kinds of SCTP: to that of the kernel, which they share with the core, and to the core's own, which then runs on a
+kernel without SCTP. To repeat the second on a machine with KVM:
+
+```sh
+COMPOSE_FILE=compose.yaml:deploy/core-in-vm/compose.yaml scripts/check-simulators.sh
+```
 
 ## Addresses
 
 SCTP tells each peer all addresses of the other side, and goes on over another one when one fails. So the core needs
 its addresses one by one, and "any address" is not possible.
+
+With the kernel's SCTP and `net.sctp.addip_enable=1`, which is off by default, a radio can ask to be reached first at
+another address than the one it connects from. The core does not know yet whether that address belongs to the radio, so
+it refuses the connection, and the log says so. Otherwise a stranger could name an address from the
+[list of allowed gNBs](run.md#who-may-attach).

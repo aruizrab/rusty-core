@@ -5,6 +5,8 @@
 # Needs Docker and a kernel that has SCTP. Builds the images of these profiles of compose.yaml, and
 # removes their containers. If something fails, what the core sent and got, and what the programs
 # printed, is in target/simulators.
+# The core uses the SCTP of the kernel, as compose.yaml says. To let it use its own, on a kernel
+# without SCTP (needs KVM): COMPOSE_FILE=compose.yaml:deploy/core-in-vm/compose.yaml
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

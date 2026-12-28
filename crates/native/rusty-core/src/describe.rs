@@ -16,7 +16,7 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, delivery::Datagram},
-    sbi::{Response, namf, nausf, nnssf, nsmf, nudm},
+    sbi::{Response, namf, nausf, nnssf, npcf, nsmf, nudm},
     session::{Ambr, BitRate, SessionType},
     traffic::{Amount, IpPacket},
     xnap,
@@ -26,8 +26,9 @@ use rusty_core_data_network as data_network;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
+use rusty_core_pcf as pcf;
 use rusty_core_setup::{Event, Message, Timer};
-use rusty_core_smf as smf;
+use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
@@ -55,6 +56,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
         EventKind::Reported(Event::Udm(event)) => udm_event(event),
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
+        EventKind::Reported(Event::Pcf(event)) => pcf_event(event),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
@@ -172,6 +174,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
+        Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
         Message::N4(Datagram(octets)) => {
             let name = match pfcp::Message::decode(octets) {
@@ -191,6 +194,15 @@ fn message_name(message: &Message) -> String {
         }
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
             format!("command to end session {session} of a phone: {cause:?}")
+        }
+        Message::PcfCommand(pcf::Command::Change { slice, change }) => {
+            format!(
+                "command to change the policy for slice {slice}: {}",
+                policy(change)
+            )
+        }
+        Message::PcfCommand(pcf::Command::Revert { slice }) => {
+            format!("command to end the change for slice {slice}")
         }
         Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
             format!(
@@ -246,6 +258,35 @@ const fn nnssf_name(message: &nnssf::Message) -> &'static str {
         nnssf::Message::Notify(_) => "notice that slices changed",
         nnssf::Message::NotifyResponse(_) => "answer to the notice that slices changed",
     }
+}
+
+const fn npcf_name(message: &npcf::Message) -> &'static str {
+    match message {
+        npcf::Message::CreateSmPolicy(_) => "session policy request",
+        npcf::Message::CreateSmPolicyResponse(Response { result: Ok(_), .. }) => {
+            "session policy response"
+        }
+        npcf::Message::CreateSmPolicyResponse(Response { result: Err(_), .. }) => {
+            "session policy error"
+        }
+        npcf::Message::UpdateNotify(_) => "notice that a session policy changed",
+        npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
+        npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
+        npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
+    }
+}
+
+/// What a policy changes.
+fn policy(change: &pcf::Change) -> String {
+    let pcf::Change {
+        uplink,
+        downlink,
+        five_qi,
+    } = change;
+    let uplink = uplink.map(|it| format!("{} up", rate(it)));
+    let downlink = downlink.map(|it| format!("{} down", rate(it)));
+    let five_qi = five_qi.map(|number| format!("5QI {}", number.get()));
+    list(uplink.into_iter().chain(downlink).chain(five_qi))
 }
 
 /// Where a slice goes away or comes back.
@@ -581,6 +622,37 @@ fn nssf_event(event: &nssf::Event) -> String {
     }
 }
 
+fn pcf_event(event: &pcf::Event) -> String {
+    match event {
+        pcf::Event::PolicyChanged {
+            slice,
+            change,
+            sessions,
+        } => format!(
+            "changed the policy for slice {slice} to {}, which concerns {}",
+            policy(change),
+            open_sessions(*sessions)
+        ),
+        pcf::Event::PolicyReverted { slice, sessions } => format!(
+            "ended the change for slice {slice}, which concerns {}",
+            open_sessions(*sessions)
+        ),
+        pcf::Event::ChangeRefused { session, error, .. } => {
+            format!("could not change the policy of session {session} of a phone: {error:?}")
+        }
+        pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
+        pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+        _ => format!("{event:?}"),
+    }
+}
+
+fn open_sessions(count: u32) -> String {
+    match count {
+        1 => "1 open session".to_owned(),
+        _ => format!("{count} open sessions"),
+    }
+}
+
 fn ausf_event(event: &ausf::Event) -> String {
     match event {
         ausf::Event::ChallengeSent(id) => format!("started authentication {}", id.0),
@@ -632,6 +704,27 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
+        }
+        smf::Event::DataSessionChanged {
+            session,
+            ambr,
+            five_qi,
+            ..
+        } => {
+            let (up, down) = (rate(ambr.uplink), rate(ambr.downlink));
+            let five_qi = five_qi.get();
+            format!("changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}")
+        }
+        smf::Event::DataSessionNotChanged {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause:?}"),
+                ChangeFailure::Gnb(None) => "the gNB did only a part of it".to_owned(),
+                ChangeFailure::Phone(cause) => format!("the phone refused: {cause:?}"),
+                ChangeFailure::Silence => "no answer".to_owned(),
+            };
+            format!("could not change session {session} of a phone: {reason}")
         }
         smf::Event::NothingToRelease { session, .. } => {
             format!("could not end session {session} of a phone, because it does not have it")

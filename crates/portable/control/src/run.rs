@@ -5,7 +5,7 @@ use std::time::Duration;
 use rusty_core_node::Time;
 use rusty_core_playback::{Pace, Playback, Progress, Speed, StartError, Until};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::{AnyNode, Simulation, antennas};
 
 use crate::events::Events;
 use crate::{Code, Error, Limits, v1alpha1 as api};
@@ -39,14 +39,14 @@ const MAX_PROBLEMS: usize = 50;
 
 impl Run {
     pub(crate) fn new(yaml: &str, limits: &Limits) -> Result<Self, Error> {
-        let scenario = check(yaml, limits)?.hash();
+        let scenario = check(yaml, limits)?;
         let playback = Playback::new(yaml).map_err(|error| cannot_start(&error))?;
         let simulation = playback.simulation();
         let (faults, names) = (simulation.faults.clone(), simulation.names.clone());
         Ok(Self {
-            events: Events::new(faults, names, limits.event_octets),
+            events: Events::new(faults, antennas(&scenario), names, limits.event_octets),
             playback,
-            scenario,
+            scenario: scenario.hash(),
             play: None,
             max_waiting: limits.waiting as usize,
             problem: None,
