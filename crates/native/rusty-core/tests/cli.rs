@@ -1293,6 +1293,16 @@ fn plays_pauses_saves_and_restores_the_run_of_sim() {
         assert!(answers.contains(answer), "{answer} is not in {answers}");
     }
 
+    // The control API judges what it gets, and says it here.
+    for speed in ["0.0", "-1.0", "nan", "inf", "1001.0"] {
+        let input = format!("step\nplay {speed}\n");
+        let (code, _, answers) = enter(&input, &["play", PING]);
+        let refused = format!("a speed of {speed} is not from 0.001 to 1000\n");
+        assert!(answers.to_lowercase().contains(&refused), "{answers}");
+        assert_eq!((code, answers.contains("playing")), (Some(0), false));
+        assert_eq!(answers.matches("after 1 step.").count(), 2, "{answers}");
+    }
+
     let (_, _, answers) = enter("to 0.9\nstep\n", &["play", RUNNABLE]);
     assert!(answers.contains("steps. No step is left until the end at 1.000000000, "));
     assert!(answers.contains("ended at 1.000000000"));
@@ -1304,6 +1314,26 @@ fn plays_pauses_saves_and_restores_the_run_of_sim() {
     assert!(first.starts_with("2.000000000"), "{first} is not new");
     let rest = printed.split_once("\nseed 1\n").unwrap().1;
     assert!(sim.contains(without_last_line(rest)), "{printed}");
+}
+
+#[test]
+fn a_command_of_play_ends_with_the_run() {
+    let (_, _, one) = enter("message\nmessage\nmessage\n", &["play", PING]);
+    let (_, _, all) = enter("message 3\nmessage 100000\n", &["play", PING]);
+    let place = one.lines().last().unwrap();
+    let lines: Vec<_> = all.lines().skip(2).collect();
+    assert_eq!(lines, [place, "ended at 5.000000000 after 86 steps"]);
+
+    // The last step of this run has events, and has them before the run ends.
+    let moving = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../scenarios/moving-phones.yaml"
+    );
+    let (_, _, paused) = enter("to 29.999\nstep 9\n", &["play", moving]);
+    let (_, last) = paused.trim_end().rsplit_once(' ').unwrap();
+    let (_, _, ended) = enter(&format!("event {last}\n"), &["play", moving]);
+    assert!(ended.contains("No step is left until the end"), "{ended}");
+    assert!(!ended.contains("ended"), "{ended}");
 }
 
 #[test]
@@ -1492,6 +1522,16 @@ fn an_interrupted_restore_leaves_nothing() {
         "{answers}"
     );
     assert!(!std::path::Path::new(&recording).exists());
+}
+
+/// The last measurements come with the end.
+#[test]
+fn an_event_can_come_with_the_end() {
+    let (_, _, answers) = enter("event 303\n", &["play", PING]);
+    assert!(answers.contains("ended at 5"), "{answers}");
+    assert!(!answers.contains("before event"), "{answers}");
+    let (_, _, answers) = enter("event 304\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 304"));
 }
 
 #[test]

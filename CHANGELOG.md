@@ -47,6 +47,10 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
+  one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
+- `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.
+- Speeds of `play` go from 0.001 to 1000 now, as in the control API. Before, any speed above zero worked.
 - The PCF can also limit how much all data sessions of a phone may use together, with
   [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
   `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
