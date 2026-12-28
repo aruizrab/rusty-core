@@ -173,12 +173,13 @@ impl Network {
         (result, log.reported)
     }
 
-    fn confirm(&mut self, event: &AuthEvent) -> (Result<(), Error>, Vec<Event>) {
-        let operation = event.clone();
-        let log = self.send(Message::ConfirmAuth(Request { id: ID, operation }));
-        let [Message::ConfirmAuthResponse(Response { id: ID, result })] = log.sent[..] else {
+    fn confirm(&mut self, id: u64, event: &AuthEvent) -> (Result<(), Error>, Vec<Event>) {
+        let (id, operation) = (RequestId(id), event.clone());
+        let log = self.send(Message::ConfirmAuth(Request { id, operation }));
+        let [Message::ConfirmAuthResponse(Response { id: to, result })] = log.sent[..] else {
             panic!("unexpected {:?}", log.sent);
         };
+        assert_eq!(to, id);
         (result, log.reported)
     }
 
@@ -357,11 +358,13 @@ fn keeps_the_last_result_for_each_phone_and_network() {
         serving_network: network("001-01"),
         ..failure.clone()
     };
-    for event in [&failure, &success, &elsewhere] {
-        let (result, reported) = nodes.confirm(event);
+    for (id, event) in (1..).zip([&failure, &success, &elsewhere]) {
+        let (result, reported) = nodes.confirm(id, event);
         assert_eq!(result, Ok(()));
         assert_eq!(reported, [Event::ResultRecorded(event.clone())]);
     }
+    // A late copy of the first one.
+    assert_eq!(nodes.confirm(1, &failure), (Ok(()), vec![]));
     let last = |plmn| nodes.udm().last_authentication(supi(), network(plmn));
     assert_eq!(last("999-70"), Some(&success));
     assert_eq!(last("001-01"), Some(&elsewhere));
@@ -374,7 +377,7 @@ fn keeps_the_last_result_for_each_phone_and_network() {
         supi: "imsi-999700000000002".parse().unwrap(),
         ..failure
     };
-    let (result, reported) = nodes.confirm(&stranger);
+    let (result, reported) = nodes.confirm(4, &stranger);
     assert_eq!(result, Err(Error::UserNotFound));
     assert_eq!(reported, [Event::Refused(Error::UserNotFound)]);
 }
@@ -388,21 +391,26 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
         slices: subscriber(0).slices,
         ue_ambr: subscriber(0).ue_ambr,
     };
-    for (supi, registered, known) in [
-        (supi(), Ok(()), Ok(data)),
-        (stranger, Err(Error::UserNotFound), Err(Error::UserNotFound)),
+    for (id, supi, registered, known) in [
+        (RequestId(1), supi(), Ok(()), Ok(data)),
+        (
+            RequestId(2),
+            stranger,
+            Err(Error::UserNotFound),
+            Err(Error::UserNotFound),
+        ),
     ] {
         let operation = RegisterAmf {
             supi,
             guami,
             recovery_time: RecoveryTime::ZERO,
         };
-        let log = network.send(Message::RegisterAmf(Request { id: ID, operation }));
+        let log = network.send(Message::RegisterAmf(Request { id, operation }));
         let event = match registered {
             Ok(()) => Event::AmfRegistered { supi, guami },
             Err(error) => Event::Refused(error),
         };
-        let (id, result) = (ID, registered);
+        let result = registered;
         assert_eq!(
             log.sent,
             [Message::RegisterAmfResponse(Response { id, result })]
@@ -428,36 +436,40 @@ fn tells_the_amf_what_a_phone_may_do_and_remembers_the_amf() {
 fn forgets_the_amf_only_for_that_amf() {
     let mut network = Network::new(subscriber(0));
     let stranger = "imsi-999700000000002".parse().unwrap();
-    let register = |supi| {
-        let guami = "999-70-010041".parse().unwrap();
+    let mut ids = (0..).map(RequestId);
+    let mut leave = |supi, guami: &str| {
         let operation = RegisterAmf {
-            supi,
-            guami,
+            supi: self::supi(),
+            guami: "999-70-010041".parse().unwrap(),
             recovery_time: RecoveryTime::ZERO,
         };
-        Message::RegisterAmf(Request { id: ID, operation })
-    };
-    let mut leave = |supi, guami: &str| {
-        network.send(register(self::supi()));
+        let id = ids.next().unwrap();
+        network.send(Message::RegisterAmf(Request { id, operation }));
         let guami = guami.parse().unwrap();
         let operation = DeregisterAmf {
             supi,
             guami,
             recovery_time: RecoveryTime::ZERO,
         };
-        let request = Request { id: ID, operation };
-        let first = network.send(Message::DeregisterAmf(request.clone()));
-        let serves = network.udm().serving_amf(self::supi()).is_some();
-        let second = network.send(Message::DeregisterAmf(request));
-        [first, second].map(|log| (log.sent, log.reported, serves))
+        let mut ask = || {
+            let id = ids.next().unwrap();
+            let operation = operation.clone();
+            let log = network.send(Message::DeregisterAmf(Request { id, operation }));
+            let [Message::DeregisterAmfResponse(response)] = &log.sent[..] else {
+                panic!("unexpected {:?}", log.sent);
+            };
+            assert_eq!(response.id, id);
+            let serves = network.udm().serving_amf(self::supi()).is_some();
+            (response.result, log.reported, serves)
+        };
+        [ask(), ask()]
     };
-    let answer = |result| [Message::DeregisterAmfResponse(Response { id: ID, result })];
-    let refused = |error| (answer(Err(error)).to_vec(), vec![Event::Refused(error)]);
+    let refused = |error| (Err(error), vec![Event::Refused(error)]);
 
     for guami in ["999-70-010041", "999-70-010042"] {
         let [first, second] = leave(supi(), guami);
         let events = vec![Event::AmfDeregistered(supi())];
-        assert_eq!(first, (answer(Ok(())).to_vec(), events, false), "{guami}");
+        assert_eq!(first, (Ok(()), events, false), "{guami}");
         assert_eq!((second.0, second.1), refused(Error::ContextNotFound));
     }
     for (supi, guami, error) in [
@@ -466,11 +478,93 @@ fn forgets_the_amf_only_for_that_amf() {
         (supi(), "999-70-010081", Error::InvalidGuami),
         (stranger, "999-70-010041", Error::UserNotFound),
     ] {
-        for (sent, reported, serves) in leave(supi, guami) {
-            assert_eq!((sent, reported), refused(error), "{guami}");
+        for (result, reported, serves) in leave(supi, guami) {
+            assert_eq!((result, reported), refused(error), "{guami}");
             assert!(serves, "{guami}");
         }
     }
+}
+
+/// The AMF asks again if no answer comes, and both can arrive. The later one does not bring
+/// back an AMF that has left the phone since, and does not remove one that has come back.
+#[test]
+fn a_copy_of_what_an_amf_said_counts_once() {
+    let mut network = Network::new(subscriber(0));
+    let guami = "999-70-010041".parse().unwrap();
+    let operation = RegisterAmf {
+        supi: supi(),
+        guami,
+        recovery_time: RecoveryTime::ZERO,
+    };
+    let register = Message::RegisterAmf(Request { id: ID, operation });
+    let first = network.send(register.clone());
+    assert_eq!(first.reported.len(), 1);
+    let operation = DeregisterAmf {
+        supi: supi(),
+        guami,
+        recovery_time: RecoveryTime::ZERO,
+    };
+    let id = RequestId(ID.0 + 1);
+    let deregister = Message::DeregisterAmf(Request { id, operation });
+    let left = network.send(deregister.clone());
+
+    let copy = network.send(register);
+
+    assert_eq!(copy.sent, first.sent);
+    assert_eq!(copy.reported, []);
+    assert_eq!(network.udm().serving_amf(supi()), None);
+
+    let operation = RegisterAmf {
+        supi: supi(),
+        guami,
+        recovery_time: RecoveryTime::ZERO,
+    };
+    let id = RequestId(ID.0 + 2);
+    network.send(Message::RegisterAmf(Request { id, operation }));
+
+    let copy = network.send(deregister);
+
+    assert_eq!(copy.sent, left.sent);
+    assert_eq!(copy.reported, []);
+    assert_eq!(network.udm().serving_amf(supi()), Some(guami));
+}
+
+/// A repeated registration can overtake what the AMF said before. What it said last counts.
+#[test]
+fn an_older_request_of_an_amf_changes_nothing() {
+    let guami = "999-70-010041".parse().unwrap();
+    let amf = NodeId::new(4, 0);
+    let register = |id| {
+        let operation = RegisterAmf {
+            supi: supi(),
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(id);
+        Message::RegisterAmf(Request { id, operation })
+    };
+    let leave = |id| {
+        let operation = DeregisterAmf {
+            supi: supi(),
+            guami,
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(id);
+        Message::DeregisterAmf(Request { id, operation })
+    };
+    let mut network = Network::new(subscriber(0));
+    network.send_from(amf, register(5));
+
+    let late = network.send_from(amf, leave(4)).reported;
+    assert_eq!(late, [Event::Refused(Error::ContextNotFound)]);
+    assert_eq!(network.send_from(amf, register(2)).reported, []);
+    // It did not become the last word.
+    let late = network.send_from(amf, leave(3)).reported;
+    assert_eq!(late, [Event::Refused(Error::ContextNotFound)]);
+    assert_eq!(network.udm().serving_amf(supi()), Some(guami));
+
+    network.send_from(amf, leave(6));
+    assert_eq!(network.udm().serving_amf(supi()), None);
 }
 
 /// Two SMFs, of which the second takes a session over from the first.
@@ -649,13 +743,15 @@ fn an_amf_or_smf_that_restarted_serves_nobody() {
     sim.insert(UDM, udm, Time::ZERO).unwrap();
     let mut network = Network(sim);
 
+    let mut ids = (0..).map(RequestId);
     let mut serve_phone = |node, guami: &str, supi, second| {
         let operation = RegisterAmf {
             supi,
             guami: guami.parse().unwrap(),
             recovery_time: started(second),
         };
-        let log = network.send_from(node, Message::RegisterAmf(Request { id: ID, operation }));
+        let id = ids.next().unwrap();
+        let log = network.send_from(node, Message::RegisterAmf(Request { id, operation }));
         let [Message::RegisterAmfResponse(response)] = &log.sent[..] else {
             panic!("unexpected {:?}", log.sent);
         };
@@ -758,10 +854,12 @@ fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
             guami,
             recovery_time,
         };
+        // A restarted AMF does not use a number again.
+        let id = RequestId(ID.0 + second);
         ask(
             network,
             amf,
-            Message::RegisterAmf(Request { id: ID, operation }),
+            Message::RegisterAmf(Request { id, operation }),
         );
         let operation = RegisterSmf {
             supi,
@@ -778,13 +876,15 @@ fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
         )
         .1
     };
-    let amf_leaves = |second| {
+    let mut ids = (100..).map(RequestId);
+    let mut amf_leaves = |second| {
+        let id = ids.next().unwrap();
         let operation = DeregisterAmf {
             supi,
             guami,
             recovery_time: started(second),
         };
-        Message::DeregisterAmf(Request { id: ID, operation })
+        Message::DeregisterAmf(Request { id, operation })
     };
     let smf_leaves = |second| {
         let operation = DeregisterSmf {

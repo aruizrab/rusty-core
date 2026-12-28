@@ -81,6 +81,9 @@ says how a new section is made.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
+- The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
+  So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
+  minutes. A scenario with such faults gives another run.
 
 ## [0.3.0] - 2026-12-28
 
