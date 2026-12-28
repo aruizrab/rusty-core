@@ -220,7 +220,8 @@ measured. Follow
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-If the network has several UPFs, the SMF reports `UpfChosen` for each data session. `upf` in `data` is the number of the
+If the network has several UPFs, the SMF reports `UpfChosen` for each data session, and once more each time that it
+[has to choose again](scenarios.md#upfs-and-servers). `upf` in `data` is the number of the
 node, and `reason` is what left only this one after all the steps above it:
 
 | `reason` of `UpfChosen` | Means |

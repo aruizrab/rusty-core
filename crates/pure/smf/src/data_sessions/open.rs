@@ -17,7 +17,7 @@ use rusty_core_codec::{
         nudm::{self, GetSessionData, RegisterSmf, SessionData},
     },
 };
-use rusty_core_node::{Ctx, NodeId};
+use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
@@ -25,7 +25,7 @@ use super::{
     encode, update_error,
 };
 use crate::{
-    Event, NoUpf, NotSent, Smf, Timer,
+    Event, NoUpf, NotSent, Smf, Timer, UpfReason,
     policy::{self, Anchor, Refusal, Terms, Wish},
     pool::Pool,
     rules::{self, PlaneChange},
@@ -34,6 +34,9 @@ use crate::{
 /// How long the UDM and the PCF may take together. Our choice: shorter than a phone waits for the network
 /// (T3580, 16 seconds), so that it is told before it asks again.
 const UDM_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a session that needs another UPF, or one that restarted, goes on trying. Our choice, for
+/// the same reason. The end keeps UPFs that always lose it from making the SMF ask for ever.
+const PATIENCE: Duration = Duration::from_secs(15);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
@@ -225,7 +228,9 @@ impl Smf {
         terms: Result<Terms, Refusal>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        match terms.and_then(|terms| self.create_user_plane(id, terms, ctx)) {
+        let until = ctx.now().after(PATIENCE);
+        let stage = terms.and_then(|terms| self.create_or_wait(id, terms, until, ctx));
+        match stage {
             Ok(stage) => {
                 self.enter(id, stage, None, ctx);
                 self.answer_creation(create, Ok(id), ctx);
@@ -234,17 +239,35 @@ impl Smf {
         }
     }
 
+    /// Asks a UPF for the user plane. If there is none, but one that restarted will soon have a new
+    /// association, the session waits for that.
+    fn create_or_wait(
+        &mut self,
+        id: SmContextRef,
+        terms: Terms,
+        until: Time,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Stage, Refusal> {
+        if !self.has_to_wait(id) {
+            return self.create_user_plane(id, terms, until, ctx);
+        }
+        if let Some(session) = self.data_sessions.contexts.get(&id) {
+            let (supi, session) = (session.supi, session.session);
+            ctx.emit(|| Event::DataSessionWaits { supi, session });
+        }
+        Ok(Stage::Waiting { terms, until })
+    }
+
     fn create_user_plane(
         &mut self,
         id: SmContextRef,
         terms: Terms,
+        until: Time,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
-        let (slice, dnn, gnb) = (session.slice, session.dnn.clone(), session.gnb);
-        let network = self.config.networks.get(&slice);
-        let network = network.and_then(|networks| networks.get(&dnn));
+        let (slice, dnn) = (session.slice, session.dnn.clone());
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -253,15 +276,8 @@ impl Smf {
             nsmf::Error::InsufficientResources,
             SmCause::InsufficientSliceAndDnnResources,
         );
-        let network = network.ok_or(failure)?;
-        let pools = self.data_sessions.pools.get(&slice);
-        let pools = pools.and_then(|pools| pools.get(&dnn));
-        let sessions = |upf| {
-            pools
-                .and_then(|pools| pools.get(&upf))
-                .map_or(0, Pool::used)
-        };
-        let chosen = network.anchor_for(gnb, |upf| self.is_associated(upf), sessions);
+        let chosen = self.choose_upf(session, |upf| self.is_associated(upf));
+        let chosen = chosen.ok_or(failure)?;
         // Otherwise there is nothing to choose.
         if self.config.upfs.len() > 1 {
             let (supi, session) = (session.supi, session.session);
@@ -319,7 +335,83 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
         }
-        Ok(Stage::Creating { terms, accept })
+        Ok(Stage::Creating {
+            terms,
+            accept,
+            until,
+        })
+    }
+
+    /// The UPF restarted or fell silent before it created the user plane. While the phone waits, the
+    /// SMF asks again: another UPF at once, or one that restarted when they are associated again.
+    /// Returns whether it does.
+    pub(super) fn try_again(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) -> bool {
+        let session = self.data_sessions.contexts.get(&id);
+        let Some(&Stage::Creating { terms, until, .. }) = session.map(|session| &session.stage)
+        else {
+            return false;
+        };
+        let is_possible = ctx.now() < until;
+        if is_possible {
+            self.create_again(id, terms, until, ctx);
+        }
+        is_possible
+    }
+
+    fn create_again(
+        &mut self,
+        id: SmContextRef,
+        terms: Terms,
+        until: Time,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        match self.create_or_wait(id, terms, until, ctx) {
+            Ok(stage) => self.enter(id, stage, None, ctx),
+            Err(refusal) => self.reject_late(id, refusal.reject.cause, ctx),
+        }
+    }
+
+    /// Chooses among the UPFs that are like this. `None` if the SMF does not know the network.
+    fn choose_upf(
+        &self,
+        session: &DataSession,
+        is_usable: impl Fn(NodeId) -> bool,
+    ) -> Option<Result<(&Anchor, UpfReason), NoUpf>> {
+        let networks = self.config.networks.get(&session.slice)?;
+        let network = networks.get(&session.dnn)?;
+        let pools = self.data_sessions.pools.get(&session.slice);
+        let pools = pools.and_then(|pools| pools.get(&session.dnn));
+        let sessions = |upf| {
+            pools
+                .and_then(|pools| pools.get(&upf))
+                .map_or(0, Pool::used)
+        };
+        Some(network.anchor_for(session.gnb, is_usable, sessions))
+    }
+
+    /// Whether no UPF can take a session now, but one that restarted soon can.
+    fn has_to_wait(&self, id: SmContextRef) -> bool {
+        self.data_sessions.contexts.get(&id).is_some_and(|session| {
+            let has_upf = |chosen| matches!(chosen, Some(Ok(_)));
+            !has_upf(self.choose_upf(session, |upf| self.is_associated(upf)))
+                && has_upf(self.choose_upf(session, |upf| self.returning.contains(&upf)))
+        })
+    }
+
+    /// A UPF that restarted has its new association, or there will be none very soon.
+    pub(crate) fn end_waiting(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
+        self.returning.remove(&upf);
+        let all = self.data_sessions.contexts.iter();
+        let waiting = all.filter_map(|(id, session)| match session.stage {
+            Stage::Waiting { terms, until } => Some((*id, terms, until)),
+            _ => None,
+        });
+        for (id, terms, until) in waiting.collect::<Vec<_>>() {
+            if !self.has_to_wait(id) {
+                // It is refused if there is still no UPF.
+                self.create_again(id, terms, until, ctx);
+            }
+        }
     }
 
     /// Refuses a session before the AMF knows its context (TS 29.502 §5.2.2.2.1).
@@ -374,7 +466,7 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let Stage::Creating { terms, accept } = &session.stage else {
+        let Stage::Creating { terms, accept, .. } = &session.stage else {
             return;
         };
         let transfer = rules::uplink_tunnel(created)
