@@ -196,6 +196,8 @@ After each dataset a program of the user can be called, for example to compress 
 
 Even ranges do not give even results. So after a batch, the results show what really happened, and Rusty Core can add runs where there is too little of something, until there is enough or a limit that the user sets is reached.
 
+A workspace is an optional folder that `rusty-core init` makes, with a place for scenarios, batches and datasets. It decides only where a dataset goes when nobody says so: there, runs are recorded by themselves, named and numbered, and nothing is overwritten. The same scenario gives the same result anywhere, so CI and clusters need no workspace. The console and agents can use it only if whoever starts the server allows it.
+
 - One file with ranges for whatever a scenario can say: [#698](https://github.com/aruizrab/rusty-core/issues/698)
 - Runs spread evenly over the ranges, each a normal scenario: [#701](https://github.com/aruizrab/rusty-core/issues/701)
 - More runs where the results are thin: [#704](https://github.com/aruizrab/rusty-core/issues/704)
@@ -203,6 +205,8 @@ Even ranges do not give even results. So after a batch, the results show what re
 - A program of the user after each dataset: [#700](https://github.com/aruizrab/rusty-core/issues/700)
 - A forecast of time, memory and disk: [#702](https://github.com/aruizrab/rusty-core/issues/702)
 - A guide for servers and Kubernetes jobs, which CI tries: [#703](https://github.com/aruizrab/rusty-core/issues/703)
+- An optional workspace, and a list of the runs: [#873](https://github.com/aruizrab/rusty-core/issues/873), [#874](https://github.com/aruizrab/rusty-core/issues/874)
+- The console and agents can use the workspace, if the server offers it: [#875](https://github.com/aruizrab/rusty-core/issues/875)
 
 ### Phones behave like real devices
 
