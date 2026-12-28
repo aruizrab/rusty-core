@@ -100,8 +100,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   -10 dB there, because a weak signal [loses no message](../scenarios.md#movement) in this model. Both directions use
   the `sinr` that the phone measured last. What counts is the signal when the turn of a message begins. Without the
   section `radio`, or for a phone without `mobility`, the signal is the best.
-- **The queue belongs to a phone and direction.** It counts all that is not sent yet, also of the message whose turn
-  it is. What finds no room is dropped.
+- **The queue belongs to a phone and direction.** It counts what would not be sent yet if [all who wait sent at
+  once](#one-message-for-many-packets), as real packets nearly do. What finds no room is dropped.
 - **Who goes first:**
   1. signaling, which is never dropped, and takes time only for the octets of NAS messages, because the rest has no
      encoding here
@@ -179,12 +179,12 @@ Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic
 - **A part, or a burst that stayed whole, also says over what time its packets came**: the time that the limit before
   needed for it, at most 10 ms. It arrives with its last packet, but the others came before, and the next limit counts
   that:
-  - A link or function remembers how much of the last 10 ms it did nothing. What of the part it could have done in
-    that time, since the first packet came, is done at once and needs no room in the queue. It uses each moment for
-    one message only. So parts that come at the same moment from many cells wait and get lost only if their packets
-    would.
-  - In a cell, the queue of the phone has more room by what the phone could have got since the first packet came,
-    until the queue is empty again or the next part comes.
+  - A link or function remembers when it did nothing in the last 10 ms. It counts the packets of the part as if they
+    had come evenly over their time, and each uses a free moment after it came. This needs no room in the queue. No
+    moment is used twice. So parts that come together from many cells wait and get lost only if their packets would.
+  - A cell computes along how far each phone would be if all sent at once, each with the same time on air. This says
+    whose turn is next, and what is in the queue of a phone. When a part comes, it corrects the last 10 ms of this, as
+    if the packets had come evenly over their time: the phone gets what was free, and shares the rest with the others.
 - **Without this, bursts would come out of slow cells all at once**, and fill a fast link behind them that their real
   packets hardly use.
 - **A part waits as long as its last packet**: all of the time since it came, or the burst if it is cut here, but for
@@ -203,20 +203,20 @@ differs:
 
 - **A part arrives when its last packet does.** So its first packet comes up to 10 ms late at each limit. In a cell,
   the first and the last packet of a burst also come up to about 100 ms earlier or later, because of the turns.
-- **A small packet of somebody else can wait for a whole part** where real packets would let it in between, 10 ms at
-  most.
-- **Real packets that come at exactly the same moment need a queue for all of them.** If 40 cells send in lockstep,
-  and the queue behind them has no room for a packet of each, real packets get lost and parts do not. Real cells are
-  not in lockstep.
+- **A small packet of somebody else can wait for a whole part** where real packets would let it in between, up to 10
+  ms at each limit.
+- **A short queue, of up to about 20 ms of its limit, can lose less** if many cells send into it. Real packets
+  that come at exactly the same moment need room for all of them, and parts do not. And when many cells begin within
+  some milliseconds, parts use free moments that came before most of their packets.
 
 10 ms and 100 ms are our choice. 100 ms is also what makes a limit [full](#in-the-dataset). Cutting adds at most about
-100 messages per second to a link that is always busy, and about ten for each phone that waits to a cell, but never
-more than there are real packets.
+100 messages per second to a link or cell that is always busy, or ten for each phone if more than ten wait in a cell,
+but never more than there are real packets.
 
 A small model outside of the core compared this with real packets. All phones start their bursts, of 100 packets, at
 the same moment. Cells have 80 Mbit/s. The bursts of the last three rows, of 20 to 250 packets, start at random. Each
 leaves a cell of 4 Mbit/s of its own, and all share a link of 5 and then one of 6 Mbit/s, both with queues of 250 kB,
-and 50 small packets per second of others. These ran 16 times:
+and 50 small packets per second of others. The table has the mean of 16 runs of each:
 
 | Network | Lost, real packets | Lost, bursts in parts | Lost, whole bursts |
 |---|---|---|---|
@@ -227,15 +227,21 @@ and 50 small packets per second of others. These ran 16 times:
 | Random bursts, 48% | 3.5% | 3.4% | 20.0% |
 | Random bursts, 88% | 14.7% | 14.6% | 30.5% |
 
-It also ran 1,196 networks with random numbers: up to 40 cells and 200 phones in each, up and down, with other rates,
-queues and sizes of bursts, and phones that start together or not. In half of them, something got lost. There, the
-losses of bursts differ by less than 1 percentage point in 95 of 100, and by 26 at most, where cells send in
-lockstep into a queue for 26 packets. When links are full, a single burst can end earlier or later than its real
-packets, because others lose the packets that it would have lost.
+It also ran all 720 combinations of these: up and down, a limit behind a faster, equal or slower one, a queue shorter
+than, equal to and longer than a burst, one phone, many in a cell and many cells, and phones that start together or
+not. Where real packets lose nothing, parts lose nothing. In 699, the losses differ by at most 1 percentage point, and
+in 12 by up to 3.5. In the other 9, cells send in lockstep into a queue for 6 or 10 packets, and real packets lose up
+to 48 points more. One burst alone loses the same packets, or one more or less.
+
+Then it ran 797 networks with random numbers: up to 40 cells and 200 phones in each, up and down, with other rates,
+queues and sizes of bursts. In half of them, something got lost. There, the losses of bursts differ by less than half
+a percentage point in 95 of 100, and by 26 at most, where 40 cells send in lockstep into a queue for 26 packets. When
+links are full, a single burst can end earlier or later than its real packets, because others lose the packets that it
+would have lost.
 
 The prototype below knew no parts. [#728](https://github.com/aruizrab/rusty-core/issues/728) repeats the
-comparison in the core, with two limits in a row, many phones in a cell that start together, many cells that share a
-UPF, and small packets beside the bursts. A study that needs each packet uses `real_packets`.
+comparison in the core, with the same combinations, and also compares the longest wait of small packets. A study that
+needs each packet uses `real_packets`.
 
 ## In the dataset
 
