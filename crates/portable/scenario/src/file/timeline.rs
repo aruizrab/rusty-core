@@ -771,7 +771,8 @@ impl File {
         let who = self.moving_group_of(who).unwrap_or(who);
         let why_not = known.entry((who, server)).or_insert_with(|| {
             // Phones that do not exist are reported elsewhere.
-            self.why_no_server(server, &self.gnbs_of(who)?)
+            let (gnbs, slice) = self.gnbs_and_slice_of(who)?;
+            self.why_no_server(server, &gnbs, slice)
         });
         if let Some(message) = why_not {
             problems.add(at, message.clone());
@@ -784,16 +785,18 @@ impl File {
         group.mobility.is_some().then_some(name)
     }
 
-    /// The gNBs that this phone or group uses, if it exists.
-    fn gnbs_of(&self, who: &Name) -> Option<Gnbs<'_>> {
+    /// The gNBs that this phone or group uses, if it exists, and the slice of all of its data sessions
+    /// if that is known.
+    fn gnbs_and_slice_of(&self, who: &Name) -> Option<(Gnbs<'_>, Option<Snssai>)> {
         if let Some(phone) = self.phones.get(who) {
-            return Some(Gnbs::Each(vec![&phone.gnb.value]));
+            return Some((Gnbs::Each(vec![&phone.gnb.value]), None));
         }
         if let Some(group) = self.groups.get(who) {
-            return Some(group.used_gnbs(None));
+            return Some((group.used_gnbs(None), group.only_slice()));
         }
         let (group, number) = who.as_phone_of_group()?;
-        Some(self.groups.get(&group)?.used_gnbs(Some(number)))
+        let group = self.groups.get(&group)?;
+        Some((group.used_gnbs(Some(number)), group.only_slice()))
     }
 
     /// When each phone or group is told to register for the first time.
