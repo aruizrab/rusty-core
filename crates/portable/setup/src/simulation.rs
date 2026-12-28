@@ -304,6 +304,9 @@ impl Simulation {
                 }
                 Action::StartTraffic(traffic) => {
                     last.traffic.insert(node, traffic.session);
+                    if self.unpredictable.contains(&node) {
+                        self.uncounted_traffic.insert(node);
+                    }
                     start_traffic(traffic).into()
                 }
                 Action::Misbehave(misbehavior) => {
