@@ -46,8 +46,7 @@ talked to anyone else would be hard to trust.
 
 **Without a milestone:** issues that anyone can take at any time and that nothing waits for, such as
 [real radio hardware and phones](https://github.com/aruizrab/rusty-core/issues/289), which needs equipment and perhaps a
-license to transmit. Gaps that no milestone needs are there too, with the label
-[`later`](docs/tracking.md#what-belongs-to-a-goal).
+license to transmit. [Gaps that no milestone needs](docs/tracking.md#what-belongs-to-a-goal) are there too.
 
 ## When 1.0 comes
 

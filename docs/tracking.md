@@ -16,7 +16,6 @@ existing one first. An issue has:
 | Priority | `priority:critical` `priority:high` `priority:medium` `priority:low` | exactly one after triage |
 | Area | `area:*` | one or more after triage |
 | Milestone | | only when [the goal needs the issue](#what-belongs-to-a-goal). An issue without one can be taken at any time |
-| `later` | `later` | a gap found on the way that no goal needs, such as missing 3GPP behavior. Never together with a milestone |
 
 Dependencies between issues use GitHub's "blocked by" relation. Labels are defined in
 [`.github/labels.json`](../.github/labels.json); change them there.
@@ -38,8 +37,9 @@ A milestone holds only the issues that its goal needs to be reached: `goals.md` 
 "Achieved when" would not honestly hold without them. A related topic is not enough.
 
 - Give a feature, bug or test its milestone when the goal needs it. When in doubt, it does.
-- A gap found on the way that no goal needs gets the label `later` and no milestone. It stays open. The
-  [later list](https://github.com/aruizrab/rusty-core/issues?q=is%3Aissue+is%3Aopen+label%3Alater) shows them.
+- A gap found on the way that no goal needs, such as missing 3GPP behavior, stays open without a milestone. Anyone
+  can take it one day, and a search for [open issues without a milestone](https://github.com/aruizrab/rusty-core/issues?q=is%3Aissue+is%3Aopen+no%3Amilestone)
+  shows them.
 - Moving a requirement out of its goal needs the maintainer's yes. Never move an issue so that a goal can close.
 
 ## Status
