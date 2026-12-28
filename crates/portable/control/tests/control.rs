@@ -388,7 +388,7 @@ fn what_cannot_run_is_refused_and_leaves_nothing_behind() {
         ..Limits::default()
     };
     let mut control = Control::new(limits);
-    let error = create(&mut control, "format: 1\nseed: x\n").unwrap_err();
+    let error = create(&mut control, "format: 2\nseed: x\n").unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
     assert!(error.message.contains("\n2:7: "), "{error}");
     assert!(!error.message.contains(" more"), "that is all: {error}");
@@ -433,11 +433,11 @@ fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
         )
     });
     format!(
-        "format: 1\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
-         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\ntimeline: []\n\
+        "format: 2\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
+         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\n\
          capture: {{interfaces: []}}\nstop: {{at: 1h}}\ngroups:\n  walkers:\n    count: 100\n    \
          first_supi: imsi-999700000000001\n    gnbs: [{}]\n    \
-         arrival: {{start: 0s, pattern: together}}\n    mobility: {{{mobility}}}\n{more}",
+         mobility: {{{mobility}}}\ntimeline:\n  start: {{at: 0s, who: walkers, do: register}}\n{more}",
         lines.collect::<String>(),
         names.join(", ")
     )
@@ -463,8 +463,8 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     };
     let faults = |count: usize| {
         let faults =
-            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, node: amf}}\n"));
-        format!("faults:\n{}", faults.collect::<String>())
+            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, who: amf}}\n"));
+        faults.collect::<String>()
     };
     let mut control = Control::new(limits);
     create(&mut control, &moving(3, &path(4), &faults(2))).unwrap();
@@ -494,8 +494,29 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         assert!(error.message.contains(problem), "{error}");
     }
 
+    // A step of a group counts once for each phone.
+    let phone_steps = 20;
+    let limits = Limits {
+        phone_steps,
+        ..Limits::default()
+    };
+    let group = |count: u32| {
+        let group = format!(
+            "groups:\n  a: {{count: {count}, first_supi: imsi-999700000000901, gnbs: [gnb-1]}}\n"
+        );
+        let steps = "timeline:\n  a: {at: 1s, who: a, do: register}\n";
+        PING.replace("timeline:\n", &format!("{group}{steps}"))
+    };
+    let mut other = Control::new(limits);
+    create(&mut other, &group(16)).unwrap();
+    let error = create(&mut other, &group(17)).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted, "{error}");
+    let problem = "21 steps of phones, and the limit is 20";
+    assert!(error.message.contains(problem), "{error}");
+
     // Also what is wrong in it does not get longer and longer.
-    let steps = "  - {at: 0s, phone: x, do: ping}\n".repeat(150);
+    let steps = (0..150).map(|number| format!("  s{number}: {{at: 0s, who: x, do: ping}}\n"));
+    let steps = steps.collect::<String>();
     let wrong = PING.replace("timeline:\n", &format!("timeline:\n{steps}"));
     let error = create(&mut control, &wrong).unwrap_err();
     assert_eq!(error.message.lines().count(), 52, "{error}");
@@ -525,9 +546,11 @@ fn errors_are_short_and_say_what_is_wrong() {
 /// Every message on N2 becomes several, and so do all that they lead to.
 fn flood() -> String {
     let faults = (0..5).map(|number| {
-        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
+        format!(
+            "  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, who: {{interface: n2}}}}\n"
+        )
     });
-    format!("{PING}faults:\n{}", faults.collect::<String>())
+    format!("{PING}{}", faults.collect::<String>())
 }
 
 #[test]
@@ -653,9 +676,9 @@ fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
     let groups = format!(
         "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
-         arrival: {{start: 0s, pattern: together}}, open_session_after: 100ms, {traffic}}}\n"
+         open_session_after: 100ms, {traffic}}}\ntimeline:\n  a: {{at: 0s, who: a, do: register}}\n"
     );
-    create(&mut control, &format!("{PING}{groups}")).unwrap();
+    create(&mut control, &PING.replace("timeline:\n", &groups)).unwrap();
     play(&mut control, "run-1", None, Some(2 * SECOND)).unwrap();
     let (mut most, mut steps) = (0, 0);
     let mut before = get(&mut control, "run-1").unwrap();
@@ -974,7 +997,7 @@ fn nodes_show_their_state_page_by_page() {
     let all = list(&mut control, &request).unwrap();
     assert_eq!(all.next_page_token, "");
     let nodes: BTreeMap<_, _> = all.nodes.iter().map(|it| (&*it.name, it)).collect();
-    assert_eq!(nodes.len(), 9, "{nodes:?}");
+    assert_eq!(nodes.len(), 8, "{nodes:?}");
     let amf = AmfState {
         registered_phones: 1,
         connected_phones: 1,
@@ -1356,9 +1379,8 @@ const CHANGE: &str = "
 phones:
   late: {supi: imsi-999700000000901, gnb: gnb-1}
 timeline:
-  - {at: 1ms, phone: late, do: register}
-faults:
-  slow: {at: 0s, do: delay, by: 1ms, interface: n2}
+  begin: {at: 1ms, who: late, do: register}
+  slow: {at: 0s, do: delay, by: 1ms, who: {interface: n2}}
 ";
 
 /// What was added is in the events, with its name, and happens again after the run was saved,
@@ -1374,7 +1396,7 @@ fn what_is_added_to_a_run_is_repeated_when_it_is_restored() {
     assert_eq!((&*shown.run, shown.state()), (&*run, RunState::Playing));
     assert_eq!((shown.phones, shown.changes), (2, 1));
     control.advance(Duration::ZERO, 20);
-    let more = "faults: {crash: {at: 5ms, do: restart, node: amf}}";
+    let more = "timeline: {crash: {at: 5ms, do: restart, who: amf}}";
     let second = change(&mut control, &run, more).unwrap();
     let before = save(&mut control, &run).unwrap();
     advance(&mut control, 1000);
@@ -1383,17 +1405,18 @@ fn what_is_added_to_a_run_is_repeated_when_it_is_restored() {
     let all_events = events(&control, &all(&run));
     let event = |id: u64| all_events.iter().find(|event| event.id == id).unwrap();
     let added = event(answer.event);
-    assert_eq!((&*added.node, &*added.kind), ("timeline", "sent"));
+    assert_eq!((&*added.node, &*added.kind), ("timeline", "reported"));
     let data: Value = serde_json::from_str(added.data()).unwrap();
     assert_eq!(
         data,
-        json!({"phones": ["late"], "faults": ["slow"], "steps": 1})
+        json!({"phones": ["late"], "steps": ["begin", "slow"]})
     );
     let fault = |name: &str| {
         let mut faults = all_events.iter().filter(|event| event.kind == "fault");
         faults.find(|event| event.data().contains(name)).unwrap()
     };
-    assert_eq!(fault("crash").cause, Some(second.event));
+    let began = event(fault("crash").cause.unwrap());
+    assert_eq!((began.name(), began.cause), ("Began", Some(second.event)));
     fault("slow");
     let late = all_events.iter().filter(|event| event.node == "late");
     let late: Vec<_> = late.map(Event::name).collect();
@@ -1452,8 +1475,7 @@ fn changes_have_limits_too() {
     };
     let group = |count: u32| {
         format!(
-            "groups: {{g: {{count: {count}, first_supi: imsi-999700000001000, gnbs: [gnb-1], \
-             arrival: {{start: 0s, pattern: together}}}}}}"
+            "groups: {{g: {{count: {count}, first_supi: imsi-999700000001000, gnbs: [gnb-1]}}}}"
         )
     };
     let too_much = Code::ResourceExhausted;
@@ -1482,11 +1504,11 @@ fn changes_have_limits_too() {
         "unknown field `stop`",
     );
     let one_more =
-        "faults: {a: {at: 0s, do: restart, node: amf}, b: {at: 0s, do: restart, node: smf}}";
+        "timeline: {a: {at: 0s, do: restart, who: amf}, b: {at: 0s, do: restart, who: smf}}";
     refused(&mut control, one_more, too_much, "would have 2 faults");
     let moving = |mobility: &str| {
-        let mobility = format!("mobility: {{speed: 500km/h, {mobility}}}, arrival");
-        group(1).replace("arrival", &mobility)
+        let mobility = format!("mobility: {{speed: 500km/h, {mobility}}}, gnbs");
+        group(1).replace("gnbs", &mobility)
     };
     refused(
         &mut control,
@@ -1508,10 +1530,10 @@ fn changes_have_limits_too() {
         "`mobility` needs the section `radio`",
     );
     change(&mut control, &run, CHANGE).unwrap();
-    let step = "timeline: [{at: 0s, phone: late, do: register}]";
+    let step = "timeline: {go: {at: 0s, who: late, do: register}}";
     // What was added counts, also in a fork.
     let forked = fork(&mut control, &run).unwrap().run;
-    let crash = "faults: {crash: {at: 0s, do: restart, node: amf}}".to_owned();
+    let crash = "timeline: {crash: {at: 0s, do: restart, who: amf}}".to_owned();
     for run in [&run, &forked] {
         for (more, problem) in [(&group(1), "3 phones"), (&crash, "2 faults")] {
             let error = change(&mut control, run, more).unwrap_err();
@@ -1542,7 +1564,7 @@ fn what_is_added_cannot_turn_without_end() {
         .run;
     let group = format!(
         "groups: {{more: {{count: 1, first_supi: imsi-999700000001000, gnbs: [g0], \
-         arrival: {{start: 0s, pattern: together}}, mobility: {{{}}}}}}}",
+         mobility: {{{}}}}}}}",
         area(1)
     );
     let error = change(&mut control, &run, &group).unwrap_err();
@@ -1574,7 +1596,7 @@ fn a_turn_repeats_one_change_at_most() {
     let mut control = Control::default();
     let run = create(&mut control, PING).unwrap().run;
     for time in ["1s", "2s", "3s"] {
-        let step = format!("timeline: [{{at: {time}, phone: phone-1, do: ping}}]");
+        let step = format!("timeline: {{after-{time}: {{at: {time}, who: phone-1, do: ping}}}}");
         change(&mut control, &run, &step).unwrap();
     }
     let snapshot = save(&mut control, &run).unwrap();
@@ -1601,10 +1623,10 @@ fn a_damaged_change_in_a_snapshot_is_named() {
     let mut control = Control::default();
     let run = create(&mut control, PING).unwrap().run;
     change(&mut control, &run, CHANGE).unwrap();
-    let step = "timeline: [{at: 0s, phone: late, do: register}]";
+    let step = "timeline: {go: {at: 0s, who: late, do: register}}";
     change(&mut control, &run, step).unwrap();
     let snapshot = save(&mut control, &run).unwrap();
-    let damaged = snapshot.replace("timeline: [{at: 0s", "timelin: [{at: 0s");
+    let damaged = snapshot.replace("timeline: {go: {at: 0s", "timelin: {go: {at: 0s");
     assert_ne!(damaged, snapshot);
     let error = restore(&mut control, damaged).unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
@@ -1617,8 +1639,7 @@ fn a_damaged_change_in_a_snapshot_is_named() {
 /// A copy is short, but it can have as many phones and lists as its group.
 #[test]
 fn copies_have_the_same_limits() {
-    let group = "groups: {g: {count: 3, first_supi: imsi-999700000001000, gnbs: [gnb-1], \
-                 arrival: {start: 0s, pattern: together}}}";
+    let group = "groups: {g: {count: 3, first_supi: imsi-999700000001000, gnbs: [gnb-1]}}";
     let mut control = Control::default();
     let run = create(&mut control, PING).unwrap().run;
     change(&mut control, &run, group).unwrap();
@@ -1667,7 +1688,7 @@ fn restoring_changes_has_the_same_limits() {
     let mut control = Control::default();
     let run = create(&mut control, PING).unwrap().run;
     change(&mut control, &run, CHANGE).unwrap();
-    let step = "timeline: [{at: 0s, phone: late, do: register}]";
+    let step = "timeline: {go: {at: 0s, who: late, do: register}}";
     change(&mut control, &run, step).unwrap();
     let snapshot = save(&mut control, &run).unwrap();
     let limits = Limits::default();

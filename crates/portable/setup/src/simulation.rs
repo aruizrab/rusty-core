@@ -15,14 +15,12 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
-use rusty_core_nssf as nssf;
-use rusty_core_pcf as pcf;
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    self as scenario, Action, Added, Gnb as GnbSection, MisbehaviorKind, Name, Network,
-    Phone as PhoneSection, PolicyChange, Radio, Scenario, Subscription,
+    self as scenario, Action, Added, Gnb as GnbSection, MisbehaviorKind, Name, NamedStep,
+    Phone as PhoneSection, PhoneStep, Radio, Scenario, Subscription, What,
 };
-use rusty_core_sim::{DuplicateNode, Sim};
+use rusty_core_sim::{DuplicateNode, Report, Sim};
 use rusty_core_smf as smf;
 use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
@@ -30,22 +28,14 @@ use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Gnbs;
 
 use crate::{
-    AnyNode, Between, Faults, Message, SimKeys,
-    core::{
-        AMF, AMF_NAME, AUSF_NAME, Core, NSSF, NSSF_NAME, PCF, PCF_NAME, SMF, SMF_NAME, UDM,
-        UDM_NAME, UPF, UPF_NAME,
-    },
+    AnyNode, Between, Event, Faults, Message, SimKeys,
+    core::{AMF, Core, SMF, UDM, UPF},
     home_network_key,
     measurements::Measurements,
     nas_ciphering, subscribers,
-    timeline::{Change, Step, Timeline},
-    user_plane::{self, EPOCH, HOST, UPF_ADDRESS, n4_address_of_smf},
+    timeline::{self, Change, TIMELINE, TIMELINE_NAME, Timeline},
+    user_plane::{EPOCH, HOST, UPF_ADDRESS, n4_address_of_smf},
 };
-
-/// What makes the steps of the scenario happen, and what is added to it later.
-pub const TIMELINE: NodeId = NodeId::new(0, 0);
-/// What [`TIMELINE`] is called.
-pub const TIMELINE_NAME: &str = "timeline";
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
 /// (TS 24.501 §5.5.2.3.2).
@@ -92,8 +82,11 @@ pub struct Simulation {
     /// The phones of which nobody can say how many pings are answered, because they sent some
     /// in such a state, because of their slices, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
-    /// The names of the faults, each at the place of its number.
-    pub faults: Vec<String>,
+    /// The phones of which nobody can say how much of their traffic arrives, because they left the
+    /// network, lost the data session or misbehaved while they had some, or before it started.
+    pub uncounted_traffic: BTreeSet<NodeId>,
+    /// How to call the steps, each at the place of its number. Faults have the numbers of steps.
+    pub steps: Vec<NamedStep>,
 }
 
 impl Simulation {
@@ -107,41 +100,28 @@ impl Simulation {
     /// [`Scenario::parse`].
     pub fn new(scenario: &Scenario) -> Result<Self, SetupError> {
         let phones = scenario.every_phone();
-        check_names(scenario, &phones)?;
         let mut simulation = Self::without_phones(scenario)?;
-        let steps = scenario.timeline.iter();
-        let misbehaving = steps.filter(|step| matches!(step.action, Action::Misbehave(_)));
-        let misbehaving: BTreeSet<_> = misbehaving.map(|step| &step.phone).collect();
+        let steps = scenario.every_step();
+        let misbehaving = steps.iter();
+        let misbehaving = misbehaving.filter(|step| matches!(step.action, Action::Misbehave(_)));
+        let misbehaving: BTreeSet<_> = misbehaving.map(|step| step.phone.clone()).collect();
         for (name, id, mut node) in phone_nodes(scenario, &phones)? {
             if misbehaving.contains(name) {
                 node.remember();
             }
-            let node = AnyNode::Phone(Box::new(node));
-            simulation.add(id, name.as_str(), node)?;
+            simulation.add(id, name.as_str(), AnyNode::Phone(Box::new(node)))?;
         }
-        let find = |name: &Name| {
+        if !scenario.timeline.is_empty() {
+            simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
+        }
+        let commands = simulation.plan(steps, |name| {
             let phone = phones.get(name)?;
             Some((phone.supi, phone.subscription))
-        };
-        let steps = simulation.plan(
-            operator_steps(&scenario.network),
-            scenario.every_step(),
-            find,
-        )?;
-        simulation.expect_outages(&scenario.network, &phones);
-        if !steps.is_empty() {
-            let timeline = AnyNode::Timeline(Timeline::new(steps));
-            simulation.add(TIMELINE, TIMELINE_NAME, timeline)?;
-        }
-        let faults = Faults::new(
-            &scenario.faults,
-            scenario.seed,
-            &simulation.sim,
-            &simulation.names,
-            AMF,
-            0,
-        )?;
+        })?;
+        simulation.expect_outages(scenario, &phones);
+        let (timeline, faults) = simulation.steps_of(scenario, 0, &simulation.sim)?;
         *simulation.sim.hook_mut() = Between {
+            timeline: timeline.ready(commands, Time::ZERO),
             faults,
             measurements: Measurements::new(
                 &scenario.network.slices,
@@ -152,7 +132,7 @@ impl Simulation {
         Ok(simulation)
     }
 
-    /// The core and the gNBs. No fault strikes, and nothing is measured.
+    /// The core and the gNBs. No step does anything, and nothing is measured.
     fn without_phones(scenario: &Scenario) -> Result<Self, SetupError> {
         let network = &scenario.network;
         let mut simulation = Self {
@@ -164,7 +144,8 @@ impl Simulation {
             answered_pings: BTreeMap::new(),
             unpredictable: BTreeSet::new(),
             uncounted_pings: BTreeSet::new(),
-            faults: scenario.faults.keys().map(ToString::to_string).collect(),
+            uncounted_traffic: BTreeSet::new(),
+            steps: scenario.named_steps(),
         };
 
         let home_network_key = home_network_key(scenario);
@@ -210,6 +191,29 @@ impl Simulation {
         Ok(simulation)
     }
 
+    /// What makes the steps of a scenario happen, whose first one has the number `first`. In
+    /// `fresh`, every core function and gNB is as it starts.
+    fn steps_of(
+        &self,
+        scenario: &Scenario,
+        first: u32,
+        fresh: &Sim<AnyNode, Between>,
+    ) -> Result<(Timeline, Faults), SetupError> {
+        // Phones are found in another way.
+        let nodes: BTreeMap<&str, NodeId> = if scenario.timeline.is_empty() {
+            BTreeMap::new()
+        } else {
+            let nodes = self.names.iter();
+            nodes.map(|(id, name)| (name.as_str(), *id)).collect()
+        };
+        let find = |name: &Name| {
+            let node = nodes.get(name.as_str());
+            node.copied().ok_or(SetupError::UnknownName)
+        };
+        let faults = Faults::new(scenario, first, find)?;
+        Ok((Timeline::new(scenario, first, fresh, find)?, faults))
+    }
+
     /// Makes every phone remember what it sent last, so that it can replay that if somebody
     /// tells it to later.
     pub fn remember(&mut self) {
@@ -221,11 +225,11 @@ impl Simulation {
         }
     }
 
-    /// Adds phones, steps and faults while the run goes on. That is an event, which the answer
-    /// names, and everything that follows from it goes back to it.
+    /// Adds phones and steps while the run goes on. That is an event, which the answer names, and
+    /// everything that follows from it goes back to it.
     ///
-    /// The timeline sends that event to itself. Whoever has a copy of [`Self::names`] needs the
-    /// name of [`TIMELINE`] before, and the new names after it.
+    /// The timeline says so. Whoever has a copy of [`Self::names`] needs the name of [`TIMELINE`]
+    /// before, and the new names after it.
     ///
     /// # Errors
     ///
@@ -239,7 +243,6 @@ impl Simulation {
         let new = &added.new;
         let all = added.grown.scenario();
         let phones = new.every_phone();
-        check_names(new, &phones)?;
         let mut nodes = Vec::new();
         for (name, id, mut node) in phone_nodes(new, &phones)? {
             if self.sim.node(id).is_some() {
@@ -249,61 +252,64 @@ impl Simulation {
             nodes.push((id, name.to_string(), AnyNode::Phone(Box::new(node))));
         }
         let subscribers = subscribers(new)?;
-        let mut names = self.names.clone();
-        names.insert(TIMELINE, TIMELINE_NAME.to_owned());
-        names.extend(nodes.iter().map(|(id, name, _)| (*id, name.clone())));
         // A function or a gNB that restarts is then as it would be at the start of a run, but the
         // UDM knows the new phones.
-        let fresh = if new.faults.is_empty() {
-            None
-        } else {
-            Some(Self::without_phones(&all)?)
-        };
-        let faults = fresh.map(|fresh| {
-            let known = u32::try_from(self.faults.len()).unwrap_or(u32::MAX);
-            Faults::new(&new.faults, new.seed, &fresh.sim, &names, AMF, known)
-        });
-        let faults = faults.transpose()?;
-        let is_new = |name: &Name| phones.contains_key(name);
-        let steps = new.every_step();
-        let known = steps.iter().filter(|step| !is_new(&step.phone));
+        let mut restarts = new.timeline.values();
+        let restarts = restarts.any(|step| matches!(step.what, What::Restart(_)));
+        let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;
+        let fresh = fresh.as_ref().map_or(&self.sim, |fresh| &fresh.sim);
+        let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        let (timeline, faults) = self.steps_of(new, first, fresh)?;
+
+        let steps = added.every_step();
+        let known = steps
+            .iter()
+            .filter(|step| !phones.contains_key(&step.phone));
         let known = known.filter_map(|step| all.subscriber(&step.phone));
         let known: BTreeSet<_> = known.map(|(supi, _)| phone_node(supi)).collect();
-        let steps = self.plan(Vec::new(), steps, |name| all.subscriber(name))?;
-        self.expect_outages(&all.network, &phones);
+        let mut commands = self.plan(steps, |name| all.subscriber(name))?;
+        for command in &mut commands {
+            command.step = command.step.saturating_add(first);
+        }
+        self.expect_outages(&all, &all.every_phone());
         // Nobody follows what state these are in.
         for phone in known {
             self.expect_anything(phone);
             self.uncounted_pings.insert(phone);
+            self.uncounted_traffic.insert(phone);
         }
 
         let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
-        let change = Change {
-            phones: texts(new.phones.keys().collect()),
-            groups: texts(new.groups.keys().collect()),
-            faults: texts(new.faults.keys().collect()),
-            neighbors: self.new_neighbors(&all),
-            steps,
+        let neighbors = self.new_neighbors(&all);
+        self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
+        let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
+        self.names.extend(names);
+        self.steps.extend(new.named_steps());
+        let change = Report {
+            node: TIMELINE,
+            cause: None,
+            event: Event::Changed(Change {
+                phones: texts(new.phones.keys().collect()),
+                groups: texts(new.groups.keys().collect()),
+                steps: texts(new.timeline.keys().collect()),
+            }),
         };
-        if self.sim.node(TIMELINE).is_none() {
-            let timeline = AnyNode::Timeline(Timeline::new(Vec::new()));
-            self.sim.insert(TIMELINE, timeline, self.sim.now())?;
+        let event = self.sim.announce(change, observer);
+        for (gnb, command) in neighbors {
+            let command = Message::GnbCommand(command);
+            (self.sim).send_because(Some(event), [TIMELINE, gnb], command, observer);
         }
-        self.names = names;
-        self.faults.extend(change.faults.iter().cloned());
-        let change = Message::Change(Box::new(change));
-        let event = self.sim.send(TIMELINE, TIMELINE, change, observer);
         for (id, _, node) in nodes {
             self.sim.join(id, node, event)?;
         }
-        let all_faults = &mut self.sim.hook_mut().faults;
-        all_faults.add_subscribers(&subscribers);
-        if let Some(faults) = faults {
-            all_faults.add(faults, event);
-        }
         if let Some(AnyNode::Udm(udm)) = self.sim.node_mut(UDM) {
-            udm.add_subscribers(subscribers);
+            udm.add_subscribers(subscribers.clone());
         }
+        let timeline = timeline.ready(commands, self.sim.now());
+        let between = self.sim.hook_mut();
+        between.faults.add(faults);
+        between.timeline.add(timeline, event);
+        between.timeline.add_subscribers(&subscribers);
         Ok(event)
     }
 
@@ -320,16 +326,14 @@ impl Simulation {
             .collect()
     }
 
-    /// What makes these steps happen. It also notes what to expect of the phones after them.
-    /// `find` knows the phones.
+    /// Says what to tell whom when phones do these steps, and what should come out of it. `find`
+    /// knows the phones.
     fn plan(
         &mut self,
-        by_operator: Vec<Step>,
-        planned: Vec<scenario::Step>,
+        planned: Vec<PhoneStep>,
         find: impl Fn(&Name) -> Option<(Supi, Subscription)>,
-    ) -> Result<Vec<Step>, SetupError> {
-        // At the same time, these come first.
-        let mut steps = by_operator;
+    ) -> Result<Vec<timeline::Command>, SetupError> {
+        let mut commands = Vec::with_capacity(planned.len());
         let mut last = LastSteps::default();
         let mut now = Duration::ZERO;
         for step in planned {
@@ -376,15 +380,7 @@ impl Simulation {
                     .into()
                 }
                 Action::OpenSession(open) => {
-                    let session = (node, open.session);
-                    // A phone does not open a session again that it has, also if it loses it at
-                    // the same time. If it only just started to register, it has none.
-                    if self.registered_at_end.contains(&node)
-                        && (is_registering || last.closings.get(&session) != Some(&step.at))
-                        && self.sessions_at_end.insert(session)
-                    {
-                        last.openings.insert(session, step.at);
-                    }
+                    self.expect_open((node, open.session), step.at, &mut last);
                     open_session(open).into()
                 }
                 Action::CloseSession(session) => {
@@ -419,35 +415,67 @@ impl Simulation {
                     let (session, to) = (*session, HOST);
                     Command::Ping { session, to }.into()
                 }
-                Action::StartTraffic(traffic) => start_traffic(traffic).into(),
+                Action::StartTraffic(traffic) => {
+                    self.expect_traffic((node, traffic.session), &mut last);
+                    start_traffic(traffic).into()
+                }
                 Action::Misbehave(misbehavior) => {
                     self.expect_anything(node);
                     misbehave(*misbehavior).into()
                 }
             };
             self.expect_lost_answers(node, &mut last.pings);
-            steps.push(Step {
-                at: step.at,
+            if let Some(session) = last.traffic.get(&node)
+                && interrupts(&step.action, *session)
+            {
+                self.uncounted_traffic.insert(node);
+            }
+            commands.push(timeline::Command {
+                at: Time::ZERO.after(step.at),
+                step: step.step,
                 node: target,
-                command,
+                message: command,
             });
         }
         self.expect_answers(last.pings);
-        Ok(steps)
+        Ok(commands)
+    }
+
+    fn expect_open(&mut self, session: (NodeId, PduSessionId), at: Duration, last: &mut LastSteps) {
+        // A phone does not open a session again that it has, also if it loses it at the same
+        // time. If it only just started to register, it has none.
+        let is_registering = last.registrations.get(&session.0) == Some(&at);
+        if self.registered_at_end.contains(&session.0)
+            && (is_registering || last.closings.get(&session) != Some(&at))
+            && self.sessions_at_end.insert(session)
+        {
+            last.openings.insert(session, at);
+        }
+    }
+
+    fn expect_traffic(&mut self, (phone, session): (NodeId, PduSessionId), last: &mut LastSteps) {
+        last.traffic.insert(phone, session);
+        if self.unpredictable.contains(&phone) {
+            self.uncounted_traffic.insert(phone);
+        }
     }
 
     /// A phone loses its data sessions when their slice goes away, and cannot register while none
     /// of its slices is there. Nobody can say here when that happens. If the slice in which the
     /// phone opens sessions never goes away, neither happens.
-    fn expect_outages(&mut self, network: &Network, phones: &BTreeMap<Name, PhoneSection>) {
-        let outages = network.nssf.iter().flat_map(|nssf| &nssf.outages);
-        let affected: BTreeSet<_> = outages.map(|outage| outage.slice).collect();
+    fn expect_outages(&mut self, scenario: &Scenario, phones: &BTreeMap<Name, PhoneSection>) {
+        let steps = scenario.timeline.values();
+        let affected = steps.filter_map(|step| match &step.what {
+            What::WithdrawSlice(withdrawal) => Some(withdrawal.slice),
+            _ => None,
+        });
+        let affected: BTreeSet<_> = affected.collect();
         if affected.is_empty() {
             return;
         }
         for phone in phones.values() {
             let subscribed = phone.slice.as_ref().map(slice::from_ref);
-            let subscribed = subscribed.unwrap_or(&network.slices);
+            let subscribed = subscribed.unwrap_or(&scenario.network.slices);
             let default = subscribed.first();
             let requested = phone.requested_slices.iter();
             let requested = requested.filter(|slice| subscribed.contains(slice));
@@ -550,72 +578,23 @@ struct LastSteps {
     registrations: BTreeMap<NodeId, Duration>,
     openings: BTreeMap<(NodeId, PduSessionId), Duration>,
     closings: BTreeMap<(NodeId, PduSessionId), Duration>,
+    /// In which data session a phone has traffic.
+    traffic: BTreeMap<NodeId, PduSessionId>,
     /// How many pings of this moment should be answered.
     pings: BTreeMap<(NodeId, PduSessionId), u64>,
 }
 
-/// What the operator of the NSSF does.
-fn outages(nssf: Option<&scenario::Nssf>) -> Vec<Step> {
-    let outages = nssf.into_iter().flat_map(|nssf| &nssf.outages);
-    let mut steps = Vec::new();
-    for outage in outages {
-        let (slice, areas) = (outage.slice, outage.tracking_areas.clone());
-        if let Some(until) = outage.until {
-            let areas = areas.clone();
-            steps.push((until, nssf::Command::Restore { slice, areas }));
-        }
-        steps.push((outage.from, nssf::Command::Withdraw { slice, areas }));
+/// Whether traffic in this data session can get lost because of what the phone does.
+fn interrupts(action: &Action, session: PduSessionId) -> bool {
+    match action {
+        Action::Register
+        | Action::Deregister
+        | Action::SwitchOff
+        | Action::NetworkDeregister
+        | Action::Misbehave(_) => true,
+        Action::CloseSession(closed) | Action::NetworkCloseSession(closed) => *closed == session,
+        Action::OpenSession(_) | Action::Ping(_) | Action::StartTraffic(_) => false,
     }
-    // What comes back does so first, because the same slice can go away again at that time.
-    steps.sort_by_key(|(at, command)| (*at, matches!(command, nssf::Command::Withdraw { .. })));
-    let steps = steps.into_iter().map(|(at, command)| Step {
-        at,
-        node: NSSF,
-        command: command.into(),
-    });
-    steps.collect()
-}
-
-/// What the operator of the PCF does.
-fn policy_changes(pcf: Option<&scenario::Pcf>) -> Vec<Step> {
-    let changes = pcf.map_or_default(|pcf| &pcf.changes[..]);
-    let mut steps = Vec::new();
-    let mut step = |at, command: pcf::Command| {
-        steps.push(Step {
-            at,
-            node: PCF,
-            command: command.into(),
-        });
-    };
-    for change in changes {
-        let slice = change.slice;
-        let what = pcf::Change {
-            uplink: change.uplink,
-            downlink: change.downlink,
-            five_qi: change.five_qi,
-        };
-        let command = pcf::Command::Change {
-            slice,
-            change: what,
-        };
-        step(change.from, command);
-        // If the next change starts at once, it replaces this one.
-        let is_next = |next: &PolicyChange| next.slice == slice && Some(next.from) == change.until;
-        if let Some(until) = change.until
-            && !changes.iter().any(is_next)
-        {
-            step(until, pcf::Command::Revert { slice });
-        }
-    }
-    steps
-}
-
-/// What the operators of core functions do, in order.
-fn operator_steps(network: &Network) -> Vec<Step> {
-    let mut steps = outages(network.nssf.as_ref());
-    steps.extend(policy_changes(network.pcf.as_ref()));
-    steps.sort_by_key(|step| step.at);
-    steps
 }
 
 fn open_session(open: &scenario::OpenSession) -> Command {
@@ -652,7 +631,11 @@ const fn misbehave(misbehavior: scenario::Misbehavior) -> Command {
             MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
             MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
         },
-        count: misbehavior.count,
+        // The scenario has filled this in for each phone.
+        count: match misbehavior.times {
+            Some(times) => times,
+            None => 1,
+        },
         every: misbehavior.every,
     }
 }
@@ -827,39 +810,12 @@ fn phone_node(supi: Supi) -> NodeId {
     NodeId::new(group, u32::from_be_bytes(low))
 }
 
-/// People tell nodes apart by name in the output and in a capture, so no two may
-/// share one.
-fn check_names(
-    scenario: &Scenario,
-    phones: &BTreeMap<Name, PhoneSection>,
-) -> Result<(), SetupError> {
-    let core = [
-        TIMELINE_NAME,
-        AMF_NAME,
-        AUSF_NAME,
-        UDM_NAME,
-        SMF_NAME,
-        UPF_NAME,
-        user_plane::INTERNET,
-    ];
-    let mut names = scenario.gnbs.keys().chain(phones.keys());
-    let taken = names.find(|name| {
-        let both = scenario.gnbs.contains_key(*name) && phones.contains_key(*name);
-        let is_nssf = scenario.network.nssf.is_some() && name.as_str() == NSSF_NAME;
-        let is_pcf = scenario.network.pcf.is_some() && name.as_str() == PCF_NAME;
-        both || is_nssf || is_pcf || core.contains(&name.as_str())
-    });
-    taken.map_or(Ok(()), |name| Err(SetupError::NameInUse(name.clone())))
-}
-
 /// Why a scenario cannot run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SetupError {
     /// Something refers to a gNB or a phone that does not exist.
     UnknownName,
-    /// A gNB or a phone has the name of another node.
-    NameInUse(Name),
     /// A phone belongs to another network.
     Phone(WrongNetwork),
     /// A node cannot introduce itself with the configuration that it gets.
@@ -878,11 +834,6 @@ impl fmt::Display for SetupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownName => f.write_str("there is no gNB or phone with this name"),
-            Self::NameInUse(name) => write!(
-                f,
-                "two nodes would be called `{}`, so give the gNB or phone another name",
-                name.as_str()
-            ),
             Self::Phone(error) => error.fmt(f),
             Self::Encode(error) => error.fmt(f),
             Self::Name(error) => error.fmt(f),

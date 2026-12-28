@@ -120,8 +120,8 @@ impl<'a, W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<'a, W, F> {
         addresses: &'a BTreeMap<NodeId, Ipv4Addr>,
         create: F,
     ) -> io::Result<Self> {
-        let faults = scenario.faults.keys().map(ToString::to_string).collect();
-        let rows = Rows::new(faults, antennas(scenario));
+        let steps = scenario.named_steps();
+        let rows = Rows::new(steps, antennas(scenario));
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;

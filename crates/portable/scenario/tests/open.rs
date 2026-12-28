@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{Action, FaultKind, Growth, OpenScenario, Scenario};
+use rusty_core_scenario::{Action, Growth, OpenScenario, Scenario, What};
 use rusty_core_types::PduSessionId;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -20,7 +20,6 @@ const GROUP: &str = "groups:
     count: 3
     first_supi: imsi-999700000000100
     gnbs: [gnb-1]
-    arrival: {start: 10ms, pattern: together}
 ";
 
 /// The problems of a piece, each with its line.
@@ -44,18 +43,14 @@ fn times_count_from_the_moment_at_which_it_is_added() {
             "phones:
   late: {supi: imsi-999700000000201, gnb: gnb-1}
 groups:
-  crowd:
-    count: 2
-    first_supi: imsi-999700000000300
-    gnbs: [gnb-1]
-    arrival: {start: 5ms, pattern: steady, every: 1ms}
+  crowd: {count: 2, first_supi: imsi-999700000000300, gnbs: [gnb-1]}
 timeline:
-  - {at: 0s, phone: late, do: register}
-  - {at: 7ms, phone: sensors-3, do: deregister}
-  - {at: 7ms, phone: crowd-2, do: ping}
-faults:
-  no-answer: {at: 1ms, do: drop, interface: n2, for: 10ms}
-  again: {at: 2ms, do: restart, node: amf}
+  leave: {at: 7ms, who: sensors-3, do: deregister}
+  ping-late: {at: 7ms, who: crowd-2, do: ping}
+  come: {at: 5ms, who: crowd, do: register, gap: 1ms}
+  begin: {at: 0s, who: late, do: register}
+  no-answer: {at: 1ms, who: {interface: n2}, do: drop, for: 10ms}
+  again: {at: 2ms, who: amf, do: restart}
 ",
             NOW,
         )
@@ -66,36 +61,38 @@ faults:
     assert_eq!(new.phones.len(), 1);
     assert_eq!(new.groups.len(), 1);
     assert_eq!(new.phone_count(), 3);
-    let steps = new.every_step();
+    let steps = added.every_step();
     let steps = steps.iter();
     let steps: Vec<_> = steps
-        .map(|step| (step.at, step.phone.as_str(), step.action.clone()))
+        .map(|step| (step.at, step.step, step.phone.as_str(), step.action.clone()))
         .collect();
+    // Steps have the numbers of their names, among the new ones.
     assert_eq!(
         steps,
         [
-            (after(0), "late", Action::Register),
-            (after(5), "crowd-1", Action::Register),
-            (after(6), "crowd-2", Action::Register),
-            (after(7), "sensors-3", Action::Deregister),
+            (after(0), 1, "late", Action::Register),
+            (after(5), 2, "crowd-1", Action::Register),
+            (after(6), 2, "crowd-2", Action::Register),
+            (after(7), 3, "sensors-3", Action::Deregister),
             (
                 after(7),
+                5,
                 "crowd-2",
                 Action::Ping(PduSessionId::new(1).unwrap())
             ),
         ]
     );
-    let faults: Vec<_> = new.faults.values().map(|fault| fault.at).collect();
-    assert_eq!(faults, [after(2), after(1)]);
-    let FaultKind::Messages(fault) = &new.faults["no-answer"].kind else {
-        panic!("it is about messages");
-    };
-    assert_eq!(fault.until, after(11));
+    assert_eq!(new.timeline["again"].at, after(2));
+    let no_answer = &new.timeline["no-answer"];
+    assert_eq!(no_answer.at, after(1));
+    assert_eq!(no_answer.end(), Some(after(11)));
+    assert!(matches!(no_answer.what, What::Messages(_)));
 
     let grown = added.grown.scenario();
     assert_eq!(grown.phone_count(), before.phone_count() + 3);
-    assert_eq!(grown.faults, new.faults);
-    assert_eq!(grown.timeline, before.timeline, "its steps are elsewhere");
+    let mut all = before.timeline;
+    all.extend(new.timeline.clone());
+    assert_eq!(grown.timeline, all);
     let supi = |scenario: &Scenario, name: &str| {
         let found = scenario.subscriber(&name.parse().unwrap());
         found.map(|(supi, _)| supi.to_string())
@@ -111,11 +108,23 @@ faults:
     }
 }
 
+/// Also of groups that the run has already.
+#[test]
+fn new_steps_can_be_about_whole_groups() {
+    let piece = "timeline: {go: {at: 1ms, who: sensors, do: register, gap: 2ms}}";
+    let added = example().add(piece, NOW).unwrap();
+    assert!(added.new.groups.is_empty());
+    let steps = added.every_step();
+    let steps = steps.iter();
+    let steps = steps.map(|step| step.at.checked_sub(NOW).unwrap().as_millis());
+    assert_eq!(steps.collect::<Vec<_>>(), [1, 3, 5]);
+}
+
 #[test]
 fn json_is_fine_too() {
-    let json = r#"{"timeline": [{"at": "1ms", "phone": "phone-1", "do": "deregister"}]}"#;
+    let json = r#"{"timeline": {"go": {"at": "1ms", "who": "phone-1", "do": "deregister"}}}"#;
     let new = example().add(json, NOW).unwrap().new;
-    assert_eq!(new.timeline[0].at, NOW + Duration::from_millis(1));
+    assert_eq!(new.timeline["go"].at, NOW + Duration::from_millis(1));
 }
 
 #[test]
@@ -138,30 +147,24 @@ fn lines_are_those_of_the_piece() {
     for (piece, expected) in [
         ("", "1 there is nothing in this, so nothing would happen"),
         (
-            "timeline: []",
+            "timeline: {}",
             "1 there is nothing in this, so nothing would happen",
         ),
         (
             "\n\nstop: {at: 1s}",
-            "3 unknown field `stop`, expected one of `phones`, `groups`, `copies`, `timeline`, `faults`",
+            "3 unknown field `stop`, expected one of `phones`, `groups`, `copies`, `timeline`",
         ),
         (
-            "timeline:\n  - {at: 1ms, phone: nobody, do: register}",
-            "2 there is no phone named nobody",
+            "timeline:\n  go: {at: 1ms, who: nobody, do: register}",
+            "2 there is no phone or group named nobody",
         ),
         (
-            "timeline:
-  - {at: 2ms, phone: phone-1, do: register}
-  - {at: 1ms, phone: phone-1, do: ping}",
-            "3 this step is earlier than a step before it",
-        ),
-        (
-            "timeline:\n  - {at: 1h, phone: phone-1, do: register}",
+            "timeline:\n  go: {at: 1h, who: phone-1, do: register}",
             "2 this step never happens, because the run stops first",
         ),
         (
-            "timeline:\n  - {at: 1ms, phone: phone-1, do: register, count: 2}",
-            "2 `count` only belongs to `replay`, `flood`, `malformed` and `wrong_keys`",
+            "timeline:\n  go: {at: 1ms, who: phone-1, do: register, times: 2}",
+            "2 `times` only belongs to `replay`, `flood`, `malformed` and `wrong_keys`",
         ),
         (
             "phones:\n  phone-1: {supi: imsi-999700000000201, gnb: gnb-1}",
@@ -187,10 +190,10 @@ fn lines_are_those_of_the_piece() {
         ),
         (
             "phones:\n  sensors-2: {supi: imsi-999700000000201, gnb: gnb-1}",
-            "2 a phone in the group sensors is called sensors-2 too",
+            "2 the run already has something named sensors-2",
         ),
         (
-            "faults:\n  odd: {at: 1ms, do: restart, node: phone-1}",
+            "timeline:\n  odd: {at: 1ms, do: restart, who: phone-1}",
             "2 phone-1 is no gNB or core function, so it cannot restart",
         ),
     ] {
@@ -240,13 +243,13 @@ fn lines_are_those_of_the_piece() {
 /// A fault that names a node is not wrong because somebody wants to call a phone like it.
 #[test]
 fn a_taken_name_is_the_only_problem() {
-    let fault = "faults: {f: {at: 0s, do: drop, interface: n2, from: amf}}";
+    let fault = "timeline: {f: {at: 0s, do: drop, who: {interface: n2, from: amf}}}";
     let open = example().add(fault, NOW).unwrap().grown;
     for name in [
         "gnb-1", "amf", "ausf", "udm", "smf", "upf", "internet", "timeline",
     ] {
         let piece = format!("phones:\n\n  {name}: {{supi: imsi-999700000000201, gnb: gnb-1}}");
-        let expected = format!("3 the run already has a node named {name}");
+        let expected = format!("3 the run already has something named {name}");
         assert_eq!(problems(&open, &piece), [expected]);
     }
     // Functions that this run does not have.
@@ -254,10 +257,10 @@ fn a_taken_name_is_the_only_problem() {
         let piece = format!("phones: {{{name}: {{supi: imsi-999700000000201, gnb: gnb-1}}}}");
         assert!(open.add(&piece, NOW).is_ok());
     }
-    let twice = "faults:\n  f:\n    at: 0s\n    do: restart\n    node: amf";
+    let twice = "timeline:\n  f:\n    at: 0s\n    do: restart\n    who: amf";
     assert_eq!(
         problems(&open, twice),
-        ["2 the run already has a fault named f"]
+        ["2 the run already has a step named f"]
     );
     let again = "phones: {a: {supi: imsi-999700000000201, gnb: gnb-1}, a: {supi: imsi-999700000000202, gnb: gnb-1}}";
     assert_eq!(problems(&open, again).len(), 1);
@@ -269,7 +272,7 @@ fn a_taken_name_is_the_only_problem() {
 fn what_was_added_stays() {
     let open = example();
     let phone = "phones:\n  late: {supi: imsi-999700000000201, gnb: gnb-1}";
-    let fault = "faults:\n  odd: {at: 1ms, do: restart, node: amf}";
+    let fault = "timeline:\n  odd: {at: 1ms, do: restart, who: amf}";
     let once = open.add(phone, NOW).unwrap().grown;
     let twice = once.add(fault, 2 * NOW).unwrap_or_else(|_| panic!()).grown;
     assert_eq!(
@@ -278,7 +281,7 @@ fn what_was_added_stays() {
     );
     assert_eq!(
         problems(&twice, fault),
-        ["2 the run already has a fault named odd"]
+        ["2 the run already has a step named odd"]
     );
     assert!(open.add(phone, NOW).is_ok(), "the first one did not change");
 }
@@ -293,7 +296,7 @@ fn the_size_is_known_before_anything_is_added() {
     let group = |count: u32, mobility: &str| {
         format!(
             "{{count: {count}, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
-             arrival: {{start: 0s, pattern: together}}, mobility: {{{mobility}}}}}"
+             mobility: {{{mobility}}}}}"
         )
     };
     let path = "model: path, speed: 36km/h, points: [{x: 0, y: 0}, {x: 100, y: 0}, {x: 0, y: 0}]";
@@ -302,7 +305,7 @@ fn the_size_is_known_before_anything_is_added() {
     // Nobody has looked yet whether it makes sense.
     let piece = format!(
         "phones: {{a: {{supi: imsi-999700000000901, gnb: nowhere}}}}\n\
-         groups: {{b: {}, c: {}}}\nfaults: {{d: {{at: 1s, do: restart, node: amf}}}}",
+         groups: {{b: {}, c: {}}}\ntimeline: {{d: {{at: 1s, do: restart, who: amf}}}}",
         group(20, path),
         group(300, area)
     );
@@ -321,7 +324,7 @@ fn the_size_is_known_before_anything_is_added() {
 
 /// Its group lists two gNBs.
 const SENSORS_THAT_MOVE: &str = "
-format: 1
+format: 2
 seed: 3
 network: {plmn: 999-70, slices: ['1'], security: {concealment: profile_a}}
 gnbs:
@@ -333,8 +336,7 @@ groups:
     count: 3
     first_supi: imsi-999700000000100
     gnbs: [gnb-1, gnb-2]
-    arrival: {start: 10ms, pattern: together}
-timeline: []
+timeline: {}
 capture: {interfaces: []}
 stop: {at: 1h}
 ";
@@ -380,7 +382,7 @@ copies:
   a: {of: sensors, count: 5}
   b: {of: sensors, count: 2}
   c: {of: sensors, count: 1, first_supi: imsi-999700000000200}
-timeline: [{at: 1ms, phone: a-5, do: deregister}]",
+timeline: {go: {at: 1ms, who: a-5, do: deregister}}",
             NOW,
         )
         .unwrap_or_else(|_| panic!());
@@ -391,15 +393,12 @@ timeline: [{at: 1ms, phone: a-5, do: deregister}]",
         let mut expected = original.clone();
         expected.count = count;
         expected.first_supi = format!("imsi-999700000000{first}").parse().unwrap();
-        // They arrive in the same way, but from now on.
-        expected.arrival.start = NOW;
         assert_eq!(new.groups[name], expected, "{name}");
     }
     // Copies can be copied too, and the next ones come after those.
     let again = added.grown.add("copies: {d: {of: a, count: 1}}", 2 * NOW);
     let group = &again.unwrap_or_else(|_| panic!()).new.groups["d"];
     assert_eq!(group.first_supi, "imsi-999700000000408".parse().unwrap());
-    assert_eq!(group.arrival.start, 2 * NOW);
 }
 
 #[test]
@@ -437,22 +436,32 @@ fn a_copy_can_be_wrong_too() {
         + "copies:\n  a: {of: sensors, count: 1}";
     assert_eq!(
         problems(&open, &both),
-        ["8 a group and a copy are both called a"]
+        ["7 a group and a copy are both called a"]
     );
     // The last identity of the network can be used, and nothing says so in a place that nobody wrote.
     let almost = "phones: {late: {supi: imsi-999709999999998, gnb: gnb-1}}
 copies: {a: {of: sensors, count: 1}}";
     assert!(open.add(almost, NOW).is_ok());
-    let end = open.scenario().stop.at;
-    let late = open.add("copies:\n  a: {of: sensors, count: 1}", end);
-    let late = late.err().unwrap();
-    assert_eq!(late[0].line, 2);
-    assert_eq!(
-        late[0].message,
-        "the run stops before all of these phones are done"
-    );
     // Only a piece can have them.
     let copies = "copies: {a: {of: sensors, count: 1}}\ntimeline:";
     let file = EXAMPLE.replace("timeline:", copies);
     assert!(Scenario::parse(&file).is_err());
+}
+
+/// One short step can tell many phones something, so their number counts too.
+#[test]
+fn the_size_counts_what_phones_are_told() {
+    let base = Growth::start(SENSORS_THAT_MOVE).unwrap();
+    let start = base.size();
+    let size = |yaml: &str| base.with(yaml).unwrap().size();
+    let one = size("timeline: {go: {at: 0s, who: sensors, do: register}}");
+    assert_eq!(one.phone_steps, start.phone_steps + 3);
+    // Of a group that comes at the same time, and of a copy.
+    for piece in [
+        "groups: {more: {count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1]}}\n",
+        "copies: {more: {of: sensors, count: 20}}\n",
+    ] {
+        let piece = format!("{piece}timeline: {{go: {{at: 0s, who: more, do: register}}}}");
+        assert_eq!(size(&piece).phone_steps, start.phone_steps + 20);
+    }
 }

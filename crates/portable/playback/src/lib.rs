@@ -5,7 +5,7 @@
 //! slices to stay responsive. [`Pace`] says how far that is if the run should keep up with a
 //! clock. None of this changes what happens in the run.
 //!
-//! [`Playback::change`] adds steps, phones and faults while the run stands still. That does change
+//! [`Playback::change`] adds phones and steps while the run stands still. That does change
 //! what happens, so it is recorded with its [`Place`].
 //!
 //! # Saving

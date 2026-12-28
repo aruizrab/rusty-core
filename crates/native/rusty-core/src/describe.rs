@@ -27,7 +27,8 @@ use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
-use rusty_core_setup::{Change, Event, Message, Timer};
+use rusty_core_scenario::NamedStep;
+use rusty_core_setup::{Change, Event, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -41,7 +42,7 @@ use crate::sim::name;
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
-    faults: &[String],
+    steps: &[NamedStep],
 ) -> Option<String> {
     Some(match kind {
         EventKind::Sent { to, message } => {
@@ -64,14 +65,26 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
+        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
+            format!("step {step} begins")
+        }
+        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
+            format!("step {step} is undone")
+        }
+        EventKind::Reported(Event::Changed(change)) => change_name(change),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
-            let fault = number.and_then(|number| faults.get(number));
-            let fault = fault.map_or("without a name", String::as_str);
-            format!("fault {fault}: {}", fault_effect(effect, names))
+            let step = number.and_then(|number| steps.get(number));
+            let kind = if step.is_none_or(|step| step.fault) {
+                "fault"
+            } else {
+                "step"
+            };
+            let name = step.map_or("without a name", |step| &step.name);
+            format!("{kind} {name}: {}", fault_effect(effect, names))
         }
         // The sender has already been shown sending it.
         EventKind::Input(_) | EventKind::TimerSet { .. } | EventKind::TimerCancelled { .. } => {
@@ -195,7 +208,6 @@ fn message_name(message: &Message) -> String {
         Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
             format!("command to let phones go to gNB {} too", neighbor.id)
         }
-        Message::Change(change) => change_name(change),
     }
 }
 
@@ -315,11 +327,10 @@ fn change_name(change: &Change) -> String {
     let parts = [
         named("phones", &change.phones),
         named("groups", &change.groups),
-        named("faults", &change.faults),
-        Some(format!("steps: {}", change.step_count())),
+        named("steps", &change.steps),
     ];
     let parts: Vec<_> = parts.into_iter().flatten().collect();
-    format!("addition to the scenario: {}", parts.join("; "))
+    format!("somebody adds {}", parts.join("; "))
 }
 
 fn uplink_name(uplink: &gnb::Uplink) -> String {
@@ -1225,13 +1236,13 @@ mod tests {
 
     use super::*;
 
-    /// The names of the messages that were sent.
+    /// What was added.
     struct Said(Vec<String>);
 
     impl Observer<AnyNode> for Said {
         fn event(&mut self, event: &RunEvent<'_, Message, Timer, rusty_core_setup::Event>) {
-            if let EventKind::Sent { message, .. } = &event.kind {
-                self.0.push(message_name(&message.without_keys()));
+            if let EventKind::Reported(rusty_core_setup::Event::Changed(change)) = &event.kind {
+                self.0.push(change_name(change));
             }
         }
     }
@@ -1257,13 +1268,14 @@ mod tests {
 phones:
   late: {supi: imsi-999700000000901, gnb: gnb-1}
   later: {supi: imsi-999700000000902, gnb: gnb-1}
-timeline: [{at: 0s, phone: late, do: register}]
-faults: {cut: {at: 1s, do: disconnect, node: gnb-1}}
+timeline:
+  begin: {at: 0s, who: late, do: register}
+  cut: {at: 1s, who: gnb-1, do: disconnect}
 ";
         let mut said = Said(Vec::new());
         playback.change(added, &mut said).unwrap();
-        let text = "addition to the scenario: phones late, later; faults cut; steps: 1";
-        assert!(said.0.iter().any(|name| name == text), "{:?}", said.0);
+        let text = "somebody adds phones late, later; steps begin, cut";
+        assert_eq!(said.0, [text]);
     }
 
     #[test]

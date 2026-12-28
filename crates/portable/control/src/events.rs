@@ -27,7 +27,7 @@ const MAX_OCTETS: usize = 256 << 10;
 #[derive(Clone)]
 pub(crate) struct Events {
     rows: Rows,
-    /// How many faults and nodes of the run have a name here.
+    /// How many steps and nodes of the run have a name here.
     known: [usize; 2],
     /// The names of the nodes of the run.
     names: BTreeMap<NodeId, String>,
@@ -48,7 +48,7 @@ impl Events {
         // It can come later, and it is the first new node to be in an event.
         names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         Self {
-            rows: Rows::new(simulation.faults.clone(), antennas(run.scenario())),
+            rows: Rows::new(simulation.steps.clone(), antennas(run.scenario())),
             known: sizes(simulation),
             names,
             kept: VecDeque::new(),
@@ -61,16 +61,14 @@ impl Events {
 
     /// Learns the names of what was added to the run.
     pub(crate) fn learn(&mut self, simulation: &Simulation) {
-        let known = mem::replace(&mut self.known, sizes(simulation));
+        let [steps, nodes] = mem::replace(&mut self.known, sizes(simulation));
+        let new = simulation.steps.iter().skip(steps).cloned();
+        self.rows.add_steps(new.collect());
         // Only for speed: there can be a hundred thousand names, and steps alone add none.
-        if known == self.known {
-            return;
+        if simulation.names.len() > nodes {
+            self.names.clone_from(&simulation.names);
+            self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
-        let [faults, _] = known;
-        let new = simulation.faults.iter().skip(faults).cloned();
-        self.rows.add_faults(new);
-        self.names.clone_from(&simulation.names);
-        self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
     }
 
     /// How many events there were so far.
@@ -129,7 +127,7 @@ impl Events {
 }
 
 fn sizes(simulation: &Simulation) -> [usize; 2] {
-    [simulation.faults.len(), simulation.names.len()]
+    [simulation.steps.len(), simulation.names.len()]
 }
 
 fn size(event: &api::Event) -> usize {

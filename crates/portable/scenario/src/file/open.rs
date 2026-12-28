@@ -1,6 +1,6 @@
 //! What is added to a scenario while it runs.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -10,30 +10,28 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
-use super::{FaultFile, File, GroupFile, PhoneFile, Problems, StepFile, Time, present, read};
-use crate::{Name, Problem, Scenario, Size};
+use super::{File, GroupFile, PhoneFile, Problems, StepFile, Time, present, read, read_scenario};
+use crate::{Name, PhoneStep, Problem, Scenario, What};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PieceFile {
+pub(super) struct PieceFile {
     #[serde(default)]
-    phones: Section<PhoneFile>,
+    pub(super) phones: Section<PhoneFile>,
     #[serde(default)]
-    groups: Section<GroupFile>,
+    pub(super) groups: Section<GroupFile>,
     /// New groups that are like one of the run. Only a piece can have them.
     #[serde(default)]
-    copies: Section<CopyFile>,
+    pub(super) copies: Section<CopyFile>,
     /// These steps can also be about phones that the run has already, those in groups included.
     #[serde(default)]
-    timeline: Vec<StepFile>,
-    #[serde(default)]
-    faults: Section<FaultFile>,
+    pub(super) timeline: Section<StepFile>,
 }
 
 /// What belongs to each name, and where the name is.
-struct Section<T> {
-    named: BTreeMap<Name, T>,
+pub(super) struct Section<T> {
+    pub(super) named: BTreeMap<Name, T>,
     places: BTreeMap<Name, Location>,
 }
 
@@ -71,13 +69,12 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for SectionVisitor<T> {
     }
 }
 
-/// A new group with phones like those of a group that the run has. They arrive in the same way, but
-/// from now on.
+/// A new group with phones like those of a group that the run has.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CopyFile {
-    of: Spanned<Name>,
-    count: Spanned<u32>,
+pub(super) struct CopyFile {
+    pub(super) of: Spanned<Name>,
+    pub(super) count: Spanned<u32>,
     /// If absent, the one after the highest identity of the run.
     #[serde(default, deserialize_with = "present")]
     first_supi: Option<Spanned<Supi>>,
@@ -92,78 +89,39 @@ pub struct OpenScenario {
     lines: u64,
 }
 
-/// How much there is in a scenario and in what is added to it, known before anybody adds it. That
-/// could take long for a piece that is beyond all bounds.
-#[derive(Clone)]
-pub struct Growth {
-    size: Size,
-    /// How many gNBs each group lists, because a copy lists as many.
-    lists: BTreeMap<Name, usize>,
-    end: Duration,
-}
-
-impl Growth {
-    /// Only counts, like [`Scenario::size`].
-    ///
-    /// # Errors
-    ///
-    /// Returns the first syntax or type error.
-    pub fn start(yaml: &str) -> Result<Self, Problem> {
-        let file: File = read(yaml)?;
-        Ok(Self {
-            size: super::size_of_file(&file),
-            lists: lists(&file.groups).collect(),
-            end: file.stop.at.0,
-        })
-    }
-
-    /// How much there is with everything so far.
-    #[must_use]
-    pub const fn size(&self) -> Size {
-        self.size
-    }
-
-    /// The same with a piece that [`OpenScenario::add`] could add.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first syntax or type error.
-    pub fn with(&self, yaml: &str) -> Result<Self, Problem> {
-        let piece: PieceFile = read(yaml)?;
-        let mut all = self.clone();
-        all.lists.extend(lists(&piece.groups.named));
-        let (phones, faults) = (piece.phones.named.len(), piece.faults.named.len());
-        let new = super::size_of(phones, 0, &piece.groups.named, faults, self.end);
-        let size = &mut all.size;
-        size.phones = size.phones.saturating_add(new.phones);
-        size.faults = size.faults.saturating_add(new.faults);
-        size.listed_gnbs = size.listed_gnbs.saturating_add(new.listed_gnbs);
-        // Phones of a copy go as far as those of the original.
-        size.points = size.points.max(new.points);
-        size.turns = size.turns.max(new.turns);
-        for (name, copy) in piece.copies.named {
-            size.phones = size.phones.saturating_add(copy.count.value.into());
-            // Without an original, adding it fails.
-            let listed = self.lists.get(&copy.of.value).copied().unwrap_or(0);
-            size.listed_gnbs = size.listed_gnbs.saturating_add(listed);
-            all.lists.insert(name, listed);
-        }
-        Ok(all)
-    }
-}
-
-fn lists(groups: &BTreeMap<Name, GroupFile>) -> impl Iterator<Item = (Name, usize)> {
-    let groups = groups.iter();
-    groups.map(|(name, group)| (name.clone(), group.listed_gnbs()))
-}
-
 /// What [`OpenScenario::add`] makes of a piece of a scenario.
 pub struct Added {
-    /// The scenario with its new phones and faults. The new steps are not in it.
+    /// The scenario with everything new.
     pub grown: OpenScenario,
-    /// Only the new phones, groups, steps and faults, in a scenario that is otherwise the same.
-    /// Its times are those of the run. Its steps can be about phones that are not in it.
+    /// Only the new phones, groups and steps, in a scenario that is otherwise the same. Its times
+    /// are those of the run. Its steps can be about phones that are not in it.
     pub new: Scenario,
+}
+
+impl Added {
+    /// What phones do because of the new steps, in order, also those that the run has already.
+    /// The numbers of the steps are those in [`Added::new`].
+    #[must_use]
+    pub fn every_step(&self) -> Vec<PhoneStep> {
+        let who = self
+            .new
+            .timeline
+            .values()
+            .filter_map(|step| match &step.what {
+                What::Phones { who, .. } => Some(who),
+                _ => None,
+            });
+        let mut named = BTreeSet::new();
+        for who in who {
+            named.extend(who.as_phone_of_group().map(|(group, _)| group));
+            named.insert(who.clone());
+        }
+        let mut acting = self.grown.scenario();
+        acting.phones.retain(|name, _| named.contains(name));
+        acting.groups.retain(|name, _| named.contains(name));
+        acting.timeline.clone_from(&self.new.timeline);
+        acting.every_step()
+    }
 }
 
 impl OpenScenario {
@@ -173,22 +131,23 @@ impl OpenScenario {
     ///
     /// The same.
     pub fn parse(yaml: &str) -> Result<Self, Vec<Problem>> {
-        let file = read::<File>(yaml).map_err(|problem| vec![problem])?;
+        let file = read_scenario(yaml)?;
         let mut problems = Problems::default();
         file.check(&mut problems);
+        file.check_order(&mut problems);
         problems.into_result()?;
         let lines = lines(yaml);
         Ok(Self { file, lines })
     }
 
-    /// The scenario with everything that was added, except for the steps.
+    /// The scenario with everything that was added.
     #[must_use]
     pub fn scenario(&self) -> Scenario {
         self.file.clone().into_scenario()
     }
 
-    /// Adds a piece of a scenario file with some of the sections `phones`, `groups`, `timeline`
-    /// and `faults`. Its times count from `now`. It can also have the section `copies`, with new
+    /// Adds a piece of a scenario file with some of the sections `phones`, `groups` and
+    /// `timeline`. Its times count from `now`. It can also have the section `copies`, with new
     /// groups that are like one of the run.
     ///
     /// Everything that is wrong in a file is wrong here too, except that a step can ask for
@@ -223,27 +182,21 @@ impl OpenScenario {
         piece.move_to(now);
 
         let mut file = self.file.clone();
-        // Only the new ones are checked, and in another way.
-        let old_steps = std::mem::take(&mut file.timeline);
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();
-        new.faults = piece.faults.named.clone();
+        new.timeline = piece.timeline.named.clone();
         self.file.check_new_names(&piece, &mut problems);
         extend("phone", &mut file.phones, piece.phones, &mut problems);
         extend("group", &mut file.groups, piece.groups, &mut problems);
-        extend("fault", &mut file.faults, piece.faults, &mut problems);
+        extend("step", &mut file.timeline, piece.timeline, &mut problems);
         // With two of one name, other problems would not make sense.
         problems.into_result().map_err(shift_all)?;
         let mut problems = Problems {
             known_lines,
             ..Problems::default()
         };
-        if new.phones.is_empty()
-            && new.groups.is_empty()
-            && new.faults.is_empty()
-            && piece.timeline.is_empty()
-        {
+        if new.phones.is_empty() && new.groups.is_empty() && new.timeline.is_empty() {
             let message = "there is nothing in this, so nothing would happen".to_owned();
             // As for everything outside of this text, `shift` keeps this place.
             problems.found.push(Problem {
@@ -252,12 +205,10 @@ impl OpenScenario {
                 message,
             });
         }
+        // Not the order of steps, because nobody knows what state a phone will be in.
         file.check(&mut problems);
-        file.check_new_steps(&piece.timeline, &mut problems);
         problems.into_result().map_err(shift_all)?;
 
-        new.timeline = piece.timeline;
-        file.timeline = old_steps;
         let lines = known_lines.saturating_add(lines(yaml));
         Ok(Added {
             grown: Self { file, lines },
@@ -303,18 +254,15 @@ fn extend<T>(what: &str, all: &mut BTreeMap<Name, T>, new: Section<T>, problems:
 impl PieceFile {
     /// Makes its times those of the run.
     fn move_to(&mut self, now: Duration) {
-        let steps = self.timeline.iter_mut().map(|step| &mut step.at);
-        let groups = self.groups.named.values_mut().map(GroupFile::start_mut);
-        let faults = self.faults.named.values_mut().map(FaultFile::at_mut);
-        for time in steps.chain(groups).chain(faults) {
-            let Time(at) = &mut time.value;
+        for step in self.timeline.named.values_mut() {
+            let Time(at) = &mut step.at.value;
             *at = at.saturating_add(now);
         }
     }
 }
 
 impl File {
-    /// Makes groups of the copies in a piece, whose times are not yet those of the run.
+    /// Makes groups of the copies in a piece.
     fn fill_copies(&self, piece: &mut PieceFile, problems: &mut Problems) {
         let copies = std::mem::take(&mut piece.copies);
         for (name, copy) in copies.named {
@@ -367,9 +315,13 @@ impl File {
     /// Reports new phones and groups that take the name of a node that the run has. Those that
     /// take the name of a phone or group in the same section are left to [`extend`].
     fn check_new_names(&self, piece: &PieceFile, problems: &mut Problems) {
-        for (name, &place) in &piece.phones.places {
-            if self.has_node(name) {
-                let message = format!("the run already has a node named {name}");
+        let phones = piece.phones.places.iter();
+        let phones = phones.map(|new| (new, self.groups.contains_key(new.0)));
+        let groups = piece.groups.places.iter();
+        let groups = groups.map(|new| (new, self.phones.contains_key(new.0)));
+        for ((name, &place), is_other_kind) in phones.chain(groups) {
+            if is_other_kind || self.has_node(name) || self.group_of(name).is_some() {
+                let message = format!("the run already has something named {name}");
                 problems.add(place, message);
             }
         }
@@ -382,26 +334,13 @@ impl File {
                 piece.groups.places.get(&group),
             );
             if let (Some(new), Some(&place)) = (new, place)
-                && u64::from(number) <= new.count()
+                && number <= new.count.value
             {
                 let message = format!(
                     "the run already has {name}, and a phone of this group is called so too"
                 );
                 problems.add(place, message);
             }
-        }
-    }
-
-    /// Reports what is wrong with steps that are added while the scenario runs.
-    fn check_new_steps(&self, steps: &[StepFile], problems: &mut Problems) {
-        let mut latest = Duration::ZERO;
-        for step in steps {
-            self.check_time(step, &mut latest, problems);
-            let phone: &Spanned<Name> = &step.phone;
-            if !self.phones.contains_key(&phone.value) && self.group_of(&phone.value).is_none() {
-                problems.add(phone.referenced, super::no_phone(&phone.value));
-            }
-            step.check_keys(problems);
         }
     }
 }

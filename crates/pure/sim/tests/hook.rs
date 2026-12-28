@@ -10,7 +10,9 @@ use std::{collections::VecDeque, time::Duration};
 use rusty_core_node::{
     Ctx, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observer, RunEvent, Time,
 };
-use rusty_core_sim::{Action, Hook, Incident, Interference, RandomStream, Sending, Sim, Tampering};
+use rusty_core_sim::{
+    Action, Hook, Incident, Interference, RandomStream, Report, Sending, Sim, Tampering,
+};
 use serde::{Deserialize, Serialize};
 
 const A: NodeId = NodeId::new(1, 0);
@@ -109,7 +111,7 @@ impl Hook<Memory> for Script {
             (event, 200)
         };
         let node = B;
-        Some(Action {
+        Some(Action::Strike {
             fault,
             cause: None,
             node,
@@ -372,4 +374,159 @@ fn a_stream_gives_every_number_below_a_bound() {
     }
     assert_eq!(seen, [true; 5]);
     assert_eq!(random.below(0), 0);
+}
+
+/// Says something and sends a message because of that, at certain times.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Director {
+    /// The next one last.
+    moments: Vec<(Time, u32)>,
+    said: Option<EventId>,
+}
+
+const DIRECTOR: NodeId = NodeId::new(0, 0);
+
+impl Hook<Memory> for Director {
+    fn sending(&mut self, _: &Sending<'_, Number>) -> Vec<Interference<Number>> {
+        Vec::new()
+    }
+
+    fn next_time(&self) -> Option<Time> {
+        self.moments.last().map(|(at, _)| *at)
+    }
+
+    fn act(&mut self, _: Time) -> Option<Action<Memory>> {
+        if let Some(cause) = self.said.take() {
+            let (_, number) = self.moments.pop()?;
+            return Some(Action::Send {
+                cause: Some(cause),
+                from: DIRECTOR,
+                to: B,
+                message: Number(number, 42),
+            });
+        }
+        Some(Action::Report(Report {
+            node: DIRECTOR,
+            cause: None,
+            event: (),
+        }))
+    }
+
+    fn observes(&self) -> bool {
+        true
+    }
+
+    fn observe(&mut self, event: &RunEvent<'_, Number, (), ()>) {
+        if let EventKind::Reported(()) = event.kind {
+            self.said = Some(event.id);
+        }
+    }
+}
+
+/// No node has the number of the director.
+#[test]
+fn a_hook_can_tell_nodes_what_to_do_and_say_why() {
+    #[derive(Default)]
+    struct Seen(Vec<(Time, NodeId, EventId, Option<EventId>, String)>);
+    impl Observer<Memory> for Seen {
+        fn event(&mut self, event: &RunEvent<'_, Number, (), ()>) {
+            let text = match &event.kind {
+                EventKind::Reported(()) => "said".to_owned(),
+                EventKind::Sent { to, message } => {
+                    format!("sent {:?} to {to}", message.with_keys())
+                }
+                EventKind::Input(Input::Message { from, message }) => {
+                    format!("got {} from {from}", message.with_keys().0)
+                }
+                _ => return,
+            };
+            let (time, node) = (event.time, event.node);
+            self.0.push((time, node, event.id, event.cause, text));
+        }
+    }
+
+    let moments = vec![(milli(4), 6), (milli(2), 5)];
+    let director = Director {
+        moments,
+        said: None,
+    };
+    let mut sim = Sim::with_hook(1, director);
+    sim.insert(B, Memory::default(), Time::ZERO).unwrap();
+    let mut seen = Seen::default();
+    sim.run_until(milli(100), &mut seen);
+
+    let all = &seen.0;
+    assert_eq!(all.len(), 6);
+    for (events, (at, number)) in all.chunks(3).zip([(2, 5), (4, 6)]) {
+        let [said, sent, got] = events else {
+            panic!("{events:?}")
+        };
+        let expected = |node, cause, text: String| (milli(at), node, cause, text);
+        let short = |(at, node, _, cause, text): &(Time, NodeId, EventId, _, String)| {
+            (*at, *node, *cause, text.clone())
+        };
+        assert_eq!(short(said), expected(DIRECTOR, None, "said".to_owned()));
+        let text = format!("sent Number({number}, 42) to {B}");
+        assert_eq!(short(sent), expected(DIRECTOR, Some(said.2), text));
+        let text = format!("got {number} from {DIRECTOR}");
+        assert_eq!(short(got), expected(B, Some(sent.2), text));
+    }
+    let got = &sim.node(B).unwrap().got;
+    assert_eq!(*got, [(milli(2), 5), (milli(4), 6)]);
+}
+
+/// Only the first action gives way here. The second comes before what is still to come.
+#[test]
+fn a_hook_can_let_everything_else_go_first() {
+    #[derive(Clone, Serialize, Deserialize)]
+    struct Late {
+        left: u32,
+        gives_way: bool,
+    }
+    impl Hook<Memory> for Late {
+        fn sending(&mut self, _: &Sending<'_, Number>) -> Vec<Interference<Number>> {
+            Vec::new()
+        }
+
+        fn next_time(&self) -> Option<Time> {
+            (self.left > 0).then_some(Time::ZERO)
+        }
+
+        fn gives_way(&self) -> bool {
+            self.gives_way && self.left == 2
+        }
+
+        fn act(&mut self, _: Time) -> Option<Action<Memory>> {
+            self.left -= 1;
+            Some(Action::Send {
+                cause: None,
+                from: DIRECTOR,
+                to: B,
+                message: Number(self.left, 0),
+            })
+        }
+    }
+    #[derive(Default)]
+    struct Seen(Vec<&'static str>);
+    impl Observer<Memory> for Seen {
+        fn event(&mut self, event: &RunEvent<'_, Number, (), ()>) {
+            match &event.kind {
+                EventKind::Sent { .. } => self.0.push("sent"),
+                EventKind::Input(Input::Start) => self.0.push("started"),
+                EventKind::Input(Input::Message { .. }) => self.0.push("got"),
+                _ => {}
+            }
+        }
+    }
+
+    for (gives_way, expected) in [
+        (true, ["started", "sent", "sent", "got", "got"]),
+        (false, ["sent", "sent", "started", "got", "got"]),
+    ] {
+        let mut sim = Sim::with_hook(1, Late { left: 2, gives_way });
+        sim.insert(B, Memory::default(), Time::ZERO).unwrap();
+        let mut seen = Seen::default();
+        sim.run_until(milli(1), &mut seen);
+        assert_eq!(seen.0, expected);
+    }
 }

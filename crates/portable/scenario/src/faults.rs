@@ -1,4 +1,4 @@
-//! Faults that a run injects on purpose.
+//! What steps can do to messages between nodes.
 
 use std::time::Duration;
 
@@ -7,31 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Name, as_nanos};
 
-/// Something that goes wrong on purpose.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
-pub struct Fault {
-    /// When it happens, or begins, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub at: Duration,
-    /// What goes wrong.
-    #[serde(rename = "do")]
-    pub kind: FaultKind,
-}
-
-/// What a fault does.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FaultKind {
-    /// It strikes messages between nodes.
-    Messages(MessageFault),
-    /// A core function or gNB loses its state and starts again.
-    Restart(Name),
-    /// The N2 association of this gNB is lost.
-    Disconnect(Name),
-}
-
-/// A fault that strikes messages.
+/// What a step does to messages from its beginning to its end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct MessageFault {
@@ -45,9 +21,6 @@ pub struct MessageFault {
     /// The node that should get it. Any if absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Name>,
-    /// When it stops striking, as time since the start of the run.
-    #[serde(serialize_with = "as_nanos")]
-    pub until: Duration,
     /// The chance of each message, in percent.
     pub chance: u8,
     /// How many messages it lets pass that it would strike otherwise, before it strikes the first.
@@ -101,5 +74,3 @@ pub(crate) const PCF: &str = "pcf";
 /// The names of the nodes that every run has, besides those in the file.
 pub(crate) const FUNCTIONS: [&str; 5] = ["amf", "ausf", "udm", "smf", "upf"];
 pub(crate) const DATA_NETWORK: &str = "internet";
-/// It sends the steps, and is no function either.
-pub(crate) const TIMELINE: &str = "timeline";

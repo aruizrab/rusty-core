@@ -27,7 +27,7 @@ answered, so both are costly to change.
   cursor, so a slow reader costs nothing. If it falls too far behind, it learns how many events it missed.
 - **A change is a piece of a scenario** ([#182](https://github.com/aruizrab/rusty-core/issues/182)), whose times count from
   now, and not a call for each kind of action. So whatever scenarios learn, live runs learn too, and one document describes both. The
-  timeline sends the change to itself as a message, so it is an event, and everything that follows has it as its cause.
+  timeline reports the change, so it is an event, and everything that follows has it as its cause.
   Only `copies` is not in scenarios, because there, somebody can copy the text of a group. A program that shows a run
   may not have that text.
 - **The cursor counts events.** Numbers of events have gaps, so they could not say how many were missed. A count is

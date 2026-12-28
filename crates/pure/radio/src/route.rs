@@ -127,6 +127,14 @@ impl Route {
         route
     }
 
+    /// The phone moves from now on, if it was to do so only later.
+    pub fn start(&mut self, now: Time) {
+        if now < self.departure {
+            self.turns = 0;
+            self.leave(now);
+        }
+    }
+
     /// Where the phone is. Ask in the order of time, because the phone forgets where it was.
     pub fn position(&mut self, now: Time) -> Position {
         if matches!(self.mobility, Mobility::Still(_)) {

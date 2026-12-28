@@ -50,7 +50,7 @@ comment for each call and field.
 | `Play` | `POST /v1alpha1/runs/{run}:play` | Lets it go on, at the `speed` that you want and until the time that you want |
 | `Pause` | `POST /v1alpha1/runs/{run}:pause` | Stops its time |
 | `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps`, to the `next_message` or to an `event`, and pauses there |
-| `ChangeRun` | `POST /v1alpha1/runs/{run}:change` | Adds phones, faults and steps of phones to a run |
+| `ChangeRun` | `POST /v1alpha1/runs/{run}:change` | Adds phones and steps, such as faults, to a run |
 | `ForkRun` | `POST /v1alpha1/runs/{run}:fork` | Makes a copy of a run in the same place, which goes its own way |
 | `SaveRun` | `GET /v1alpha1/runs/{run}/snapshot` | Returns the content of a file from which the run can go on later |
 | `RestoreRun` | `POST /v1alpha1/runs:restore` | Makes a run from such a file |
@@ -60,33 +60,34 @@ comment for each call and field.
 An event has the columns of the [event tables](datasets.md) of a recording, with the same content. `Step` takes the `id` of
 an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
-**Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups`,
-`timeline` and `faults`, or `copies`, which only a change can have. All its times count from now. It works while the run plays, too:
+**Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups` and
+`timeline`, or `copies`, which only a change can have. All its times count from now. It works while the run plays, too:
 
 ```sh
 cat >change.yaml <<'END'
 phones:
   late: {supi: imsi-999700000000901, gnb: gnb-1}
 timeline:
-  - {at: 0s, phone: late, do: register}
-  - {at: 1s, phone: phone-1, do: ping}
-faults:
-  slow-n2: {at: 0s, for: 2s, do: delay, by: 50ms, interface: n2}
+  late-joins: {at: 0s, who: late, do: register}
+  one-more-ping: {at: 1s, who: phone-1, do: ping}
+  slow-n2: {at: 0s, for: 2s, who: {interface: n2}, do: delay, by: 50ms}
 END
 jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq .event
 ```
 
-- Everything that a scenario can do to phones, and every fault that it can inject, works here. gNBs, the network and the end of the run
-  cannot change. But if new phones move between gNBs where nobody did before, those gNBs get to know each other.
+- Every [step](scenarios.md#steps) of a scenario works here: what phones do, faults, slices that go away and policies that
+  change. gNBs, the network and the end of the run cannot change. But if new phones move between gNBs where nobody did
+  before, those gNBs get to know each other.
 - `copies: {visitors: {of: people, count: 20}}` adds 20 phones like those of the group `people`, as a new group with the
-  phones `visitors-1` to `visitors-20`. The group can come from the scenario or from an earlier change. The new phones
-  arrive in the `pattern` of that group, but it begins now and not at the `start` of that group. Their identities follow
-  the highest one of the run, unless `first_supi` says where they begin.
-- The steps of one change are in order of time, as in a scenario. Two changes don't need to be.
-- Steps can be about every phone of the run, also about those in groups. They are not checked for sense, because
+  phones `visitors-1` to `visitors-20`. The group can come from the scenario or from an earlier change. Their identities
+  follow the highest one of the run, unless `first_supi` says where they begin.
+- New phones do nothing by themselves, also those of a copy. They need a step such as
+  `visitors-arrive: {at: 0s, who: visitors, do: register, over: 10s}`, in the same change or a later one.
+- Names of steps are new, too: the run cannot have a step with that name already.
+- Steps can be about every phone and group of the run. They are not checked for sense, because
   nobody knows which state the phone will be in. So a phone that is not registered may be told to open a session.
-- The answer has the number of the event that stands for the change. Whatever follows from it goes back to it by its `cause`:
-  the registration of a new phone, the restart of a function. A fault in messages is a row with the name of the fault.
+- The answer has the number of the event that stands for the change. Whatever follows from it goes back to it by its
+  `cause`: the registration of a new phone, the restart of a function. A fault in messages is a row with the name of its step.
 - If anything is wrong in it, nothing changes, and the error says in which line of the change, counted from 1.
 - Changes are recorded. Saving and restoring the run repeats them at the same place, with the same events.
 
@@ -182,8 +183,9 @@ Files are found from the directory of the configuration. Both kinds of files wit
   them for anything else.
 
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, scenarios with more than 10,000
-phones, 200 gNBs or 50 faults, and more than 1000 changes of a run. What changes add counts too. A run in which more than
-200,000 messages and timers wait fails, and `problem` says so. `Hello` lists all limits of runs.
+phones, 200 gNBs, 50 steps that interfere with messages or nodes, or 200,000 things for phones to do, and more than 1000
+changes of a run. What changes add counts too. A run in which more than 200,000 messages and timers wait fails, and
+`problem` says so. `Hello` lists all limits of runs.
 All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
 them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.

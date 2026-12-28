@@ -422,6 +422,11 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
         ("gNBs", count(size.gnbs), limits.gnbs.into()),
         ("faults", count(size.faults), limits.faults.into()),
         (
+            "steps of phones",
+            size.phone_steps,
+            limits.phone_steps.into(),
+        ),
+        (
             "gNBs in lists",
             count(size.listed_gnbs),
             limits.listed_gnbs.into(),
@@ -449,7 +454,7 @@ fn check(yaml: &str, limits: &Limits) -> Result<(Scenario, Growth), Error> {
         return Err(Error::new(Code::ResourceExhausted, message));
     }
     let invalid = |problems| cannot_start(&StartError::Scenario(problems));
-    let size = Growth::start(yaml).map_err(|problem| invalid(vec![problem]))?;
+    let size = Growth::start(yaml).map_err(invalid)?;
     check_size(&size.size(), "the scenario has", limits)?;
     Ok((Scenario::parse(yaml).map_err(invalid)?, size))
 }

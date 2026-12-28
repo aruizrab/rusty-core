@@ -1,4 +1,4 @@
-//! Groups of phones, and the phones and steps that they stand for.
+//! Groups of phones, and the phones that they stand for.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,8 +11,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Action, Authentication, Device, GroupTraffic, Movement, Name, OpenSession, Phone, Scenario,
-    SessionType, Step, Subscription, Traffic, as_nanos, file::DEFAULT_SESSION,
+    Authentication, Device, GroupTraffic, Movement, Name, Phone, Scenario, Subscription,
+    timeline::{Member, StepsByWho},
 };
 
 /// Phones that have the same configuration.
@@ -43,10 +43,8 @@ pub struct Group {
     /// gives them the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
-    /// When its phones register.
-    pub arrival: Arrival,
     /// How long after it starts to register each phone opens a data session, or later once it is
-    /// registered. If absent, it does not.
+    /// registered. That is each time that it registers. If absent, it does not.
     #[serde(
         serialize_with = "optional_nanos",
         skip_serializing_if = "Option::is_none"
@@ -64,60 +62,29 @@ pub struct Group {
     pub mobility: Option<Mobility>,
 }
 
-/// When the phones of a group register.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
-pub struct Arrival {
-    /// Virtual time from which they arrive.
-    #[serde(serialize_with = "as_nanos")]
-    pub start: Duration,
-    /// How they are spread from then on.
-    pub pattern: ArrivalPattern,
-}
-
-/// How the arrivals of a group are spread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArrivalPattern {
-    /// All phones at once.
-    Together,
-    /// One phone after the other, always with this time in between.
-    Steady(#[serde(serialize_with = "as_nanos")] Duration),
-    /// Each phone at a random time before this much has passed.
-    Random(#[serde(serialize_with = "as_nanos")] Duration),
-}
-
 /// How long before the end of the run the phones stop sending traffic. This is our choice,
 /// and much longer than a packet needs in both directions.
 pub(crate) const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
 impl Group {
     /// The identity of the phone with this position, from 0.
-    fn supi(&self, index: u32) -> Supi {
+    pub(crate) fn supi(&self, index: u32) -> Supi {
         let supi = self.first_supi.plus(index);
         supi.expect("a valid scenario has enough identities")
     }
 
-    /// When the phone with this position registers.
-    fn arrival(&self, seed: u64, index: u32) -> Duration {
-        let Arrival { start, pattern } = self.arrival;
-        start
-            + match pattern {
-                ArrivalPattern::Together => Duration::ZERO,
-                ArrivalPattern::Steady(every) => every * index,
-                ArrivalPattern::Random(within) => {
-                    random_time("arrival", seed, self.supi(index), within)
-                }
-            }
-    }
-
-    /// How the phone with this position moves.
-    fn movement(&self, seed: u64, index: u32, gnbs: &Arc<[Name]>) -> Option<Box<Movement>> {
+    /// How the phone with this position moves, from `start` on.
+    fn movement(
+        &self,
+        seed: u64,
+        index: u32,
+        start: Duration,
+        gnbs: &Arc<[Name]>,
+    ) -> Option<Box<Movement>> {
         let mobility = self.mobility.clone()?;
         let key = random_bits("movement", seed, self.supi(index));
-        let start = Time::ZERO.after(self.arrival(seed, index));
         Some(Box::new(Movement {
-            route: Route::new(mobility, key, start),
+            route: Route::new(mobility, key, Time::ZERO.after(start)),
             gnbs: Arc::clone(gnbs),
         }))
     }
@@ -132,10 +99,17 @@ impl Scenario {
     #[must_use]
     pub fn every_phone(&self) -> BTreeMap<Name, Phone> {
         let mut phones = self.phones.clone();
+        let steps = StepsByWho::new(self);
         for (group_name, group) in &self.groups {
             let all: Arc<[Name]> = group.gnbs.as_slice().into();
             let gnbs = group.gnbs.iter().cycle();
             phones.extend((0..group.count).zip(gnbs).map(|(index, gnb)| {
+                let name = group_name.of_phone(index);
+                // Somebody can still tell a phone to register for which there is no such step.
+                let start = group.mobility.as_ref().and_then(|_| {
+                    let member = Member::of(group_name, group, index, &name);
+                    steps.first_registration(&member)
+                });
                 let phone = Phone {
                     supi: group.supi(index),
                     gnb: gnb.clone(),
@@ -143,9 +117,14 @@ impl Scenario {
                     authentication: group.authentication,
                     slice: group.slice,
                     requested_slices: group.requested_slices.clone(),
-                    movement: group.movement(self.seed, index, &all),
+                    movement: group.movement(
+                        self.seed,
+                        index,
+                        start.unwrap_or(Duration::MAX),
+                        &all,
+                    ),
                 };
-                (group_name.of_phone(index), phone)
+                (name, phone)
             }));
         }
         phones
@@ -171,68 +150,11 @@ impl Scenario {
         let index = number.checked_sub(1).filter(|index| *index < group.count)?;
         Some((group.supi(index), group.subscription))
     }
-
-    /// When the phones stop sending traffic, so that what they asked for still arrives.
-    fn traffic_end(&self) -> Duration {
-        self.stop.at.saturating_sub(LAST_ANSWERS)
-    }
-
-    /// Everything that happens, in order: the timeline and what the groups do.
-    ///
-    /// The step of a phone in a group depends only on the seed, its group and its own
-    /// identity.
-    ///
-    /// # Panics
-    ///
-    /// Never for a scenario that comes unchanged from [`Scenario::parse`].
-    #[must_use]
-    pub fn every_step(&self) -> Vec<Step> {
-        let mut steps = self.timeline.clone();
-        for (group_name, group) in &self.groups {
-            for index in 0..group.count {
-                let phone = group_name.of_phone(index);
-                let at = group.arrival(self.seed, index);
-                steps.push(Step {
-                    at,
-                    phone: phone.clone(),
-                    action: Action::Register,
-                });
-                if let Some(wait) = group.open_session_after {
-                    let open = OpenSession {
-                        session: DEFAULT_SESSION,
-                        session_type: SessionType::default(),
-                        dnn: None,
-                    };
-                    steps.push(Step {
-                        at: at + wait,
-                        phone: phone.clone(),
-                        action: Action::OpenSession(open),
-                    });
-                    steps.extend(group.traffic.map(|traffic| Step {
-                        at: at + wait,
-                        phone,
-                        action: Action::StartTraffic(Traffic {
-                            session: DEFAULT_SESSION,
-                            every: traffic.every,
-                            timing: traffic.timing,
-                            uplink: traffic.uplink,
-                            downlink: traffic.downlink,
-                            real: is_real(self.seed, group.supi(index), traffic.real_percent),
-                            until: self.traffic_end(),
-                        }),
-                    }));
-                }
-            }
-        }
-        // This keeps the order of steps at the same time.
-        steps.sort_by_key(|step| step.at);
-        steps
-    }
 }
 
 impl Name {
     /// What the phone with this position, from 0, in the group with this name is called.
-    fn of_phone(&self, index: u32) -> Self {
+    pub(crate) fn of_phone(&self, index: u32) -> Self {
         Self(format!("{}-{}", self.0, index + 1))
     }
 
@@ -252,14 +174,14 @@ impl Name {
 ///
 /// It comes from a hash and not from the random stream of a node, because it has to stay the
 /// same whatever else is in the scenario.
-fn random_time(purpose: &str, seed: u64, supi: Supi, limit: Duration) -> Duration {
+pub(crate) fn random_time(purpose: &str, seed: u64, supi: Supi, limit: Duration) -> Duration {
     let nanos = random_below(purpose, seed, supi, limit.as_nanos());
     Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 /// Whether a phone sends real packets, if this share of the phones does. A phone that does
 /// also does with every larger share.
-fn is_real(seed: u64, supi: Supi, percent: u8) -> bool {
+pub(crate) fn is_real(seed: u64, supi: Supi, percent: u8) -> bool {
     random_below("real packets", seed, supi, 100) < percent.into()
 }
 

@@ -69,7 +69,6 @@ impl Privacy {
             | Message::NssfCommand(_)
             | Message::PcfCommand(_)
             | Message::GnbCommand(_)
-            | Message::Change(_)
             // The radio is outside, so these are only for simulated phones.
             | Message::Uplink(_)
             | Message::Downlink(_) => message,

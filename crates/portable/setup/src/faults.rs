@@ -1,37 +1,26 @@
-//! Injects the faults of a scenario.
+//! Does to messages what the steps of a scenario say.
 
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
-    mem,
-    time::Duration,
-};
+use std::time::Duration;
 
 use rusty_core_codec::damage::damage;
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{EventId, NodeId, Time};
-use rusty_core_scenario::{Fault, FaultInterface, FaultKind, MessageEffect, MessageFault, Name};
-use rusty_core_sim::{Action, Hook, Incident, Interference, RandomStream, Sending, Sim, Tampering};
-use rusty_core_types::Supi;
-use rusty_core_udm::Subscriber;
+use rusty_core_node::{NodeId, Time};
+use rusty_core_scenario::{FaultInterface, MessageEffect, MessageFault, Name, Scenario, What};
+use rusty_core_sim::{Interference, RandomStream, Sending, Tampering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{AnyNode, Between, Message, SetupError};
+use crate::{Message, SetupError};
 
 /// The random streams of faults are in the upper half of the groups, where no node is.
 const FIRST_GROUP: u32 = 1 << 31;
 
-/// Makes the faults of a scenario happen. It is saved with the run.
+/// Makes the steps of a scenario strike messages. It is saved with the run.
 ///
-/// The number of a fault is its place among the names of all faults in alphabetical order. Those
-/// that are added later come after them. If several strike one message, they do so in this order.
+/// The number of a fault is the one of its step. If several strike one message, they do so in this
+/// order.
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Faults {
-    on_messages: Vec<OnMessages>,
-    /// What happens to nodes, the next one last.
-    on_nodes: Vec<OnNode>,
-}
+pub(crate) struct Faults(Vec<OnMessages>);
 
 /// A fault that strikes messages.
 #[derive(Clone, Serialize, Deserialize)]
@@ -65,154 +54,61 @@ enum Effect {
     Duplicate(Duration),
 }
 
-/// Something that happens to a node once.
-#[derive(Clone, Serialize, Deserialize)]
-struct OnNode {
-    number: u32,
-    /// What added the fault, if somebody did while the run went on.
-    cause: Option<EventId>,
-    at: Time,
-    node: NodeId,
-    event: NodeEvent,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-enum NodeEvent {
-    /// It starts again from this state.
-    Restart(Box<AnyNode>),
-    /// The association between this gNB and the AMF is lost.
-    Disconnect {
-        amf: NodeId,
-        /// Whether the AMF learns of it, and not only the gNB. An AMF that restarts at the same
-        /// time does not, because its new life never had this association.
-        tells_amf: bool,
-    },
-}
-
 impl Faults {
-    /// Prepares the faults for a run in which every node is as it starts. Their numbers go on
-    /// after the first `known` ones.
+    /// Prepares the steps of a scenario that strike messages. The first step has the number
+    /// `first`.
     ///
     /// # Errors
     ///
     /// If a name belongs to no node.
     pub(crate) fn new(
-        faults: &BTreeMap<Name, Fault>,
-        seed: u64,
-        sim: &Sim<AnyNode, Between>,
-        names: &BTreeMap<NodeId, String>,
-        amf: NodeId,
-        known: u32,
+        scenario: &Scenario,
+        first: u32,
+        find: impl Fn(&Name) -> Result<NodeId, SetupError>,
     ) -> Result<Self, SetupError> {
-        let nodes: BTreeMap<&str, NodeId> = if faults.is_empty() {
-            BTreeMap::new()
-        } else {
-            names
-                .iter()
-                .map(|(id, name)| (name.as_str(), *id))
-                .collect()
-        };
-        let find = |name: &Name| {
-            let node = nodes.get(name.as_str());
-            node.copied().ok_or(SetupError::UnknownName)
-        };
-        let cut = || NodeEvent::Disconnect {
-            amf,
-            tells_amf: true,
-        };
-        let mut all = Self::default();
-        for ((name, fault), number) in faults.iter().zip(known..) {
-            let at = Time::ZERO.after(fault.at);
-            match &fault.kind {
-                FaultKind::Messages(fault) => {
-                    let ends = [&fault.from, &fault.to];
-                    let [from, to] = ends.map(|end| end.as_ref().map(find).transpose());
-                    let random = random_streams(seed, name);
-                    let ends = [from?, to?];
-                    let fault = OnMessages::new(fault, number, at, ends, random);
-                    all.on_messages.push(fault);
-                }
-                FaultKind::Restart(node) => {
-                    let node = find(node)?;
-                    let state = sim.node(node).ok_or(SetupError::UnknownName)?.clone();
-                    if node == amf {
-                        // Nothing is left of its associations.
-                        for (gnb, _) in sim.nodes().filter(|(_, node)| is_gnb(node)) {
-                            all.on_nodes.push(OnNode {
-                                number,
-                                cause: None,
-                                at,
-                                node: gnb,
-                                event: cut(),
-                            });
-                        }
-                    }
-                    let event = NodeEvent::Restart(Box::new(state));
-                    all.on_nodes.push(OnNode {
-                        number,
-                        cause: None,
-                        at,
-                        node,
-                        event,
-                    });
-                }
-                FaultKind::Disconnect(gnb) => all.on_nodes.push(OnNode {
-                    number,
-                    cause: None,
-                    at,
-                    node: find(gnb)?,
-                    event: cut(),
-                }),
-            }
+        let mut all = Vec::new();
+        for ((name, step), number) in scenario.timeline.iter().zip(first..) {
+            let What::Messages(fault) = &step.what else {
+                continue;
+            };
+            let end = step.end().unwrap_or(scenario.stop.at);
+            let time = [step.at, end.min(scenario.stop.at)].map(|at| Time::ZERO.after(at));
+            let ends = [&fault.from, &fault.to];
+            let [from, to] = ends.map(|end| end.as_ref().map(&find).transpose());
+            let random = random_streams(scenario.seed, name);
+            all.push(OnMessages::new(fault, number, time, [from?, to?], random));
         }
-        // Those at the same time keep their order.
-        all.on_nodes.reverse();
-        all.sort();
-        Ok(all)
+        Ok(Self(all))
     }
 
-    /// Adds faults while the run goes on, because of an event. Those that it has already come
-    /// first.
-    pub(crate) fn add(&mut self, new: Self, cause: EventId) {
-        self.on_messages.extend(new.on_messages);
-        let cause = Some(cause);
-        let new = new.on_nodes.into_iter();
-        let new = new.map(|event| OnNode { cause, ..event }).collect();
-        let known = mem::replace(&mut self.on_nodes, new);
-        self.on_nodes.extend(known);
-        self.sort();
+    /// Adds those of steps that are added while the run goes on.
+    pub(crate) fn add(&mut self, new: Self) {
+        self.0.extend(new.0);
     }
 
-    /// Lets a UDM know them that is still to restart.
-    pub(crate) fn add_subscribers(&mut self, subscribers: &BTreeMap<Supi, Subscriber>) {
-        for event in &mut self.on_nodes {
-            if let NodeEvent::Restart(state) = &mut event.event
-                && let AnyNode::Udm(udm) = &mut **state
-            {
-                udm.add_subscribers(subscribers.clone());
+    /// What happens to this message.
+    pub(crate) fn sending(&mut self, sending: &Sending<'_, Message>) -> Vec<Interference<Message>> {
+        let mut interferences = Vec::new();
+        // Set once a fault has changed the message, for those after it.
+        let mut changed = None;
+        let mut is_dropped = false;
+        for fault in &mut self.0 {
+            if !fault.strikes(sending) || is_dropped {
+                continue;
             }
-        }
-    }
-
-    fn sort(&mut self) {
-        self.on_nodes.sort_by_key(|event| Reverse(event.at));
-        // An AMF that restarts does not hear of the associations that are cut at that time,
-        // also not of those that other faults cut.
-        let restarts = self.on_nodes.iter().filter_map(|event| {
-            matches!(&event.event, NodeEvent::Restart(state) if matches!(**state, AnyNode::Amf(_)))
-                .then_some(event.at)
-        });
-        let restarts: BTreeSet<_> = restarts.collect();
-        for event in &mut self.on_nodes {
-            if let NodeEvent::Disconnect { tells_amf, .. } = &mut event.event {
-                *tells_amf = !restarts.contains(&event.at);
+            let message = changed.as_ref().unwrap_or(sending.message);
+            let Some(tampering) = fault.tamper(message) else {
+                continue;
+            };
+            if let Tampering::Replace(message) = &tampering {
+                changed = Some(message.clone());
             }
+            is_dropped = tampering == Tampering::Drop;
+            let fault = fault.number;
+            interferences.push(Interference { fault, tampering });
         }
+        interferences
     }
-}
-
-const fn is_gnb(node: &AnyNode) -> bool {
-    matches!(node, AnyNode::Gnb(_))
 }
 
 /// They depend only on the seed and the name, so that a fault does the same whatever others
@@ -227,7 +123,7 @@ impl OnMessages {
     fn new(
         fault: &MessageFault,
         number: u32,
-        start: Time,
+        [start, end]: [Time; 2],
         [from, to]: [Option<NodeId>; 2],
         [chances, content]: [RandomStream; 2],
     ) -> Self {
@@ -237,7 +133,7 @@ impl OnMessages {
             from,
             to,
             start,
-            end: Time::ZERO.after(fault.until),
+            end,
             chance: fault.chance,
             skip: fault.skip.unwrap_or(0),
             left: fault.count,
@@ -292,59 +188,6 @@ impl OnMessages {
     }
 }
 
-impl Hook<AnyNode> for Faults {
-    fn sending(&mut self, sending: &Sending<'_, Message>) -> Vec<Interference<Message>> {
-        let mut interferences = Vec::new();
-        // Set once a fault has changed the message, for those after it.
-        let mut changed = None;
-        let mut is_dropped = false;
-        for fault in &mut self.on_messages {
-            if !fault.strikes(sending) || is_dropped {
-                continue;
-            }
-            let message = changed.as_ref().unwrap_or(sending.message);
-            let Some(tampering) = fault.tamper(message) else {
-                continue;
-            };
-            if let Tampering::Replace(message) = &tampering {
-                changed = Some(message.clone());
-            }
-            is_dropped = tampering == Tampering::Drop;
-            let fault = fault.number;
-            interferences.push(Interference { fault, tampering });
-        }
-        interferences
-    }
-
-    fn next_time(&self) -> Option<Time> {
-        self.on_nodes.last().map(|event| event.at)
-    }
-
-    fn act(&mut self, _: Time) -> Option<Action<AnyNode>> {
-        let OnNode {
-            number,
-            cause,
-            node,
-            event,
-            ..
-        } = self.on_nodes.pop()?;
-        let event = match event {
-            NodeEvent::Restart(state) => Incident::Restart(*state),
-            NodeEvent::Disconnect { amf, tells_amf } => Incident::Disconnect {
-                from: amf,
-                tells_other: tells_amf,
-                notice: Message::N2Lost,
-            },
-        };
-        Some(Action {
-            fault: number,
-            cause,
-            node,
-            event,
-        })
-    }
-}
-
 /// Where a message is. `None` for commands and for what tells a node about a lost association or
 /// a phone that listens, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
@@ -368,8 +211,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
-        | Message::GnbCommand(_)
-        | Message::Change(_) => {
+        | Message::GnbCommand(_) => {
             return None;
         }
     })
@@ -415,7 +257,6 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
-        | Message::GnbCommand(_)
-        | Message::Change(_) => None,
+        | Message::GnbCommand(_) => None,
     }
 }

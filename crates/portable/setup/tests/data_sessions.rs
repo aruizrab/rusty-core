@@ -119,12 +119,14 @@ impl Network {
     /// Takes the nodes of a scenario. The SMF, the UPF and the UDM also know the second
     /// data network.
     fn new() -> Self {
-        Self::with_faults("")
+        Self::with_steps("")
     }
 
     /// The same with what goes wrong on purpose, as in a scenario.
-    fn with_faults(faults: &str) -> Self {
-        let scenario = format!("{ONE_REGISTRATION}{faults}").replace("at: 2s", "at: 1000s");
+    fn with_steps(steps: &str) -> Self {
+        let scenario = ONE_REGISTRATION
+            .replacen("timeline:", &format!("timeline:{steps}"), 1)
+            .replace("at: 2s", "at: 1000s");
         let scenario = Scenario::parse(&scenario).unwrap();
         let original = Simulation::new(&scenario).unwrap();
         let node = |name: &str| {
@@ -772,8 +774,8 @@ fn a_quiet_phone_can_ask_when_it_is_let_go() {
 /// The phone drops the session in the end, and says so once the network answers again.
 #[test]
 fn everybody_forgets_a_session_that_the_phone_dropped() {
-    let mut network = Network::with_faults(
-        "\nfaults: {silence: {at: 10s, for: 70s, do: drop, interface: n2, from: gnb-1, to: amf}}\n",
+    let mut network = Network::with_steps(
+        "\n  silence: {at: 10s, for: 70s, do: drop, who: {interface: n2, from: gnb-1, to: amf}}",
     );
     network.open(1, None);
     network.open(2, None);

@@ -10,7 +10,7 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 
 | Command | Does |
 |---|---|
-| `step 5` | Makes five steps. In a step, one node handles one input (its start, a message or a timer) with everything that follows at once, or a [fault](scenarios.md#faults) acts on a node |
+| `step 5` | Makes five steps. In a step, one node handles one input (its start, a message or a timer) with everything that follows at once, or the [timeline](scenarios.md#steps) begins or undoes a step or tells one node what to do |
 | `message 5` | Goes on until five messages have arrived. What the timeline tells a node to do is a message too |
 | `event 100` | Goes on until event 100 has happened, as `id` in [the event tables](datasets.md#events). It ends with the step that the event is part of, or, for a [measurement](datasets.md#measurements), with the interval that it is about |
 | `to 1.5` | Goes on until everything up to 1.5 s of virtual time has happened. `1.5s` and `1500ms` are the same |
