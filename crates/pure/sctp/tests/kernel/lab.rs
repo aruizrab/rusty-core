@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use rusty_core_node::{Time, random_below};
-use rusty_core_sctp::packet::{Chunk, Packet};
+use rusty_core_sctp::packet::{Builder, Chunk, Packet, Parameter, ParameterKind};
 use rusty_core_sctp::{
     AssociationId, CloseReason, Config, Ctx, Datagram, Endpoint, Event, Message, SendError,
 };
@@ -114,6 +114,50 @@ impl Lab {
         }
     }
 
+    /// Connects from `own`, an address that is not of our host, but asks the kernel to use `other`
+    /// first. A peer can do that where `addip_enable` is on (RFC 5061 §4.2.4).
+    pub(crate) fn pretend(&mut self, own: &str, other: &str) {
+        let (own, other) = (ip(own), ip(other));
+        let mut parameters = Vec::new();
+        Parameter::write_address(&mut parameters, other);
+        // Set Primary Address: its type, its length, a number for the answer, and the address.
+        parameters.extend([0xC0, 0x04, 0, 16, 0, 0, 0, 1]);
+        Parameter::write_address(&mut parameters, other);
+        let answer = self.ask(own, 0, &Chunk::Init(common::init(&parameters)));
+        let Some(Chunk::InitAck(init_ack)) = Packet::decode(&answer).unwrap().chunks().next()
+        else {
+            panic!("{}", describe(&answer));
+        };
+        let cookie = Parameter::list(init_ack.parameters).find_map(|it| match it.kind {
+            ParameterKind::Cookie(cookie) => Some(cookie),
+            _ => None,
+        });
+        let cookie = Chunk::CookieEcho(cookie.unwrap());
+        let answer = self.ask(own, init_ack.tag, &cookie);
+        assert_eq!(describe(&answer), "COOKIE ACK");
+        self.down.extend([own, other]);
+    }
+
+    /// Sends a chunk to the machine from an address that is not of our host, and returns the
+    /// answer.
+    fn ask(&mut self, from: IpAddr, tag: u32, chunk: &Chunk<'_>) -> Vec<u8> {
+        self.vm.send(&IpPacket {
+            protocol: SCTP,
+            from,
+            to: ip(ITS_V4[0]),
+            octets: Builder::new(common::GNB_PORT, AMF_PORT, tag)
+                .with(chunk)
+                .finish(),
+        });
+        loop {
+            match self.vm.output.recv_timeout(millis(20_000)).unwrap() {
+                Output::Packet(packet) if packet.to == from => return packet.octets,
+                Output::Packet(_) => {} // Lost, which SCTP makes up for.
+                Output::Line(line) => self.lines.push(line),
+            }
+        }
+    }
+
     pub(crate) fn arrives(&mut self, packet: &IpPacket) -> bool {
         let arrives = !self.down.contains(&packet.from)
             && !self.down.contains(&packet.to)
@@ -137,6 +181,17 @@ impl Lab {
     pub(crate) fn has_lost(&self, what: &str) -> bool {
         let end = format!(": {what}{LOST}");
         self.packets.iter().any(|line| line.ends_with(&end))
+    }
+
+    /// Whether one of the latest packets got lost and had data in it.
+    pub(crate) fn has_lost_data(&self) -> bool {
+        let is_it = |line: &String| line.contains("DATA ") && line.ends_with(LOST);
+        self.packets.iter().any(is_it)
+    }
+
+    /// So that only later packets count as the latest ones.
+    pub(crate) fn forget_packets(&mut self) {
+        self.packets.clear();
     }
 
     /// Lets everything go on until something is true.
