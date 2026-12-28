@@ -90,8 +90,8 @@ fn run(yaml: &str) -> String {
     let recorder = Recorder::new(
         &scenario,
         yaml,
-        &simulation.names,
-        &simulation.addresses,
+        simulation.names.clone(),
+        simulation.addresses.clone(),
         |_| Ok(Vec::new()),
     );
     let mut observers = (Log::default(), recorder.expect("memory can be written"));

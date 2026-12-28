@@ -17,8 +17,8 @@ fn record(yaml: &str, end: Option<Duration>) -> (Dataset<Vec<u8>>, Value) {
     let mut recorder = Recorder::new(
         &scenario,
         yaml,
-        &simulation.names,
-        &simulation.addresses,
+        simulation.names.clone(),
+        simulation.addresses.clone(),
         |_| Ok(Vec::new()),
     )
     .expect("memory can be written");
@@ -37,16 +37,9 @@ fn record(yaml: &str, end: Option<Duration>) -> (Dataset<Vec<u8>>, Value) {
     (dataset, report.expect("valid JSON"))
 }
 
-/// The example with more steps after its ping.
+/// The example with more steps, which its timeline ends with.
 fn with_steps(steps: &str) -> String {
-    let changed = PING.replace("\n\ncapture:", &format!("\n{steps}\n\ncapture:"));
-    assert_ne!(changed, PING);
-    changed
-}
-
-/// The example with these faults.
-fn with_faults(faults: &str) -> String {
-    format!("{PING}\nfaults:\n{faults}\n")
+    format!("{PING}{steps}\n")
 }
 
 fn results(report: &Value) -> [&Value; 4] {
@@ -77,7 +70,7 @@ fn a_run_that_was_stopped_is_invalid_and_names_the_steps_that_never_ran() {
     assert!(
         steps
             .iter()
-            .any(|step| step == "the step `ping` for phone-1 at 3.000000000 s never ran"),
+            .any(|step| step == "the step `ping` at 3.000000000 s never ran"),
         "{report}"
     );
     assert_eq!(dataset.problems.len(), 2);
@@ -86,7 +79,7 @@ fn a_run_that_was_stopped_is_invalid_and_names_the_steps_that_never_ran() {
 #[test]
 fn a_step_that_a_phone_cannot_do_makes_a_run_invalid() {
     // The phone has no data session with this number.
-    let yaml = with_steps("  - {at: 4500ms, phone: phone-1, do: ping, session: 7}");
+    let yaml = with_steps("  lost: {at: 4500ms, who: phone-1, do: ping, session: 7}");
 
     let (_, report) = record(&yaml, None);
 
@@ -106,7 +99,7 @@ fn a_step_that_a_phone_cannot_do_makes_a_run_invalid() {
 fn an_end_that_differs_from_the_scenario_makes_a_run_invalid() {
     // The core only has IPv4.
     let yaml = with_steps(
-        "  - {at: 4500ms, phone: phone-1, do: open_session, session: 2, session_type: ipv6}",
+        "  ipv6: {at: 4500ms, who: phone-1, do: open_session, session: 2, session_type: ipv6}",
     );
 
     let (_, report) = record(&yaml, None);
@@ -122,7 +115,7 @@ fn an_end_that_differs_from_the_scenario_makes_a_run_invalid() {
 #[test]
 fn a_fault_that_strikes_nothing_makes_a_run_invalid() {
     // It waits for more messages than the run has.
-    let yaml = with_faults("  idle: {at: 0s, do: drop, interface: n2, skip: 1000}");
+    let yaml = with_steps("  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000}");
 
     let (dataset, report) = record(&yaml, None);
 
@@ -133,9 +126,9 @@ fn a_fault_that_strikes_nothing_makes_a_run_invalid() {
 
 #[test]
 fn to_cut_an_association_that_is_cut_already_strikes_nothing() {
-    let yaml = with_faults(
-        "  cut: {at: 3500ms, do: disconnect, node: gnb-1}\n  \
-         cut-again: {at: 3600ms, do: disconnect, node: gnb-1}",
+    let yaml = with_steps(
+        "  cut: {at: 3500ms, who: gnb-1, do: disconnect}\n  \
+         cut-again: {at: 3600ms, who: gnb-1, do: disconnect}",
     );
 
     let (dataset, report) = record(&yaml, None);
@@ -149,7 +142,7 @@ fn to_cut_an_association_that_is_cut_already_strikes_nothing() {
 
 #[test]
 fn what_a_fault_may_have_caused_does_not_make_a_run_invalid() {
-    let yaml = with_faults("  deaf: {at: 2500ms, do: drop, interface: n6}");
+    let yaml = with_steps("  deaf: {at: 2500ms, who: {interface: n6}, do: drop}");
 
     let (_, report) = record(&yaml, None);
 
@@ -160,4 +153,15 @@ fn what_a_fault_may_have_caused_does_not_make_a_run_invalid() {
         json!(["phone-1 has 0 of 2 answers to its pings"]),
         "{report}"
     );
+}
+
+/// Whether its recording marks it or not, it was asked for.
+#[test]
+fn a_step_that_is_no_fault_has_to_strike_something_too() {
+    let yaml =
+        with_steps("  idle: {at: 0s, who: {interface: n2}, do: drop, skip: 1000, fault: false}");
+
+    let (dataset, _) = record(&yaml, None);
+
+    assert_eq!(dataset.problems, ["faults: fault `idle` struck nothing"]);
 }

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_setup::{Event, Message, Simulation, TIMELINE, Timer};
+use rusty_core_setup::{Event, Message, Simulation, Timer};
 use rusty_core_ue as ue;
 use serde::Serialize;
 
@@ -24,6 +24,15 @@ pub(crate) struct Captured {
     pub file: &'static str,
     pub interface: &'static str,
     pub messages: u64,
+}
+
+/// What of the run is not in the dataset.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Lost {
+    /// Where the run ended, if that was before its scenario did.
+    pub stopped: Option<Moment>,
+    /// How many events were not recorded, because the run did not wait.
+    pub missing: u64,
 }
 
 /// What a phone said that it could not do.
@@ -65,10 +74,7 @@ impl Undone {
 /// What has to be remembered of a run.
 #[derive(Default)]
 pub(crate) struct Seen {
-    /// When the last step was given, and how many were given then. The timeline gives its steps in
-    /// the order of their times, so this says which were given without keeping each of them.
-    given: Option<(Time, u64)>,
-    /// The numbers of the faults that struck something.
+    /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
     /// The ends of an N2 association that has carried something since it was last cut.
     associated: BTreeSet<NodeId>,
@@ -81,10 +87,6 @@ pub(crate) struct Seen {
 impl Seen {
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
-            EventKind::Sent { .. } if event.node == TIMELINE => match &mut self.given {
-                Some((time, count)) if *time == event.time => *count += 1,
-                _ => self.given = Some((event.time, 1)),
-            },
             EventKind::Sent { to, message } if matches!(message.with_keys(), Message::N2(_)) => {
                 self.associated.extend([event.node, *to]);
             }
@@ -113,21 +115,19 @@ impl Seen {
         }
     }
 
-    /// `stopped` is where the run ended, if that was before its scenario did. `end` is the
-    /// simulation as it is now, and absent for a core for radios outside.
+    /// `end` is the simulation as it is now, and absent for a core for radios outside.
     pub(crate) fn judge(
         &self,
         captured: &[Captured],
-        stopped: Option<Moment>,
+        lost: Lost,
         end: Option<&Simulation>,
-        names: &BTreeMap<NodeId, String>,
     ) -> Report {
-        let recording = self.recording(captured, stopped);
+        let recording = self.recording(captured, lost);
         let (steps, faults, outcome) = match end {
             Some(end) => (
-                self.steps(end, names),
+                self.steps(end),
                 self.faults(end),
-                outcome(end, stopped),
+                outcome(end, lost.stopped),
             ),
             None => Default::default(),
         };
@@ -148,9 +148,16 @@ impl Seen {
         }
     }
 
-    fn recording(&self, captured: &[Captured], stopped: Option<Moment>) -> Check {
+    fn recording(&self, captured: &[Captured], lost: Lost) -> Check {
         let mut problems = Found::default();
-        if let Some(moment) = stopped {
+        if let missing @ 1.. = lost.missing {
+            problems.add(|| {
+                format!(
+                    "{missing} events are missing, because they came faster than they were recorded"
+                )
+            });
+        }
+        if let Some(moment) = lost.stopped {
             problems.add(|| {
                 let at = moment.time;
                 format!("the run was stopped at {at} s, before its scenario ended")
@@ -175,33 +182,33 @@ impl Seen {
         Check::new(problems, Found::default())
     }
 
-    /// Every step has to be given. What a phone then could not do counts against the dataset
-    /// only if no fault can be why.
-    fn steps(&self, end: &Simulation, names: &BTreeMap<NodeId, String>) -> Check {
+    /// Every step has to happen. What a phone then could not do counts against the dataset
+    /// only if no interference can be why.
+    fn steps(&self, end: &Simulation) -> Check {
+        // It knows the names of all nodes, also of those that were added while it went on.
+        let names = &end.names;
         let mut problems = Found::default();
         let mut notes = Found::default();
-        // Steps of the same time are given in the order in which the simulation has them.
-        let (last, mut left) = self
-            .given
-            .map_or((None, 0), |(time, count)| (Some(time), count));
-        for (at, node, command) in end.steps() {
-            let ran = match last {
-                Some(last) if at == last && left > 0 => {
-                    left -= 1;
-                    true
-                }
-                Some(last) => at < last,
-                None => false,
-            };
-            if !ran {
-                problems.add(|| {
-                    let node = node_name(names, node);
-                    let step = command.step_name();
-                    format!("the step `{step}` for {node} at {at} s never ran")
-                });
+        // A step that never began is named once, not once more for each phone.
+        let mut not_begun = BTreeSet::new();
+        for (at, number, node) in end.steps_to_come() {
+            if node.is_none() {
+                not_begun.insert(number);
+            } else if not_begun.contains(&number) {
+                continue;
             }
+            problems.add(|| {
+                let step = usize::try_from(number)
+                    .ok()
+                    .and_then(|number| end.steps.get(number));
+                let step = step.map_or("", |step| step.name.as_str());
+                let whom = node.map_or_else(String::new, |node| {
+                    format!(" for {}", node_name(names, node))
+                });
+                format!("the step `{step}`{whom} at {at} s never ran")
+            });
         }
-        let has_faults = !end.faults.is_empty();
+        let interfered = is_interfered(end);
         for (&(node, undone), &(first, times)) in &self.undone {
             // The core is not to serve these, so they cannot do most of what they are told.
             if end.refused.contains(&node) {
@@ -210,7 +217,7 @@ impl Seen {
             // Nobody can say what a phone can do once it has misbehaved. That it has nothing to
             // replay is about the step itself.
             let is_open =
-                has_faults || (end.unpredictable.contains(&node) && undone != Undone::Replay);
+                interfered || (end.unpredictable.contains(&node) && undone != Undone::Replay);
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {
                 let (node, text) = (node_name(names, node), undone.text());
@@ -225,15 +232,22 @@ impl Seen {
         Check::new(problems, notes)
     }
 
+    /// Every step that is to strike messages or nodes has to strike something.
     fn faults(&self, end: &Simulation) -> Check {
         let mut problems = Found::default();
-        for (name, number) in end.faults.iter().zip(0..) {
-            if !self.struck.contains(&number) {
+        for (step, number) in end.steps.iter().zip(0..) {
+            if step.interferes && !self.struck.contains(&number) {
+                let name = &step.name;
                 problems.add(|| format!("fault `{name}` struck nothing"));
             }
         }
         Check::new(problems, Found::default())
     }
+}
+
+/// Whether a step gets in the way of nodes that do what they should.
+fn is_interfered(end: &Simulation) -> bool {
+    end.steps.iter().any(|step| step.interferes)
 }
 
 /// Whether the run ended as its scenario says. A run that was stopped did not get there.
@@ -245,11 +259,11 @@ fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
     for wrong in end.outcome().1 {
         found.add(|| wrong);
     }
-    // With faults, nobody can say what should happen.
-    if end.faults.is_empty() {
-        Check::new(found, Found::default())
-    } else {
+    // With interference, nobody can say what should happen.
+    if is_interfered(end) {
         Check::new(Found::default(), found)
+    } else {
+        Check::new(found, Found::default())
     }
 }
 
@@ -352,6 +366,22 @@ impl Report {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_gap_makes_a_dataset_invalid() {
+        let lost = Lost {
+            stopped: None,
+            missing: 3,
+        };
+
+        let report = Seen::default().judge(&[], lost, None);
+
+        assert!(!report.valid);
+        assert_eq!(
+            report.problems(),
+            ["recording: 3 events are missing, because they came faster than they were recorded"]
+        );
+    }
+
     /// No scenario leads to this, because the same code writes both.
     #[test]
     fn a_capture_that_differs_from_the_table_makes_a_dataset_invalid() {
@@ -363,10 +393,9 @@ mod tests {
             interface: "n2",
             messages,
         };
-        let names = BTreeMap::new();
 
-        assert!(seen.judge(&[capture(2)], None, None, &names).valid);
-        let report = seen.judge(&[capture(1)], None, None, &names);
+        assert!(seen.judge(&[capture(2)], Lost::default(), None).valid);
+        let report = seen.judge(&[capture(1)], Lost::default(), None);
 
         assert!(!report.valid);
         assert_eq!(

@@ -45,6 +45,35 @@ service ControlService {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:pause" body: "*"};
   }
 
+  // Goes on by a little, as fast as possible, and pauses there. If that takes longer than a
+  // moment, the answer shows the run while it still plays.
+  rpc Step(StepRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:step" body: "*"};
+  }
+
+  // Adds phones and steps, such as faults, to a run, also while it plays. That is an event, and
+  // whatever follows from it goes back to it by its causes. It is recorded: SaveRun saves it too,
+  // and RestoreRun does it again at the same place, which gives the same events.
+  rpc ChangeRun(ChangeRunRequest) returns (ChangeRunResponse) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:change" body: "*"};
+  }
+
+  // Makes another run that is in the same place and has the same past. It is paused, and what
+  // happens in one changes nothing in the other.
+  rpc ForkRun(ForkRunRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs/{run}:fork" body: "*"};
+  }
+  // Saves where a run is, to go on from there later, also after the core ended. It has the
+  // scenario, and test keys follow from the seed in it.
+  rpc SaveRun(SaveRunRequest) returns (SavedRun) {
+    option (google.api.http) = {get: "/v1alpha1/runs/{run}/snapshot"};
+  }
+  // Makes a run from a snapshot. It plays the scenario again up to where it was saved, so it has
+  // all events from the start, and then it is paused. Only the version that saved it can do that.
+  rpc RestoreRun(RestoreRunRequest) returns (Run) {
+    option (google.api.http) = {post: "/v1alpha1/runs:restore" body: "*"};
+  }
+
   // The nodes of a run and their state at this moment, page by page.
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse) {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}/nodes"};
@@ -88,8 +117,14 @@ enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
   // CreateRun and DeleteRun.
   CAPABILITY_CREATE_RUNS = 1;
-  // Play and Pause.
+  // Play, Pause and Step.
   CAPABILITY_PLAY = 2;
+  // ForkRun.
+  CAPABILITY_FORK = 3;
+  // SaveRun and RestoreRun.
+  CAPABILITY_SAVE = 4;
+  // ChangeRun.
+  CAPABILITY_CHANGE = 5;
 }
 
 // What the core refuses to go beyond, so that no caller can use up the machine.
@@ -98,23 +133,28 @@ message Limits {
   uint32 runs = 1;
   // Phones in one run.
   uint32 phones = 2;
-  // The length of a scenario file.
+  // The length of a scenario file, with everything that is added to its run.
   uint64 scenario_octets = 3;
   // How much memory the events of one run may take, roughly. It can be up to twice as
   // much. The oldest are dropped first.
   uint64 event_octets = 4;
   // gNBs in one run.
   uint32 gnbs = 5;
-  // Faults in one run.
+  // Steps in one run that strike messages, or that restart or disconnect a node.
   uint32 faults = 6;
   // Points on the way of phones that move along a path.
   uint32 points = 7;
   // Messages and timers of one run that wait for their time. A run with more fails.
   uint32 waiting = 8;
-  // Entries in all lists of gNBs, those of groups and those for Xn.
+  // Entries in the lists of gNBs of groups and for Xn, and in the lists of UPFs. If a UPF does not
+  // list its gNBs or servers, all of them count.
   uint32 listed_gnbs = 9;
   // How often a phone turns on its way in a whole run, roughly.
   uint32 turns = 10;
+  // What the steps of one run tell its phones, one by one.
+  uint32 phone_steps = 11;
+  // How often something can be added to one run.
+  uint32 changes = 12;
 }
 
 message CreateRunRequest {
@@ -134,7 +174,7 @@ message Run {
   uint64 end_ns = 4;
   // How many events there were so far. This is also the newest cursor.
   uint64 events = 5;
-  // The hash of the scenario, as in the manifest of a dataset.
+  // The hash of the scenario, as in the manifest of a dataset. What was added later is not in it.
   string scenario_sha256 = 6;
   uint64 seed = 7;
   uint32 gnbs = 8;
@@ -147,6 +187,13 @@ message Run {
   uint32 data_sessions = 12;
   // Why it failed. Empty if it did not.
   string problem = 13;
+  // How many steps it has made. In each, one node handles one input, or a fault acts.
+  uint64 steps = 14;
+  // The run that this one is a fork of. It may be deleted. Empty if this is no fork, and
+  // also if this run was restored, because a saved run knows no names.
+  string parent = 15;
+  // How often something was added to it. If it is not 0, the scenario alone gives another run.
+  uint32 changes = 16;
 }
 
 enum RunState {
@@ -157,6 +204,8 @@ enum RunState {
   RUN_STATE_ENDED = 3;
   // It cannot go on, for the reason in `problem`. Its state and its events are still there.
   RUN_STATE_FAILED = 4;
+  // It is on its way to where it was saved. Until then, it can only be shown and deleted.
+  RUN_STATE_RESTORING = 5;
 }
 
 message ListRunsRequest {}
@@ -188,6 +237,55 @@ message PauseRequest {
   string run = 1;
 }
 
+message StepRequest {
+  string run = 1;
+  // Where to pause. If absent, after one step.
+  oneof to {
+    // After this many steps.
+    uint64 steps = 2;
+    // After the next message that arrives. What the timeline tells nodes to do counts too.
+    bool next_message = 3;
+    // After the step in which the event with this number happens, or the next one if there is no
+    // such event. It is the `id` of an event, not a cursor.
+    uint64 event = 4;
+  }
+}
+
+message ChangeRunRequest {
+  string run = 1;
+  // A piece of a scenario file as in docs/scenarios.md, in YAML or JSON, with at least one of the
+  // sections `phones`, `groups`, `timeline` and `copies`. The last one is only for changes:
+  // `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. New phones do
+  // nothing until a step tells them to. All times count from now. Steps can be about every phone
+  // and group of the run.
+  string change = 2;
+}
+
+message ChangeRunResponse {
+  // The run right after that.
+  Run run = 1;
+  // The number of the event that stands for the change.
+  uint64 event = 2;
+}
+
+message ForkRunRequest {
+  string run = 1;
+}
+
+message SaveRunRequest {
+  string run = 1;
+}
+
+message SavedRun {
+  // The content of a file. What is in it can change with every version.
+  string snapshot = 1;
+}
+
+message RestoreRunRequest {
+  // The content of the file.
+  string snapshot = 1;
+}
+
 message ListNodesRequest {
   string run = 1;
   // Only nodes of these kinds. If empty, of all. At most 1000.
@@ -210,6 +308,9 @@ message ListNodesResponse {
 }
 
 enum NodeKind {
+  // Until 2026-12-28, what makes the steps of the scenario happen. It is no node any more.
+  reserved 9;
+  reserved "NODE_KIND_TIMELINE";
   NODE_KIND_UNSPECIFIED = 0;
   NODE_KIND_AMF = 1;
   NODE_KIND_AUSF = 2;
@@ -220,8 +321,6 @@ enum NodeKind {
   NODE_KIND_DATA_NETWORK = 6;
   NODE_KIND_GNB = 7;
   NODE_KIND_PHONE = 8;
-  // What makes the steps of the scenario happen. It is not a part of the network.
-  NODE_KIND_TIMELINE = 9;
   NODE_KIND_NSSF = 10;
   NODE_KIND_PCF = 11;
 }

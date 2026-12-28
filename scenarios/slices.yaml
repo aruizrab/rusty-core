@@ -3,7 +3,7 @@
 # Three groups of phones ask for slices. The first gets all that it asks for, the second only
 # a part, and the third only its default slice.
 # The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -25,7 +25,6 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     requested_slices: ["1", "2"]
-    arrival: {start: 1s, pattern: steady, every: 100ms}
     open_session_after: 1s
   tablets:
     count: 3
@@ -33,7 +32,6 @@ groups:
     gnbs: [gnb-1]
     slice: "1"
     requested_slices: ["1", "2", "7"] # The network has no slice 7.
-    arrival: {start: 1s, pattern: steady, every: 100ms}
     open_session_after: 1s
   meters:
     count: 3
@@ -41,10 +39,12 @@ groups:
     gnbs: [gnb-1]
     slice: "3-0000FF"
     requested_slices: ["2"]
-    arrival: {start: 1s, pattern: steady, every: 100ms}
     open_session_after: 1s
 
-timeline: []
+timeline:
+  cameras-start: {at: 1s, who: cameras, do: register, gap: 100ms}
+  meters-start: {at: 1s, who: meters, do: register, gap: 100ms}
+  tablets-start: {at: 1s, who: tablets, do: register, gap: 100ms}
 
 capture:
   interfaces: [n1, n2, n3, n4]

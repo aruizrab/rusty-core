@@ -9,7 +9,7 @@ use rusty_core_codec::{
     sbi::{
         namf, nausf,
         nnssf::{self, AreaSlices},
-        nsmf, nudm,
+        npcf, nsmf, nudm,
     },
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -45,6 +45,8 @@ pub enum Message {
     Nausf(nausf::Message),
     /// To or from the NSSF.
     Nnssf(nnssf::Message),
+    /// To or from the PCF.
+    Npcf(npcf::Message),
     /// To or from an SMF.
     Nsmf(nsmf::Message),
     /// To or from the UDM.
@@ -59,6 +61,7 @@ impl HideKeys for Message {
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
+            Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
         }
@@ -76,6 +79,7 @@ impl fmt::Debug for Message {
             Self::Namf(message) => message.fmt(f),
             Self::Nausf(message) => message.fmt(f),
             Self::Nnssf(message) => message.fmt(f),
+            Self::Npcf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
         }
@@ -101,6 +105,9 @@ pub enum Timer {
     Release(AmfUeNgapId),
     /// T3513: a phone without a connection has to answer when it is called.
     Paging(Supi),
+    /// The mobile reachable timer, and then the implicit de-registration timer: a phone without a
+    /// connection has to say that it is still there.
+    Reachability(Supi),
     /// The new gNB of a phone and the SMFs have to prepare a handover, and then the phone has to
     /// arrive. Or it moved already, and only the SMFs have to do something.
     Handover(AmfUeNgapId),
@@ -212,6 +219,22 @@ pub enum Event {
         phone: AmfUeNgapId,
         /// The set.
         set: AmfSet,
+    },
+    /// The gNB of this phone goes by a new limit for all its data sessions together.
+    LimitChanged(AmfUeNgapId),
+    /// The gNB of a phone does not.
+    LimitNotChanged {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why, if the gNB said so.
+        cause: Option<Cause>,
+    },
+    /// The PCF does not decide about a phone, so the subscription counts.
+    NoPolicy {
+        /// The phone.
+        supi: Supi,
+        /// What the PCF says.
+        error: npcf::AmError,
     },
     /// The number of registered phones changed to this, connected or not.
     RegisteredPhones(usize),
@@ -358,6 +381,8 @@ pub enum Departure {
     Wanted,
     /// The phone is switched off.
     SwitchedOff,
+    /// The phone did not say for a long time that it is still there.
+    Silent,
     /// The [operator](Command::Deregister) wanted it to leave, for this reason.
     Removed(GmmCause),
 }

@@ -9,8 +9,9 @@ use rusty_core_codec::{
         DlNasTransport, GmmCause, NasContainer, RequestType, Side, UlNasTransport,
         sm::{
             self, Body, DecodeError, EstablishmentAccept, EstablishmentRequest, FlowDescription,
-            ModificationCommand, ModificationCommandReject, ModificationComplete, PduAddress,
-            QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status, Transaction,
+            ModificationCommand, ModificationCommandReject, ModificationComplete, NotChanged,
+            PduAddress, QosRule, ReleaseCommand, ReleaseComplete, ReleaseRequest, SmCause, Status,
+            Transaction,
         },
     },
     session::{Ambr, SessionType, SscMode},
@@ -359,7 +360,7 @@ impl Phone {
         if self.wanted.is_empty() {
             return;
         }
-        self.advance(|phone, state| match state {
+        self.advance(ctx, |phone, state, ctx| match state {
             PhoneState::Registered(mut registered) => {
                 for wanted in core::mem::take(&mut phone.wanted) {
                     phone.open_session(&mut registered, wanted, ctx);
@@ -909,7 +910,7 @@ impl Phone {
             self.drop_message(ctx);
             return;
         };
-        let changed = command.and_then(|command| {
+        let changed = command.map_err(NotChanged::Refused).and_then(|command| {
             let DataSession {
                 qos_rules, flows, ..
             } = &**session;
@@ -919,7 +920,14 @@ impl Phone {
         self.waits.modified(dnn.clone());
         let (flows, ambr) = match changed {
             Ok(changed) => changed,
-            Err(cause) => {
+            Err(NotChanged::Released(cause)) => {
+                if let Some(entry) = registered.sessions.take(id, ctx) {
+                    ctx.emit(|| Event::SessionNotChanged { session: id, cause });
+                    self.start_closing(registered, id, entry, cause, ctx);
+                }
+                return;
+            }
+            Err(NotChanged::Refused(cause)) => {
                 let reject = ModificationCommandReject { cause };
                 self.tell(&mut registered.session, id, transaction, reject, ctx);
                 ctx.emit(|| Event::SessionNotChanged { session: id, cause });

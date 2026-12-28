@@ -10,7 +10,7 @@
 [![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](Cargo.toml)
 [![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](LICENSE)
 
-[Quick start](docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -21,7 +21,7 @@ everything that happens, and to do it again. Rusty Core is built for that. It is
 base stations (gNBs), for research, for testing, and for data to train AI and machine learning models on.
 
 - **A whole network in one program.** One command starts the core, the gNBs and the phones. There is no kernel
-  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 15 MB.
+  module, no database and no cluster to set up, and the [container image](docs/container.md) has about 25 MB.
 - **Runs become datasets.** Get [every message and event](docs/datasets.md) as Parquet, captures for Wireshark, and
   measurements. Inject faults or phones that misbehave, and the data [labels what followed](docs/datasets.md#labels).
 - **The same run every time.** The same scenario, seed and version give the same bytes. [Pause a run, step
@@ -45,22 +45,29 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 | On `main` | Planned, not there yet |
 |---|---|
 | AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
-| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
-| IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
-| Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/143) |
+| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](docs/goals.md#a-live-core-runs-in-the-browser) |
+| IPv4 data sessions with traffic | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
+| Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/600) |
+| Recorded runs, and a core in your browser, in a [web console](docs/console.md) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
 The [roadmap](ROADMAP.md) has the rest.
 
 ## Try it
 
-You need Git, [rustup](https://rustup.rs) and a C linker. Rustup installs the right version of Rust on first use.
+[Without installing anything](https://aruizrab.github.io/rusty-core/), it runs in your browser. On your machine, you
+need Linux on x86-64 or ARM64. This installs the newest [release](https://github.com/aruizrab/rusty-core/releases) in
+your home directory, copies its example scenarios to where you are, and runs one:
 
 ```sh
-git clone https://github.com/aruizrab/rusty-core.git
-cd rusty-core
-cargo run -- sim scenarios/one-ping.yaml runs/first
+curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh
+export PATH="$PATH:$HOME/.local/bin"
+cp -r ~/.local/share/rusty-core/current/scenarios .
+rusty-core sim scenarios/one-ping.yaml runs/first
 ```
+
+[Installing](docs/install.md) says what the script changes and checks, how to remove it, and what else works. New terminals
+find `rusty-core` without the second line.
 
 A phone registers, opens a data session and pings a host. This is how it ends:
 
@@ -73,26 +80,28 @@ A phone registers, opens a data session and pings a host. This is how it ends:
 5.000000000  end: 1 of 1 gNBs connected, 1 of 1 phones registered, 1 data sessions open, 2 pings answered
 ```
 
-The dataset is now in `runs/first`. Without that name, the run is only printed. The [quick start](docs/quick-start.md) opens it in Wireshark, queries
-it as a table and adds a fault.
+The dataset is now in `runs/first`. Without that name, the run is only printed. The
+[quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
+
+There is also a [container image](docs/container.md). It should run on macOS and Windows with Docker too, but we have
+not tried that, and there are no [programs for them](https://github.com/aruizrab/rusty-core/issues/242) yet. To change
+Rusty Core, [build it from source](CONTRIBUTING.md#build-and-run).
 
 ## Download and verify
 
-You can also run Rusty Core without building it. Each
-[release](https://github.com/aruizrab/rusty-core/releases) has a static binary for Linux on x86-64
-and ARM64, packed with the example scenarios.
+To do by hand what the [install script](docs/install.md) does, download an archive from the
+[releases](https://github.com/aruizrab/rusty-core/releases). It holds a static program for Linux on x86-64 or ARM64, the example
+scenarios and, after v0.3.0, a [skill for AI agents](docs/ai-agents.md).
 
 Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-tag=v0.2.0 # The release that you downloaded.
-ref=refs/heads/main
-[ "$tag" != v0.2.0 ] || ref=refs/tags/v0.2.0 # It was signed for its tag, unlike later ones.
+tag=v0.3.0 # The release that you downloaded.
 file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
 gh attestation verify "$file" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
-  --source-ref "$ref"
+  --source-ref refs/heads/main
 ```
 
 It fails if someone changed the file, or if anything but the release workflow on our protected
@@ -101,17 +110,22 @@ branch `main` made it. It does not notice an older release under a new name, but
 `--predicate-type https://cyclonedx.org/bom` to check the signed list of the crates in it (SBOM).
 `sha256sum --check --ignore-missing SHA256SUMS` finds a broken download, but does not show who made it.
 
-There is also a [container image](docs/container.md), which is signed in the same way.
+The [container image](docs/container.md#verify) is signed in the same way. v0.2.0 was signed differently, as
+[its readme](https://github.com/aruizrab/rusty-core/blob/v0.2.0/README.md#download-and-verify) says.
 
 ## Documentation
 
 The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.
+[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/README.md) is for the program
+that you downloaded above. These links stay on the branch that you are reading, and `main` can be ahead:
 
 | To | Read |
 |---|---|
-| Try it | [Quick start](docs/quick-start.md) |
+| Install, update or remove it | [Installing](docs/install.md) |
+| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
+| Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |
 | Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
 | See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |

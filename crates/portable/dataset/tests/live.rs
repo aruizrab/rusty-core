@@ -68,8 +68,8 @@ subscribers:
         &configuration,
         &yaml,
         subscribers,
-        &core.names,
-        &core.addresses,
+        core.names.clone(),
+        core.addresses.clone(),
         |_| Ok(Vec::new()),
     )
     .unwrap();
@@ -95,7 +95,7 @@ subscribers:
 fn run(
     core: &mut Sim<AnyNode, Between, Seed>,
     radio: &mut Sim<AnyNode, Between>,
-    recorder: &mut Recorder<'_, Vec<u8>, impl FnMut(&str) -> std::io::Result<Vec<u8>>>,
+    recorder: &mut Recorder<Vec<u8>, impl FnMut(&str) -> std::io::Result<Vec<u8>>>,
 ) {
     for _ in 0..500 {
         let now = radio.now().after(Duration::from_millis(1));

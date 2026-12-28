@@ -8,7 +8,7 @@ use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
-use crate::{AnyNode, Simulation, outside_name};
+use crate::{AMF, AnyNode, Simulation, outside_name};
 
 impl Simulation {
     /// What there is at the end of a run, and what is not as it should be: a gNB that is not
@@ -31,6 +31,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
         answered_pings: expected_answers,
         unpredictable,
         uncounted_pings,
+        uncounted_traffic,
         ..
     } = simulation;
     let mut totals = Totals::default();
@@ -48,6 +49,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             totals.lost += gnb.lost_before_arrival().packets;
         }
     }
+    let amf = match sim.node(AMF) {
+        Some(AnyNode::Amf(amf)) => Some(amf),
+        _ => None,
+    };
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
@@ -66,15 +71,22 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
-                totals.registered += u32::from(phone.is_registered());
+                // A phone that the core gave up takes itself for registered until it hears of it.
+                let is_registered =
+                    phone.is_registered() && amf.is_some_and(|amf| amf.is_registered(phone.supi()));
+                totals.registered += u32::from(is_registered);
                 let is_predictable = !unpredictable.contains(&id);
-                match (phone.is_registered(), registered_at_end.contains(&id)) {
+                match (is_registered, registered_at_end.contains(&id)) {
                     _ if !is_predictable => {}
+                    (false, true) if phone.is_registered() => {
+                        failed.push(format!("the core has given up {}", name()));
+                    }
                     (false, true) => failed.push(format!("{} is not registered", name())),
                     (true, false) => failed.push(format!("{} is registered", name())),
                     (true, true) | (false, false) => {}
                 }
-                let open = phone.data_sessions().map(|(session, _)| (id, session));
+                let open = phone.data_sessions().filter(|_| is_registered);
+                let open = open.map(|(session, _)| (id, session));
                 let open: Vec<_> = open.collect();
                 totals.sessions += open.len();
                 if is_predictable {
@@ -93,7 +105,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.add_traffic(&traffic);
                 let (got, all) = (traffic.received, traffic.wanted);
                 let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all {
+                if got != all && got.plus(lost) != all && !uncounted_traffic.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -108,8 +120,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::Pcf(_)
             | AnyNode::Smf(_)
             | AnyNode::Upf(_)
-            | AnyNode::DataNetwork(_)
-            | AnyNode::Timeline(_) => {}
+            | AnyNode::DataNetwork(_) => {}
         }
     }
     failed.extend(wrong_sessions(sessions_at_end, &sessions, names));

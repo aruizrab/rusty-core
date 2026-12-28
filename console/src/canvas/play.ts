@@ -1,8 +1,9 @@
 // Playing a run: which event comes next, what moves now, and how far it is. It knows nothing of a page,
 // and gets the time that passes from outside.
-import { batch, computed, type ReadonlySignal, signal } from "@preact/signals";
+import { batch, computed, type ReadonlySignal, type Signal, signal } from "@preact/signals";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { neverArrived } from "../run/view.ts";
+import { beginOf } from "./where.ts";
 
 /** How long a message takes to cross the canvas at normal speed, in milliseconds, and how long any other event stays. */
 const MESSAGE = 760;
@@ -16,6 +17,9 @@ const NAMED = 1e8;
 export const SLOWEST = 0.1;
 export const FASTEST = 20;
 
+/** What to do as soon as the core has more events: one step, or the next search. */
+type Wanted = "step" | { until: Until };
+
 /** What the canvas shows between two events. */
 export type Moving =
   /** Nothing happens for this many nanoseconds before the row. */
@@ -23,7 +27,7 @@ export type Moving =
   /** The row happens. The share goes from 0 to 1. */
   | { is: "event"; row: number; share: number };
 
-export type Until = "trouble" | "timer" | "report" | "end" | { nodes: ReadonlySet<number> };
+export type Until = "trouble" | "handover" | "timer" | "report" | "end" | { nodes: ReadonlySet<number> };
 
 export class Play {
   readonly run: Run;
@@ -36,10 +40,16 @@ export class Play {
   readonly moving = signal<Moving | undefined>(undefined);
   readonly isPlaying = signal(false);
   readonly speed = signal<number>(1);
+  /** If a core can still add events at the end. */
+  readonly isLive: boolean;
+  /** What waits for them, apart from playing. */
+  readonly wanted = signal<Wanted | undefined>(undefined);
 
   /** The last step that happened, or `NONE`. */
   readonly at = computed(() => stepBefore(this.steps.value, this.row.value + 1));
   readonly isAtEnd = computed(() => this.at.value === this.steps.value.length - 1);
+  /** How many steps are left. */
+  readonly ahead = computed(() => this.steps.value.length - 1 - this.at.value);
   /** The last row of which everybody can see that it happened: with the last step, also all until the next one at the same moment. */
   readonly seen = computed(() => {
     const moving = this.moving.value;
@@ -53,26 +63,60 @@ export class Play {
     return last;
   });
 
-  /** For what `runUntil` found nothing, as long as that is still true: from there on, and with these steps. */
+  /** For what `runUntil` found nothing, as long as the playback stays there and has the same steps. */
   readonly missing = computed(() => {
     const none = this.#none.value;
-    return none && none.steps === this.steps.value && this.#place() >= none.from ? none.until : undefined;
+    if (!none || none.steps !== this.steps.value || this.#place() !== none.from) return undefined;
+    // In a silence, the playback goes on already.
+    return this.moving.value?.is === "silent" ? undefined : none.until;
   });
   readonly #none = signal<{ until: Until; from: number; steps: Int32Array } | undefined>(undefined);
 
-  /** The lines can have `NONE` for silences between them. */
-  constructor(run: Run, lines: ReadonlySignal<Int32Array>, start: ReadonlySignal<number> = signal(run.time[0] ?? 0)) {
+  /**
+   * The lines can have `NONE` for silences between them. For a run that goes on, `before` is the playback of
+   * what there was of it until now. This one goes on at the same place.
+   */
+  constructor(
+    run: Run,
+    lines: ReadonlySignal<Int32Array>,
+    start: ReadonlySignal<number> = signal(run.time[0] ?? 0),
+    { isLive = false, before }: { isLive?: boolean; before?: Play | undefined } = {},
+  ) {
     this.run = run;
+    this.isLive = isLive;
+    if (before) {
+      for (const key of ["row", "moving", "isPlaying", "speed", "wanted"] as const) {
+        (this[key] as Signal<unknown>).value = before[key].peek();
+      }
+    }
     this.#start = start;
     this.steps = computed(() => lines.value.filter((row) => row !== NONE));
   }
 
   play(): void {
-    if (this.steps.value.length === 0) return;
+    if (this.steps.value.length === 0 && !this.isLive) return;
     batch(() => {
-      if (this.isAtEnd.value && !this.moving.value) this.row.value = NONE;
+      if (this.isAtEnd.value && !this.moving.value && !this.isLive) this.row.value = NONE;
+      this.wanted.value = undefined;
       this.isPlaying.value = true;
-      if (!this.moving.value) this.#begin(this.at.value + 1);
+      if (!this.moving.value && !this.isAtEnd.value) this.#begin(this.at.value + 1);
+    });
+  }
+
+  /** Does what waited for more events, once there are some or none can come any more. */
+  resume(): void {
+    if (this.moving.value) return;
+    const { value: wanted } = this.wanted;
+    batch(() => {
+      if (typeof wanted === "object") return this.runUntil(wanted.until);
+      if (!this.isAtEnd.value) {
+        if (!wanted && !this.isPlaying.value) return;
+        this.wanted.value = undefined;
+        this.#begin(this.at.value + 1);
+      } else if (!this.isLive) {
+        this.wanted.value = undefined;
+        this.isPlaying.value = false;
+      }
     });
   }
 
@@ -80,6 +124,7 @@ export class Play {
   pause(): void {
     batch(() => {
       this.isPlaying.value = false;
+      this.wanted.value = undefined;
       if (this.moving.value?.is === "silent") this.moving.value = undefined;
     });
   }
@@ -88,6 +133,7 @@ export class Play {
   stop(): void {
     batch(() => {
       this.isPlaying.value = false;
+      this.wanted.value = undefined;
       this.moving.value = undefined;
     });
   }
@@ -99,7 +145,9 @@ export class Play {
       this.isPlaying.value = false;
       const moving = this.moving.value;
       if (moving) this.#finish(moving.row);
-      if (!(moving && wasPlaying) && !this.isAtEnd.value) this.#begin(this.at.value + 1);
+      if (moving && wasPlaying) return;
+      if (!this.isAtEnd.value) this.#begin(this.at.value + 1);
+      else if (this.isLive) this.wanted.value = "step";
     });
   }
 
@@ -131,6 +179,11 @@ export class Play {
     let at = until === "end" ? Math.max(steps.length - 1, from) : from;
     while (at < steps.length && !fits(steps[at] as number)) at += 1;
     const row = steps[at];
+    if (this.isLive && (row === undefined || until === "end")) {
+      this.stop();
+      this.wanted.value = { until };
+      return;
+    }
     batch(() => {
       this.#none.value = row === undefined ? { until, from: this.#place(), steps } : undefined;
       if (row === undefined) return;
@@ -177,8 +230,8 @@ export class Play {
     this.row.value = row;
     this.moving.value = undefined;
     if (!this.isPlaying.value) return;
-    if (this.isAtEnd.value) this.isPlaying.value = false;
-    else this.#begin(this.at.value + 1);
+    if (!this.isAtEnd.value) this.#begin(this.at.value + 1);
+    else if (!this.isLive) this.isPlaying.value = false;
   }
 }
 
@@ -208,6 +261,10 @@ function matcher(run: Run, until: Until): (row: number) => boolean {
   switch (until) {
     case "trouble":
       return (row) => isTrouble(run, row);
+    case "handover": {
+      const begins = new Set(run.radio?.handovers.map(beginOf));
+      return (row) => begins.has(row);
+    }
     case "timer":
       return (row) => run.kind[row] === kinds.timer_expired;
     case "report":

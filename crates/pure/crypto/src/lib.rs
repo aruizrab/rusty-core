@@ -17,8 +17,9 @@
 //! When a phone moves, the key of the next gNB follows from
 //! [`NextHop`](key::NextHop) or from the current [`KGnb`](key::KGnb), and
 //! a new [`KAmf`](key::KAmf) can follow from the old one. The keys for the radio
-//! itself, such as [`KRrcEnc`](key::KRrcEnc), follow from the `KGnb`. Nothing uses
-//! those yet, because the simulated radio carries no protected octets.
+//! itself, such as [`KRrcEnc`](key::KRrcEnc), follow from the `KGnb`. Of those, only
+//! [`KRrcInt`](key::KRrcInt) is used, for the first message to a new gNB: the simulated radio
+//! carries no other protected octets.
 //!
 //! Every secret has its own type, so one cannot be passed where another
 //! belongs. See [`key`] for what those types guarantee.

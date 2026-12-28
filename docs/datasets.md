@@ -3,14 +3,13 @@
 `sim` and [`run`](run.md) record a run in a directory that stands on its own:
 
 ```sh
-cargo run -- sim scenarios/one-ping.yaml runs/first
+rusty-core sim scenarios/one-ping.yaml runs/first
 ```
 
 The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
-sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 24 MB. Eleven phones never open
+sessions and traffic, six faults and four phones that misbehave. Its recording has about 24 MB. Eleven phones never open
 a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
@@ -29,8 +28,8 @@ breaks messages.
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
 | `n2.pcapng` | The messages between gNBs and the AMF, with those of phones inside | If `interfaces` has `n2` |
-| `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and the UPF | If `interfaces` has `n3` |
-| `n4.pcapng` | The messages between SMF and UPF (PFCP) | If `interfaces` has `n4` |
+| `n3.pcapng` | The packets of phones in tunnels (GTP-U) between gNBs and UPFs | If `interfaces` has `n3` |
+| `n4.pcapng` | The messages between the SMF and UPFs (PFCP) | If `interfaces` has `n4` |
 | `xn.pcapng` | The messages between gNBs that [moving phones](scenarios.md#movement) share (XnAP) | If `interfaces` has `xn` |
 | `xn-u.pcapng` | The packets that go from the old gNB of a phone to the new one, in tunnels (GTP-U) | If `interfaces` has `xn` |
 | `validation.json` | Whether the dataset is [valid](#is-the-dataset-valid), and why not | Always |
@@ -70,6 +69,7 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `hidden_user_packets` | `true` if the packets of phones are zeros. Otherwise this key is missing |
 | `parent` | Only of a [fork](playing.md#fork): `snapshot`, the SHA-256 of the snapshot that it comes from, as `save` wrote it, and `until`, up to when both runs are the same: the time (`time_ns`) and the number of the first event that can differ (`next_event`) |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
+| `missing` | Only if a [core in real time](run.md) with `allow_gaps` did not wait for its recording. A list of gaps, each with the numbers of its first and last event (`first_event`, `last_event`), how many `events` are missing, and the times of these two (`from_ns`, `until_ns`). These events are neither in the tables nor in the captures, and `cause` of others can name them. Measurements in a gap are there, so their totals are right |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
 
@@ -104,15 +104,15 @@ many there are.
 | Check | Fails if |
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
-| `steps` | A step of the timeline, an [outage](scenarios.md#slices-that-go-away) or a [change of policy](scenarios.md#policies-that-change) never ran, or a phone said that it could not do what it was told, such as sending a ping without a data session |
-| `faults` | A [fault](scenarios.md#faults) struck nothing. A `disconnect` of a gNB that has not set up its association again strikes nothing |
+| `steps` | A [step](scenarios.md#steps) of the timeline never began, or did not reach everyone whom it names, or a phone said that it could not do what it was told, such as sending a ping without a data session |
+| `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
-With faults, nobody can say what a phone can do, or how the run should end. So what a phone could not do and
-what differs at the end are then only `notes`. A step that never ran and a fault that struck nothing still
-make the dataset invalid. The same holds for what a phone could not do after it
-[misbehaved](scenarios.md#misbehaving-phones), except that it had nothing to replay. Phones whose
-`subscription` is not `valid` are expected to be unable, so nothing is said about them.
+With steps that interfere with messages or nodes, as [faults](scenarios.md#faults) do, nobody can say what a phone
+can do, or how the run should end. So what a phone could not do and what differs at the end are then only `notes`.
+A step that never ran and a fault that struck nothing still make the dataset invalid. The same holds for what a phone
+could not do after it [misbehaved](scenarios.md#misbehaving-phones), except that it had nothing to replay. Phones
+whose `subscription` is not `valid` are expected to be unable, so nothing is said about them.
 
 [`run`](run.md) has no scenario, so only `recording` is checked.
 
@@ -124,7 +124,7 @@ What the report does not say:
   to tell.
 - **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
   `network_close_session` of a session that does not exist.
-- **That a step was finished.** A step ran once it was given. The end of the run can cut off what it started,
+- **That a step was finished.** A step ran once it began and everyone whom it names was told. The end of the run can cut off what it started,
   such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
   look for.
@@ -173,7 +173,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 
 | `kind` | Means | `cause` |
 |---|---|---|
-| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones | None, or the `fault` that made it start again |
+| `started` | The node started. `number` in `data` is what `data` in other rows calls it, except that the AMF has numbers of its own for phones. For a gNB, it can also have [its place](#where-phones-are) | None, or the `fault` that made it start again. For a phone that was [added later](control-api.md#calls), the `Changed` row |
 | `sent` | It sent a message | What the node was handling |
 | `received` | A message arrived | Its `sent` row, or the last `fault` that struck it |
 | `lost` | A message or timer was for a node that does not exist | As if it had arrived |
@@ -181,16 +181,27 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
+| `step` | A [step](scenarios.md#steps) of the scenario begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, or the `Changed` row that added it later. Otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
-Apart from the number of a node that starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow
+Apart from what a node says when it starts, `octets` and `data` are only where a message is
+sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, or something is
+measured. Follow
 `cause` or `timer` to get them for the other rows.
 
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`data` of a fault has its name in the scenario as `fault`. `name` is what it did:
+`name` of a `step` is `Began` or `Undone`, and `data` has the name of the step in the scenario as `step`, and whether it is
+a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
+row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+`count`, that row comes at the end of its time, also if it struck all messages before.
+
+A `reported` row of the `timeline` named `Changed` says what somebody [added to a live run](control-api.md#calls): `data` has
+the names of the new `phones`, `groups` and `steps`.
+
+`data` of a `fault` row has the name of the step as `fault`. A step with
+[`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:
 
 | `name` | Means |
 |---|---|
@@ -209,7 +220,8 @@ is the number of the node, as in its `started` row.
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What the [step](scenarios.md#steps), [outage](scenarios.md#slices-that-go-away) or [change of policy](scenarios.md#policies-that-change) makes it do |
+| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
+| `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 
@@ -234,6 +246,17 @@ registers on. `data` has:
 | `rsrp` | How strong it receives this gNB, in hundredths of dBm (TS 38.215 §5.1.1) |
 | `sinr` | How much stronger that is than the noise and all other gNBs, in hundredths of dB (TS 38.215 §5.1.5) |
 
+If the scenario has the section [`radio`](scenarios.md#movement), `data` in the `started` row of each gNB has its `antenna`:
+
+| Field | Says |
+|---|---|
+| `position` | Where it is, as above |
+| `height` | Its height above the ground, in meters |
+| `coverage` | Up to which `distance` on the ground, in centimeters, the average `rsrp` is at least -70 dBm, -80 dBm and so on down to -120 dBm. Levels that it does not reach anywhere are left out |
+
+The average is that of the [radio model](scenarios.md#movement), over all obstacles that there could be. What a phone receives in the run
+depends on the obstacles of its seed.
+
 These numbers have signs. For example, this shows the way of a phone with
 [DuckDB](https://duckdb.org):
 
@@ -247,14 +270,18 @@ FROM 'runs/first/events.parquet' WHERE node = 'walkers-1' AND name = 'Measured' 
 
 If a scenario has [faults](scenarios.md#faults) or
 [phones that misbehave](scenarios.md#misbehaving-phones), `label` says which events come from
-them. It leads to a row of one of two kinds:
+them. It leads to a row of one of these kinds:
 
-- a `fault` row, with the name of the fault in `data`
+- a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` with
+  `fault: true`, or if a fault is undone
+
+A step with `fault: false` gets no labels.
 
 Labels come from causes alone. The label of a row is, in this order:
 
-1. its `cause`, if that is a `fault` row
+1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
    does it, all while it handles one input
 3. the label of its `cause`
@@ -309,8 +336,8 @@ FROM 'runs/first/events.parquet' WHERE name = 'RM.RegisteredSubNbrMean' ORDER BY
 | `SM.PduSessionCreationSucc` | §5.3.1.4 | Those that the SMF agreed to create, by `slice` |
 | `SM.PduSessionCreationFail` | §5.3.1.5 | Those that it refused to create, by `cause` |
 | `SM.PduSessionTimeMean`, `SM.PduSessionTimeMax` | §5.3.1.11, §5.3.1.12 | Milliseconds from the request of the AMF until the SMF hears that the gNB is ready, by `slice` |
-| `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that the UPF got from gNBs, and their octets with the GTP-U header |
-| `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from the UPF to gNBs |
+| `GTP.InDataPktN3UPF`, `GTP.InDataOctN3UPF` | §5.4.1.1, §5.4.1.3 | User packets that each UPF got from gNBs, and their octets with the GTP-U header |
+| `GTP.OutDataPktN3UPF`, `GTP.OutDataOctN3UPF` | §5.4.1.2, §5.4.1.4 | The same from each UPF to gNBs |
 | `MM.HoPrepInterReq` | §5.1.1.6.1.1 | [Handovers](scenarios.md#movement) that this gNB asked for, over Xn or N2 |
 | `MM.HoPrepInterSucc` | §5.1.1.6.1.2 | Those that the other gNB agreed to |
 | `MM.HoPrepInterFail` | §5.1.1.6.1.3 | Those that were refused or given up before the phone left, by `cause` |

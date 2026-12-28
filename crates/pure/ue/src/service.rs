@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, SessionFailure, State,
-    Timer, Uplink, data_session::Wanted,
+    Timer, Uplink,
+    data_session::Wanted,
+    refusals::{forbids_area, is_about_area},
 };
 
 /// How long T3517 runs (TS 24.501 §10.2).
@@ -143,6 +145,22 @@ impl Registered {
         })
     }
 
+    /// Whether the network refused the phone only in its tracking area.
+    pub(crate) fn is_barred_here(&self) -> bool {
+        self.service.as_ref().is_some_and(
+            |it| matches!(it.limit, Limit::Barred { cause, .. } if forbids_area(cause)),
+        )
+    }
+
+    /// The phone is in another tracking area now.
+    pub(crate) fn has_left_bar(&mut self) {
+        if self.is_barred_here()
+            && let Some(service) = &mut self.service
+        {
+            service.limit = Limit::None;
+        }
+    }
+
     /// Whether the phone can say something about its sessions right now. With a connection in a
     /// restricted area it may not (§5.3.5.2).
     pub(crate) fn may_use_connection(&self) -> bool {
@@ -206,6 +224,13 @@ impl Registered {
         }
     }
 
+    /// The phone answers the call of the network in another way than with a service request.
+    /// Returns whether there was one.
+    pub(crate) fn answers_call(&mut self) -> bool {
+        let service = self.service.as_mut();
+        service.is_some_and(|it| core::mem::take(&mut it.is_called))
+    }
+
     fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {
@@ -235,6 +260,9 @@ impl Registered {
         }
         if let Some(update) = self.update {
             update.stop(ctx);
+        }
+        if let Some(timer) = self.periodic {
+            ctx.cancel_timer(timer);
         }
         self.sessions.end(ctx);
         Known {
@@ -269,13 +297,16 @@ impl Phone {
 
     /// Asks for a connection or a user plane if the phone needs one and may ask (§5.6.1.1,
     /// cases a and c to e, and §5.6.1.2.1). Otherwise it updates its registration if it has to. It
-    /// does one after the other.
+    /// does one after the other. In another area than before, the update comes first, because the
+    /// network does not expect the phone there (§5.6.1.1).
     pub(crate) fn connect_if_needed(
         &mut self,
         mut registered: Registered,
         ctx: &mut Ctx<'_>,
     ) -> State {
-        let wants_service = registered.wants_service() && !registered.has_to_update_first();
+        let wants_service = registered.wants_service()
+            && !registered.has_to_update_first()
+            && !self.updates_first(&mut registered, ctx);
         let Some(service) = registered.service.as_mut().filter(|_| wants_service) else {
             return self.update_if_needed(registered, ctx);
         };
@@ -318,6 +349,9 @@ impl Phone {
         let Some((guti, Ok(octets))) = request else {
             return self.registers_anew(registered, ctx);
         };
+        if let Some(keys) = registered.session.keys() {
+            self.connects_with(&keys.context);
+        }
         let connect = Uplink::Connect {
             cause,
             s_tmsi: Some(guti.s_tmsi()),
@@ -437,8 +471,8 @@ impl Phone {
 
     /// The network does not serve the phone (§5.6.1.5). It ends the connection.
     ///
-    /// The phone has one cell to connect to. So where a real one looks for another cell, area
-    /// or network, this one stops.
+    /// A real phone also looks for another network. This one only looks for another tracking area,
+    /// see [`Phone::check_area`].
     pub(crate) fn service_rejected(
         &mut self,
         mut registered: Registered,
@@ -479,6 +513,7 @@ impl Phone {
         } else {
             self.refusals.doubt(failure, ctx)
         };
+        self.refused_here(cause, doubted.is_some(), ctx.now());
         ControlFlow::Break(match cause {
             GmmCause::UeIdentityCannotBeDerived | GmmCause::ImplicitlyDeregistered => {
                 let known = self.registers_instead(registered, ctx);
@@ -508,11 +543,11 @@ impl Phone {
                 }
                 State::Deregistered(Deregistered {
                     register_after_refusal: doubted.is_some(),
+                    register_elsewhere: is_about_area(cause),
                     ..Deregistered::default()
                 })
             }
-            // The phone stays registered, but may not use this cell, area or network. It has no
-            // other.
+            // The phone stays registered, but may not use this cell, area or network.
             GmmCause::RoamingNotAllowed
             | GmmCause::NoSuitableCells
             | GmmCause::N1ModeNotAllowed

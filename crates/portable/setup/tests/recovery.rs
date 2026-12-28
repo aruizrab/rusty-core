@@ -71,9 +71,13 @@ impl Run {
     }
 
     fn with(times: &[u32], authentication: &str) -> Self {
-        let step = "  - at: 1s\n    phone: phone-1\n    do: register\n";
+        let step = "  join:\n    at: 1s\n    who: phone-1\n    do: register\n";
         let steps: String = (times.iter())
-            .map(|time| step.replace("1s", &format!("{time}ms")))
+            .enumerate()
+            .map(|(number, time)| {
+                let step = step.replace("1s", &format!("{time}ms"));
+                step.replace("join", &format!("join-{number}"))
+            })
             .collect();
         let scenario = (ONE_REGISTRATION.replace(step, &steps)).replace("at: 2s", "at: 1h");
         let method = format!("gnb: gnb-1\n    authentication: {authentication}");
@@ -247,7 +251,7 @@ fn a_phone_registers_once_the_core_answers_again() {
         .filter(|(id, _)| *id != ausf)
         .map(|(id, node)| (id, node.clone()))
         .collect();
-    let mut sim = Sim::with_hook(1, Between::default());
+    let mut sim = Sim::with_hook(1, run.sim.hook().clone());
     for (id, node) in nodes {
         sim.insert(id, node, Time::ZERO).unwrap();
     }
@@ -290,7 +294,7 @@ fn a_session_gets_its_user_plane_back_after_lost_messages() {
     ] {
         for count in 1..=5 {
             let fault = format!(
-                "faults:\n  loss: {{at: {start}s, do: drop, interface: {interface}, from: {from}, count: {count}}}\ntimeline:"
+                "timeline:\n  loss: {{at: {start}s, do: drop, who: {{interface: {interface}, from: {from}}}, count: {count}}}"
             );
             let scenario = ONE_REGISTRATION
                 .replacen("timeline:", &fault, 1)
