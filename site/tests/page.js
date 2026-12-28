@@ -160,6 +160,7 @@ await open("/site/", 1280, async (find, page) => {
 });
 
 await open("/site/", 360, async (find) => {
+  check(!find("console").hidden, "nothing leads to the console");
   press(find, "try");
   await until("the page does not go to the network and play it", () => isPlaying(find));
 });
@@ -424,6 +425,7 @@ for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"])
     await play(find);
     check(find("origin").textContent.startsWith("This is a recording"), `it says: ${find("origin").textContent}`);
     check(find("break").hidden && find("take").hidden, "a recording can be changed");
+    check(find("console").hidden && find("try").offsetHeight > 0, "the main button leads to a console that cannot run here");
     hold(find);
     check(ends(find).includes("4 of 4 packets"), "the recording is another run");
   });

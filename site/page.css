@@ -200,7 +200,7 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 }
 /* A phone on its side has no room for a third button, and scrolling leads to the same place. */
 @media (max-height: 480px) {
-  #try { display: none; }
+  #try:not(.main) { display: none; }
   .hook { padding-bottom: 12px; }
   .hook .line { font-size: 1.3rem; }
   #proof { min-height: 0; margin: 6px 0 12px; font-size: 15px; line-height: 1.4; }
@@ -209,4 +209,4 @@ footer p:first-child a { display: inline-flex; align-items: center; min-height: 
 @media (max-height: 639px) { #live { position: relative; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; } }
 noscript p { padding: 20px var(--side); background: var(--plate); }
-@media (scripting: none) { #live, .discs, .tape, .row, .take, #twice .buttons, #copy { display: none; } }
+@media (scripting: none) { #console, #try, #live, .discs, .tape, .row, .take, #twice .buttons, #copy { display: none; } }

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const [address, commit, pictures] = process.argv.slice(2);
+if (!pictures) throw new Error("usage: node published.mjs <address> <commit> <directory for pictures>");
 /** The version of a build ends with so much of its commit. */
 const version = `+${commit.slice(0, 12)}`;
 const PATIENCE = 60_000;
@@ -84,9 +85,11 @@ try {
   await until("the network does not play", `document.getElementById("labels").className === "on" && document.getElementById("position").value > 0`);
   await picture("network");
 
-  await ask(`document.querySelector('.hook a[href^="console/"]').click()`);
+  await ask(`[...document.querySelectorAll(".hook a")].find((one) => one.textContent === "Try it in your browser").click()`);
   const button = (name) => `[...document.querySelectorAll("button")].find((one) => (one.ariaLabel ?? one.innerText.trim()) === "${name}")`;
   await until("the console did not start its run", `location.pathname.endsWith("/console/") && ${button("Play")}`);
+  const run = await ask(`document.querySelector("h1").innerText`);
+  if (!run.includes("moving-phones")) throw new Error(`the button opens another run: ${run}`);
   const now = await ask(`document.querySelector(".now").innerText`);
   await ask(`${button("Play")}.click()`);
   await until("the console does not play", `${button("Pause")} && document.querySelector(".now").innerText !== ${JSON.stringify(now)}`);
