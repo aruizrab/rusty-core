@@ -469,11 +469,12 @@ fn everything_that_a_timeline_can_do_can_be_done_live() {
             assert_eq!(began.unwrap()["cause"], event, "{piece}");
         }
     }
-    for (how, name) in [
-        ("replay", "NothingToReplay"),
-        ("flood", ""),
-        ("malformed", ""),
-        ("wrong_keys", ""),
+    for (how, name, reaches) in [
+        ("replay", "NothingToReplay", "amf"),
+        ("flood", "", "amf"),
+        ("malformed", "", "amf"),
+        ("wrong_keys", "", "amf"),
+        ("take_over", "", "gnb-1"),
     ] {
         let mut playback = start(PING);
         let mut lines = Lines::new(&playback);
@@ -489,7 +490,7 @@ fn everything_that_a_timeline_can_do_can_be_done_live() {
                 .any(|(_, found)| found == name && !name.is_empty()),
             "{how}"
         );
-        let reached = followed.iter().filter(|(node, _)| node == "amf").count();
+        let reached = followed.iter().filter(|(node, _)| node == reaches).count();
         assert!(reached >= 3, "{how}: {followed:?}");
     }
 }

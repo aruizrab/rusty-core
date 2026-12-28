@@ -21,6 +21,10 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
+  shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
+  another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
+  the radio is new. A gNB reports `ArrivalRefused` for a phone without the key.
 - The PCF can also limit how much all data sessions of a phone may use together, with
   [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
   `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and

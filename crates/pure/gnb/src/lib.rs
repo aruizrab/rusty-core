@@ -18,6 +18,7 @@
 //! A phone that hears another gNB clearly better says so. If the two gNBs are connected over Xn (TS
 //! 38.423, see [`Message::Xn`]), the gNB asks that one to take over the phone with its sessions,
 //! and tells the phone to go once it may. The new gNB tells the AMF when the phone is there.
+//! The phone proves there that it has the key for that gNB (TS 33.501 §6.9.2.3.4).
 //! Packets that still reach the old gNB go on to the new one ([`Message::XnU`]), which gives them to
 //! the phone before those that come from the UPF (TS 38.300 §9.2.3.2.3).
 //!
@@ -35,7 +36,8 @@
 //!
 //! - It never loses a part of its own state, so it does not start an NG Reset.
 //! - The radio is not encrypted, so the gNB does not check the algorithms that the AMF or another gNB
-//!   names. It has the key of a phone only to make the one for the next gNB from it.
+//!   names. It uses the key of a phone only to recognize that phone when it arrives, and to make the
+//!   one for the next gNB.
 //! - It has one cell, one network and one AMF.
 //! - It does not check whether it supports the slice of a session that comes from the AMF, because
 //!   the AMF did.
@@ -398,7 +400,7 @@ impl Gnb {
                 packet,
             } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::HearsBetter(gnb) => self.hears_better(phone, gnb, ctx),
-            Uplink::Arrive(identity) => self.arrive(phone, identity, ctx),
+            Uplink::Arrive { identity, code } => self.arrive(phone, identity, code, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Release => {

@@ -638,6 +638,7 @@ const fn misbehave(misbehavior: scenario::Misbehavior) -> Command {
             MisbehaviorKind::Flood => ue::Misbehavior::Flood,
             MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
             MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+            MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
         },
         // The scenario has filled this in for each phone.
         count: match misbehavior.times {
@@ -666,14 +667,19 @@ pub fn signaling_address(node: NodeId) -> Ipv6Addr {
     Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
 }
 
-/// What the keys of phones depend on. Cells are numbered in the order of the gNBs.
+/// The physical cell identity of each gNB, in their order.
+fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u16> {
+    /// How many there are (TS 38.331 §6.3.2).
+    const IDENTITIES: u16 = 1008;
+    (0..IDENTITIES).cycle().take(gnbs.len())
+}
+
+/// What the keys of phones depend on.
 fn cell(scenario: &Scenario, gnb: &Name) -> gnb::Cell {
-    /// How many identities there are (TS 38.331 §6.3.2).
-    const IDENTITIES: usize = 1008;
-    let number = scenario.gnbs.keys().position(|other| other == gnb);
-    let pci = number.unwrap_or_default() % IDENTITIES;
+    let mut cells = scenario.gnbs.keys().zip(cell_identities(&scenario.gnbs));
+    let cell = cells.find(|(other, _)| *other == gnb);
     gnb::Cell {
-        pci: u16::try_from(pci).unwrap_or_default(),
+        pci: cell.map_or(0, |(_, identity)| identity),
         // Without a radio model, no phone moves.
         arfcn: scenario.radio.as_ref().map_or(0, |radio| radio.channel),
     }
@@ -793,6 +799,7 @@ impl<'a> Movements<'a> {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
                 areas: areas.collect(),
+                identities: cell_identities(self.gnbs).collect(),
             })
         });
         Some(ue::Movement {
