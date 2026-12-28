@@ -96,7 +96,8 @@ test("at a node, the next message is lost whichever way it goes", async () => {
     const next = nextOn(whole, 20, [node]);
     assert.ok(next.from === node || next.to === node);
     assert.ok(!whole.steps.slice(20, whole.steps.indexOf(next)).some((step) => isAt(step, [node])));
-    assert.equal((await run([losing(whole, next)])).steps.find(({ lost }) => lost).index, next.index);
+    const broken = await run([losing(whole, next)]);
+    assert.equal(broken.steps.findIndex(({ lost }) => lost), whole.steps.indexOf(next));
   }
 });
 
@@ -160,7 +161,7 @@ test("two faults fit into one scenario", async () => {
 });
 
 test("a scenario that the core refuses gives an error", async () => {
-  await assert.rejects(runToEnd(core, "format: 1\nnonsense: 2"));
+  await assert.rejects(runToEnd(core, "format: 2\nnonsense: 2"));
 });
 
 /** A player whose stage writes down what it is told to draw. */
