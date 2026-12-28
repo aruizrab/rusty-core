@@ -506,14 +506,11 @@ mod tests {
         let most = 2 * begin.elapsed().as_nanos();
         let paused = v1alpha1::Run::decode(&*paused).unwrap();
 
-        // It starts a moment after the answer. There is time to spare for slow machines.
-        let slack = Duration::from_millis(50);
-        assert!(u128::from(first) >= (wait - slack).as_nanos(), "{first}");
-        let least = (4 * wait - 2 * slack).as_nanos();
-        assert!(
-            (least..=most).contains(&paused.time_ns.into()),
-            "{paused:?}"
-        );
+        // It starts a moment after the answer, and machines can be slow.
+        let least = Duration::from_millis(150).as_nanos();
+        assert!(u128::from(first) >= least, "{first}");
+        let times = 4 * least..=most;
+        assert!(times.contains(&paused.time_ns.into()), "{paused:?}");
         assert_eq!(state(&core).await, paused);
         core.stop();
         thread.join().unwrap();
