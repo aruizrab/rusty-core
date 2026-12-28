@@ -25,6 +25,8 @@ export interface About {
   isExact: boolean;
   end: number;
   manifest?: Manifest;
+  /** Where the core of a live run is, such as "in this browser". */
+  place?: string;
   /** What is wrong with the dataset, in sentences for the user. */
   notes: string[];
 }

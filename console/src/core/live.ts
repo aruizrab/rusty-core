@@ -31,6 +31,8 @@ export class Live {
   /** How many events the core forgot before they were read. */
   dropped = 0;
   readonly manifest: Manifest;
+  /** Where the core is, to follow "a core". */
+  readonly place: string;
 
   /** `append` takes each answer with events, one after the other. */
   static async start(
@@ -40,16 +42,18 @@ export class Live {
   ): Promise<Live> {
     const client = new Client(transport);
     const { version } = await client.call(method.hello, {});
-    return new Live(client, version, await client.call(method.createRun, { scenario }), append);
+    return new Live(client, transport.place, version, await client.call(method.createRun, { scenario }), append);
   }
 
   private constructor(
     client: Client,
+    place: string,
     version: string,
     run: CoreRun,
     append: (answer: Uint8Array) => Promise<Appended>,
   ) {
     this.#client = client;
+    this.place = place;
     this.#run = run;
     this.#append = append;
     const commit = version.split("+")[1];

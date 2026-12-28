@@ -54,6 +54,7 @@ const END = 60e9;
 
 /** A core that plays the example, at once and as far as it is asked. */
 class Example implements Transport {
+  readonly place = "in a test";
   readonly asked: number[] = [];
   readonly #run = create(RunSchema, { run: "run-1", state: RunState.PAUSED, endNs: BigInt(END), seed: 7n });
   #wake = () => {};
@@ -152,6 +153,7 @@ describe("a live run", () => {
     const run = create(RunSchema, { run: "1", state: RunState.PAUSED, endNs: 1_000_000_000_000n });
     let [read, most] = [0, 0];
     const core: Transport = {
+      place: "in a test",
       async call(name, request) {
         if (name === "Hello") return toBinary(method.hello.output, create(method.hello.output, { version: "1" }));
         if (name === "Play") {

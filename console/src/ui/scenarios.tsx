@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
-import { problem, runScenario } from "../state.ts";
+import { problem, runScenario, screen } from "../state.ts";
 
 /** Those of the repository that come with the page, by the names of their files. */
 const READY: [name: string, words: string][] = [
@@ -14,28 +14,23 @@ const READY: [name: string, words: string][] = [
 const isReady = (name: string | null) => READY.some(([ready]) => ready === name);
 
 async function textOf(name: string): Promise<string> {
-  const answer = await fetch(`scenarios/${name}.yaml`);
-  if (!answer.ok) throw new Error(`${name}: ${answer.status}`);
+  const answer = await fetch(`scenarios/${name}.yaml`).catch(() => undefined);
+  if (!answer?.ok) throw new Error("The scenario could not be loaded.");
   return answer.text();
 }
 
 /** Starts one of them, because a button or an address says so. */
-async function runReady(name: string): Promise<void> {
-  try {
-    const running = runScenario(name, await textOf(name));
-    // As long as it is open, so that it can be reloaded and shared.
-    history.replaceState(null, "", `?run=${name}`);
-    await running;
-  } catch {
-    problem.value = "The scenario could not be loaded.";
-  }
+function runReady(name: string): void {
+  void runScenario(name, () => textOf(name));
+  // As long as it is open, so that it can be reloaded and shared.
+  history.replaceState(null, "", `?run=${name}`);
 }
 
 /** `?run=moving-phones` starts that scenario, so that other pages can link to it. */
 export function runFromAddress(): void {
   const name = new URLSearchParams(location.search).get("run");
   if (name === null) return;
-  if (isReady(name)) void runReady(name);
+  if (isReady(name)) runReady(name);
   else problem.value = "The address names a scenario that does not come with this page.";
 }
 
@@ -49,11 +44,12 @@ export function Scenarios() {
     draft = own.value;
   }, [own.value]);
   const write = async (name: string) => {
-    try {
-      own.value = { name, text: await textOf(name) };
-    } catch {
-      problem.value = "The scenario could not be loaded.";
-    }
+    const before = own.value;
+    const text = await textOf(name).catch((error: Error) => error);
+    // Something else may have been chosen meanwhile.
+    if (own.value !== before || screen.value.is !== "start") return;
+    if (text instanceof Error) problem.value = text.message;
+    else own.value = { name, text };
   };
   return (
     <>
@@ -75,7 +71,9 @@ export function Scenarios() {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (own.value) void runScenario(own.value.name, own.value.text);
+            if (!own.value) return;
+            const { name, text } = own.value;
+            void runScenario(name, () => text);
           }}
         >
           <label class="own">

@@ -4,6 +4,8 @@ import { create, type DescMessage, fromBinary, toBinary } from "@bufbuild/protob
 
 /** Carries the octets of messages in control.proto to a core and back. */
 export interface Transport {
+  /** Where the core is, to follow "a core". */
+  readonly place: string;
   call(method: string, request: Uint8Array): Promise<Uint8Array>;
   /** The answers of a method that has more than one. It ends with the signal, or when nothing more can come. */
   stream(method: string, request: Uint8Array, options: { signal: AbortSignal }): AsyncIterable<Uint8Array>;

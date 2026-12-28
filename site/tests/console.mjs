@@ -49,18 +49,35 @@ async function visit() {
     button("Run until").click();
     await until("it did not get to the end", () => button("One step on").disabled && /^\d+\.\d+ s/.test(now()));
     if (!page.body.innerText.includes("PingAnswered")) failures.push("nobody answered the ping");
+    // The file of this scenario comes only when another one is open.
+    button("Open another").click();
+    await until("the start page is not there", () => button("Write your own"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
+    await until("it does not say that it starts", () => button("Cancel"));
+    button("Cancel").click();
+    await until("the start page did not come back", () => button("Write your own"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("One phone")).click();
+    await until("the other scenario did not start", () => button("Play"));
+    await fetch("/release", { method: "POST" });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (!button("Play") || !page.querySelector("h1").innerText.includes("one-ping")) {
+      failures.push("a scenario that came late took the place of the one that was opened after it");
+    }
   } catch (error) {
     failures.push(error.message);
   }
   await fetch("/report", { method: "POST", body: JSON.stringify({ failures }) });
 }
 
+let release;
+const released = new Promise((resolve) => (release = resolve));
 const { error, failures = [] } = await openPage({
-  file: (path) =>
-    path === "/"
-      ? `<!doctype html><title>Test</title><body><script type="module">(${visit})()</script>`
-      : readFile(join(site, path.endsWith("/") ? `${path}index.html` : path)),
-  keep: async () => {},
+  file: async (path) => {
+    if (path === "/") return `<!doctype html><title>Test</title><body><script type="module">(${visit})()</script>`;
+    if (path.endsWith("/faults.yaml")) await released;
+    return readFile(join(site, path.endsWith("/") ? `${path}index.html` : path));
+  },
+  keep: async () => release(),
   profile,
 });
 if (error) failures.push(error);

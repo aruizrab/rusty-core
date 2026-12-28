@@ -1,10 +1,11 @@
+import { computed } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { NetworkCanvas } from "../canvas/drawing.tsx";
 import { Player, playerKey } from "../canvas/player.tsx";
 import type { About, Loaded, Part } from "../run/load.ts";
 import { LIMIT } from "../run/run.ts";
 import { spanOf } from "../run/view.ts";
-import { choose, chosen, follow, layout, phone, play, problem, showProcedure } from "../state.ts";
+import { choose, chosen, follow, layout, phone, play, problem, screen, showProcedure } from "../state.ts";
 import { duration, seconds } from "../text.ts";
 import { Copy, Detail } from "./detail.tsx";
 import { Filters } from "./filters.tsx";
@@ -26,10 +27,11 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
     notes.push(`Only the first ${LIMIT.toLocaleString("en")} events of it fit. They end at ${seconds(end)} s.`);
   }
   const player = play.value;
+  const hasPlayer = layout.value !== "messages" || isLive.value;
   useEffect(() => {
     if (!player) return;
     const onKey = (event: KeyboardEvent) => {
-      if (layout.value !== "messages" || player.isLive) playerKey(player, event);
+      if (layout.value !== "messages" || isLive.value) playerKey(player, event);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -68,8 +70,7 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               onProcedure={showProcedure}
             />
           )}
-          {/* A live run goes on with its playback, so it needs one next to the list too. */}
-          {player && (layout.value !== "messages" || about.format === "Live") && <Player play={player} />}
+          {player && hasPlayer && <Player play={player} />}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
@@ -85,6 +86,9 @@ const LAYOUTS = [
   ["messages", "Messages"],
 ] as const;
 
+/** A live run goes on with its playback, so it needs one next to the list too, also when it is over. */
+const isLive = computed(() => screen.value.is === "run" && screen.value.about.format === "Live");
+
 export function Layout() {
   return (
     <fieldset class="layout">
@@ -95,7 +99,7 @@ export function Layout() {
           type="button"
           aria-pressed={layout.value === value}
           onClick={() => {
-            if (value === "messages" && !play.value?.isLive) play.value?.stop();
+            if (value === "messages" && !isLive.value) play.value?.stop();
             layout.value = value;
           }}
         >
@@ -140,7 +144,7 @@ export function RunFacts({ about }: { about: About }) {
           <dd>
             {about.isExact ? "" : "About "}
             {about.events.toLocaleString("en")} in {duration(about.end)},{" "}
-            {about.format === "Live" ? "until now, from a core in this browser" : `read from ${about.format}`}
+            {about.place ? `until now, from a core ${about.place}` : `read from ${about.format}`}
           </dd>
         </dl>
         {!manifest && <p>There was no manifest.json that could be read, so it is not known what ran.</p>}

@@ -45,14 +45,19 @@ export const shown = computed(() =>
     : { lines: new Int32Array(), hidden: new Int32Array(), events: 0 },
 );
 
+/** If more can happen in the span that is shown. Nothing that a live run still does comes before what it did. */
+const isGrowing = computed(() => {
+  const now = screen.value;
+  return now.is === "run" && now.isLive === true && span.value.to >= spanOf(now.run).end;
+});
+
 /** What the network canvas plays: the lines of the list, so the filters count for both. */
 export const play = computed(() => {
   const now = screen.value;
   const before = lastPlay;
+  const isLive = isGrowing.value;
   lastPlay =
-    now.is === "run"
-      ? untracked(() => new Play(now.run, linesShown, startShown, { isLive: now.isLive === true, before }))
-      : undefined;
+    now.is === "run" ? untracked(() => new Play(now.run, linesShown, startShown, { isLive, before })) : undefined;
   return lastPlay;
 });
 /** That of the same run with fewer events, because a live one grows. */
@@ -137,13 +142,15 @@ export async function openDataset(dataset: Dataset): Promise<void> {
   }
 }
 
-/** Runs a scenario on a core in this page and shows it from its start. */
-export async function runScenario(name: string, scenario: string): Promise<void> {
+/** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. */
+export async function runScenario(name: string, load: () => string | Promise<string>): Promise<void> {
   close();
   const own = new Reader();
   reader = own;
   screen.value = { is: "reading", name };
   try {
+    const scenario = await load();
+    if (reader !== own) return;
     const core = await browserCore();
     if (reader !== own) return core.close();
     await own.begin();
@@ -201,7 +208,8 @@ function aboutLive(name: string, core: Live, { run }: Loaded, broken?: string): 
   if (core.dropped > 0)
     notes.push(`The core forgot ${core.dropped.toLocaleString("en")} events before they were read.`);
   const { end } = spanOf(run);
-  return { name, format: "Live", events: run.count, isExact: true, end, manifest: core.manifest, notes };
+  const { manifest, place } = core;
+  return { name, format: "Live", events: run.count, isExact: true, end, manifest, place, notes };
 }
 
 export async function openPart(about: About, part: Part): Promise<void> {
