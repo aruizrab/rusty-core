@@ -1447,14 +1447,14 @@ fn xnap_id() -> impl Strategy<Value = xnap::UeXnapId> {
     (any::<u32>(), 0..32_u32).prop_map(|(id, shift)| xnap::UeXnapId(id >> shift))
 }
 
-fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
-    let session = (
+fn xnap_session() -> impl Strategy<Value = xnap::SessionToSetUp> {
+    let parts = (
         session(),
         slice(),
         setup_request_transfer(),
         vec(flow(0), 0..=64),
     );
-    let session = session.prop_map(
+    parts.prop_map(
         |(session, slice, transfer, forwarding)| xnap::SessionToSetUp {
             session,
             slice,
@@ -1464,8 +1464,11 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
             flows: transfer.flows,
             forwarding,
         },
-    );
-    let algorithms = any::<[u16; 4]>().prop_map(
+    )
+}
+
+fn xnap_algorithms() -> impl Strategy<Value = ngap::UeSecurityCapabilities> {
+    any::<[u16; 4]>().prop_map(
         |[
             nr_encryption,
             nr_integrity,
@@ -1479,10 +1482,27 @@ fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
                 eutra_integrity,
             }
         },
-    );
+    )
+}
+
+fn xnap_forwarding() -> impl Strategy<Value = xnap::Forwarding> {
+    (vec(flow(0), 1..=64), of(tunnel()))
+        .prop_map(|(flows, downlink)| xnap::Forwarding { flows, downlink })
+}
+
+fn xnap_failed_flows() -> impl Strategy<Value = Vec<(Qfi, Option<xnap::Cause>)>> {
+    vec((flow(0), of(xnap_cause())), 0..=64)
+}
+
+fn xnap_refused() -> impl Strategy<Value = xnap::RefusedSession> {
+    (session(), of(xnap_cause()))
+        .prop_map(|(session, cause)| xnap::RefusedSession { session, cause })
+}
+
+fn xnap_context() -> impl Strategy<Value = xnap::UeContext> {
     let key = (any::<[u8; 32]>(), 0..8_u8);
-    let phone = (ue_ids(), tunnel(), algorithms, key, ngap_ambr());
-    (phone, vec(session, 1..8), nas_octets()).prop_map(
+    let phone = (ue_ids(), tunnel(), xnap_algorithms(), key, ngap_ambr());
+    (phone, vec(xnap_session(), 1..8), nas_octets()).prop_map(
         |(((amf_ue_id, _), amf, security_capabilities, (key, count), ambr), sessions, rrc)| {
             xnap::UeContext {
                 amf_ue_id,
@@ -1517,13 +1537,11 @@ fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
             }
             .into()
         });
-    let forwarding = (vec(flow(0), 1..=64), of(tunnel()))
-        .prop_map(|(flows, downlink)| xnap::Forwarding { flows, downlink });
     let admitted = (
         session(),
         vec(flow(0), 1..=64),
-        vec((flow(0), of(xnap_cause())), 0..=64),
-        of(forwarding),
+        xnap_failed_flows(),
+        of(xnap_forwarding()),
     )
         .prop_map(
             |(session, flows, failed_flows, forwarding)| xnap::AdmittedSession {
@@ -1533,12 +1551,10 @@ fn xnap_handover() -> impl Strategy<Value = xnap::Message> {
                 forwarding,
             },
         );
-    let refused = (session(), of(xnap_cause()))
-        .prop_map(|(session, cause)| xnap::RefusedSession { session, cause });
     let acknowledge = (
         (xnap_id(), xnap_id()),
         vec(admitted, 1..8),
-        of(vec(refused, 1..=256)),
+        of(vec(xnap_refused(), 1..=256)),
         nas_octets(),
         of(diagnostics()),
     )
@@ -1628,6 +1644,269 @@ fn xnap_refusal() -> impl Strategy<Value = xnap::Message> {
     )
 }
 
+fn xnap_added() -> impl Strategy<Value = xnap::AddedSession> {
+    let parts = (
+        session(),
+        tunnel(),
+        of(xnap_forwarding()),
+        xnap_failed_flows(),
+    );
+    parts.prop_map(
+        |(session, downlink, forwarding, failed_flows)| xnap::AddedSession {
+            session,
+            downlink,
+            forwarding,
+            failed_flows,
+        },
+    )
+}
+
+fn xnap_addition() -> impl Strategy<Value = xnap::Message> {
+    let sessions = vec(xnap_session().prop_map(xnap::SessionToAdd), 1..8);
+    let key = any::<[u8; 32]>().prop_map(ngap::KGnb::from_bytes);
+    let bearers = vec(1..=32_u8, 1..=32).prop_map(xnap::Bearers);
+    let phone = (xnap_id(), xnap_algorithms(), key, ngap_ambr());
+    let request = (phone, sessions, nas_octets(), bearers).prop_map(
+        |((first_id, algorithms, key, ambr), sessions, container, bearers)| {
+            xnap::SNodeAdditionRequest {
+                first_id,
+                algorithms: xnap::Algorithms(algorithms),
+                key,
+                ambr,
+                sessions,
+                container: container.into(),
+                bearers,
+            }
+            .into()
+        },
+    );
+    let acknowledge = (
+        (xnap_id(), xnap_id()),
+        vec(xnap_added(), 1..8),
+        of(vec(xnap_refused(), 1..=256)),
+        nas_octets(),
+        of(diagnostics()),
+    )
+        .prop_map(
+            |((first_id, second_id), added, not_added, container, diagnostics)| {
+                xnap::SNodeAdditionRequestAcknowledge {
+                    first_id,
+                    second_id,
+                    added: Some(added),
+                    not_added: not_added.map(xnap::NotAdded),
+                    container: container.into(),
+                    diagnostics,
+                }
+                .into()
+            },
+        );
+    prop_oneof![request, acknowledge]
+}
+
+fn xnap_modification() -> impl Strategy<Value = xnap::Message> {
+    let to_change = (
+        session(),
+        of(tunnel()),
+        setup_request_transfer(),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(session, uplink, transfer, has_flows)| xnap::SessionToChange {
+                session,
+                ambr: transfer.ambr,
+                uplink,
+                flows: if has_flows {
+                    transfer.flows
+                } else {
+                    Vec::new()
+                },
+            },
+        );
+    let change = (
+        of(any::<[u8; 32]>().prop_map(ngap::KGnb::from_bytes)),
+        of(ngap_ambr()),
+        vec(xnap_session().prop_map(xnap::SessionToAdd), 0..4),
+        vec(to_change, 0..4),
+        vec(xnap_refused(), 0..=256),
+    )
+        .prop_map(
+            |(key, ambr, to_add, to_change, to_release)| xnap::PhoneChange {
+                key,
+                ambr,
+                to_add,
+                to_change,
+                to_release,
+            },
+        );
+    let ids = || (xnap_id(), xnap_id());
+    let request =
+        (ids(), xnap_cause(), of(change)).prop_map(|((first_id, second_id), cause, change)| {
+            xnap::SNodeModificationRequest {
+                first_id,
+                second_id,
+                cause: Some(cause),
+                change,
+            }
+            .into()
+        });
+    let sessions = || vec(session(), 0..=256);
+    let changed =
+        (vec(xnap_added(), 0..4), sessions(), sessions()).prop_map(|(added, changed, released)| {
+            xnap::Changed {
+                added,
+                changed,
+                released,
+            }
+        });
+    let acknowledge = (
+        ids(),
+        of(changed),
+        of(sessions()),
+        of(nas_octets()),
+        of(diagnostics()),
+    )
+        .prop_map(
+            |((first_id, second_id), changed, not_changed, container, diagnostics)| {
+                xnap::SNodeModificationRequestAcknowledge {
+                    first_id,
+                    second_id,
+                    changed,
+                    not_changed: not_changed.map(xnap::NotChanged),
+                    container: container.map(Into::into),
+                    diagnostics,
+                }
+                .into()
+            },
+        );
+    prop_oneof![request, acknowledge]
+}
+
+/// What refuses or confirms something about a phone with two gNBs.
+fn xnap_answer_of_two() -> impl Strategy<Value = xnap::Message> {
+    let parts = (xnap_id(), xnap_id(), of(xnap_cause()), of(diagnostics()));
+    (parts, 0..3_u8).prop_map(|((first_id, second_id, cause, diagnostics), kind)| {
+        if cause.is_none() {
+            return match kind {
+                0 => xnap::SNodeModificationConfirm {
+                    first_id,
+                    second_id,
+                    diagnostics,
+                }
+                .into(),
+                1 => xnap::SNodeReleaseConfirm {
+                    first_id,
+                    second_id,
+                    diagnostics,
+                }
+                .into(),
+                _ => xnap::SNodeChangeConfirm {
+                    first_id,
+                    second_id,
+                    diagnostics,
+                }
+                .into(),
+            };
+        }
+        match kind {
+            0 => xnap::SNodeModificationRequestReject {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into(),
+            1 => xnap::SNodeModificationRefuse {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into(),
+            _ => xnap::SNodeChangeRefuse {
+                first_id,
+                second_id,
+                cause,
+                diagnostics,
+            }
+            .into(),
+        }
+    })
+}
+
+/// What starts something about a phone with two gNBs, and is small.
+fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
+    let ids = (xnap_id(), xnap_id(), any::<bool>());
+    let target = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
+    let released = of(vec(session(), 1..=256));
+    let parts = (ids, xnap_cause(), target, released, nas_octets());
+    (parts, 0..7_u8).prop_map(
+        |(((first_id, second_id, is_known), reason, target, released, octets), kind)| {
+            let known = is_known.then_some(second_id);
+            let cause = Some(reason);
+            match kind {
+                0 => xnap::SNodeAdditionRequestReject {
+                    first_id,
+                    second_id,
+                    cause,
+                    diagnostics: None,
+                }
+                .into(),
+                1 => xnap::SNodeReleaseRequest {
+                    first_id,
+                    second_id: known,
+                    cause,
+                }
+                .into(),
+                2 => xnap::SNodeReleaseRequestAcknowledge {
+                    first_id,
+                    second_id: known,
+                    diagnostics: None,
+                }
+                .into(),
+                3 => xnap::SNodeReleaseRequired {
+                    first_id,
+                    second_id,
+                    cause,
+                }
+                .into(),
+                4 => xnap::SNodeModificationRequired {
+                    first_id,
+                    second_id,
+                    cause,
+                    released: released.map(xnap::ReleasedSessions),
+                }
+                .into(),
+                5 => xnap::SNodeChangeRequired {
+                    first_id,
+                    second_id,
+                    target: xnap::Sender(target),
+                    cause,
+                    container: octets.into(),
+                }
+                .into(),
+                _ => xnap::SNodeReconfigurationComplete {
+                    first_id,
+                    second_id,
+                    outcome: Some(if is_known {
+                        xnap::Outcome::Rejected(reason)
+                    } else {
+                        xnap::Outcome::Applied(released.map(|_| octets.into()))
+                    }),
+                }
+                .into(),
+            }
+        },
+    )
+}
+
 pub(crate) fn xnap_message() -> impl Strategy<Value = xnap::Message> {
-    prop_oneof![xnap_handover(), xnap_setup(), xnap_refusal()]
+    prop_oneof![
+        xnap_handover(),
+        xnap_setup(),
+        xnap_refusal(),
+        xnap_addition(),
+        xnap_modification(),
+        xnap_answer_of_two(),
+        xnap_rest_of_two()
+    ]
 }

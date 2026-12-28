@@ -376,7 +376,10 @@ fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
 }
 
 /// Reads `QosFlowLevelQosParameters`.
-fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<(FiveQi, Arp)> {
+pub(crate) fn read_treatment(
+    from: &mut Decoder<'_>,
+    priorities: PriorityRange,
+) -> Read<(FiveQi, Arp)> {
     from.sequence(|from, [has_rates, reflective, more_likely]| {
         let five_qi = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
@@ -409,7 +412,7 @@ impl QosFlow {
         self.write_fields(priorities, to)
     }
 
-    fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
+    pub(crate) fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         self.id.write(to)?;
         begin_sequence(to, [false; 3]);
         to.index(0, 3, false);
