@@ -36,7 +36,8 @@ use rusty_core_upf as upf;
 
 use crate::sim::name;
 
-/// One line, or `None` if the event says nothing that another one does not.
+/// One line, or `None` if the event says nothing that another one does not. [`is_described`] has to
+/// know which these are.
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
@@ -77,6 +78,19 @@ pub(crate) fn describe(
             return None;
         }
     })
+}
+
+/// Whether [`describe`] has something to say about an event. It is much faster, and has to name the
+/// same events.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn is_described(kind: &EventKind<'_, Message, Timer, Event>) -> bool {
+    !matches!(
+        kind,
+        EventKind::Input(_)
+            | EventKind::TimerSet { .. }
+            | EventKind::TimerCancelled { .. }
+            | EventKind::Reported(Event::Measured(_) | Event::Phone(ue::Event::Measured { .. }))
+    )
 }
 
 /// Right after the message that it is about has been shown.
@@ -1182,10 +1196,40 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 #[cfg(test)]
 mod tests {
     use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_node::{Observer, RunEvent, Time};
+    use rusty_core_scenario::Scenario;
+    use rusty_core_setup::{AnyNode, Simulation};
     use rusty_core_types::Qfi;
     use rusty_core_ue::{Event, SessionEnd, SessionFailure};
 
     use super::*;
+
+    /// How many events have a description, and how many do not.
+    #[derive(Default)]
+    struct Described([u32; 2]);
+
+    impl Observer<AnyNode> for Described {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, crate::describe::Event>) {
+            let text = describe(&event.kind, &BTreeMap::new(), &[]);
+            let is_described = is_described(&event.kind);
+            assert_eq!(is_described, text.is_some(), "{text:?}");
+            self.0[usize::from(is_described)] += 1;
+        }
+    }
+
+    #[test]
+    fn it_is_known_without_a_description_whether_there_is_one() {
+        let mut described = Described::default();
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scenarios");
+        for file in std::fs::read_dir(directory).unwrap() {
+            let yaml = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let scenario = Scenario::parse(&yaml).unwrap();
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::from_nanos(20_000_000_000);
+            simulation.sim.run_until(end, &mut described);
+        }
+        assert!(described.0.iter().all(|&count| count > 100));
+    }
 
     /// No scenario leads to some of these.
     #[test]

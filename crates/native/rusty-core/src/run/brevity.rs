@@ -8,7 +8,7 @@ use rusty_core_node::{NodeId, RunEvent, Time};
 use rusty_core_setup::{Event, LiveCore, Message, Timer};
 
 use super::randomness::System;
-use crate::describe::describe;
+use crate::describe::{describe, is_described};
 use crate::sim::{Printer, name};
 
 /// How many lines in a second can be from each [`Source`].
@@ -54,9 +54,9 @@ impl<'a, W: Write> Brief<'a, W> {
 
     pub(super) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.pass(event.time);
-        let Some(text) = describe(&event.kind, self.names, &[]) else {
+        if !is_described(&event.kind) {
             return;
-        };
+        }
         let source = if self.names.contains_key(&event.node) {
             Source::Function(event.node)
         } else if LiveCore::<System>::n2_connection(event.node).is_some() {
@@ -64,7 +64,11 @@ impl<'a, W: Write> Brief<'a, W> {
         } else {
             Source::Senders
         };
-        if self.has_room(source) {
+        // With much traffic, most lines are not printed, and finding the words takes longer than
+        // forwarding the packet.
+        if self.has_room(source)
+            && let Some(text) = describe(&event.kind, self.names, &[])
+        {
             let name = name(self.names, event.node);
             self.printer.note(&name, &text, event.time);
         }
