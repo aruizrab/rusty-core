@@ -8,6 +8,7 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.

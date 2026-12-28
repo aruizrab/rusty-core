@@ -1,3 +1,4 @@
+import type { Capture, Messages } from "./capture.ts";
 import type { Dataset } from "./files.ts";
 import type { Appended } from "./live.ts";
 import type { About, Loaded, Part } from "./load.ts";
@@ -63,6 +64,11 @@ export class Reader {
 
   content(place: number): Promise<Content> {
     return this.#ask({ do: "content", place }) as Promise<Content>;
+  }
+
+  /** Messages as a file for Wireshark. */
+  capture(messages: Messages): Promise<Capture> {
+    return this.#ask({ do: "capture", messages }) as Promise<Capture>;
   }
 
   close(): void {

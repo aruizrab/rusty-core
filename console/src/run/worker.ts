@@ -1,5 +1,6 @@
 // The worker that reads the files. The columns of a run go to the page, which filters them faster
 // than it could ask for them. The files stay here.
+import { type Capture, capture, type Messages } from "./capture.ts";
 import type { Dataset } from "./files.ts";
 import { type Appended, LiveSource } from "./live.ts";
 import { type About, type Loaded, load, messageOf, open, type Part } from "./load.ts";
@@ -12,8 +13,9 @@ export type Request = { number: number } & (
   | { do: "append"; answer: Uint8Array }
   | { do: "finish" }
   | { do: "content"; place: number }
+  | { do: "capture"; messages: Messages }
 );
-export type Result = About | Loaded | Content | Appended | null;
+export type Result = About | Loaded | Content | Capture | Appended | null;
 export type Answer = { number: number } & ({ progress: number } | { result: Result } | { error: string });
 
 const answer = (message: Answer, transfer: Transferable[] = []) => postMessage(message, { transfer });
@@ -49,6 +51,8 @@ addEventListener("message", async ({ data: request }: MessageEvent<Request>) => 
         { number, result },
         columns.map((column) => column.buffer as ArrayBuffer),
       );
+    } else if (request.do === "capture") {
+      answer({ number, result: await capture(source, request.messages) });
     } else {
       answer({ number, result: await source.content(request.place) });
     }
