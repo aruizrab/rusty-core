@@ -385,6 +385,9 @@ another one. This is what happens to phones:
   others wait until they are told to `register`. One that [moves](#movement) also tries again as soon as it uses a
   gNB in another tracking area. With `requested_slices`, it can come back to the area without its slices and be rejected
   there again, and without, it [keeps away](#quiet-phones).
+- A phone with `requested_slices` that was rejected and is told to `register` before the 12 minutes are over may not ask
+  for the slices that it was refused (TS 24.501 §5.5.1.2.5). It gets its default slice, and nothing tells the core that
+  it wants others. It asks for them again in another tracking area, or after it left the network.
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
 
