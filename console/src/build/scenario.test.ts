@@ -5,18 +5,22 @@ import {
   addGnb,
   addGroup,
   addPhone,
+  addStep,
   begin,
   changed,
   connect,
   disconnect,
   EMPTY,
+  endAt,
   move,
   Refusal,
   read,
   redone,
   remove,
+  removeStep,
   rename,
   resize,
+  retime,
   textOf,
   undone,
 } from "./scenario.ts";
@@ -252,6 +256,31 @@ describe("a scenario that people build", () => {
     assert.equal(read(resize(near, "bus", 2)).pieces.length, 4);
     assert.throws(() => resize(near, "bus", 4), Refusal);
     assert.match(rename(SMALL, "bus", "bus-1"), /who: bus-1-3/);
+  });
+
+  it("says what phones do, and when", () => {
+    const { steps, end } = read(SMALL);
+    assert.deepEqual(
+      steps.map(({ name }) => name),
+      ["start", "board", "third"],
+    );
+    assert.equal(end, "");
+    const more = addStep(SMALL, "anna", "open_session");
+    assert.deepEqual(changes(SMALL, more), ["+  anna-connects: {at: 2s, who: anna, do: open_session}"]);
+    assert.match(addStep(more, "anna", "open_session"), /anna-connects-2: {at: 3s, /);
+    // The phones of this one register from the first second to the sixth.
+    const { text, name } = addGroup(EMPTY.replace("gnbs: {}", "gnbs: {east: {}}"), ["east"], 3);
+    assert.match(addStep(text, name, "ping"), /group-1-pings: {at: 7s, who: group-1, do: ping}/);
+    assert.throws(() => addStep(SMALL, "west", "ping"), Refusal);
+
+    const at = (typed: string) => read(retime(SMALL, "start", typed)).steps.find((one) => one.name === "start")?.at;
+    assert.deepEqual(["7", "1500ms", "2 min"].map(at), ["7s", "1500ms", "2min"]);
+    for (const typed of ["", "1.5s", "-1s", "soon"]) assert.throws(() => at(typed), Refusal, typed);
+    assert.deepEqual(read(retime(SMALL, "start", "1min")).steps.at(-1)?.name, "start");
+    assert.deepEqual(changes(SMALL, removeStep(SMALL, "board")), ["-  board: {at: 1s, who: bus, do: register}"]);
+    assert.throws(() => removeStep(SMALL, "none"), Refusal);
+    assert.deepEqual(changes(EMPTY, endAt(EMPTY, "2min")), ["-  at: 30s", "+  at: 2min"]);
+    assert.equal(read(endAt(SMALL, "9")).end, "9s");
   });
 
   it("knows the functions of the core", () => {

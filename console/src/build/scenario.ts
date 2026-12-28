@@ -36,6 +36,26 @@ export interface Position {
   readonly y: number;
 }
 
+/** What a phone or group does at some time. */
+export interface Step {
+  readonly name: string;
+  readonly who: string;
+  /** As in the file, such as `2s`. */
+  readonly at: string;
+  readonly does: string;
+}
+
+/** What the canvas offers phones and groups, with the end of the name that such a step gets. */
+const ACTIONS = {
+  register: "registers",
+  open_session: "connects",
+  ping: "pings",
+  close_session: "disconnects",
+  deregister: "leaves",
+  switch_off: "switches-off",
+} as const;
+export type Action = keyof typeof ACTIONS;
+
 /** A change that is not possible, in words for people. */
 export class Refusal extends Error {}
 
@@ -72,6 +92,10 @@ export interface Content {
   readonly pieces: Piece[];
   /** If the phones hear the gNBs by where these are, and not by what the file connects. */
   readonly hasRadio: boolean;
+  /** What single phones and whole groups do, one after the other. */
+  readonly steps: Step[];
+  /** When the run ends, as in the file. */
+  readonly end: string;
   /** The functions of the core, and the data network behind it. */
   readonly core: string[];
   /** The piece that a line is about, counted from 1 as in the errors of the core. A step is about who does it. */
@@ -88,6 +112,13 @@ export function read(text: string): Content {
   return {
     pieces,
     hasRadio: file.has("radio"),
+    steps: entries(file, "timeline")
+      .flatMap(([name, node]) => {
+        const [who, at, does] = [wordOf(node, "who"), wordOf(node, "at"), wordOf(node, "do")];
+        return who === undefined ? [] : [{ name, who, at: at ?? "", does: does ?? "" }];
+      })
+      .sort((a, b) => secondsOf(a.at) - secondsOf(b.at)),
+    end: wordOf(file.get("stop", true), "at") ?? "",
     core: ["ausf", "udm", "amf", "smf", "upf", "internet", ...extra],
     pieceAt(line) {
       const isHere = ([, node, key]: Entry) => line >= lineOf(key.range?.[0]) && line <= lineOf(endOf(node ?? key));
@@ -245,6 +276,40 @@ export function remove(text: string, name: string): string {
   });
 }
 
+/** Lets a phone or all phones of a group do something, a second after the last thing that they do. */
+export function addStep(text: string, who: string, does: Action): string {
+  return edit(text, (file) => {
+    const { kind } = find(file, who);
+    if (kind === "gnbs") throw new Refusal("Only phones and groups do this.");
+    const ends = entries(file, "timeline")
+      .filter(([, node]) => wordOf(node, "who") === who)
+      .map(([, node]) => secondsOf(wordOf(node, "at")) + secondsOf(wordOf(node, "over")));
+    const last = Math.max(-1, ...ends);
+    putStep(file, who, does, { at: `${Math.floor(last) + 1}s` });
+  });
+}
+
+export function removeStep(text: string, step: string): string {
+  return edit(text, (file) => {
+    stepIn(file, step);
+    take(file, "timeline", step);
+  });
+}
+
+/** Changes when a step begins. */
+export function retime(text: string, step: string, at: string): string {
+  return edit(text, (file) => setWord(stepIn(file, step), "at", timeIn(at)));
+}
+
+/** Changes when the run ends. */
+export function endAt(text: string, at: string): string {
+  return edit(text, (file) => {
+    const stop = file.get("stop", true);
+    if (isMap(stop)) setWord(stop, "at", timeIn(at));
+    else file.set(plain("stop"), map({ at: plain(timeIn(at)) }));
+  });
+}
+
 /** What a file was and is, one text after the other, to go back and forth between them. */
 export interface History {
   readonly texts: readonly string[];
@@ -381,25 +446,39 @@ function freeSupi(file: Document, count: number): string {
 
 /** Without a step, phones stay off. Those of a group come one after the other, if the run is long enough for that. */
 function addStart(file: Document, name: string, count: number): void {
+  const isLong = secondsOf(wordOf(file.get("stop", true), "at")) >= 10;
+  putStep(file, name, "register", { at: isLong ? "1s" : "0s", ...(isLong && count > 1 && { over: "5s" }) });
+}
+
+function putStep(file: Document, who: string, does: Action, { at, over }: { at: string; over?: string }): void {
   const steps = new Set(entries(file, "timeline").map(([step]) => step));
   // The name of a step can be as long as that of a phone.
-  let step = `${name}-registers`.slice(-63);
-  for (let number = 2; steps.has(step); number++) step = `${name}-registers-${number}`.slice(-63);
-  const isLong = secondsOf(wordOf(file.get("stop", true), "at")) >= 10;
-  const what = map({
-    at: plain(isLong ? "1s" : "0s"),
-    who: plain(name),
-    do: plain("register"),
-    ...(isLong && count > 1 && { over: plain("5s") }),
-  });
+  const start = `${who}-${ACTIONS[does]}`;
+  let step = start.slice(-63);
+  for (let number = 2; steps.has(step); number++) step = `${start}-${number}`.slice(-63);
+  const what = map({ at: plain(at), who: plain(who), do: plain(does), ...(over && { over: plain(over) }) });
   what.flow = true;
   add(file, "timeline", step, what);
 }
 
+function stepIn(file: Document, name: string): YAMLMap {
+  const [, node] = entries(file, "timeline").find(([step]) => step === name) ?? [];
+  if (!node) throw new Refusal(`No step is called ${name}.`);
+  return node;
+}
+
+/** A time as the core reads it. Somebody who types only a number means seconds. */
+function timeIn(typed: string): string {
+  const time = /^\d+$/.test(typed) ? `${typed}s` : typed.replaceAll(" ", "");
+  if (!TIME.test(time)) throw new Refusal("A time is a whole number with ms, s, min or h, such as 1500ms.");
+  return time;
+}
+
+const TIME = /^(\d+)(ns|us|ms|s|min|h)$/;
 const UNITS: Record<string, number> = { ns: 1e-9, us: 1e-6, ms: 1e-3, s: 1, min: 60, h: 3600 };
 
 function secondsOf(time: string | undefined): number {
-  const [, digits, unit] = time?.match(/^(\d+)(ns|us|ms|s|min|h)$/) ?? [];
+  const [, digits, unit] = time?.match(TIME) ?? [];
   return Number(digits ?? 0) * (UNITS[unit ?? ""] ?? 0);
 }
 
