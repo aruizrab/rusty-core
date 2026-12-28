@@ -32,6 +32,9 @@ A run fails if, at the end:
 With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
 succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
 
+A recording says in [`validation.json`](datasets.md#is-the-dataset-valid) whether the dataset is valid, which
+is more than whether the run failed.
+
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
 registration fails, the phone tries again by itself like a real one, for example ten
@@ -101,6 +104,8 @@ rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml s
 It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`:
 what `sim` says at the end, and the checksum of the recording. The last line says how many succeeded, and how fast that
 was. If any failed, the exit code is 1.
+With `--record`, one more line names the [invalid datasets](datasets.md#is-the-dataset-valid), if there are any.
+The exit code does not depend on them.
 
 - **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
   recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,
@@ -125,6 +130,7 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `name` | The name of the run and its directory |
 | `scenario`, `seed`, `version` | As in the [manifest](datasets.md#repeat-a-run) |
 | `succeeded` | Whether it ended as it should |
+| `valid` | Whether the [dataset is valid](datasets.md#is-the-dataset-valid) |
 | `result` | The text that `batch` prints about it |
 | `sha256` | The checksum of the recording |
 | `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
@@ -265,8 +271,9 @@ network:
   plmn: 999-70
   slices: ["1"]
   upfs:
-    central: {servers: [internet]}
+    central: {servers: [internet], weight: 3}
     edge: {gnbs: [west], servers: [cache, internet], upfs: [central]}
+    spare: {servers: [internet], weight: 0}
   servers:
     cache: {}
 ```
@@ -276,25 +283,41 @@ network:
 | `gnbs` | The gNBs that it reaches (N3) | All |
 | `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
 | `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
+| `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
+| `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
 
 A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
 
-- **The core chooses the UPF when a data session opens.** It takes the nearest one, which is the one that reaches the
-  fewest gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first
-  name wins. It takes a UPF that the SMF cannot use, for example because it does not answer, only if there is no other.
-  The core does not know which server a phone is going to use, so give a UPF near the phones all that they need.
+- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach the gNB of the
+  phone and a server, serve the slice, work, and have an address left. It takes the nearest one, which is the one that
+  reaches the fewest gNBs.
+  Equally near ones share the data sessions by `weight`: the next one goes where, counted with it, there are the fewest open
+  ones of the slice for the weight, and to the first name if that is equal. So with the same weights, they take turns.
+- **The core chooses once for each data session.** If the UPF does not answer then, or has just lost its state, the core
+  refuses the data session and does not try another UPF
+  ([#868](https://github.com/aruizrab/rusty-core/issues/868)). Later ones go to others once the core has noticed.
+- **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
+  `nearest`.
+- **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
+- **If no UPF is left, the core refuses the data session.** That also happens in a slice that no UPF near the phone serves,
+  which `validate` does not report if the slice has a UPF elsewhere.
+- **The events say what was chosen and why.** In a scenario with more than one UPF, the SMF reports `UpfChosen` with a
+  `reason`, such as `Nearest` or `OnlyOneWorking`, or `NoUpf`. [Events](datasets.md#events) lists them.
+- **The core does not know which server a phone is going to use**, so give a UPF near the phones all that they need.
 - **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
   `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
   if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
-  packets with the reason `NoRoute`.
+  packets with the reason `NoRoute`. It also goes by the slice if the [group](#groups) has the key `slice`. The core
+  decides on the slice of other phones during the run, so only `sim` finds out that no UPF near them serves it.
 - **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
   ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
-- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. If the slices times the UPFs are at
-  most 16, that is 524,286 in each slice, and half as many each time that this product doubles. With 256 UPFs, it is
-  32,766 with one slice and 2,046 with 16. More data sessions are refused.
+- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. Count the slices of
+  each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
+  as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
+  sessions go to other UPFs, or are refused if none is left.
 - **The core does not send packets from one UPF to another yet**
   ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
   a gNB that would need it to get to a server.

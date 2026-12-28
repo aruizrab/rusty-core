@@ -143,6 +143,11 @@ impl Observer<AnyNode> for Watch<'_> {
         if events.problem.is_some() {
             return;
         }
+        // Nobody can read any, so they are only counted.
+        if events.max_octets == 0 {
+            events.dropped += 1;
+            return;
+        }
         match events.rows.next(event, &events.names) {
             Ok(row) => {
                 let row = row.into();

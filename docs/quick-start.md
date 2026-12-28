@@ -63,6 +63,7 @@ The ping takes no time because nothing in this network is slow, until you
 | `n1-decrypted.pcapng` | A copy of N1 without encryption, because this scenario asks for it |
 | `events.parquet` | Everything that happened, as a table. A scenario can [ask for JSONL](datasets.md#events) too, or instead |
 | `metrics.txt` | What was measured every second, for Prometheus |
+| `validation.json` | Whether the dataset is [valid](datasets.md#is-the-dataset-valid), and why not |
 | `scenario.yaml`, `manifest.json` | What ran, and a checksum of each file |
 | `keys.json` | The test keys of the phone, because this scenario exports them |
 | `host.json` | When and on what kind of machine it ran |

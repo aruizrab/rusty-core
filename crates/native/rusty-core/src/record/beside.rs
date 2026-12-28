@@ -306,7 +306,7 @@ mod tests {
                     .run_until(seconds(second), &mut recording.observer());
                 recording.flush();
             }
-            let checksum = recording.finish().unwrap();
+            let checksum = recording.finish(None).unwrap().checksum;
             fs::remove_dir_all(directory).unwrap();
             checksum
         };
@@ -340,7 +340,7 @@ mod tests {
         simulation
             .sim
             .run_until(seconds(10), &mut recording.observer());
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
 
         let gap = directory("gap");
         let (mut simulation, mut recording) = start(&gap, Some(Queue::live(true)));
@@ -368,7 +368,7 @@ mod tests {
         simulation
             .sim
             .run_until(seconds(10), &mut recording.observer());
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
 
         let read = |directory: &Path, name| fs::read(directory.join(name)).unwrap();
         let manifest: Value = serde_json::from_slice(&read(&gap, "manifest.json")).unwrap();
@@ -422,7 +422,7 @@ mod tests {
             Item::Missing(_) => false,
         };
         assert!(waits.clone().all(is_measured));
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -456,7 +456,7 @@ mod tests {
         simulation
             .sim
             .run_until(seconds(5), &mut recording.observer());
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
         let whole = rows(&whole);
         let whole: std::collections::HashSet<_> = whole.lines().collect();
         for after in 100..130 {
@@ -474,7 +474,7 @@ mod tests {
                 .sim
                 .run_until(seconds(5), &mut (catches_up, recording.observer()));
             assert!(recording.has_gaps);
-            recording.finish().unwrap();
+            recording.finish(None).unwrap();
             let rows = rows(&gap);
             assert!(rows.lines().count() > 100);
             let wrong = rows.lines().find(|row| !whole.contains(row));
@@ -492,7 +492,7 @@ mod tests {
         simulation
             .sim
             .run_until(seconds(4), &mut (&mut count, recording.observer()));
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
         let manifest = fs::read(directory.join("manifest.json")).unwrap();
         let manifest: Value = serde_json::from_slice(&manifest).unwrap();
         assert_eq!(manifest["missing"][0]["events"], count.others);
@@ -509,7 +509,7 @@ mod tests {
             .sim
             .run_until(Time::ZERO, &mut recording.observer());
         assert!(beside(&mut recording).octets < OCTETS);
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -523,7 +523,7 @@ mod tests {
             .sim
             .run_until(seconds(10), &mut recording.observer());
         assert!(!recording.has_gaps);
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
         let manifest = fs::read(whole.join("manifest.json")).unwrap();
         let manifest: Value = serde_json::from_slice(&manifest).unwrap();
         assert_eq!(manifest.get("missing"), None);
@@ -544,7 +544,7 @@ mod tests {
         simulation
             .sim
             .run_until(seconds(1), &mut recording.observer());
-        recording.finish().unwrap();
+        recording.finish(None).unwrap();
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -557,7 +557,7 @@ mod tests {
         simulation
             .sim
             .run_until(seconds(1), &mut recording.observer());
-        recording.finish().unwrap_err();
+        recording.finish(None).map(|_| ()).unwrap_err();
     }
 
     #[test]
