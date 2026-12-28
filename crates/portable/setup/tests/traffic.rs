@@ -249,3 +249,20 @@ fn a_phone_that_leaves_before_it_opens_its_session_has_none() {
     assert_eq!(opens("cameras-2"), [2500]);
     assert_eq!(opens("cameras-3"), [2000]);
 }
+
+/// Nobody can say what a phone gets that misbehaves, no matter whether it began before its
+/// traffic. After its next registration it is like others, unless traffic was under way.
+#[test]
+fn traffic_of_phones_that_misbehave_is_not_checked() {
+    let steps = "timeline:
+  before: {at: 1500ms, who: cameras-1, do: replay, every: 200ms, times: 7}
+  after: {at: 2500ms, who: cameras-2, do: replay, every: 200ms, times: 7}
+  in-time: {at: 1500ms, who: cameras-3, do: replay}
+  in-time-again: {at: 1700ms, who: cameras-3, do: register}
+";
+    let scenario = Scenario::parse(&edited(&[("timeline:\n", steps)])).unwrap();
+    let simulation = Simulation::new(&scenario).unwrap();
+    let uncounted = simulation.uncounted_traffic.iter();
+    let uncounted: Vec<_> = uncounted.map(|id| &simulation.names[id]).collect();
+    assert_eq!(uncounted, ["cameras-1", "cameras-2"]);
+}
