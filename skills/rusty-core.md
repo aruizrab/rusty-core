@@ -59,6 +59,10 @@ If it is not installed, take the first of these that works here:
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
 3. **From source**, on other systems too: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
+
+These stay in your working directory. Only if the user wants `rusty-core` as a command in every terminal, use the install script of that
+version, which changes their home directory. Save `https://raw.githubusercontent.com/aruizrab/rusty-core/v{version}/install.sh`, read it, and
+run `sh install.sh --version v{version} --verify`. `references/docs/install.md` says what it changes and checks.
 {end}
 
 Nothing here needs root, so never use it to install or simulate. Only `run`, with radios outside, can need one extra right.
@@ -181,7 +185,7 @@ Say which run, seed and version an answer comes from, and show the query.
 ## Where to look
 
 Search first, because some of these files are long: `grep -rniE 'handover|xn' references/docs/*.md`.
-The documents write `cargo run --` for a clone. With an installed program, that is `rusty-core`, and `scenarios/` is `references/scenarios/`.
+In the documents, `scenarios/` is `references/scenarios/`, and `./rusty-core` in the quick start is `rusty-core`.
 
 | Question | File in `references/` |
 |---|---|
