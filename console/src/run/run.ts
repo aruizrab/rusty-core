@@ -24,6 +24,7 @@ export const KINDS = [
   "reported",
   "fault",
   "measured",
+  "step",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;

@@ -21,6 +21,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
+use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{Antenna, Event, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -35,7 +36,7 @@ use crate::sctp::Stream;
 pub(crate) const SCHEMA: u32 = 2;
 
 /// Everything that [`Row::kind`] can be.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 11] = [
     "started",
     "sent",
     "received",
@@ -45,6 +46,7 @@ pub const KINDS: [&str; 10] = [
     "timer_expired",
     "reported",
     "fault",
+    "step",
     "measured",
 ];
 
@@ -103,8 +105,8 @@ type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 /// because rows say what earlier events led to them.
 #[derive(Clone)]
 pub struct Rows {
-    /// The names of the faults of the scenario. Events have the place in this list.
-    faults: Vec<String>,
+    /// The steps of the scenario. Events have the place in this list.
+    steps: Vec<NamedStep>,
     /// Those of the gNBs, if the scenario says where they are.
     antennas: BTreeMap<NodeId, Antenna>,
     labels: Labels,
@@ -114,12 +116,12 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// `faults` has the names of the faults, each at the place of its number, and `antennas` those of
+    /// `steps` has those of the scenario, each at the place of its number, and `antennas` those of
     /// the gNBs that have a place.
     #[must_use]
-    pub const fn new(faults: Vec<String>, antennas: BTreeMap<NodeId, Antenna>) -> Self {
+    pub const fn new(steps: Vec<NamedStep>, antennas: BTreeMap<NodeId, Antenna>) -> Self {
         Self {
-            faults,
+            steps,
             antennas,
             labels: Labels::new(),
             under_way: BTreeMap::new(),
@@ -149,7 +151,7 @@ impl Rows {
     ) -> io::Result<Row<'a>> {
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, self)?;
-        row.label = self.labels.next(event);
+        row.label = self.labels.next(event, &self.steps);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
@@ -295,15 +297,20 @@ impl<'a> Row<'a> {
             EventKind::Reported(report) => {
                 row.kind = match report {
                     Event::Measured(_) => "measured",
+                    Event::Step(_) => "step",
                     _ => "reported",
                 };
                 row.content = report_content(report)?;
             }
             EventKind::Fault { fault, effect } => {
-                row.kind = "fault";
                 let number = usize::try_from(*fault).ok();
-                let fault = number.and_then(|number| run.faults.get(number));
-                row.fault(json!(fault), effect, names)?;
+                let step = number.and_then(|number| run.steps.get(number));
+                row.kind = if step.is_none_or(|step| step.fault) {
+                    "fault"
+                } else {
+                    "step"
+                };
+                row.fault(json!(step.map(|step| &step.name)), effect, names)?;
             }
         }
         Ok(row)
@@ -585,11 +592,6 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
         Timer::Upf(timer) => tagged(timer),
         Timer::Gnb(timer) => tagged(timer),
         Timer::Phone(timer) => tagged(timer),
-        Timer::Timeline(step) => Ok(Content {
-            name: Some("StepDue".into()),
-            data: Some(serde_json::to_string(step)?),
-            ..Content::default()
-        }),
     }
 }
 
@@ -606,6 +608,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::DataNetwork(event) => tagged(event),
         Event::Gnb(event) => tagged(event),
         Event::Phone(event) => tagged(event),
+        Event::Step(event) => tagged(event),
         Event::Misdirected { .. } => tagged(report),
         Event::Measured(measured) => measured_content(measured),
     }
@@ -678,12 +681,23 @@ fn tagged(value: &impl Serialize) -> io::Result<Content> {
 mod tests {
     use rusty_core_codec::{pfcp::Dscp, traffic::Amount};
     use rusty_core_node::Time;
+    use rusty_core_scenario::Scenario;
     use rusty_core_types::{PduSessionId, Qfi};
 
     use super::*;
 
     const NODE: NodeId = NodeId::new(0, 0);
     const PEER: NodeId = NodeId::new(1, 0);
+
+    /// The steps `cut`, which is a fault, and `quiet`, which is none.
+    fn steps() -> Vec<NamedStep> {
+        let empty = include_str!("../../../../../scenarios/one-gnb.yaml");
+        let steps = "timeline:
+  cut: {at: 0s, who: {interface: n2}, do: drop}
+  quiet: {at: 0s, who: {interface: n2}, do: drop, fault: false}";
+        let scenario = Scenario::parse(&empty.replace("timeline: {}", steps));
+        scenario.expect("a valid scenario").named_steps()
+    }
 
     /// The row of an event with number 1 that event 0 led to, as JSON.
     fn row(kind: EventKind<'_, Message, Timer, Event>) -> Value {
@@ -697,7 +711,7 @@ mod tests {
             kind,
         };
         let names = BTreeMap::from([(NODE, "node".to_owned()), (PEER, "peer".to_owned())]);
-        let run = Rows::new(vec!["cut".to_owned()], BTreeMap::new());
+        let run = Rows::new(steps(), BTreeMap::new());
         let row = Row::new(&event, None, None, &names, &run).unwrap();
         assert!(KINDS.contains(&row.kind), "{} is not in KINDS", row.kind);
         if let Some(interface) = row.content.interface {
@@ -743,6 +757,18 @@ mod tests {
         );
 
         assert_eq!(row(EventKind::Lost(Input::Start)), common);
+    }
+
+    /// Whoever searches for faults does not find it.
+    #[test]
+    fn a_step_that_is_no_fault_has_another_kind() {
+        let effect = FaultEffect::Dropped;
+        let row = row(EventKind::Fault { fault: 1, effect });
+        assert_eq!(
+            (&row["kind"], &row["name"]),
+            (&json!("step"), &json!("Dropped"))
+        );
+        assert_eq!(row["data"]["fault"], "quiet");
     }
 
     #[test]

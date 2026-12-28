@@ -51,6 +51,8 @@ pub(crate) const CHALLENGE: Challenge = Challenge {
 };
 pub(crate) const RES_STAR: [u8; 16] = [3; 16];
 pub(crate) const K_SEAF: [u8; 32] = [4; 32];
+/// What an authentication gives after [`genuine_again`].
+pub(crate) const NEW_K_SEAF: [u8; 32] = [5; 32];
 pub(crate) const CONTEXT: AuthCtxId = AuthCtxId(9);
 pub(crate) const UNKNOWN_TYPE: [u8; 4] = [0x7E, 0, 0xFF, 0];
 
@@ -522,18 +524,40 @@ impl Network {
 }
 
 pub(crate) fn genuine() -> Confirmation {
+    success(K_SEAF)
+}
+
+/// Like [`genuine`], but with another key, as each authentication gives in a real network.
+pub(crate) fn genuine_again() -> Confirmation {
+    success(NEW_K_SEAF)
+}
+
+fn success(k_seaf: [u8; 32]) -> Confirmation {
     Confirmation::Success {
-        k_seaf: KSeaf::from_bytes(K_SEAF),
+        k_seaf: KSeaf::from_bytes(k_seaf),
         supi: Some(supi()),
     }
 }
 
 pub(crate) fn k_amf() -> KAmf {
-    KAmf::derive(&KSeaf::from_bytes(K_SEAF), "999700000000001", &[0, 0]).unwrap()
+    derived(K_SEAF)
+}
+
+/// The key after [`genuine_again`].
+pub(crate) fn new_k_amf() -> KAmf {
+    derived(NEW_K_SEAF)
+}
+
+fn derived(k_seaf: [u8; 32]) -> KAmf {
+    KAmf::derive(&KSeaf::from_bytes(k_seaf), "999700000000001", &[0, 0]).unwrap()
 }
 
 pub(crate) fn phone(ciphering: NasAlgorithm) -> SecurityContext {
-    SecurityContext::new(Side::Phone, &k_amf(), ciphering)
+    phone_with(&k_amf(), ciphering)
+}
+
+pub(crate) fn phone_with(k_amf: &KAmf, ciphering: NasAlgorithm) -> SecurityContext {
+    SecurityContext::new(Side::Phone, k_amf, ciphering)
 }
 
 pub(crate) fn open_accept(phone: &mut SecurityContext, log: &Log) -> nas::RegistrationAccept {

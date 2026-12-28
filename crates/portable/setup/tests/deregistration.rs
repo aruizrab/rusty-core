@@ -41,8 +41,9 @@ struct Network {
 impl Network {
     /// One phone that does these things, each after a number of milliseconds.
     fn new(steps: &[(u64, &str)]) -> Self {
-        let steps = steps.iter().map(|(millis, action)| {
-            format!("  - {{at: {millis}ms, phone: phone-1, do: {action}}}\n")
+        let numbers = 100..;
+        let steps = numbers.zip(steps).map(|(number, (millis, action))| {
+            format!("  s{number}: {{at: {millis}ms, who: phone-1, do: {action}}}\n")
         });
         let (start, _) = ONE_REGISTRATION.split_once("timeline:").unwrap();
         let (_, end) = ONE_REGISTRATION.split_once("capture:").unwrap();
@@ -121,11 +122,7 @@ impl Network {
                     let sessions = gnb.data_sessions(self.node("phone-1")).count();
                     assert!(is_registered || sessions == 0);
                 }
-                AnyNode::Nssf(_)
-                | AnyNode::Pcf(_)
-                | AnyNode::Eir(_)
-                | AnyNode::DataNetwork(_)
-                | AnyNode::Timeline(_) => {}
+                AnyNode::Nssf(_) | AnyNode::Pcf(_) | AnyNode::Eir(_) | AnyNode::DataNetwork(_) => {}
             }
         }
         [of_phone, of_smf, of_upf]
@@ -134,7 +131,6 @@ impl Network {
     /// The state of every node, without what only counts up or is random.
     fn state(&self) -> String {
         let nodes = self.simulation.sim.nodes();
-        let nodes = nodes.filter(|(_, node)| !matches!(node, AnyNode::Timeline(_)));
         let mut state = serde_json::to_string(&Vec::from_iter(nodes)).unwrap();
         state.retain(|character| !character.is_ascii_hexdigit());
         state

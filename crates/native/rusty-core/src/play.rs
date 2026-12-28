@@ -131,7 +131,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         let simulation = playback.simulation();
         (simulation.names.clone(), simulation.addresses.clone())
     };
-    let faults = playback.simulation().faults.clone();
+    let steps = playback.simulation().steps.clone();
     let cannot_record = |error: io::Error| {
         let directory = directory.unwrap_or(path);
         format!("cannot record in {}: {error}", directory.display())
@@ -159,7 +159,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
         playback,
-        printer: Printer::new(&names, &faults, out),
+        printer: Printer::new(&names, &steps, out),
         recording,
         directory,
         input: lines(),

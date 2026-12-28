@@ -9,8 +9,8 @@ an approach in an issue before writing a large change.
    [Tracking](docs/tracking.md) explains labels, status and when to comment.
 2. Branch from `main`, or from your fork.
 3. Open a pull request, as a draft while it is unfinished. Its description must
-   say `Closes #N`.
-4. Get the checks green.
+   say `Closes #N`. A draft gets only the quick checks.
+4. Get the checks green. All of them run once the pull request is ready for review.
 5. If the change alters what the program does, run it and try to break it. Then an
    agent that did not write it does the same. [Trying a change](docs/trying.md) says how.
 6. An independent reviewer that did not work on the change

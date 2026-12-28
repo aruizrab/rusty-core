@@ -124,16 +124,24 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
+| `step` | A [step](scenarios.md#steps) of the scenario begins or is undone, or one with `fault: false` struck a message or node | None if it begins or is undone, otherwise as for `fault` |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
-sent or changed, a timer is set, a node reports, a fault strikes or something is measured. Follow
+sent or changed, a timer is set, a node reports, a fault strikes, a step begins or is undone, or something is
+measured. Follow
 `cause` or `timer` to get them for the other rows.
 
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`data` of a fault has its name in the scenario as `fault`. `name` is what it did:
+`name` of a `step` is `Began` or `Undone`, and `data` has the name of the step in the scenario as `step`, and whether it is
+a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
+row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
+`count`, that row comes at the end of its time, also if it struck all messages before.
+
+`data` of a `fault` row has the name of the step as `fault`. A step with
+[`fault: false`](scenarios.md#faults) makes the same rows, but of the kind `step`. `name` is what it did:
 
 | `name` | Means |
 |---|---|
@@ -152,7 +160,7 @@ is the number of the node, as in its `started` row.
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
 | `namf`, `nausf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
-| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What the [step](scenarios.md#steps), [outage](scenarios.md#slices-that-go-away) or [change of policy](scenarios.md#policies-that-change) makes it do |
+| `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 
 A packet with `stands_for` in `data` is an example for that many packets.
 
@@ -201,14 +209,18 @@ FROM 'runs/first/events.parquet' WHERE node = 'walkers-1' AND name = 'Measured' 
 
 If a scenario has [faults](scenarios.md#faults) or
 [phones that misbehave](scenarios.md#misbehaving-phones), `label` says which events come from
-them. It leads to a row of one of two kinds:
+them. It leads to a row of one of these kinds:
 
-- a `fault` row, with the name of the fault in `data`
+- a `fault` row, with the name of the step in `data`
 - the row in which a phone reports that it `Misbehaves`, with how it does in `data`
+- a `step` row, with the name of the step in `data`, if another step is a fault, such as a `withdraw_slice` with
+  `fault: true`, or if a fault is undone
+
+A step with `fault: false` gets no labels.
 
 Labels come from causes alone. The label of a row is, in this order:
 
-1. its `cause`, if that is a `fault` row
+1. its `cause`, if that is a `fault` row, or a `step` row of the third kind above
 2. a `Misbehaves` row before it with the same `cause`, because a phone reports this first and then
    does it, all while it handles one input
 3. the label of its `cause`
