@@ -58,12 +58,18 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// Several UPFs on the way of a session, one after the other.
+#[path = "data_sessions/chain.rs"]
+mod chain;
 /// Phones that get an IPv6 prefix, and ask for it.
 #[path = "data_sessions/ipv6.rs"]
 mod ipv6;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
+/// The PCF wants to know how much a session used.
+#[path = "data_sessions/usage.rs"]
+mod usage;
 
 /// gNBs have to protect the packets of a session on the radio.
 #[path = "data_sessions/protection.rs"]
@@ -1390,12 +1396,16 @@ fn a_upf_that_refuses_the_tunnel_leaves_nothing_behind() {
     }
 }
 
-/// The UPF at the data network could not send anything to the other one.
-#[test]
-fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
-    let at_gnb = NodeId::new(UPF.group(), UPF.index() + 1);
-    let mut config = config();
-    config.upfs.insert(at_gnb);
+/// The UPF at the gNB of [`with_second_upf`].
+const SECOND_UPF: NodeId = NodeId::new(UPF.group(), UPF.index() + 1);
+
+fn second_node() -> pfcp::NodeId {
+    pfcp::NodeId::Name("second.example".into())
+}
+
+/// Packets pass a second UPF, which the test plays. It has its association.
+fn with_second_upf(mut config: smf::Config) -> Core {
+    config.upfs.insert(SECOND_UPF);
     let gnb = "000001/24".parse().unwrap();
     for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
         network.anchors[0].gnbs = Some([].into());
@@ -1406,15 +1416,45 @@ fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
         upfs: [upf].into(),
     };
     config.waypoints = [
-        (UPF, waypoint(&[], at_gnb)),
-        (at_gnb, waypoint(&[gnb], UPF)),
+        (UPF, waypoint(&[], SECOND_UPF)),
+        (SECOND_UPF, waypoint(&[gnb], UPF)),
     ]
     .into();
     let mut core = Core::with(config);
+    let caught = core.catch(common::HEARTBEAT);
+    core.network.run(SECONDS * 5);
+    let started = pfcp::Timestamp::from_unix(1_800_000_000);
+    core.second_answers(&caught, pfcp::HeartbeatResponse { started }.into());
+    let caught = core.catch(common::SETUP);
+    core.network.run(SECONDS);
+    let accepted = pfcp::AssociationSetupResponse {
+        node: second_node(),
+        cause: pfcp::Cause::RequestAccepted,
+        started: Some(started),
+        up_features: pfcp::UpFeatures::FTUP | pfcp::UpFeatures::EMPU,
+        cp_features: pfcp::CpFeatures::default(),
+    };
+    core.second_answers(&caught, accepted.into());
+    core
+}
 
-    // The test plays the second UPF.
-    let answer = |core: &mut Core, caught: &RefCell<Vec<u8>>, body: pfcp::Body| {
-        core.network.run(Duration::ZERO);
+impl Core {
+    /// Keeps the second message of this type to a UPF, which is for the second one.
+    fn catch_second(&mut self, kind: u8) -> Rc<RefCell<Vec<u8>>> {
+        let caught = Rc::new(RefCell::<Vec<u8>>::default());
+        let (copy, mut is_second) = (Rc::clone(&caught), false);
+        self.network.fate = Box::new(move |from, octets| {
+            if octets[1] == kind && std::mem::replace(&mut is_second, true) {
+                *copy.borrow_mut() = octets.to_vec();
+                return Vec::new();
+            }
+            deliver(from, octets)
+        });
+        caught
+    }
+
+    fn second_answers(&mut self, caught: &RefCell<Vec<u8>>, body: pfcp::Body) {
+        self.network.run(Duration::ZERO);
         let request = pfcp::Message::decode(&caught.borrow()).unwrap().message;
         let session = match request.body {
             pfcp::Body::SessionEstablishmentRequest(request) => Some(request.cp_seid.seid),
@@ -1426,40 +1466,17 @@ fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
             priority: None,
         };
         let response = pfcp::Message { header, body }.encode().unwrap();
-        core.network.fate = Box::new(deliver);
-        core.network.arrive_at_smf(at_gnb, Datagram(response));
-    };
-    let node = pfcp::NodeId::Name("second.example".into());
-    let cause = pfcp::Cause::RequestAccepted;
-    let caught = core.catch(common::HEARTBEAT);
-    core.network.run(SECONDS * 5);
-    let started = pfcp::Timestamp::from_unix(1_800_000_000);
-    answer(
-        &mut core,
-        &caught,
-        pfcp::HeartbeatResponse { started }.into(),
-    );
-    let caught = core.catch(common::SETUP);
-    core.network.run(SECONDS);
-    let accepted = pfcp::AssociationSetupResponse {
-        node: node.clone(),
-        cause,
-        started: Some(started),
-        up_features: pfcp::UpFeatures::FTUP | pfcp::UpFeatures::EMPU,
-        cp_features: pfcp::CpFeatures::default(),
-    };
-    answer(&mut core, &caught, accepted.into());
+        self.network.fate = Box::new(deliver);
+        self.network.arrive_at_smf(SECOND_UPF, Datagram(response));
+    }
+}
 
+/// The UPF at the data network could not send anything to the other one.
+#[test]
+fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
+    let mut core = with_second_upf(config());
     core.create(1);
-    let caught = Rc::new(RefCell::<Vec<u8>>::default());
-    let (copy, mut is_second) = (Rc::clone(&caught), false);
-    core.network.fate = Box::new(move |from, octets| {
-        if octets[1] == common::ESTABLISHMENT && std::mem::replace(&mut is_second, true) {
-            *copy.borrow_mut() = octets.to_vec();
-            return Vec::new();
-        }
-        deliver(from, octets)
-    });
+    let caught = core.catch_second(common::ESTABLISHMENT);
     core.answer_question(Ok(subscription()));
     let context = core.created().unwrap();
     let addresses = Addresses::V4(GNB);
@@ -1468,8 +1485,8 @@ fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
         addresses,
     };
     let established = pfcp::SessionEstablishmentResponse {
-        node,
-        cause,
+        node: second_node(),
+        cause: pfcp::Cause::RequestAccepted,
         offending_element: None,
         up_seid: Some(pfcp::FSeid {
             seid: pfcp::Seid(9),
@@ -1483,7 +1500,7 @@ fn a_second_upf_without_a_tunnel_for_the_first_leaves_nothing_behind() {
         failed_rule: None,
     };
     core.network.smf_events.clear();
-    answer(&mut core, &caught, established.into());
+    core.second_answers(&caught, established.into());
     assert_rejected_late(&mut core, context, SmCause::NetworkFailure);
     assert_eq!(core.network.sessions_of_upf(), []);
 }

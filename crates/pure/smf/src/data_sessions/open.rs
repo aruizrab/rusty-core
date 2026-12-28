@@ -300,6 +300,8 @@ impl Smf {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
         let (slice, dnn) = (session.slice, session.dnn.clone());
+        let policy = session.policy.as_deref();
+        let counted = policy.and_then(|policy| Some((policy.reference, policy.threshold?)));
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -353,7 +355,13 @@ impl Smf {
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
             let questions = self.tunnel_for_questions(Seid(self.next_session));
-            let rules = rules::user_plane(addresses, &dnn, &terms, questions);
+            let rules = rules::user_plane(
+                addresses,
+                &dnn,
+                &terms,
+                questions,
+                counted.map(|(_, threshold)| threshold),
+            );
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -373,6 +381,9 @@ impl Smf {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
             session.user_plane = Some(seid);
             session.chain = (!between.is_empty()).then(|| Box::new(Chain::new(between)));
+            if let Some((policy, threshold)) = counted {
+                self.start_counting((id, seid), policy, Some(threshold));
+            }
         }
         Ok(Stage::Creating {
             terms,
@@ -394,6 +405,7 @@ impl Smf {
         if is_possible {
             // The other UPFs on the way may have it already, and the gNB must not get the old tunnel.
             self.drop_user_plane(id, ctx);
+            self.forget_counting(id);
             if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
                 session.for_gnb = None;
             }
@@ -586,6 +598,7 @@ impl Smf {
         self.enter(id, Stage::Offering(offer), Some(GNB_TIMEOUT), ctx);
         let request = |id| namf::Message::N1N2MessageTransfer(Request { id, operation }).into();
         self.ask(id, amf, request, ctx);
+        self.change_counting(id, ctx);
     }
 
     /// What the AMF did with a message for the phone or the gNB.

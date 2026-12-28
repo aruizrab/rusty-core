@@ -1,0 +1,283 @@
+use std::collections::{BTreeSet, VecDeque};
+
+use rand_chacha::ChaCha8Rng;
+use rand_core::SeedableRng;
+use rusty_core_codec::{
+    pfcp::UrrId,
+    sbi::npcf::{self, Counting, SmPolicy, SmPolicyRef, UpdateNotify, Used},
+};
+use rusty_core_node::{Ctx, Effect, EventId, Input, Node, Time};
+use rusty_core_smf::Waypoint;
+use rusty_core_upf::Upf;
+
+use super::{
+    common::{MODIFICATION, SMF, upf_config},
+    policy::{PCF, rule},
+    *,
+};
+
+/// From the one at the data network to the one at the gNB.
+const UPFS: [NodeId; 3] = [NodeId::new(2, 0), NodeId::new(2, 1), NodeId::new(2, 2)];
+const POLICY: u64 = 5;
+
+const ADDRESSES: [Ipv4Addr; 3] = [
+    Ipv4Addr::new(192, 0, 2, 100),
+    Ipv4Addr::new(192, 0, 2, 101),
+    Ipv4Addr::new(192, 0, 2, 102),
+];
+
+/// An SMF and three UPFs in a row. Messages between them take no time, and no timer ever ends.
+struct Chain {
+    smf: Smf,
+    upfs: [Upf; 3],
+    /// What the SMF sent to others than UPFs.
+    sent: Vec<Message>,
+    due: VecDeque<(NodeId, NodeId, Datagram)>,
+    /// Changes of the second UPF wait here, if the test wants that.
+    held: Option<Vec<Datagram>>,
+    random: ChaCha8Rng,
+    next_id: EventId,
+}
+
+impl Chain {
+    fn new() -> Self {
+        let waypoint = |gnbs, upfs: &[NodeId]| Waypoint {
+            gnbs,
+            slices: None,
+            upfs: upfs.iter().copied().collect(),
+        };
+        let mut network = internet();
+        network.anchors[0].gnbs = Some(BTreeSet::new());
+        let networks = BTreeMap::from([("internet".parse().unwrap(), network)]);
+        let config = smf::Config {
+            upfs: UPFS.into(),
+            waypoints: BTreeMap::from([
+                (UPFS[0], waypoint(Some(BTreeSet::new()), &[])),
+                (UPFS[1], waypoint(Some(BTreeSet::new()), &UPFS[..1])),
+                (UPFS[2], waypoint(None, &UPFS[1..2])),
+            ]),
+            pcf: Some(PCF),
+            networks: BTreeMap::from([("1".parse().unwrap(), networks)]),
+            ..smf_config()
+        };
+        let upfs = [0, 1, 2].map(|n| {
+            Upf::new(upf::Config {
+                name: pfcp::NodeId::Name(format!("upf-{n}.example")),
+                n4_address: ADDRESSES[n],
+                n3_address: ADDRESSES[n],
+                upfs: [0, 1, 2]
+                    .into_iter()
+                    .filter(|other| *other != n)
+                    .map(|other| (ADDRESSES[other], UPFS[other]))
+                    .collect(),
+                ..upf_config()
+            })
+        });
+        let mut chain = Self {
+            smf: Smf::new(config).unwrap(),
+            upfs,
+            sent: Vec::new(),
+            due: VecDeque::new(),
+            held: None,
+            random: ChaCha8Rng::seed_from_u64(1),
+            next_id: EventId::default(),
+        };
+        for upf in 0..3 {
+            chain.upf_gets(upf, Input::Start);
+        }
+        chain.smf_gets(Input::Start);
+        chain
+    }
+
+    fn smf_gets(&mut self, input: Input<Message, smf::Timer>) {
+        let mut effects = Vec::new();
+        let (random, ids) = (&mut self.random, &mut self.next_id);
+        let mut ctx = Ctx::new(Time::ZERO, SMF, random, ids, &mut effects, true);
+        self.smf.handle(input, &mut ctx);
+        for effect in effects {
+            match effect {
+                Effect::Send { to, message, .. } => match message {
+                    Message::N4(datagram) => self.due.push_back((SMF, to, datagram)),
+                    other => self.sent.push(other),
+                },
+                Effect::Emit { .. } | Effect::SetTimer { .. } | Effect::CancelTimer { .. } => {}
+            }
+        }
+    }
+
+    fn upf_gets(&mut self, upf: usize, input: Input<upf::Message, upf::Timer>) {
+        let mut effects = Vec::new();
+        let (random, ids) = (&mut self.random, &mut self.next_id);
+        let mut ctx = Ctx::new(Time::ZERO, UPFS[upf], random, ids, &mut effects, true);
+        self.upfs[upf].handle(input, &mut ctx);
+        for effect in effects {
+            if let Effect::Send { to, message, .. } = effect {
+                match message {
+                    upf::Message::N4(datagram) => self.due.push_back((UPFS[upf], to, datagram)),
+                    // The way between them.
+                    message => {
+                        if let Some(next) = UPFS.iter().position(|it| *it == to) {
+                            let from = UPFS[upf];
+                            self.upf_gets(next, Input::Message { from, message });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Something arrives at the SMF, and all that follows. Returns what the SMF sent to others.
+    fn tell(&mut self, from: NodeId, message: impl Into<Message>) -> Vec<Message> {
+        let message = message.into();
+        self.smf_gets(Input::Message { from, message });
+        self.go_on()
+    }
+
+    fn go_on(&mut self) -> Vec<Message> {
+        while let Some((from, to, datagram)) = self.due.pop_front() {
+            if to == SMF {
+                let message = Message::N4(datagram);
+                self.smf_gets(Input::Message { from, message });
+            } else if let Some(held) = &mut self.held
+                && (to, datagram.0[1]) == (UPFS[1], MODIFICATION)
+            {
+                held.push(datagram);
+            } else {
+                let upf = UPFS.iter().position(|it| *it == to).unwrap();
+                let message = upf::Message::N4(datagram);
+                self.upf_gets(upf, Input::Message { from, message });
+            }
+        }
+        std::mem::take(&mut self.sent)
+    }
+
+    /// The UDM and the PCF allow a session. Returns how the SMF names it, and what it sent after that.
+    fn open(&mut self, threshold: Option<u64>) -> (SmContextRef, Vec<Message>) {
+        self.go_on();
+        let operation = CreateSmContext {
+            supi: supi(1),
+            guami: "999-70-010041".parse().unwrap(),
+            session: number(),
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            nas: wants(SessionType::Ipv4),
+            gnb: Some("000001/24".parse().unwrap()),
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(1);
+        let sent = self.tell(
+            AMF,
+            nsmf::Message::CreateSmContext(Request { id, operation }),
+        );
+        let [Message::Nudm(nudm::Message::GetSessionData(question))] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let answer = question.respond(Ok(subscription()));
+        let sent = self.tell(UDM, nudm::Message::GetSessionDataResponse(answer));
+        let [Message::Npcf(npcf::Message::CreateSmPolicy(question))] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let answer = question.respond(Ok(SmPolicy {
+            reference: policy(),
+            decision: rule(100, 9),
+            threshold,
+        }));
+        let sent = self.tell(PCF, npcf::Message::CreateSmPolicyResponse(answer));
+        (question.operation.notify, sent)
+    }
+
+    /// Which UPFs count.
+    fn counting(&self) -> [bool; 3] {
+        [0, 1, 2].map(|upf| {
+            let (_, session) = self.upfs[upf].sessions().next().unwrap();
+            let mut pdrs = session.rules().pdrs.values();
+            pdrs.any(|pdr| pdr.urrs.contains(&UrrId(1)))
+        })
+    }
+}
+
+fn policy() -> SmPolicyRef {
+    SmPolicyRef {
+        supi: supi(1),
+        session: number(),
+        number: POLICY,
+    }
+}
+
+fn is_offer(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Namf(namf::Message::N1N2MessageTransfer(_))
+    )
+}
+
+/// Each packet passes three UPFs and counts once.
+#[test]
+fn only_the_upf_at_the_data_network_counts() {
+    let mut chain = Chain::new();
+    let (_, sent) = chain.open(Some(1000));
+    assert!(sent.iter().any(is_offer), "{sent:?}");
+    assert_eq!(chain.counting(), [true, false, false]);
+
+    let (_, session) = chain.upfs[2].sessions().next().unwrap();
+    let tunnel = session.rules().pdrs[&PdrId(1)].detection.tunnel;
+    let Some(LocalTunnel::Given(tunnel)) = tunnel else {
+        panic!("no tunnel");
+    };
+    let echo = Echo {
+        kind: EchoKind::Request,
+        source: FIRST.into(),
+        destination: Ipv4Addr::new(203, 0, 113, 1).into(),
+        identifier: 1,
+        sequence: 1,
+        data: &[0; 1172],
+    };
+    let flow = gtpu::Uplink::new(Qfi::new(1).unwrap());
+    let packet = gtpu::Packet {
+        teid: tunnel.teid,
+        sequence: None,
+        container: Some(gtpu::PduSessionContainer::Uplink(flow)),
+        message: gtpu::Message::Data(&echo.encode().unwrap()),
+    };
+    let message = upf::Message::N3(TunnelDatagram::new(packet.encode().unwrap()));
+    let from = common::GNB;
+    chain.upf_gets(2, Input::Message { from, message });
+    let sent = chain.go_on();
+    let [Message::Npcf(npcf::Message::UpdateSmPolicy(report))] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let used = Used {
+        uplink: 1200,
+        downlink: 0,
+    };
+    assert_eq!(report.operation.used, used);
+}
+
+/// The gNB hears of the session only when each UPF knows the next one. If the PCF wants something
+/// counted meanwhile, the answer of the UPF that counts does not look like the one of another UPF.
+#[test]
+fn counting_does_not_hide_that_a_upf_is_not_ready() {
+    let mut chain = Chain::new();
+    chain.held = Some(Vec::new());
+    let (context, sent) = chain.open(None);
+    assert!(!sent.iter().any(is_offer), "{sent:?}");
+    let operation = UpdateNotify {
+        policy: policy(),
+        context,
+        decision: rule(100, 9),
+        counting: Some(Counting {
+            threshold: Some(1000),
+        }),
+    };
+    let id = RequestId(2);
+    let sent = chain.tell(PCF, npcf::Message::UpdateNotify(Request { id, operation }));
+    assert!(!sent.iter().any(is_offer), "{sent:?}");
+
+    let held = chain.held.take().unwrap();
+    assert_eq!(held.len(), 1);
+    let held = held.into_iter().map(|datagram| (SMF, UPFS[1], datagram));
+    chain.due.extend(held);
+    let sent = chain.go_on();
+    assert!(sent.iter().any(is_offer), "{sent:?}");
+    assert_eq!(chain.counting(), [true, false, false]);
+}

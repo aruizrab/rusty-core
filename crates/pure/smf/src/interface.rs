@@ -7,8 +7,8 @@ use rusty_core_codec::{
     nas::sm::SmCause,
     ngap,
     pfcp::{
-        Cause, CreateFar, CreatePdr, CreateQer, CreatedPdr, DecodeError, EncodeError, FailedRuleId,
-        NodeReportRequest, PdnType, Seid, SessionReportRequest,
+        Cause, CreateFar, CreatePdr, CreateQer, CreateUrr, CreatedPdr, DecodeError, EncodeError,
+        FailedRuleId, NodeReportRequest, PdnType, Seid, SessionReportRequest,
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
@@ -139,6 +139,8 @@ pub enum Timer {
     Associate(NodeId),
     /// It is time to ask the UPF again to delete this session.
     DeleteAgain(Seid),
+    /// The UPF has deleted this session, but still sends reports about it.
+    LastReports(Seid),
     /// Something about this data session takes too long, or has to be tried again.
     DataSession(SmContextRef),
     /// A tunnel from the old gNB of this data session to the new one takes too long, or is not needed any
@@ -163,6 +165,8 @@ pub struct NewSession {
     pub fars: Vec<CreateFar>,
     /// Rules for quality of service.
     pub qers: Vec<CreateQer>,
+    /// Usage reporting rules.
+    pub urrs: Vec<CreateUrr>,
 }
 
 /// Something that a UPF is asked to do with a session.
@@ -286,6 +290,18 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: NoUpf,
+    },
+    /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know,
+    /// and ours does not yet.
+    DataUsed {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Octets from the phone.
+        uplink: u64,
+        /// Octets to the phone.
+        downlink: u64,
     },
     /// A phone does not get a data session.
     DataSessionRefused {

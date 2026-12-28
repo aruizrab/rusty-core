@@ -11,6 +11,7 @@ mod release;
 mod router;
 mod suspend;
 mod updates;
+mod usage;
 mod wake;
 
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
@@ -48,6 +49,7 @@ use modification::{Notice, Policy};
 use relay::Relay;
 use release::Release;
 use router::Router;
+use usage::Counting;
 
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +66,8 @@ pub(crate) struct DataSessions {
     requested: AnsweredRequests<()>,
     /// Requests to AMFs to call phones for which packets wait.
     calls: BTreeMap<RequestId, SmContextRef>,
+    /// What sessions use, if the PCF wants to know.
+    counting: Counting,
     /// Names the next context or request.
     next_id: u64,
 }
@@ -642,6 +646,7 @@ impl Smf {
         if let Change::Gone | Change::Refused(Operation::Establish, _) = change
             && let Some(plane) = self.data_sessions.user_planes.remove(&seid)
         {
+            self.count_ended(seid, ctx);
             let UserPlane {
                 slice,
                 dnn,
@@ -724,7 +729,9 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        for seid in session.take_planes() {
+        let planes = session.take_planes();
+        self.count_the_rest(id);
+        for seid in planes {
             if let Some(plane) = self.data_sessions.user_planes.get_mut(&seid) {
                 plane.context = None;
             }
@@ -765,8 +772,9 @@ impl Smf {
             let request = |id| nudm::Message::DeregisterSmf(Request { id, operation }).into();
             self.tell(self.config.udm, request, ctx);
         }
-        if let Some(policy) = &data.policy {
-            self.delete_policy(policy.reference, ctx);
+        let is_counted = self.stop_counting(id, ctx);
+        if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
+            self.delete_policy(policy.reference, None, ctx);
         }
         Some(data)
     }
