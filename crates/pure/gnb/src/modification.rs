@@ -1,4 +1,5 @@
-//! Changes of the data sessions of connected phones (TS 38.413 §8.2.3).
+//! Changes of the data sessions of connected phones (TS 38.413 §8.2.3), and of what the gNB knows
+//! about a phone (§8.3.4).
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -6,9 +7,10 @@ use alloc::{
 };
 
 use rusty_core_codec::ngap::{
-    CauseRadioNetwork, CriticalityDiagnostics, ModifyRequestTransfer, ModifyResponseTransfer,
-    PduSessionResourceModifyRequest, PduSessionResourceModifyResponse, QosFlow, RanUeNgapId,
-    SessionItem, SessionToModify, SetupFailureTransfer,
+    Cause, CauseRadioNetwork, CriticalityDiagnostics, ModifyRequestTransfer,
+    ModifyResponseTransfer, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
+    QosFlow, RanUeNgapId, SessionItem, SessionToModify, SetupFailureTransfer,
+    UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
@@ -48,6 +50,49 @@ fn change(
 }
 
 impl Gnb {
+    /// Takes over what the AMF changed for a phone (§8.3.4.2).
+    pub(crate) fn modify_context(
+        &mut self,
+        request: &UeContextModificationRequest,
+        ignored: Option<CriticalityDiagnostics>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let (amf_ue_id, ran_ue_id) = (request.amf_ue_id, request.ran_ue_id);
+        let Some(connection) = self.identify(amf_ue_id, ran_ue_id, ctx) else {
+            return;
+        };
+        // Another gNB that was asked to take the phone knows nothing of this.
+        self.sessions_change(connection, ctx);
+        let has_left = self.handovers.has_left(ran_ue_id);
+        let Some(phone) = connection.phone.filter(|_| !has_left) else {
+            let cause = Cause::RadioNetwork(if has_left {
+                self.handovers.why_away(ran_ue_id)
+            } else {
+                // The AMF may not know yet that the phone is gone.
+                CauseRadioNetwork::RadioConnectionWithUeLost
+            });
+            let failure = UeContextModificationFailure {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(cause),
+                diagnostics: ignored,
+            };
+            self.send_n2(failure, ctx);
+            return;
+        };
+        if let Some(limit) = request.ue_ambr {
+            self.connections.set_limit(ran_ue_id, limit);
+            ctx.emit(|| Event::PhoneLimited { phone, limit });
+        }
+        let response = UeContextModificationResponse {
+            amf_ue_id,
+            ran_ue_id,
+            location: None,
+            diagnostics: ignored,
+        };
+        self.send_n2(response, ctx);
+    }
+
     /// Changes sessions. Each change succeeds or fails on its own.
     pub(crate) fn modify_sessions(
         &mut self,

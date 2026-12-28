@@ -3,6 +3,7 @@
 
 use std::fmt::Debug;
 
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_codec::{
     nas::sm::{
         Direction, FlowDescription, Matches, PacketFilter, PduAddress, QosRule, Transaction,
@@ -78,4 +79,17 @@ fn invalid_values_are_refused() {
     for number in ["0", "255", "256"] {
         assert!(serde_json::from_str::<Transaction>(number).is_err());
     }
+}
+
+/// Each phone has one, so nothing should be added if it may be missing.
+#[test]
+fn a_rate_keeps_its_value_in_few_octets() {
+    for bits_per_second in [0, 1, BitRate::MAX.get()] {
+        let rate = BitRate::new(bits_per_second).unwrap();
+        assert_eq!(rate.get(), bits_per_second);
+        assert_eq!(format!("{rate:?}"), format!("BitRate({bits_per_second})"));
+    }
+    assert_eq!(BitRate::MAX.get(), 4_000_000_000_000);
+    assert_eq!(BitRate::new(4_000_000_000_001), None);
+    assert_eq!(size_of::<Option<Ambr>>(), 16);
 }

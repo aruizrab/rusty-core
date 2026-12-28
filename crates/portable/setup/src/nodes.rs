@@ -76,7 +76,7 @@ pub enum Message {
     Nausf(nausf::Message),
     /// Between the AMF and the NSSF.
     Nnssf(nnssf::Message),
-    /// Between an SMF and the PCF.
+    /// Between the PCF and an SMF or the AMF.
     Npcf(npcf::Message),
     /// Between the AMF and an SMF, about its sessions.
     Nsmf(nsmf::Message),
@@ -159,7 +159,12 @@ impl HideKeys for Message {
                             five_qi: _,
                         },
                 }
-                | pcf::Command::Revert { slice: _ },
+                | pcf::Command::Revert { slice: _ }
+                | pcf::Command::LimitPhones(pcf::Limit {
+                    uplink: _,
+                    downlink: _,
+                })
+                | pcf::Command::EndLimit,
             )
             | Self::GnbCommand(gnb::Command::AddNeighbor {
                 gnb: _,
@@ -353,6 +358,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
+        Message::Npcf(message) => Some(amf::Message::Npcf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
@@ -366,7 +372,6 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::Command(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::Npcf(_)
         | Message::PcfCommand(_)
         | Message::GnbCommand(_) => None,
     }
@@ -703,6 +708,7 @@ impl From<amf::Message> for Message {
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Nnssf(message) => Self::Nnssf(message),
+            amf::Message::Npcf(message) => Self::Npcf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
         }
