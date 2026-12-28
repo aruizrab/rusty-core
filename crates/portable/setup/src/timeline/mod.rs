@@ -665,7 +665,7 @@ impl Timeline {
     fn undo(&mut self, step: u32, node: NodeId, cause: Option<EventId>) {
         let message = match self.step(step).map(|step| &step.does) {
             Some(Does::Withdraw(_, restore)) => restore.clone().into(),
-            Some(Does::ChangePolicy(_, revert)) => (*revert).into(),
+            Some(Does::ChangePolicy(_, revert)) => revert.clone().into(),
             _ => return,
         };
         let to = node;
@@ -771,7 +771,7 @@ impl Timeline {
         rest.map(|(_, happens)| happens)
     }
 
-    /// Whether another step changes the policy of the same slice at this moment.
+    /// Whether another step changes the same about the policy at this moment.
     fn changes_policy_now(&self, number: u32) -> bool {
         let slice = |number| match self.step(number).map(|step| &step.does) {
             Some(Does::ChangePolicy(_, revert)) => Some(revert),

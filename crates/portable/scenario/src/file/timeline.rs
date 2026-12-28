@@ -10,7 +10,7 @@ use serde_saphyr::{Location, Spanned};
 
 use super::spread::{StageFile, check_more_than_zero};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, TacText};
+use super::values::{FiveQiNumber, Ports, Rate, TacText};
 use super::who::{Link, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, TIMELINE, Time, Word, present,
@@ -18,7 +18,8 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, IpVersion, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind,
-    Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What, Withdrawal,
+    Name, OpenSession, PhoneRate, Ping, PolicyChange, Protocol, SessionType, Step, TrafficSplit,
+    What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF, UPF},
 };
 
@@ -114,7 +115,7 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
     by: Option<Spanned<Time>>,
-    /// The slice of `withdraw_slice` or `change_policy`, one of the network.
+    /// The slice of `withdraw_slice`, `change_policy` or `split_traffic`, one of the network.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SliceText", transform = without_default)]
     slice: Option<Spanned<Snssai>>,
@@ -145,6 +146,20 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PhoneRateFile", transform = without_default)]
     phone_rate: Option<Spanned<PhoneRateFile>>,
+    /// The UPF at which `split_traffic` lets packets leave the network. It has to be connected to
+    /// other UPFs and reach the `server`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", transform = without_default)]
+    through: Option<Spanned<Name>>,
+    /// `split_traffic` is only about packets of this protocol. About all if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Protocol", transform = without_default)]
+    protocol: Option<Spanned<Word<Protocol>>>,
+    /// `split_traffic` is only about packets to these ports of the server, if the `protocol` is `tcp`
+    /// or `udp`. About all if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Ports", transform = without_default)]
+    ports: Option<Spanned<Ports>>,
 }
 
 /// What a phone may use in both directions. At least one of them.
@@ -214,6 +229,9 @@ pub(super) enum ActionWord {
     /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
     /// or less, with `phone_rate`.
     ChangePolicy,
+    /// The PCF lets the packets of a slice to a `server` leave the network at the UPF in `through`, if
+    /// they pass it, and not where the data session ends.
+    SplitTraffic,
 }
 
 /// Whom a word is for.
@@ -246,7 +264,7 @@ impl ActionWord {
             Self::Restart => For::Nodes,
             Self::Disconnect => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
-            Self::ChangePolicy => For::Function(PCF),
+            Self::ChangePolicy | Self::SplitTraffic => For::Function(PCF),
         }
     }
 
@@ -347,14 +365,11 @@ impl StepFile {
         let closes = [ActionWord::CloseSession, ActionWord::NetworkCloseSession].contains(&word);
         let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
         let links = word.is_for() == For::Links;
-        let withdraws = word == ActionWord::WithdrawSlice;
-        let changes = word == ActionWord::ChangePolicy;
+        let splits = word == ActionWord::SplitTraffic;
         let of_many = "what phones do, and to `restart` and `disconnect`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
-        let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
-        let slices = "`withdraw_slice` and `change_policy`";
-        let policy = "`change_policy`";
+        let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and `split_traffic`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ending),
             ("gap", place(self.gap.as_ref()), many, of_many),
@@ -369,8 +384,8 @@ impl StepFile {
             (
                 "server",
                 place(self.server.as_ref()),
-                pings,
-                "`ping`, and to groups",
+                pings || splits,
+                "`ping` and `split_traffic`, and to groups",
             ),
             ("ip", place(self.ip.as_ref()), pings, "`ping`"),
             (
@@ -389,10 +404,33 @@ impl StepFile {
                 matches!(word, ActionWord::Delay | ActionWord::Duplicate),
                 "`delay` and `duplicate`",
             ),
+        ]
+        .into_iter()
+        .chain(self.keys_for_functions())
+        {
+            if let Some(at) = found
+                && !allowed
+            {
+                problems.add(at, format!("`{key}` only belongs to {only}"));
+            }
+        }
+        self.check_combinations(problems);
+    }
+
+    /// The keys of the steps of core functions: each one with its place in the file, whether this step
+    /// can have it, and which ones can.
+    fn keys_for_functions(&self) -> [(&'static str, Option<Location>, bool, &'static str); 9] {
+        let word = self.word();
+        let withdraws = word == ActionWord::WithdrawSlice;
+        let changes = word == ActionWord::ChangePolicy;
+        let splits = word == ActionWord::SplitTraffic;
+        let policy = "`change_policy`";
+        let slices = "`withdraw_slice`, `change_policy` and `split_traffic`";
+        [
             (
                 "slice",
                 place(self.slice.as_ref()),
-                withdraws || changes,
+                withdraws || changes || splits,
                 slices,
             ),
             (
@@ -410,14 +448,25 @@ impl StepFile {
                 changes,
                 policy,
             ),
-        ] {
-            if let Some(at) = found
-                && !allowed
-            {
-                problems.add(at, format!("`{key}` only belongs to {only}"));
-            }
-        }
-        self.check_combinations(problems);
+            (
+                "through",
+                place(self.through.as_ref()),
+                splits,
+                "`split_traffic`",
+            ),
+            (
+                "protocol",
+                place(self.protocol.as_ref()),
+                splits,
+                "`split_traffic`",
+            ),
+            (
+                "ports",
+                place(self.ports.as_ref()),
+                splits,
+                "`split_traffic`",
+            ),
+        ]
     }
 
     /// Reports keys that need another one, or exclude it.
@@ -443,7 +492,8 @@ impl StepFile {
             }
             return;
         }
-        if word == ActionWord::WithdrawSlice && self.slice.is_none() {
+        let needs_slice = matches!(word, ActionWord::WithdrawSlice | ActionWord::SplitTraffic);
+        if needs_slice && self.slice.is_none() {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
         if changes && self.slice.is_none() {
@@ -453,6 +503,21 @@ impl StepFile {
         if changes && !for_sessions {
             let message = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
             problems.add(at, message.to_owned());
+        }
+        if word == ActionWord::SplitTraffic {
+            if self.through.is_none() {
+                problems.add(at, "this step needs the key `through`".to_owned());
+            }
+            if self.server.is_none() {
+                problems.add(at, "this step needs the key `server`".to_owned());
+            }
+            let protocol = self.protocol.as_ref().map(|protocol| protocol.value.0);
+            if let Some(ports) = &self.ports
+                && matches!(protocol, None | Some(Protocol::Icmp))
+            {
+                let message = "`ports` needs `protocol: tcp` or `protocol: udp`".to_owned();
+                problems.add(ports.referenced, message);
+            }
         }
     }
 
@@ -572,6 +637,15 @@ impl StepFile {
                     areas.collect()
                 }),
             }),
+            For::Function(_) if word == ActionWord::SplitTraffic => {
+                What::SplitTraffic(TrafficSplit {
+                    slice: slice?,
+                    through: self.through?.value,
+                    server: self.server?.value,
+                    protocol: self.protocol.map(|protocol| protocol.value.0),
+                    ports: self.ports.map(|ports| ports.value.0),
+                })
+            }
             For::Function(_) => match self.phone_rate {
                 Some(rate) => What::ChangePhoneRate(PhoneRate {
                     uplink: rate.value.uplink.map(|Rate(rate)| rate),
@@ -616,6 +690,7 @@ impl File {
             }
             self.check_areas(step, problems);
             self.check_spread(step, problems);
+            self.check_split(step, problems);
             if let Some(ip) = &step.ip {
                 self.check_ip(ip, problems);
             }
@@ -639,6 +714,26 @@ impl File {
                 "no data session of this network has {name}, so add it to `session_types` of the network"
             );
             problems.add(ip.referenced, message);
+        }
+    }
+
+    /// Reports a UPF at which no packet to the server can leave.
+    fn check_split(&self, step: &StepFile, problems: &mut Problems) {
+        if step.word() != ActionWord::SplitTraffic {
+            return;
+        }
+        if let Some(server) = &step.server
+            && let Some(message) = self.unknown_server(&server.value)
+        {
+            problems.add(server.referenced, message);
+        }
+        let Some(through) = &step.through else {
+            return;
+        };
+        let slice = step.slice.as_ref().map(|slice| slice.value);
+        let server = step.server.as_ref().map(|server| &server.value);
+        if let Some(message) = self.why_no_short_way(&through.value, server, slice) {
+            problems.add(through.referenced, message);
         }
     }
 
@@ -914,7 +1009,7 @@ impl File {
         );
     }
 
-    /// Reports steps that take the same slice away, or change the same policy, at the same time.
+    /// Reports steps that do the same to a slice at the same time.
     fn check_slices_taken_twice(&self, problems: &mut Problems) {
         let steps = self.timeline.values();
         let of_slices = steps.filter_map(|step| Some((step, step.slice.as_ref()?)));

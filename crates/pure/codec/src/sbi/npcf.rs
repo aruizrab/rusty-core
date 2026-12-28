@@ -2,8 +2,7 @@
 //! SMF about a data session, with `Npcf_SMPolicyControl` (TS 29.512), and by the AMF about a phone,
 //! with `Npcf_AMPolicyControl` (TS 29.507).
 
-use alloc::vec::Vec;
-
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_node::HideKeys;
@@ -50,6 +49,7 @@ pub enum Message {
 
 impl HideKeys for Message {
     /// These messages carry no keys.
+    #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
     fn without_keys(&self) -> Self {
         // Without `..`, so that a new field has to be considered here.
         match self {
@@ -76,6 +76,7 @@ impl HideKeys for Message {
                         reference: _,
                         decision: _,
                         threshold: _,
+                        steering: _,
                     })
                     | Err(_),
             })
@@ -87,6 +88,7 @@ impl HideKeys for Message {
                         context: _,
                         decision: _,
                         counting: None | Some(Counting { threshold: _ }),
+                        steering: _,
                     },
             })
             | Self::UpdateNotifyResponse(Response {
@@ -95,7 +97,12 @@ impl HideKeys for Message {
             })
             | Self::UpdateSmPolicy(Request {
                 id: _,
-                operation: UpdateSmPolicy { policy: _, used: _ },
+                operation:
+                    UpdateSmPolicy {
+                        policy: _,
+                        used: _,
+                        failed: _,
+                    },
             })
             | Self::UpdateSmPolicyResponse(Response {
                 id: _,
@@ -210,8 +217,24 @@ impl Operation for CreateSmPolicy {
     type Error = Error;
 }
 
+/// Names a place where data sessions can reach the data network, a DNAI (TS 23.501 §3.1). The operator
+/// chooses the names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Dnai(pub String);
+
+/// Which packets leave the network at another place than the rest: a `PccRule` (TS 29.512 §5.6.2.6)
+/// that refers to a `TrafficControlData` with one place in `routeToLocs` (§5.6.2.10).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteeringRule {
+    /// `flowInfos`: a packet that fits one of these descriptions, such as `permit out 17 from 192.0.2.1
+    /// to assigned`. They describe packets to the phone, and mean both directions.
+    pub flows: Vec<String>,
+    /// `dnai`: the place.
+    pub place: Dnai,
+}
+
 /// The answer to a [`CreateSmPolicy`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmPolicy {
     /// Its name from now on.
     pub reference: SmPolicyRef,
@@ -222,6 +245,9 @@ pub struct SmPolicy {
     /// at the end. If absent, nobody counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u64>,
+    /// `pccRules`: packets that take another way. If absent, none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<Box<SteeringRule>>,
 }
 
 /// How the usage of a session is counted from now on.
@@ -256,7 +282,7 @@ impl Used {
 ///
 /// A PCF counts all its notices up in [`Request::id`], so that an SMF or AMF can tell which one is newer if
 /// they arrive in another order. The specification has nothing for that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateNotify {
     /// `resourceUri`: what this is about.
     pub policy: SmPolicyRef,
@@ -267,6 +293,9 @@ pub struct UpdateNotify {
     /// If absent, the usage is counted as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counting: Option<Counting>,
+    /// Like [`SmPolicy::steering`]. If absent, no packets take another way any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<Box<SteeringRule>>,
 }
 
 impl Operation for UpdateNotify {
@@ -275,19 +304,30 @@ impl Operation for UpdateNotify {
     type Error = Error;
 }
 
-/// Says how much a session used: `POST /sm-policies/{smPolicyId}/update` with `accuUsageReports` and
-/// the trigger `US_RE` (TS 29.512 §4.2.4.10). It follows when a threshold is reached, and when the PCF
-/// does not want the usage counted any more, for the rest.
+/// Says what became of a decision: `POST /sm-policies/{smPolicyId}/update` (TS 29.512 §4.2.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSmPolicy {
     /// What this is about.
     pub policy: SmPolicyRef,
-    /// `accuUsageReports`: since the last report.
-    pub used: Used,
+    /// `accuUsageReports`, with the trigger `US_RE` (§4.2.4.10): what was used since the last report. It
+    /// follows when a threshold is reached, and when the PCF does not want the usage counted any more,
+    /// for the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
+    /// `ruleReports` (§4.2.4.15): why the [`SteeringRule`] has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<FailureCode>,
+}
+
+/// Why a rule has no effect (TS 29.512 §5.6.3.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureCode {
+    /// `DNAI_STEERING_ERROR`: the session has no way to the place.
+    DnaiSteeringError,
 }
 
 impl Operation for UpdateSmPolicy {
-    /// The next threshold. The specification lets the PCF also change its decision here. This one
+    /// The next threshold, if this was about usage. The specification lets the PCF also change its decision here. This one
     /// sends an [`UpdateNotify`] for that, so that there is one order of all decisions.
     type Output = Counting;
     type Error = Error;

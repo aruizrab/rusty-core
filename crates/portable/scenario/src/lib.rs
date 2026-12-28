@@ -38,7 +38,8 @@ pub use live::{
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use timeline::{
-    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+    NamedStep, Part, PhoneRate, PolicyChange, Protocol, Repeat, Spread, Stage, Step, TrafficSplit,
+    What, Who, Withdrawal,
 };
 pub use traffic::{Device, GroupTraffic, Timing};
 pub use user_plane::{Upf, UpfChoice};

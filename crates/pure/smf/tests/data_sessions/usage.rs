@@ -72,6 +72,7 @@ impl Core {
             reference: policy(),
             decision: rule(100, 9),
             threshold,
+            steering: None,
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         self.network.arrive_at_smf(PCF, answer);
@@ -153,7 +154,7 @@ impl Core {
         let [report] = &reports[..] else {
             panic!("{reports:?}");
         };
-        assert_eq!(report.operation.used, expected);
+        assert_eq!(report.operation.used, Some(expected));
         report.clone()
     }
 
@@ -171,6 +172,7 @@ impl Core {
             context,
             decision: rule(100, 9),
             counting,
+            steering: None,
         };
         let id = self.next();
         let request = npcf::Message::UpdateNotify(Request { id, operation });
@@ -633,7 +635,7 @@ fn the_pcf_changes_what_is_counted() {
     let [_, Message::Npcf(npcf::Message::UpdateSmPolicy(rest))] = &sent[..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(rest.operation.used, used(50, 0));
+    assert_eq!(rest.operation.used, Some(used(50, 0)));
     assert!(!core.is_measured());
     // And again.
     core.count_from_now(context, counting(Some(100)));
@@ -647,7 +649,7 @@ fn sent_back(sent: Option<Message>) -> npcf::Message {
     let Some(Message::Npcf(npcf::Message::UpdateSmPolicy(report))) = sent else {
         panic!("{sent:?}");
     };
-    assert_eq!(report.operation.used, used(900, 0));
+    assert_eq!(report.operation.used, Some(used(900, 0)));
     let threshold = Some(800);
     npcf::Message::UpdateSmPolicyResponse(report.respond(Ok(Counting { threshold })))
 }

@@ -228,6 +228,16 @@ there are none, and `reason` is what left only this one after all the steps abov
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
 
+If packets [leave earlier](scenarios.md#packets-that-leave-earlier), the PCF reports `TrafficSplit` and `TrafficJoined` with the
+number of data sessions that it tells. The SMF reports them for each data session when it asks the UPF to change. Its
+`SessionModified` says when the UPF has done so. If a data session cannot do it, it reports `TrafficNotSplit`:
+
+| `reason` of `TrafficNotSplit` | Means |
+|---|---|
+| `NotOnTheWay` | The packets of the data session do not pass this UPF |
+| `LeavesThere` | The data session ends at this UPF, so its packets leave there anyway |
+| `UnknownPlace` | The SMF knows no UPF for the place that the PCF named |
+
 `name` of a `step` is `Began` or `Undone`, or `NextRound` or `NextStage` for each later [round](scenarios.md#steps-that-repeat)
 or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in the scenario as `step`, whether it is
 a `fault`, the number of the `round` or `stage` (not with `Undone`, which ends the round that began last), and in `members` for how many phones or nodes this part is. `node` is

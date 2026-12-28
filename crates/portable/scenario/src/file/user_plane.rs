@@ -455,6 +455,48 @@ impl File {
         }
     }
 
+    pub(super) fn unknown_server(&self, name: &Name) -> Option<String> {
+        let name = name.as_str();
+        (!self.is_server(name)).then(|| no_server(name))
+    }
+
+    /// Why no packet of this slice to this server can leave at a UPF on its way to another one.
+    pub(super) fn why_no_short_way(
+        &self,
+        upf: &Name,
+        server: Option<&Name>,
+        slice: Option<Snssai>,
+    ) -> Option<String> {
+        if !self.is_upf(upf.as_str()) {
+            return Some(format!("there is no UPF named {upf}"));
+        }
+        // Too many UPFs are reported elsewhere, and the usual one is alone.
+        let reach = self.reach();
+        if reach.is_none() && self.upfs().is_some() {
+            return None;
+        }
+        let number = reach.and_then(|reach| reach.numbers.get(upf).copied());
+        let others = reach
+            .zip(number)
+            .map(|(reach, number)| reach.neighbors_of(number));
+        if others.is_none_or(UpfSet::is_empty) {
+            return Some(format!(
+                "{upf} is not connected to other UPFs, so all packets that pass it leave there anyway"
+            ));
+        }
+        let takes_slice = |slice: &Snssai| {
+            reach
+                .zip(number)
+                .is_none_or(|(reach, number)| reach.slices.of(slice).contains(number))
+        };
+        if let Some(slice) = slice.filter(|slice| !takes_slice(slice)) {
+            return Some(format!("{upf} takes no data sessions of slice {slice}"));
+        }
+        // One that does not exist is reported at its own name.
+        let server = server.filter(|server| self.is_server(server.as_str()))?;
+        (!self.is_connected(upf, server)).then(|| format!("{upf} does not reach {server}"))
+    }
+
     /// Why these phones cannot use a server, if it does not exist or they have no way to it.
     ///
     /// `slice` is the one of all their data sessions, if that is known. Which UPF a phone gets is up to

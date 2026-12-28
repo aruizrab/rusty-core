@@ -520,7 +520,19 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 19] = [
+const WORDS: [(&str, &str, &str, &str); 20] = [
+    (
+        "/$defs/StepFile/properties/protocol",
+        "gnbs:\n  gnb-1:\n    id: 000001/24\n    tracking_area: \"000001\"\n\n\
+             phones:\n  phone-1:\n    supi: imsi-999700000000001\n    gnb: gnb-1\n\n\
+             timeline:\n",
+        "  pcf: {}\n  upfs: {near: {upfs: [far]}, far: {}}\n\
+             gnbs:\n  gnb-1:\n    id: 000001/24\n    tracking_area: \"000001\"\n\
+             phones:\n  phone-1:\n    supi: imsi-999700000000001\n    gnb: gnb-1\n\
+             timeline:\n  split: {at: 2s, who: pcf, do: split_traffic, slice: \"1\", \
+             through: near, server: internet, protocol: WORD}\n",
+        "udp",
+    ),
     (
         "/$defs/StepFile/properties/ip",
         "do: deregister",

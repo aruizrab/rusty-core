@@ -7,7 +7,7 @@ use core::net::IpAddr;
 use crate::traffic::{HOPS, IpHeader, checksum, covering_sum, start_packet};
 
 /// The number of ICMP in an IPv4 header (IETF RFC 792).
-const ICMP: u8 = 1;
+pub const ICMP: u8 = 1;
 /// The number of `ICMPv6` in an IPv6 header (IETF RFC 4443 §1).
 pub const ICMP_V6: u8 = 58;
 const ECHO_HEADER: usize = 8;

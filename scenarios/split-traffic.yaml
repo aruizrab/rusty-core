@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Some packets take a short way. All data sessions end at the UPF in the center, which is far away: each
+# packet takes 10 ms from there to the next UPF, and back too. The server called cache is near the gNBs
+# as well. For five seconds, the packets to it leave the network at the UPF called edge, so that they
+# never go to the center. Those of the phone in the west do not pass that UPF, so nothing changes for it.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  servers:
+    cache: {}
+  upfs:
+    central: {gnbs: [], servers: [internet, cache], upfs: [edge, near-west]}
+    edge: {gnbs: [east], servers: [cache], weight: 0} # A spare, so that no data session ends here.
+    near-west: {gnbs: [west], servers: []}
+  pcf: {}
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  people:
+    count: 2 # The first one is in the west and the second one in the east.
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+
+timeline:
+  distance-there: {at: 0s, who: {interface: n9, to: central}, do: delay, by: 10ms, fault: false}
+  distance-back: {at: 0s, who: {interface: n9, from: central}, do: delay, by: 10ms, fault: false}
+  arrive: {at: 1s, who: people, do: register}
+  before: {at: 4s, who: people, do: ping, server: cache}
+  short-way: {at: 5s, for: 5s, who: pcf, do: split_traffic, slice: "1", through: edge, server: cache}
+  during: {at: 7s, who: people, do: ping, server: cache}
+  elsewhere: {at: 8s, who: people, do: ping, server: internet}
+  after: {at: 12s, who: people, do: ping, server: cache}
+
+capture:
+  interfaces: [n3, n4, n9]
+
+stop:
+  at: 15s

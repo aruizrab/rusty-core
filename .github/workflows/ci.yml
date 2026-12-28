@@ -58,6 +58,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/chained-upfs.yaml
       - run: cargo run --locked -- sim scenarios/ipv6.yaml
+      - run: cargo run --locked -- sim scenarios/split-traffic.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml

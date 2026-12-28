@@ -1,14 +1,14 @@
 //! Policy control function (PCF).
 //!
 //! [`Pcf`] is the state machine. It tells the SMF what a data session may do: how much it may
-//! use, and how its first flow is treated (TS 29.512 §4.2). Its operator can change that for all
-//! sessions of a slice, and the open ones follow (§4.2.3.2):
+//! use, how its first flow is treated, and which packets take a short way (TS 29.512 §4.2). Its operator
+//! can change that for all sessions of a slice, and the open ones follow (§4.2.3.2):
 //!
 //! ```text
 //! SMF                                    PCF
 //!  │── CreateSmPolicy, for each session ─>│ what the subscription allows
 //!  │<── what the session may do ──────────│
-//!  │<── UpdateNotify, for each session ───│ after Change or Revert
+//!  │<── UpdateNotify, for each session ───│ after a command
 //!  │── DeleteSmPolicy ───────────────────>│ the session is gone
 //! ```
 //!
@@ -21,6 +21,9 @@
 //! then, also if it is more. A change says only what is different, and one slice has at most one
 //! change at a time.
 //!
+//! Apart from that, the operator can let some packets of a slice leave the network at another place
+//! than the rest (TS 29.512 §4.2.6.2.6.2). The SMF knows the places, and says if a session has no way there.
+//!
 //! # When an SMF or an AMF restarts
 //!
 //! It has lost its sessions or phones then. The PCF notices it when it asks for the next policy,
@@ -29,7 +32,9 @@
 //!
 //! # What it leaves out
 //!
-//! - It has no rules for single flows (PCC rules), so no flow has a guaranteed rate.
+//! - Its only rule for single flows (PCC rule) is about the way they take, and a slice has at most one.
+//!   So no flow has a guaranteed rate.
+//! - It goes by neither the place nor the time when it chooses that way.
 //! - It does not know subscribers, and has no UDR to ask.
 //! - It tells an AMF only how much all sessions of a phone may use together, and no other policy
 //!   for phones (TS 29.507 §4.2.2.3).
@@ -43,7 +48,7 @@ extern crate alloc;
 
 mod phones;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
@@ -51,7 +56,7 @@ use rusty_core_codec::{
         Life, Peers, Request, RequestId, ResponseTo,
         npcf::{
             self, AmError, Counting, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy,
-            SmPolicyRef, UpdateNotify,
+            SmPolicyRef, SteeringRule, UpdateNotify,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
@@ -93,7 +98,7 @@ impl Change {
 }
 
 /// What an operator tells the PCF.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     /// Decide something else for a slice. This replaces an earlier change of it.
     Change {
@@ -112,6 +117,18 @@ pub enum Command {
     LimitPhones(Limit),
     /// Go by the subscriptions again for that.
     EndLimit,
+    /// Let some packets of a slice leave the network elsewhere. This replaces an earlier rule of it.
+    Split {
+        /// The slice.
+        slice: Snssai,
+        /// Which packets, and where.
+        rule: Box<SteeringRule>,
+    },
+    /// Let all packets of a slice take the same way again.
+    Join {
+        /// The slice.
+        slice: Snssai,
+    },
 }
 
 /// What the PCF and its peers send each other.
@@ -142,7 +159,9 @@ impl HideKeys for Message {
                     uplink: _,
                     downlink: _,
                 })
-                | Command::EndLimit,
+                | Command::EndLimit
+                | Command::Split { slice: _, rule: _ }
+                | Command::Join { slice: _ },
             ) => self.clone(),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
         }
@@ -163,7 +182,7 @@ impl fmt::Debug for Message {
 pub enum Timer {}
 
 /// What the PCF reports about itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub enum Event {
     /// Something else counts for a slice now.
@@ -180,6 +199,22 @@ pub enum Event {
         /// The slice.
         slice: Snssai,
         /// How many open sessions this changes.
+        sessions: u32,
+    },
+    /// Some packets of a slice leave the network elsewhere now, in the sessions that have a way there.
+    TrafficSplit {
+        /// The slice.
+        slice: Snssai,
+        /// Which packets, and where.
+        rule: Box<SteeringRule>,
+        /// How many open sessions this concerns.
+        sessions: u32,
+    },
+    /// All packets of a slice take the same way again.
+    TrafficJoined {
+        /// The slice.
+        slice: Snssai,
+        /// How many open sessions this concerns.
         sessions: u32,
     },
     /// An SMF did not take over a change.
@@ -229,6 +264,8 @@ type Notices = Vec<(NodeId, npcf::Message)>;
 pub struct Pcf {
     /// What the operator changed.
     changes: BTreeMap<Snssai, Change>,
+    /// The packets that take another way.
+    steering: BTreeMap<Snssai, Box<SteeringRule>>,
     /// The sessions that it knows.
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
     /// Which session each notice was about that has no answer yet.
@@ -337,6 +374,7 @@ impl Pcf {
             },
             decision: self.decide(slice, subscribed),
             threshold: None,
+            steering: self.steering.get(&slice).cloned(),
         })
     }
 
@@ -364,9 +402,10 @@ impl Pcf {
         known.map(|_| ()).ok_or(Error::PolicyAssociationNotFound)
     }
 
-    /// Takes a report of what a session used (TS 29.512 §4.2.4.10). It never asks an SMF to count, so
-    /// it does not want to hear more.
-    fn used(&self, policy: SmPolicyRef) -> Result<Counting, Error> {
+    /// Takes a report of what a session used, or that a rule has no effect there (TS 29.512 §4.2.4.10
+    /// and §4.2.4.15). It never asks an SMF to count, so it does not want to hear more of that, and it
+    /// has no other place for the packets.
+    fn reported(&self, policy: SmPolicyRef) -> Result<Counting, Error> {
         self.check(policy)?;
         Ok(Counting::default())
     }
@@ -393,16 +432,28 @@ impl Pcf {
 
     /// Does what the operator says.
     fn obey(&mut self, command: Command, ctx: &mut Ctx<'_, Self>) {
-        let notices = match command {
+        let notices = match &command {
             Command::Change { slice, change } => {
-                let before = self.changes.insert(slice, change).unwrap_or_default();
-                self.change(slice, before, change)
+                let before = self.changes.insert(*slice, *change);
+                self.change(*slice, before, false)
             }
             Command::Revert { slice } => {
-                let before = self.changes.remove(&slice).unwrap_or_default();
-                self.change(slice, before, Change::default())
+                let before = self.changes.remove(slice);
+                self.change(*slice, before, false)
             }
-            Command::LimitPhones(limit) => self.limit_phones(limit),
+            Command::Split { slice, rule } => {
+                let before = self.steering.insert(*slice, rule.clone());
+                self.change(
+                    *slice,
+                    self.changes.get(slice).copied(),
+                    before.as_ref() != Some(rule),
+                )
+            }
+            Command::Join { slice } => {
+                let before = self.steering.remove(slice);
+                self.change(*slice, self.changes.get(slice).copied(), before.is_some())
+            }
+            Command::LimitPhones(limit) => self.limit_phones(*limit),
             Command::EndLimit => self.limit_phones(Limit::default()),
         };
         let concerned = u32::try_from(notices.len()).unwrap_or(u32::MAX);
@@ -414,6 +465,12 @@ impl Pcf {
                 sessions,
             },
             Command::Revert { slice } => Event::PolicyReverted { slice, sessions },
+            Command::Split { slice, rule } => Event::TrafficSplit {
+                slice,
+                rule,
+                sessions,
+            },
+            Command::Join { slice } => Event::TrafficJoined { slice, sessions },
             Command::LimitPhones(limit) => Event::PhonesLimited { limit, phones },
             Command::EndLimit => Event::LimitEnded { phones },
         });
@@ -423,8 +480,12 @@ impl Pcf {
     }
 
     /// What the SMFs have to know: what each open session of the slice may do now, if that is
-    /// something else (TS 29.512 §4.2.3.2).
-    fn change(&mut self, slice: Snssai, before: Change, after: Change) -> Notices {
+    /// something else than `before`, or if other packets leave elsewhere (`steers`)
+    /// (TS 29.512 §4.2.3.2).
+    fn change(&mut self, slice: Snssai, before: Option<Change>, steers: bool) -> Notices {
+        let before = before.unwrap_or_default();
+        let after = self.changes.get(&slice).copied().unwrap_or_default();
+        let steering = self.steering.get(&slice);
         let mut notices = Vec::new();
         for (&supi, sessions) in &mut self.associations {
             let numbers: Vec<_> = sessions.keys().copied().collect();
@@ -433,7 +494,8 @@ impl Pcf {
                     continue;
                 };
                 let decision = after.apply(known.subscribed);
-                if known.slice != slice || decision == before.apply(known.subscribed) {
+                let is_same = !steers && decision == before.apply(known.subscribed);
+                if known.slice != slice || is_same {
                     continue;
                 }
                 let policy = SmPolicyRef {
@@ -452,6 +514,7 @@ impl Pcf {
                     context: known.context,
                     decision,
                     counting: None,
+                    steering: steering.cloned(),
                 };
                 let id = RequestId(id);
                 let notice = npcf::Message::UpdateNotify(Request { id, operation });
@@ -505,7 +568,7 @@ impl Pcf {
                 npcf::Message::CreateSmPolicyResponse(request.respond(result))
             }
             npcf::Message::UpdateSmPolicy(request) => {
-                let result = self.used(request.operation.policy);
+                let result = self.reported(request.operation.policy);
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }

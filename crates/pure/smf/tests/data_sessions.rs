@@ -64,6 +64,9 @@ mod ipv6;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
+/// The PCF lets some packets leave the network early.
+#[path = "data_sessions/split.rs"]
+mod split;
 /// The PCF wants to know how much a session used.
 #[path = "data_sessions/usage.rs"]
 mod usage;

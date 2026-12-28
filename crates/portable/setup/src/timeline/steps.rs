@@ -21,6 +21,7 @@ use crate::{
     Message, SetupError,
     core::{AMF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
+    user_plane::steering_rule,
 };
 
 /// The data session of the phones in a group.
@@ -65,6 +66,7 @@ pub(super) enum Does {
     Restart,
     Disconnect,
     Withdraw(nssf::Command, nssf::Command),
+    /// What it tells the PCF, and what undoes that. The second one says also which policy it is about.
     ChangePolicy(pcf::Command, pcf::Command),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
     Strike,
@@ -152,6 +154,14 @@ impl Planned {
                 });
                 let revert = pcf::Command::EndLimit;
                 (Choice::only(PCF), Does::ChangePolicy(change, revert))
+            }
+            What::SplitTraffic(split) => {
+                let slice = split.slice;
+                let rule = steering_rule(split, directory.host(Some(&split.server))?);
+                let rule = Box::new(rule);
+                let split = pcf::Command::Split { slice, rule };
+                let join = pcf::Command::Join { slice };
+                (Choice::only(PCF), Does::ChangePolicy(split, join))
             }
         };
         let stages = step.stages.iter().map(|stage| Stage {

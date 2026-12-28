@@ -42,7 +42,7 @@ count() { # interface, directory
     n1) messages='(gnb-1|phone-1) +sends (NAS message|radio connection request) to (gnb-1|phone-1)$' ;;
     n2) messages='(amf|gnb-1) +sends [A-Z].* octets\) to (amf|gnb-1)$' ;;
     n3) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
-    n4) messages='(smf|upf) +sends [A-Z].* octets\) to (smf|upf)$' ;;
+    n4) messages='(smf|upf|central|edge|near-west) +sends [A-Z].* octets\) to (smf|upf|central|edge|near-west)$' ;;
     n4-u) messages='(smf|upf) +sends tunnel .* octets\) to (smf|upf)$' ;;
     n3-v6) messages='(gnb-1|upf) +sends tunnel .* octets\) to (gnb-1|upf)$' ;;
     n9) messages='(near-west|near-east|regional|central) +sends tunnel .* octets\) to (near-west|near-east|regional|central)$' ;;
@@ -75,6 +75,10 @@ dissect xn-u "$work/moving/xn-u.pcapng" "$forwarded"
 record scenarios/chained-upfs.yaml "$work/chained"
 between_upfs=$(count n9 "$work/chained")
 dissect n9 "$work/chained/n9.pcapng" "$between_upfs"
+
+# A UPF that lets some packets out earlier.
+record scenarios/split-traffic.yaml "$work/split"
+dissect n4 "$work/split/n4.pcapng" "$(count n4 "$work/split")"
 
 # Only phones with IPv6, so that every packet on N3 has it.
 sed 's/^  slices:.*/&\n  session_types: [ipv6]/; s/^    do: open_session$/&\n    session_type: ipv6/' "$scenario" >"$work/ipv6.yaml"

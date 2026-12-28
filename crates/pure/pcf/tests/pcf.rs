@@ -13,8 +13,8 @@ use rusty_core_codec::{
         RecoveryTime, Request, RequestId, Response,
         npcf::{
             self, AmError, AmPolicy, AmPolicyRef, Counting, CreateAmPolicy, CreateSmPolicy,
-            DeleteAmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef,
-            UpdateAmPolicy, UpdateNotify, UpdateSmPolicy, Used,
+            DeleteAmPolicy, DeleteSmPolicy, Dnai, Error, SessionRule, SmPolicy, SmPolicyRef,
+            SteeringRule, UpdateAmPolicy, UpdateNotify, UpdateSmPolicy, Used,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
@@ -85,7 +85,7 @@ impl Observer<Pcf> for Log {
                 Message::Npcf(message) => self.sent.push((to, message.clone())),
                 Message::Command(command) => panic!("the PCF sent {command:?}"),
             },
-            EventKind::Reported(event) => self.reported.push(*event),
+            EventKind::Reported(event) => self.reported.push(event.clone()),
             _ => {}
         }
     }
@@ -151,7 +151,7 @@ impl Network {
         match &log.sent[..] {
             [(to, npcf::Message::CreateSmPolicyResponse(response))] => {
                 assert_eq!((*to, response.id), (smf, ID));
-                (response.result, log.reported)
+                (response.result.clone(), log.reported)
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -292,20 +292,22 @@ fn open_sessions_follow_a_change_of_their_slice() {
     let second = network.create_from(OTHER_SMF, 2, 5, 1);
 
     let notices = network.change(1, SLOW);
-    let expected = |policy: SmPolicy, phone, decision| UpdateNotify {
+    let expected = |policy: &SmPolicy, phone, decision| UpdateNotify {
         policy: policy.reference,
         context: context(phone, 5),
         decision,
         counting: None,
+        steering: None,
     };
     let of = |notices: &[(NodeId, Request<UpdateNotify>)]| -> Vec<_> {
         let each = notices.iter();
-        each.map(|(to, notice)| (*to, notice.operation)).collect()
+        each.map(|(to, notice)| (*to, notice.operation.clone()))
+            .collect()
     };
     let slow = rule(5000, 2000, 9);
     let slowed = [
-        (SMF, expected(first, 1, slow)),
-        (OTHER_SMF, expected(second, 2, slow)),
+        (SMF, expected(&first, 1, slow)),
+        (OTHER_SMF, expected(&second, 2, slow)),
     ];
     assert_eq!(of(&notices), slowed);
     assert_ne!(notices[0].1.id, notices[1].1.id);
@@ -316,11 +318,72 @@ fn open_sessions_follow_a_change_of_their_slice() {
     // Nothing is different.
     assert_eq!(network.change(1, SLOW), []);
     let before = [
-        (SMF, expected(first, 1, subscribed())),
-        (OTHER_SMF, expected(second, 2, subscribed())),
+        (SMF, expected(&first, 1, subscribed())),
+        (OTHER_SMF, expected(&second, 2, subscribed())),
     ];
     assert_eq!(of(&network.revert(1)), before);
     assert_eq!(network.revert(1), []);
+}
+
+/// What each notice says about the way of some packets.
+fn steering(
+    notices: Vec<(NodeId, Request<UpdateNotify>)>,
+) -> Vec<(SmContextRef, Option<Box<SteeringRule>>)> {
+    let notices = notices.into_iter().map(|(_, notice)| notice.operation);
+    notices.map(|it| (it.context, it.steering)).collect()
+}
+
+/// TS 29.512 §4.2.6.2.6.2. Each notice says all that counts, so that a late one takes nothing away.
+#[test]
+fn packets_of_a_slice_can_leave_elsewhere() {
+    let mut network = Network::new();
+    network.create(1, 5, 1);
+    network.create(1, 6, 2);
+    let rule = |place: &str| {
+        Box::new(SteeringRule {
+            flows: vec!["permit out ip from 192.0.2.1 to assigned".to_owned()],
+            place: Dnai(place.to_owned()),
+        })
+    };
+    let slice = slice(1);
+    let split = |network: &mut Network, place| {
+        let rule = rule(place);
+        let command = Command::Split {
+            slice,
+            rule: rule.clone(),
+        };
+        let log = network.send(OPERATOR, command);
+        let sessions = u32::try_from(log.sent.len()).unwrap();
+        let split = Event::TrafficSplit {
+            slice,
+            rule,
+            sessions,
+        };
+        assert_eq!(log.reported, [split]);
+        steering(notices(log))
+    };
+    let first = context(1, 5);
+    assert_eq!(split(&mut network, "near"), [(first, Some(rule("near")))]);
+    // Nothing is different.
+    assert_eq!(split(&mut network, "near"), []);
+    assert_eq!(split(&mut network, "far"), [(first, Some(rule("far")))]);
+
+    // New sessions hear of it at once, and other notices repeat it.
+    assert_eq!(network.create(2, 5, 1).steering, Some(rule("far")));
+    assert_eq!(network.create(2, 6, 2).steering, None);
+    let second = context(2, 5);
+    let both = |rule: Option<Box<SteeringRule>>| [(first, rule.clone()), (second, rule)];
+    let slowed = steering(network.change(1, SLOW));
+    assert_eq!(slowed, both(Some(rule("far"))));
+
+    let log = network.send(OPERATOR, Command::Join { slice });
+    let sessions = 2;
+    assert_eq!(log.reported, [Event::TrafficJoined { slice, sessions }]);
+    let notices = notices(log);
+    assert_eq!(notices[0].1.operation.decision, self::rule(5000, 2000, 9));
+    assert_eq!(steering(notices), both(None));
+    assert_eq!(network.send(OPERATOR, Command::Join { slice }).sent, []);
+    assert_eq!(network.create(3, 5, 1).steering, None);
 }
 
 #[test]
@@ -363,7 +426,11 @@ fn reports_of_used_data_stop() {
             uplink: 1,
             downlink: 2,
         };
-        let operation = UpdateSmPolicy { policy, used };
+        let operation = UpdateSmPolicy {
+            policy,
+            used: Some(used),
+            failed: None,
+        };
         let request = npcf::Message::UpdateSmPolicy(Request { id: ID, operation });
         let log = network.send(SMF, request);
         let answer = npcf::Message::UpdateSmPolicyResponse(Response { id: ID, result });
@@ -429,7 +496,7 @@ fn drops_what_only_a_pcf_can_say() {
     let messages = [
         npcf::Message::CreateSmPolicyResponse(Response {
             id: ID,
-            result: Ok(policy),
+            result: Ok(policy.clone()),
         }),
         npcf::Message::UpdateNotify(Request {
             id: ID,
@@ -438,6 +505,7 @@ fn drops_what_only_a_pcf_can_say() {
                 context: context(1, 5),
                 decision: subscribed(),
                 counting: None,
+                steering: None,
             },
         }),
         npcf::Message::UpdateSmPolicyResponse(Response {
@@ -477,7 +545,7 @@ fn drops_what_only_a_pcf_can_say() {
 fn a_message_is_shown_as_what_it_carries() {
     let slice = slice(1);
     let command = Command::Revert { slice };
-    let shown = format!("{:?}", Message::Command(command));
+    let shown = format!("{:?}", Message::Command(command.clone()));
     assert_eq!(shown, format!("{command:?}"));
 }
 

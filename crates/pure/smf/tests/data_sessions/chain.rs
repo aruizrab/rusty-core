@@ -4,7 +4,10 @@ use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
 use rusty_core_codec::{
     pfcp::UrrId,
-    sbi::npcf::{self, Counting, SmPolicy, SmPolicyRef, UpdateNotify, Used},
+    sbi::npcf::{
+        self, Counting, CreateSmPolicy, Dnai, SmPolicy, SmPolicyRef, SteeringRule, UpdateNotify,
+        Used,
+    },
 };
 use rusty_core_node::{Ctx, Effect, EventId, Input, Node, Time};
 use rusty_core_smf::Waypoint;
@@ -17,7 +20,9 @@ use super::{
 };
 
 /// From the one at the data network to the one at the gNB.
-const UPFS: [NodeId; 3] = [NodeId::new(2, 0), NodeId::new(2, 1), NodeId::new(2, 2)];
+pub(super) const UPFS: [NodeId; 3] = [NodeId::new(2, 0), NodeId::new(2, 1), NodeId::new(2, 2)];
+/// What the PCF calls the places of these UPFs, by their number.
+const PLACES: [(&str, usize); 3] = [("end", 0), ("middle", 1), ("near", 2)];
 const POLICY: u64 = 5;
 
 const ADDRESSES: [Ipv4Addr; 3] = [
@@ -27,20 +32,22 @@ const ADDRESSES: [Ipv4Addr; 3] = [
 ];
 
 /// An SMF and three UPFs in a row. Messages between them take no time, and no timer ever ends.
-struct Chain {
-    smf: Smf,
-    upfs: [Upf; 3],
+pub(super) struct Chain {
+    pub(super) smf: Smf,
+    pub(super) upfs: [Upf; 3],
     /// What the SMF sent to others than UPFs.
     sent: Vec<Message>,
-    due: VecDeque<(NodeId, NodeId, Datagram)>,
+    /// What it reported.
+    pub(super) events: Vec<Event>,
+    pub(super) due: VecDeque<(NodeId, NodeId, Datagram)>,
     /// Changes of the second UPF wait here, if the test wants that.
-    held: Option<Vec<Datagram>>,
+    pub(super) held: Option<Vec<Datagram>>,
     random: ChaCha8Rng,
     next_id: EventId,
 }
 
 impl Chain {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let waypoint = |gnbs, upfs: &[NodeId]| Waypoint {
             gnbs,
             slices: None,
@@ -56,6 +63,10 @@ impl Chain {
                 (UPFS[1], waypoint(Some(BTreeSet::new()), &UPFS[..1])),
                 (UPFS[2], waypoint(None, &UPFS[1..2])),
             ]),
+            places: PLACES
+                .into_iter()
+                .map(|(name, upf)| (Dnai(name.to_owned()), UPFS[upf]))
+                .collect(),
             pcf: Some(PCF),
             networks: BTreeMap::from([("1".parse().unwrap(), networks)]),
             ..smf_config()
@@ -77,6 +88,7 @@ impl Chain {
             smf: Smf::new(config).unwrap(),
             upfs,
             sent: Vec::new(),
+            events: Vec::new(),
             due: VecDeque::new(),
             held: None,
             random: ChaCha8Rng::seed_from_u64(1),
@@ -100,12 +112,13 @@ impl Chain {
                     Message::N4(datagram) => self.due.push_back((SMF, to, datagram)),
                     other => self.sent.push(other),
                 },
-                Effect::Emit { .. } | Effect::SetTimer { .. } | Effect::CancelTimer { .. } => {}
+                Effect::Emit { event, .. } => self.events.push(event),
+                Effect::SetTimer { .. } | Effect::CancelTimer { .. } => {}
             }
         }
     }
 
-    fn upf_gets(&mut self, upf: usize, input: Input<upf::Message, upf::Timer>) {
+    pub(super) fn upf_gets(&mut self, upf: usize, input: Input<upf::Message, upf::Timer>) {
         let mut effects = Vec::new();
         let (random, ids) = (&mut self.random, &mut self.next_id);
         let mut ctx = Ctx::new(Time::ZERO, UPFS[upf], random, ids, &mut effects, true);
@@ -127,13 +140,13 @@ impl Chain {
     }
 
     /// Something arrives at the SMF, and all that follows. Returns what the SMF sent to others.
-    fn tell(&mut self, from: NodeId, message: impl Into<Message>) -> Vec<Message> {
+    pub(super) fn tell(&mut self, from: NodeId, message: impl Into<Message>) -> Vec<Message> {
         let message = message.into();
         self.smf_gets(Input::Message { from, message });
         self.go_on()
     }
 
-    fn go_on(&mut self) -> Vec<Message> {
+    pub(super) fn go_on(&mut self) -> Vec<Message> {
         while let Some((from, to, datagram)) = self.due.pop_front() {
             if to == SMF {
                 let message = Message::N4(datagram);
@@ -153,6 +166,13 @@ impl Chain {
 
     /// The UDM and the PCF allow a session. Returns how the SMF names it, and what it sent after that.
     fn open(&mut self, threshold: Option<u64>) -> (SmContextRef, Vec<Message>) {
+        let question = self.ask();
+        let context = question.operation.notify;
+        (context, self.decide(&question, threshold, None))
+    }
+
+    /// The UDM allows a session. Returns what the SMF asks the PCF.
+    pub(super) fn ask(&mut self) -> Request<CreateSmPolicy> {
         self.go_on();
         let operation = CreateSmContext {
             supi: supi(1),
@@ -177,13 +197,22 @@ impl Chain {
         let [Message::Npcf(npcf::Message::CreateSmPolicy(question))] = &sent[..] else {
             panic!("{sent:?}");
         };
+        question.clone()
+    }
+
+    pub(super) fn decide(
+        &mut self,
+        question: &Request<CreateSmPolicy>,
+        threshold: Option<u64>,
+        steering: Option<Box<SteeringRule>>,
+    ) -> Vec<Message> {
         let answer = question.respond(Ok(SmPolicy {
             reference: policy(),
             decision: rule(100, 9),
             threshold,
+            steering,
         }));
-        let sent = self.tell(PCF, npcf::Message::CreateSmPolicyResponse(answer));
-        (question.operation.notify, sent)
+        self.tell(PCF, npcf::Message::CreateSmPolicyResponse(answer))
     }
 
     /// Which UPFs count.
@@ -196,7 +225,7 @@ impl Chain {
     }
 }
 
-fn policy() -> SmPolicyRef {
+pub(super) fn policy() -> SmPolicyRef {
     SmPolicyRef {
         supi: supi(1),
         session: number(),
@@ -204,7 +233,7 @@ fn policy() -> SmPolicyRef {
     }
 }
 
-fn is_offer(message: &Message) -> bool {
+pub(super) fn is_offer(message: &Message) -> bool {
     matches!(
         message,
         Message::Namf(namf::Message::N1N2MessageTransfer(_))
@@ -250,7 +279,7 @@ fn only_the_upf_at_the_data_network_counts() {
         uplink: 1200,
         downlink: 0,
     };
-    assert_eq!(report.operation.used, used);
+    assert_eq!(report.operation.used, Some(used));
 }
 
 /// The gNB hears of the session only when each UPF knows the next one. If the PCF wants something
@@ -268,6 +297,7 @@ fn counting_does_not_hide_that_a_upf_is_not_ready() {
         counting: Some(Counting {
             threshold: Some(1000),
         }),
+        steering: None,
     };
     let id = RequestId(2);
     let sent = chain.tell(PCF, npcf::Message::UpdateNotify(Request { id, operation }));

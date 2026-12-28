@@ -47,6 +47,9 @@ says how a new section is made.
 - Data sessions can carry [IPv6](docs/scenarios.md#ipv6), alone or with IPv4, if `session_types` in the section `network` says
   so. Each phone gets a prefix of its own and reports `AddressConfigured`. A group can have a `session_type`, and `ip` of a
   `ping` chooses between both. A recording of N4 then also has `n4-u.pcapng`. See [`ipv6.yaml`](scenarios/ipv6.yaml).
+- Packets to a server can [leave the network earlier](docs/scenarios.md#packets-that-leave-earlier), at a UPF near the gNBs, while
+  all others go on to the center: the new step `split_traffic` of the PCF says which ones and for how long. The SMF
+  reports `TrafficSplit`, `TrafficJoined` or `TrafficNotSplit`. See [`split-traffic.yaml`](scenarios/split-traffic.yaml).
 - The filter `interfaces` of the control API also takes `nnssf` and `npcf`.
 - `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
