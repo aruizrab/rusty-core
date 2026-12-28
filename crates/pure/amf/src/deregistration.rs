@@ -187,6 +187,7 @@ impl Amf {
             let operation = DeregisterAmf {
                 supi,
                 guami: self.config.guami,
+                recovery_time: self.recovery_time,
             };
             let id = self.phones.new_question();
             let request = sbi::Request { id, operation };
