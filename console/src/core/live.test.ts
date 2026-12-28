@@ -146,7 +146,7 @@ describe("a live run", () => {
     assert.ok(source.events > 0, "what happened until then is still there");
   });
 
-  test("holds a core that is faster than the reader, before it forgets events", async () => {
+  test("holds a core that is faster than the reader, before it forgets events", async (t) => {
     // This core does 20,000 events between two questions, and 1,000 of them are read in the same time.
     const { method } = ControlService;
     const run = create(RunSchema, { run: "1", state: RunState.PAUSED, endNs: 1_000_000_000_000n });
@@ -175,10 +175,12 @@ describe("a live run", () => {
       close() {},
     };
     const live = await Live.start(core, "", async () => ({ cursor: read, dropped: 0 }));
+    t.after(() => live.close());
+    await live.goOn();
+    assert.ok(read <= 40_000, `${read} events before the first can be shown`);
     while (!live.isOver) await live.goOn();
     assert.equal(read, 1_000_000, "all of them were read");
     assert.ok(most <= 100_000, `${most} events waited`);
-    live.close();
   });
 
   test("says what ran", async () => {
