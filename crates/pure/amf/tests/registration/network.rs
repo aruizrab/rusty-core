@@ -17,7 +17,7 @@ use rusty_core_codec::{
         UeContextReleaseComplete, UplinkNasTransport, UserLocation,
     },
     sbi::{
-        Challenge,
+        self, Challenge,
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
         nnssf, npcf,
         nudm::{self, AccessData, SubscribedSlices},
@@ -247,6 +247,8 @@ pub(crate) struct Network {
     pub id: AmfUeNgapId,
     /// How often a phone connected.
     pub connections: u64,
+    /// The number of the last subscription to the slices.
+    pub subscription: Option<sbi::RequestId>,
 }
 
 /// The number that the gNB gives a phone. Both sides count up, so the numbers of the AMF
@@ -256,6 +258,7 @@ fn ran_id(id: AmfUeNgapId) -> RanUeNgapId {
     RanUeNgapId(RAN_ID.0 + count - 1)
 }
 
+/// It chooses SMFs for the slices 1 and 3, and no others.
 pub(crate) fn config() -> Config {
     Config {
         name: "amf-1".try_into().unwrap(),
@@ -317,13 +320,19 @@ impl Network {
     }
 
     pub(crate) fn with_config(config: Config) -> Self {
+        Self::started_at(Time::ZERO, Amf::new(config).unwrap())
+    }
+
+    /// The AMF starts then, and the gNBs know it at once.
+    pub(crate) fn started_at(start: Time, amf: Amf) -> Self {
         let mut sim = Sim::new(1);
-        let amf = Amf::new(config);
-        sim.insert(AMF, amf.unwrap(), Time::ZERO).unwrap();
+        sim.insert(AMF, amf, start).unwrap();
+        sim.run_until(start, &mut Log::default());
         let mut network = Self {
             sim,
             id: 1.try_into().unwrap(),
             connections: 0,
+            subscription: None,
         };
         network.n2_from(GNB, setup(1, "999-70"));
         network.n2_from(OTHER_GNB, setup(2, "999-70"));

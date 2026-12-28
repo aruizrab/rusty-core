@@ -1936,6 +1936,7 @@ version = "0.3.0"
 dependencies = [
  "getrandom 0.4.4",
  "mimalloc",
+ "prost",
  "rand_chacha",
  "rand_core",
  "rustix",
@@ -1967,6 +1968,7 @@ dependencies = [
  "signal-hook",
  "smoltcp",
  "tokio",
+ "tonic",
  "tun-rs",
 ]
 

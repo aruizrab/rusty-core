@@ -78,6 +78,7 @@ impl Amf {
                     dnn: dnn.unwrap_or(default_dnn),
                     nas: payload,
                     gnb: self.gnb_of(id).filter(|_| needs_gnb),
+                    recovery_time: self.recovery_time,
                 };
                 let question = Question {
                     smf,

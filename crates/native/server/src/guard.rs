@@ -7,7 +7,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
-use http::header::{AUTHORIZATION, HOST, ORIGIN};
+use http::header::{AUTHORIZATION, HOST, HeaderValue, ORIGIN};
 use http::request::Parts;
 use subtle::ConstantTimeEq as _;
 use tonic::Status;
@@ -50,6 +50,14 @@ impl Token {
         } else {
             Err(InvalidToken)
         }
+    }
+
+    /// The header with which a client shows it.
+    pub(crate) fn header(&self) -> HeaderValue {
+        let header = HeaderValue::try_from(format!("Bearer {}", self.0));
+        let mut header = header.expect("the text can be in a header");
+        header.set_sensitive(true);
+        header
     }
 
     /// Takes the same time for every wrong token of the same length.

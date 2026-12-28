@@ -14,6 +14,8 @@ use rusty_core_dataset::VERSION;
 use rusty_core_scenario::Scenario;
 use serde::{Deserialize, Serialize};
 
+use crate::record::Completed;
+
 /// Below the directory of the batch, where the processes that work there have what is unfinished.
 const UNFINISHED: &str = ".unfinished";
 
@@ -47,6 +49,8 @@ pub(super) struct Record {
     version: String,
     /// Whether it ended as it should.
     pub(super) succeeded: bool,
+    /// Whether its dataset is valid, as its `validation.json` says.
+    pub(super) valid: bool,
     /// What there is to say about it.
     pub(super) result: String,
     /// The checksum of the manifest of the dataset.
@@ -70,7 +74,7 @@ impl Record {
         scenario: &Scenario,
         succeeded: bool,
         result: String,
-        sha256: String,
+        recorded: Completed,
     ) -> Self {
         Self {
             name: name.to_owned(),
@@ -78,8 +82,9 @@ impl Record {
             seed: scenario.seed,
             version: VERSION.to_owned(),
             succeeded,
+            valid: recorded.problems.is_empty(),
             result,
-            sha256,
+            sha256: recorded.checksum,
             handed_over: Vec::new(),
             deleted: false,
         }
@@ -463,6 +468,7 @@ mod tests {
             seed: 1,
             version: VERSION.to_owned(),
             succeeded: true,
+            valid: true,
             result: String::new(),
             sha256: manifest.to_owned(),
             handed_over: Vec::new(),

@@ -252,7 +252,7 @@ impl<W: Write + Send> Tables<W> {
         sent: Option<Sent>,
         names: &BTreeMap<NodeId, String>,
         identities: Option<&mut Names>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<&'static str>> {
         let mut row = self.rows.next_with(event, sent, names)?;
         if let (Some(identities), Some(data)) = (identities, &mut row.content.data) {
             *data = identities.replace_in(data);
@@ -263,7 +263,7 @@ impl<W: Write + Send> Tables<W> {
         if let Some(parquet) = &mut self.parquet {
             parquet.add(&row)?;
         }
-        Ok(())
+        Ok(row.content.interface)
     }
 
     /// Events are missing. Messages under way may have arrived in them, and must not be remembered
@@ -563,6 +563,7 @@ impl Sent {
                 }
                 downlink @ (Downlink::Reject
                 | Downlink::SessionReady { .. }
+                | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
                 | Downlink::Arrived

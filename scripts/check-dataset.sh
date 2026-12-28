@@ -33,6 +33,7 @@ wait "$second"
 wait "$third" || { tail -n 2 "$work/no-faults.txt" >&2; exit 1; }
 wait "$fourth"
 cmp "$run/manifest.json" "$work/again/manifest.json"
+jq -e .valid "$run/validation.json" >/dev/null || { cat "$run/validation.json" >&2; exit 1; }
 cmp "$run/events.parquet" "$work/both/events.parquet"
 
 # The manifest has the right checksum of every other file, except host.json.

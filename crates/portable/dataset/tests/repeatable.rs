@@ -98,7 +98,9 @@ fn run(yaml: &str) -> String {
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut observers);
     let (Log(mut log), recorder) = observers;
-    let dataset = recorder.finish().expect("memory can be written");
+    let dataset = recorder
+        .finish(Some(&simulation))
+        .expect("memory can be written");
     // The manifest differs whenever another file does, so it comes last.
     let mut files: Vec<_> = dataset.files.iter().collect();
     files.sort_by_key(|(name, _)| **name == "manifest.json");
