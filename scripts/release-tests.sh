@@ -43,6 +43,13 @@ printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
 { package rusty-core 0.2.0-dev; package rusty 0.2.0-dev; } >Cargo.lock
 { package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
 printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
+# Pages that say how to get the newest release, and one link to another version that stays.
+mkdir -p docs site
+printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
+  '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
+echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
+echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
+echo '<pre><code id="commands">tag=v0.1.0' >site/index.html
 git init -q --bare "$work/origin"
 git init -q -b main
 git remote add origin "$work/origin"
@@ -96,6 +103,13 @@ expect "it has the text and the commits in the changelog" "Text.
 - mend b ([#2](https://github.com/aruizrab/rusty-core/pull/2))" "$(scripts/release-notes.sh 0.2.0 "$work/changelog")"
 expect "it sets the version of our crates only" "0.2.0 0.2.0-dev 0.2.0 0.0.0" \
   "$({ git show "$release:Cargo.lock"; git show "$release:fuzz/Cargo.lock"; } | versions)"
+expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one.
+[a](https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md)
+[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)
+tag=v0.2.0
+Pull ghcr.io/aruizrab/rusty-core:v0.2.0, or latest.
+<pre><code id="commands">tag=v0.2.0' \
+  "$(for file in README.md docs/quick-start.md docs/container.md site/index.html; do git show "$release:$file"; done)"
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"
 expect "it needs no issue" pass "$(policy "$release" 'github-actions[bot]' automation/release)"

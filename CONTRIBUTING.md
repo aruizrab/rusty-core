@@ -18,6 +18,19 @@ an approach in an issue before writing a large change.
 7. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
    pushes to `main` directly.
 
+## Build and run
+
+You need Git, [rustup](https://rustup.rs) and a C linker, such as the one in `build-essential` on Ubuntu. Rustup
+installs the right version of Rust on first use. With that, the first build takes a minute or more and about 3 GB.
+
+```sh
+git clone https://github.com/aruizrab/rusty-core.git
+cd rusty-core
+cargo run -- sim scenarios/one-ping.yaml runs/first
+```
+
+In the documentation, write `cargo run --` in place of `./rusty-core`, and `cargo run --release --` for large runs.
+
 ## What a change needs
 
 - **One purpose.** Split unrelated changes.

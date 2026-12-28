@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- The readme, the quick start and the landing page now use a released program, so nobody has to build Rusty Core to try
+  it. [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
+
 ## [0.3.0] - 2026-12-28
 
 Phones now move between gNBs, and sleep until something happens. Radios and phones from outside can use the core in real

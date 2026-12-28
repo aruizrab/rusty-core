@@ -35,7 +35,9 @@ the program knows its version, and `main` keeps the changelog for the official r
 
 After each merge, once CI has passed on `main`, the workflow updates the
 [release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
-It holds the next version and its changelog.
+It holds the next version and its changelog. The readme, the quick start, [container.md](container.md) and the landing page
+get the version too, so that `main` always shows how to try the newest release and links to the quick start that fits it.
+From the merge until the release is published, those commands name a file that is not there yet.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.

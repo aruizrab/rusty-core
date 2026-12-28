@@ -56,6 +56,16 @@ control() { # file with the output of the server, name of the server
   echo "$2 answers over REST and gRPC"
 }
 
+# People see the readme of main, so this takes the one next to this script, for this release.
+cp README.md "$work/try.md"
+steps=$(block try.md "Try it" 1 | sed -E "s/^tag=v[^ ]*/tag=$tag/")
+[[ $steps == *"tag=$tag"* ]] || { echo "error: README.md does not name the release to try" >&2; exit 1; }
+echo "$steps"
+mkdir "$work/try"
+(cd "$work/try" && bash -euo pipefail -c "$steps") | tee "$work/tried" | tail -n 2
+end=$(grep --fixed-strings '  end: ' README.md)
+grep --quiet --line-regexp --fixed-strings "$end" "$work/tried" || { echo "error: README.md shows another end: $end" >&2; exit 1; }
+
 name=rusty-core-$tag-$arch-unknown-linux-musl
 for file in "$name.tar.gz" SHA256SUMS; do
   curl --fail --silent --show-error --location --retry 3 --output "$work/$file" \

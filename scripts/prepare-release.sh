@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Set a version in Cargo.toml and both lock files, and write its section of the changelog:
-# the text under Unreleased, then the commits since the last release.
+# Set a version in Cargo.toml, both lock files and the pages that say how to get it, and write
+# its section of the changelog: the text under Unreleased, then the commits since the last release.
 # The result depends only on the commit, its tags and the arguments.
 # Usage: scripts/prepare-release.sh <version> <YYYY-MM-DD>
 set -euo pipefail
@@ -54,3 +54,9 @@ sed -i -E "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
 # Only our crates have this name. The one of the fuzz targets has a version of its own.
 sed -i -E "/^name = \"rusty-core(-.*)?\"$/ { /-fuzz\"$/! { n; s/^version = \".*\"$/version = \"$version\"/ } }" \
   Cargo.lock fuzz/Cargo.lock
+
+# What people download, and the documentation that fits it. Links to other files of a version stay.
+old='v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'
+sed -i -E "s,^(.*id=\"commands\">)?tag=$old,\1tag=v$version,
+  s,(ghcr\.io/aruizrab/rusty-core:)$old,\1v$version,g
+  s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" README.md docs/quick-start.md docs/container.md site/index.html
