@@ -34,6 +34,21 @@ printed=$(docker run --rm --cap-drop ALL --security-opt no-new-privileges --read
 [[ $printed == *"1 of 1 phones registered, 1 data sessions open, 2 pings answered"*"recorded in runs/first"* ]] ||
   fail "the scenario ended with: $(tail -n 2 <<<"$printed")"
 
+# It hands recordings to a program, although there is no shell that could start it.
+cat >"$work/take.c" <<'END'
+#include <stdio.h>
+int main(int count, char **words) {
+  char new[4096];
+  snprintf(new, sizeof new, "%s.taken", words[1]);
+  return count == 2 ? rename(words[1], new) : 1;
+}
+END
+gcc -static -o "$work/take" "$work/take.c"
+printed=$(docker run --rm --cap-drop ALL --security-opt no-new-privileges --read-only --network none \
+  --volume /runs --volume "$work/take:/take:ro" "$image" \
+  batch --record runs/many --then /take scenarios/one-ping.yaml)
+[[ $printed == *"1 of 1 runs succeeded"* ]] || fail "a program cannot take a recording: $printed"
+
 # As the only process of a container, it has to react to signals by itself.
 sed 's/at: 60s/at: 86400s/' scenarios/first-dataset.yaml >"$work/long.yaml"
 chmod 644 "$work/long.yaml"

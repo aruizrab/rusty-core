@@ -7,9 +7,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::Ctx;
 
-use super::{
-    Asker, Stage, Way, answer_update, handover::not_switched, open::GNB_TIMEOUT, update_error,
-};
+use super::{Asker, Stage, Way, handover::not_switched, open::GNB_TIMEOUT, update_error};
 use crate::{Smf, rules::PlaneChange};
 
 impl Smf {
@@ -25,27 +23,29 @@ impl Smf {
                 then_switch,
                 ..
             } => {
-                if let Some((outdated, _)) = then_switch.take().map(|switch| *switch) {
-                    answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                let (then_switch, then_activate) = (then_switch.take(), then_activate.take());
+                let earlier = then_suspend.replace(update);
+                if let Some((outdated, _)) = then_switch.map(|switch| *switch) {
+                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
                 }
-                if let Some(outdated) = then_activate.take() {
-                    answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
+                if let Some(outdated) = then_activate {
+                    self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
                 }
-                if let Some(earlier) = then_suspend.replace(update) {
-                    answer_update(earlier, Ok(Updated::default()), ctx);
+                if let Some(earlier) = earlier {
+                    self.answer_update(earlier, Ok(Updated::default()), ctx);
                 }
             }
             Stage::Active | Stage::Activating => self.drop_tunnel(id, Some(update), None, ctx),
             Stage::Suspending { then_activate, .. } => {
                 if let Some(outdated) = then_activate.take() {
-                    answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
+                    self.answer_update(outdated, Err(update_error(Error::SystemFailure)), ctx);
                 }
-                answer_update(update, Ok(Updated::default()), ctx);
+                self.answer_update(update, Ok(Updated::default()), ctx);
             }
             // The phone did not get it, or the SMF does not learn that it did. If it has it,
             // it finds out when it comes back (TS 24.501 §5.6.1.4.1).
             Stage::Offering(_) => {
-                answer_update(update, Ok(Updated::default()), ctx);
+                self.answer_update(update, Ok(Updated::default()), ctx);
                 self.enter(id, Stage::Suspended, None, ctx);
                 self.release_from_network(id, SmCause::NetworkFailure, ctx);
             }
@@ -55,7 +55,7 @@ impl Smf {
             | Stage::Authorizing { .. }
             | Stage::Creating { .. }
             | Stage::Postponed(_)
-            | Stage::Suspended => answer_update(update, Ok(Updated::default()), ctx),
+            | Stage::Suspended => self.answer_update(update, Ok(Updated::default()), ctx),
         }
     }
 
@@ -103,7 +103,7 @@ impl Smf {
                     gnb: Some(ToGnb::SetUp(transfer.clone())),
                 };
                 self.enter(id, Stage::Activating, Some(GNB_TIMEOUT), ctx);
-                answer_update(update, Ok(updated), ctx);
+                self.answer_update(update, Ok(updated), ctx);
             }
             // The old tunnel goes first.
             (Stage::Active, _) => self.drop_tunnel(id, None, Some(update), ctx),
@@ -115,20 +115,22 @@ impl Smf {
                 },
                 _,
             ) => {
-                if let Some((outdated, _)) = then_switch.take().map(|switch| *switch) {
-                    answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
+                let then_switch = then_switch.take();
+                let earlier = then_activate.replace(update);
+                if let Some((outdated, _)) = then_switch.map(|switch| *switch) {
+                    self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
                 }
-                if let Some(earlier) = then_activate.replace(update) {
-                    answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
+                if let Some(earlier) = earlier {
+                    self.answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
                 }
             }
             (Stage::Suspending { then_activate, .. }, _) => {
                 if let Some(earlier) = then_activate.replace(update) {
-                    answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
+                    self.answer_update(earlier, Err(update_error(Error::SystemFailure)), ctx);
                 }
             }
             // The phone does not have it yet, or not for long.
-            _ => answer_update(update, Err(update_error(Error::SystemFailure)), ctx),
+            _ => self.answer_update(update, Err(update_error(Error::SystemFailure)), ctx),
         }
     }
 
@@ -171,7 +173,7 @@ impl Smf {
             )) => {
                 self.enter(id, Stage::Suspended, None, ctx);
                 if let Some(update) = update {
-                    answer_update(update, Ok(Updated::default()), ctx);
+                    self.answer_update(update, Ok(Updated::default()), ctx);
                 }
                 if let Some(update) = then_activate {
                     self.activate(id, update, ctx);

@@ -15,7 +15,7 @@ use rusty_core_codec::{
         UeContextModificationResponse,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         npcf::{
             AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, DeleteAmPolicy, DeleteSmPolicy,
             Message, SmPolicyRef, UpdateAmPolicy,
@@ -168,6 +168,7 @@ fn asks_the_pcf_about_a_phone_that_registers() {
         allowed_slices: slices(&["1"]),
         ue_ambr: Some(limit(100)),
         originated: question(&log).operation.originated,
+        recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(question(&log).operation, expected);
     // The phone does not wait for the answer.

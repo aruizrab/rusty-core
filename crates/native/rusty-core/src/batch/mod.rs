@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -19,9 +19,11 @@ use rusty_core_node::Time;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::Simulation;
 
+mod program;
 mod store;
 
-use store::{Record, Store};
+use program::Program;
+use store::{Left, Record, Store};
 
 use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
@@ -37,6 +39,16 @@ pub(crate) struct Batch {
     jobs: Option<NonZeroUsize>,
     /// Where each run gets a directory.
     directory: Option<PathBuf>,
+    /// The program that gets each dataset.
+    then: Option<OsString>,
+    /// Whether a dataset is deleted once the program had it.
+    then_delete: bool,
+}
+
+/// Where the datasets go.
+struct Target {
+    store: Store,
+    program: Option<Program>,
 }
 
 /// One of several parts of a batch. It has every `of`-th run, so that long files are shared evenly.
@@ -79,6 +91,8 @@ struct Ended {
     is_valid: bool,
     /// How much time was simulated now. Nothing if the run was finished before.
     simulated: Option<Duration>,
+    /// What is left to do about the program of the user.
+    left: Option<Left>,
 }
 
 impl Batch {
@@ -90,6 +104,8 @@ impl Batch {
             part: None,
             jobs: None,
             directory: None,
+            then: None,
+            then_delete: false,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -109,6 +125,8 @@ impl Batch {
                 "--seeds" => batch.seeds.replace(seeds(value()?)?).is_none(),
                 "--part" => batch.part.replace(part(value()?)?).is_none(),
                 "--jobs" => batch.jobs.replace(jobs(value()?)?).is_none(),
+                "--then" => batch.then.replace(value()?.clone()).is_none(),
+                "--then-delete" => !std::mem::replace(&mut batch.then_delete, true),
                 "--record" => batch.directory.replace(value()?.into()).is_none(),
                 _ => return Err(format!("batch has no option {option}")),
             };
@@ -118,6 +136,12 @@ impl Batch {
         }
         if batch.files.is_empty() {
             return Err("batch needs at least one scenario".to_owned());
+        }
+        if batch.then.is_some() && batch.directory.is_none() {
+            return Err("--then needs --record, because it gets what is recorded".to_owned());
+        }
+        if batch.then_delete && batch.then.is_none() {
+            return Err("--then-delete needs --then, or nobody gets the datasets".to_owned());
         }
         Ok(batch)
     }
@@ -134,13 +158,16 @@ impl Batch {
             .and_then(|seeds| seeds.checked_mul(sources.len()))
             .ok_or("these are more runs than this machine can count")?;
         let count = self.part.map_or(count, |part| part.count(count));
+        let program = self.then.as_deref().map(Program::find).transpose()?;
         let store = self.directory.as_deref().map(Store::open).transpose()?;
+        let target = store.map(|store| Target { store, program });
         let jobs = self.jobs.or_else(|| thread::available_parallelism().ok());
         let jobs = jobs.map_or(1, NonZeroUsize::get);
 
         let started = Instant::now();
         let (mut failed, mut before) = (0_usize, 0_usize);
         let mut invalid = Vec::new();
+        let (mut not_taken, mut not_finished) = (Vec::new(), Vec::new());
         let mut simulated = Duration::ZERO;
         let mut out = io::stdout().lock();
         let threads = side_by_side(
@@ -149,7 +176,7 @@ impl Batch {
             |index| {
                 self.run_one(
                     &sources,
-                    store.as_ref(),
+                    target.as_ref(),
                     self.in_batch(index),
                     jobs.min(count),
                 )
@@ -163,7 +190,20 @@ impl Batch {
                         if !ended.is_valid {
                             invalid.push(name.clone());
                         }
-                        (ended.text, ended.is_right)
+                        let why = ended.left.map(|left| match left {
+                            Left::NotTaken(why) => {
+                                not_taken.push(name.clone());
+                                why
+                            }
+                            Left::NotFinished(why) => {
+                                not_finished.push(name.clone());
+                                why
+                            }
+                        });
+                        match why {
+                            None => (ended.text, ended.is_right),
+                            Some(why) => (format!("{why}, after {}", ended.text), false),
+                        }
                     }
                     Err(problem) => (problem, false),
                 };
@@ -198,10 +238,21 @@ impl Batch {
         })
         .and_then(|()| out.flush())
         .map_err(cannot_write_output)?;
-        if failed > 0 {
-            return Err(format!("{failed} of {count} runs failed"));
+        if failed == 0 {
+            return Ok(());
         }
-        Ok(())
+        let mut problems = vec![format!("{failed} of {count} runs failed")];
+        if let Some(program) = self.then.as_ref().filter(|_| !not_taken.is_empty()) {
+            let (program, names) = (program.display(), not_taken.join(" "));
+            problems.push(format!("{program} did not take these datasets: {names}"));
+        }
+        if !not_finished.is_empty() {
+            let names = not_finished.join(" ");
+            problems.push(format!(
+                "these datasets were taken, but that could not be noted or they could not be deleted: {names}"
+            ));
+        }
+        Err(problems.join("\n"))
     }
 
     /// The place in the whole batch of a run of this part.
@@ -271,7 +322,7 @@ impl Batch {
     fn run_one(
         &self,
         sources: &[Source],
-        store: Option<&Store>,
+        target: Option<&Target>,
         index: usize,
         jobs: usize,
     ) -> Result<Ended, String> {
@@ -283,7 +334,7 @@ impl Batch {
         };
         let (yaml, scenario) = parsed.map_err(|problems| problems_in(&problems, "", "; "))?;
         let simulated = scenario.stop.at;
-        let Some(store) = store else {
+        let Some(Target { store, program }) = target else {
             let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
             simulation
                 .sim
@@ -294,11 +345,13 @@ impl Batch {
                 is_right,
                 is_valid: true,
                 simulated: Some(simulated),
+                left: None,
             });
         };
         let name = self.name(sources, index);
         if let Some(found) = store.find(&name, &scenario)? {
-            return Ok(ended(&found, None));
+            let left = self.hand_over(&name, &scenario, store, program.as_ref());
+            return Ok(ended(&found, None, left));
         }
         let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
         let directory = store.unfinished(&name);
@@ -318,7 +371,23 @@ impl Batch {
         let (text, is_right) = outcome(&scenario, &simulation);
         let record = Record::new(&name, &scenario, is_right, text, completed);
         let record = store.keep(record)?;
-        Ok(ended(&record, Some(simulated)))
+        let left = self.hand_over(&name, &scenario, store, program.as_ref());
+        Ok(ended(&record, Some(simulated), left))
+    }
+
+    /// Gives a dataset to the program, if there is one. Returns why that did not work.
+    fn hand_over(
+        &self,
+        name: &str,
+        scenario: &Scenario,
+        store: &Store,
+        program: Option<&Program>,
+    ) -> Option<Left> {
+        let program = program?;
+        let take = |dataset: &Path| program.run(dataset);
+        store
+            .hand_over(name, scenario, &program.to_string(), self.then_delete, take)
+            .err()
     }
 }
 
@@ -338,7 +407,7 @@ fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
     (wrong, false)
 }
 
-fn ended(record: &Record, simulated: Option<Duration>) -> Ended {
+fn ended(record: &Record, simulated: Option<Duration>, left: Option<Left>) -> Ended {
     let before = if simulated.is_none() {
         ", finished before"
     } else {
@@ -355,6 +424,7 @@ fn ended(record: &Record, simulated: Option<Duration>) -> Ended {
         is_right: record.succeeded,
         is_valid: record.valid,
         simulated,
+        left,
     }
 }
 
@@ -488,8 +558,13 @@ mod tests {
             part: Some(Part { index: 1, of: 4 }),
             jobs: NonZeroUsize::new(2),
             directory: Some("runs".into()),
+            then: Some("send".into()),
+            then_delete: true,
         };
-        let found = parse("--jobs 2 a.yaml --seeds 3-5 b.yaml --record runs --part 1/4").unwrap();
+        let found = parse(
+            "--jobs 2 a.yaml --seeds 3-5 b.yaml --record runs --part 1/4 --then-delete --then send",
+        )
+        .unwrap();
         assert_eq!(found, expected);
         assert_eq!(parse("a --seeds 7").unwrap().seeds, Some(7..=7));
         let every = parse("a --seeds 0-18446744073709551615").unwrap();
@@ -513,6 +588,13 @@ mod tests {
             ("a --part 0/0", "--part 0/0: expected"),
             ("a --part -1/3", "--part -1/3: expected"),
             ("a --part 3/3", "the last one is 2/3"),
+            ("a --then b", "--then needs --record"),
+            ("a --record b --then", "--then needs a value"),
+            ("a --record b --then-delete", "--then-delete needs --then"),
+            (
+                "a --then-delete --then-delete",
+                "--then-delete is there twice",
+            ),
             ("a --fast", "no option --fast"),
         ] {
             let found = parse(line).unwrap_err();

@@ -98,6 +98,8 @@ rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml s
 | `--jobs` | How many runs go on at the same time | As many as there are processors |
 | `--part` | Which part of the runs to do, such as `0/50`, see [Several machines](#several-machines) | All of them |
 | `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7`, and [a line about it](#which-runs-there-are) | Nothing is recorded |
+| `--then` | A program that gets each recording, see [A program of your own](#a-program-of-your-own) | |
+| `--then-delete` | That a recording is deleted once this program had it | They stay |
 
 It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`:
 what `sim` says at the end, and the checksum of the recording. The last line says how many succeeded, and how fast that
@@ -131,6 +133,8 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `valid` | Whether the [dataset is valid](datasets.md#is-the-dataset-valid) |
 | `result` | The text that `batch` prints about it |
 | `sha256` | The checksum of the recording |
+| `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
+| `deleted` | Whether `--then-delete` applied to it |
 
 A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
 directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
@@ -143,6 +147,43 @@ All these files together are the table of the batch: `cat runs/many/*.json` puts
 SELECT name, seed, result FROM 'runs/many/*.json' WHERE NOT succeeded;
 SELECT filename, count(*) FROM read_parquet('runs/many/*/events.parquet', filename = true) GROUP BY ALL;
 ```
+
+#### A program of your own
+
+`--then` starts a program for each recording as soon as it is complete, for example to compress it and send it away:
+
+```sh
+cat >send.sh <<'END'
+#!/bin/sh
+set -e
+name=$(basename "$1")
+part=$ARCHIVE/$name.$$.part
+tar -czf "$part" -C "$(dirname "$1")" "$name"
+mv "$part" "$ARCHIVE/$name.tar.gz"
+END
+chmod +x send.sh
+mkdir -p archive
+ARCHIVE=$PWD/archive rusty-core batch --seeds 1-100 --record runs/many --then ./send.sh --then-delete scenarios/one-ping.yaml
+```
+
+- **What it gets:** the directory, with its whole path, as its only argument. Everything else, such as addresses and
+  passwords, it can take from the environment, which is that of `batch`. It is started directly and not through a shell, so no name of a file becomes
+  a command. The [line about the run](#which-runs-there-are) is next to the directory, in `"$1.json"`, and says
+  whether the run succeeded. The program gets the runs that failed too.
+- **If it fails**, which it says with an exit code other than 0, the recording stays, also with `--then-delete`. The batch goes on, names these
+  recordings at the end, and its exit code is 1. Start it again, and it calls only the program for them.
+- **If it is slow**, the batch waits: as many programs run at the same time as `--jobs` allows runs, and each has to end before the next run starts in its place.
+  So no more than that many recordings wait on the disk.
+- **It can get a recording twice**, for example if the machine dies before `batch` could write down that it had it. If only
+  `batch` was killed, the first call may even still go on. So it should put its result in place only when it is whole, and
+  replace what is there, as above.
+- **Another program gets the recordings too.** `batch` remembers each program as you wrote it after `--then`. So you can first
+  try one, or call several, one command after the other. Use `--then-delete` only for the last.
+- **It has only one recording at a time** and should change nothing but this one. No run reads the files of another, so it cannot change what they record.
+- **What it prints** goes to the standard error of `batch`, so that the standard output has only the lines of the runs.
+- A recording that is gone is given to nobody, and that is no failure. One that was made without `--then` is handed over when you add it later.
+
+[In a container](container.md#a-program-for-each-recording), the program has to be in the image.
 
 #### Several machines
 
@@ -898,7 +939,22 @@ A few things to know:
   The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
   which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
   phone only learns that its gNB restarted when it uses its connection the next time.
-
+- The other functions notice a restart when they next hear from the restarted function, and then
+  drop everything of its former life. Until then, they still count on it:
+  - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the
+    next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
+    phone is not told, so `open_session` with the same number still says that the session is in use. The phone
+    learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
+    If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
+    seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
+  - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
+    that it registers at the UDM or the PCF. The phones have to register again.
+  - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
+    ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
+    at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
+    UPF can be refused ([#685](https://github.com/aruizrab/rusty-core/issues/685)).
+  - The UDM does not learn again who serves a phone, until the phone registers or opens a session
+    ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
   `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.
