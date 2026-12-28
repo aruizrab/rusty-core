@@ -405,10 +405,14 @@ fn a_prompt_goes_on_after_mistakes_and_ends_streams_with_the_next_line() {
     until("\"steps\":\"25\"");
     let saved = std::fs::read(core.directory.join("pasted.json")).unwrap();
     assert!(serde_json::from_slice::<Value>(&saved).is_ok());
+    enter(b"stream-events run=run-1 --to part.txt\nget-run run=run-1\n");
+    until("\"steps\":\"25\"");
     enter(b"quit\n");
     let output = call.wait_with_output().unwrap();
     assert!(output.status.success());
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(errors.contains("this is not UTF-8"), "{errors}");
     assert!(errors.contains("there is no call `fly`"), "{errors}");
+    let part = "because of the next line, so part.txt has only a part\n";
+    assert!(errors.contains(part), "{errors}");
 }
