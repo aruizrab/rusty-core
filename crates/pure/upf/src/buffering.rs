@@ -8,7 +8,7 @@ use rusty_core_codec::{
         Body, DownlinkDataReport, DownlinkDataServiceInformation, FarId, PdrId,
         ReportResponseFlags, ReportType, Seid, SessionReportRequest, delivery::Failure,
     },
-    traffic::IpPacket,
+    traffic::{Example, IpPacket},
 };
 use rusty_core_node::Ctx;
 use rusty_core_types::Qfi;
@@ -85,7 +85,7 @@ impl Upf {
         } else {
             let packet = IpPacket {
                 octets: packet.octets.to_vec(),
-                stands_for: packet.stands_for,
+                stands_for: packet.stands_for.map(Example::at_once),
             };
             buffer.waiting.push(Waiting { pdr, packet });
             self.waiting = memory;

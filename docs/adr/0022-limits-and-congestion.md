@@ -136,7 +136,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   tunnels between gNBs is lost, because UDP and IP do not repeat it. PFCP on N4 repeats its requests by itself.
 - **On N2 and for signaling on Xn, it is sent again**, because SCTP does that: after 1 s, then 2, 4 and so on, up to
   60 s, the values that RFC 9260 §16 recommends. Signaling that was sent later on this link waits for it, so signaling
-  becomes slow and is not lost. This is simpler than SCTP in three ways:
+  becomes slow and is not lost. Once it gets through, what waits goes on as soon as there is room, without another
+  loss, because SCTP then sends only as fast as the other end confirms (§6.3.3). This is simpler than SCTP in three ways:
   - Real associations are often faster, because they also notice a loss from what arrives after it.
   - Only messages of the same stream wait for a lost one there (RFC 9260 §6.6), and NGAP has a stream of its own for
     what is not about a single phone (TS 38.412 §7). Here, all signaling on the link waits, also an Overload Start.

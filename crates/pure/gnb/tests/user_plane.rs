@@ -35,6 +35,7 @@ const MANY: Option<Example> = Some(Example {
         octets: 60_000,
     },
     before: 0,
+    over_ns: 0,
 });
 
 /// The gNB carries anything and does not look into it.

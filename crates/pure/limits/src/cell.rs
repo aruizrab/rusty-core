@@ -9,41 +9,17 @@ use core::{iter, num::NonZeroU64, time::Duration};
 use rusty_core_node::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::Signal;
+use crate::{
+    Arrival, PART, Signal, Size,
+    memory::Memory,
+    size::{OCTET, needs, part},
+};
 
-/// What one octet needs, in billionths of a bit. At `rate` bits per second, a cell does `rate` of these in
-/// each nanosecond, so nothing has to be divided by the rate until somebody asks for a time.
-const OCTET: u128 = 8_000_000_000;
-
-/// How long the cell needs at most for one part of a large burst.
-pub const PART: Duration = Duration::from_millis(10);
+/// Where the progress of a level begins. It can also go back a little, and is never close to zero.
+const BEGIN: u128 = 1 << 124;
 
 /// After how long each phone has a turn, if the cell can send a packet of each in that time.
 pub const ROUND: Duration = Duration::from_millis(100);
-
-/// How large something is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Size {
-    octets: u64,
-    /// The octets of each packet, if there are several. The last one can be smaller.
-    each: u64,
-}
-
-impl Size {
-    /// Packets of `each` octets, with `octets` together. The last one can be smaller.
-    #[must_use]
-    pub fn burst(octets: u64, each: u64) -> Self {
-        let each = each.clamp(1, octets.max(1));
-        Self { octets, each }
-    }
-}
-
-impl From<u64> for Size {
-    /// So many octets, which only go through together.
-    fn from(octets: u64) -> Self {
-        Self::burst(octets, octets)
-    }
-}
 
 /// One direction of a cell. Phones of type `P` share it, and items of type `T` wait in it.
 ///
@@ -67,10 +43,12 @@ pub struct Cell<P: Ord, T> {
     rate: NonZeroU64,
     /// Until when the turn and the progress of the first level are counted.
     counted_until: Time,
-    /// By their numbers. There are few, and none is empty.
+    /// By their numbers. There are few, and only those of a cell that remembers can be empty.
     levels: Vec<(u8, Level<P, T>)>,
     /// The number of the next item. At the same time, the older one goes first.
     next_number: u64,
+    /// Whether it remembers the last [`PART`], for what comes over some time.
+    remembers: bool,
 }
 
 /// Something, or a part of it, whose turn in a cell is over.
@@ -86,6 +64,8 @@ pub struct Passed<P, T> {
     pub octets: u64,
     /// How many are still to come.
     pub after: u64,
+    /// Over what time until now they went through. Zero for a single packet, which arrives as a whole.
+    pub over: Duration,
     /// What it is.
     pub item: T,
 }
@@ -115,9 +95,13 @@ struct Level<P: Ord, T> {
     /// Who would still have something if all sent at once. That can be somebody whose turns are over, or not be
     /// somebody whose next turn is late.
     ideal: BTreeMap<P, Ideal>,
-    /// The same by where they have nothing any more. The number is always 0: with it, all three sets have one type,
+    /// The same by where they have nothing any more. The number is always 0: with it, all these sets have one type,
     /// which keeps the program small.
     ideal_by_end: BTreeSet<(u128, u64, P)>,
+    /// Who had something not long ago, by where that ended. Only a cell that remembers has these.
+    ended: BTreeMap<P, Ideal>,
+    ended_by_end: BTreeSet<(u128, u64, P)>,
+    memory: Memory,
 }
 
 /// Something of a phone if all sent at once.
@@ -135,6 +119,7 @@ struct Turn<P> {
     octets: u64,
     /// What it still needs.
     rest: u128,
+    since: Time,
 }
 
 /// The items of one phone in one level. It always has a first one.
@@ -161,8 +146,9 @@ struct Item<T> {
     /// How many of its octets are through.
     before: u64,
     since: Time,
-    /// How far the level went on between the item before it, if all sent at once, and this one.
-    pause: u128,
+    /// How far the level went on between the item before it, if all sent at once, and this one. Less than zero if its
+    /// packets came before.
+    pause: i128,
     content: T,
 }
 
@@ -175,6 +161,17 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             counted_until: Time::ZERO,
             levels: Vec::new(),
             next_number: 0,
+            remembers: false,
+        }
+    }
+
+    /// The same for a cell to which bursts come [over some time](Arrival::over) in this level.
+    #[must_use]
+    pub fn that_remembers(rate: NonZeroU64, level: u8) -> Self {
+        Self {
+            levels: alloc::vec![(level, Level::default())],
+            remembers: true,
+            ..Self::new(rate)
         }
     }
 
@@ -194,7 +191,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     /// Whether nothing is in it.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.levels.is_empty()
+        self.first_busy().is_none()
     }
 
     /// Whether something is in it for this phone.
@@ -222,16 +219,48 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     }
 
     /// Puts an item behind the others of its phone and level. `signal` counts if its turn begins at once.
-    pub fn push(
+    pub fn push(&mut self, now: Time, to: (P, u8), size: impl Into<Size>, signal: Signal, item: T) {
+        let size = size.into();
+        let arrival = Arrival {
+            size,
+            over: Duration::ZERO,
+        };
+        self.push_if_fits(now, to, arrival, signal, None, |_| {
+            Some((size.octets, item))
+        });
+    }
+
+    /// Puts something in that perhaps came over some time, if it finds room. `queue` is how many octets of a phone can
+    /// be there that would not be sent yet if all sent at once. `fit` gets how many octets have room, says how many
+    /// come in, and what they are.
+    pub fn push_if_fits(
         &mut self,
         now: Time,
         (phone, level): (P, u8),
-        size: impl Into<Size>,
+        arrival: Arrival,
         signal: Signal,
-        item: T,
+        queue: Option<u64>,
+        fit: impl FnOnce(u64) -> Option<(u64, T)>,
     ) {
-        let size = size.into();
         self.count(now);
+        let there = queue.map_or(0, |_| self.octets_of(now, phone));
+        let rate = self.rate;
+        let place = self.levels.partition_point(|&(it, _)| it < level);
+        if self.levels.get(place).is_none_or(|&(it, _)| it != level) {
+            self.levels.insert(place, (level, Level::default()));
+        }
+        let level = &mut self.levels[place].1;
+        let share = (level.phones.get(&phone)).map_or(signal.share(), |queue| queue.share);
+        let start = level.start_of(phone, now, arrival, share, rate);
+        // What would be sent already needs no room.
+        let sent = octets_in(level.progress.saturating_sub(start), share);
+        let room = queue.map_or(u64::MAX, |queue| {
+            queue.saturating_sub(there).saturating_add(sent)
+        });
+        let Some((octets, item)) = fit(room) else {
+            return;
+        };
+        let size = Size::burst(octets, arrival.size.each);
         let number = self.next_number;
         self.next_number += 1;
         let mut item = Item {
@@ -242,25 +271,15 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             pause: 0,
             content: item,
         };
-        let place = self.levels.partition_point(|&(it, _)| it < level);
-        if self.levels.get(place).is_none_or(|&(it, _)| it != level) {
-            self.levels.insert(place, (level, Level::default()));
-        }
-        let level = &mut self.levels[place].1;
+        let end = start + needs(octets, share);
+        level.set_ideal(phone, Ideal { end, share }, self.remembers);
         if let Some(queue) = level.phones.get_mut(&phone) {
-            let start = queue.all_end.max(level.progress);
-            item.pause = start - queue.all_end;
-            queue.all_end = start + needs(size.octets, queue.share);
-            queue.octets_behind = queue.octets_behind.saturating_add(size.octets);
+            item.pause = start.cast_signed() - queue.all_end.cast_signed();
+            queue.all_end = end;
+            queue.octets_behind = queue.octets_behind.saturating_add(octets);
             queue.behind.push_back(item);
-            let (end, share) = (queue.all_end, queue.share);
-            level.set_ideal(phone, Ideal { end, share });
             return;
         }
-        let share = signal.share();
-        let start = level.ideal.get(&phone).map_or(level.progress, |it| it.end);
-        let end = start + needs(size.octets, share);
-        level.set_ideal(phone, Ideal { end, share });
         let queue = Queue {
             first: item,
             start,
@@ -272,14 +291,14 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         };
         level.wait(phone, queue);
         if level.turn.is_none() {
-            level.begin_turn(self.rate, |_| signal);
+            level.begin_turn((now, rate), |_| signal, self.remembers);
         }
     }
 
     /// When the next item is through, or `None` if nothing is in it.
     #[must_use]
     pub fn next_time(&self) -> Option<Time> {
-        let turn = self.levels.first()?.1.turn.as_ref()?;
+        let turn = self.first_busy()?.1.turn.as_ref()?;
         let nanos = turn.rest.div_ceil(u128::from(self.rate.get()));
         let nanos = u64::try_from(nanos).unwrap_or(u64::MAX);
         Some(Time::from_nanos(
@@ -295,8 +314,10 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             return None;
         }
         self.count(done);
-        let (_, level) = self.levels.first_mut()?;
-        let Turn { phone, octets, .. } = level.turn.take()?;
+        let place = self.first_busy()?.0;
+        let level = &mut self.levels[place].1;
+        let turn = level.turn.take()?;
+        let Turn { phone, octets, .. } = turn;
         let mut queue = level.phones.remove(&phone)?;
         let start = queue.start + needs(octets, queue.share);
         let Item {
@@ -315,16 +336,16 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         } else if let Some(next) = queue.behind.pop_front() {
             queue.octets_behind = queue.octets_behind.saturating_sub(next.size.octets);
             let item = core::mem::replace(&mut queue.first, next).content;
-            queue.go_on(start + queue.first.pause);
+            queue.go_on(start.strict_add_signed(queue.first.pause));
             level.wait(phone, queue);
             item
         } else {
             queue.first.content
         };
-        if level.phones.is_empty() {
-            self.levels.remove(0);
-        } else {
-            level.begin_turn(self.rate, signal_of);
+        if !level.phones.is_empty() {
+            level.begin_turn((done, self.rate), signal_of, self.remembers);
+        } else if !self.remembers {
+            self.levels.remove(place);
         }
         Some(Passed {
             phone,
@@ -332,6 +353,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             before,
             octets,
             after,
+            over: size.over(octets, done.since(turn.since)),
             item,
         })
     }
@@ -345,7 +367,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         signal_of: impl Fn(P) -> Signal,
     ) -> Vec<Removed<T>> {
         self.count(now);
-        let rate = self.rate;
+        let (rate, remembers) = (self.rate, self.remembers);
         let mut items = Vec::new();
         self.levels.retain_mut(|(_, level)| {
             if let Some(queue) = level.phones.remove(&phone) {
@@ -356,10 +378,10 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
                 items.extend(queue.behind);
                 level.forget_ideal(phone);
                 if level.turn.take_if(|turn| turn.phone == phone).is_some() {
-                    level.begin_turn(rate, &signal_of);
+                    level.begin_turn((now, rate), &signal_of, remembers);
                 }
             }
-            !level.phones.is_empty()
+            remembers || !level.phones.is_empty()
         });
         in_order(items)
     }
@@ -373,35 +395,62 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         in_order(items.collect())
     }
 
-    /// Counts what was carried until now.
-    fn count(&mut self, now: Time) {
-        let carried = self.carried(now);
-        if let Some((_, level)) = self.levels.first_mut() {
-            if let Some(turn) = &mut level.turn {
-                turn.rest = turn.rest.saturating_sub(carried);
-            }
-            level.go_on(carried);
-        }
-        self.counted_until = self.counted_until.max(now);
+    /// The level that is served now, and its place in the list.
+    fn first_busy(&self) -> Option<(usize, &Level<P, T>)> {
+        let mut levels = self.levels.iter().map(|(_, level)| level).enumerate();
+        levels.find(|(_, level)| !level.phones.is_empty())
     }
 
-    /// What the cell can carry from when it was counted until now.
-    fn carried(&self, now: Time) -> u128 {
-        let nanos = now.as_nanos().saturating_sub(self.counted_until.as_nanos());
-        u128::from(nanos) * u128::from(self.rate.get())
+    /// Counts what was carried until now.
+    fn count(&mut self, now: Time) {
+        if now <= self.counted_until {
+            return;
+        }
+        let from = self.counted_until;
+        self.counted_until = now;
+        let rate = self.rate;
+        for (_, level) in &mut self.levels {
+            let is_busy = !level.phones.is_empty();
+            if let Some(turn) = &mut level.turn {
+                turn.rest = turn.rest.saturating_sub(carried(rate, from, now));
+            }
+            if self.remembers {
+                for (from, to) in Memory::slots(from, now, is_busy) {
+                    level.memory.begin(from, level.progress);
+                    let unused = level.go_on(carried(rate, from, to), true);
+                    level.memory.add_unused(unused);
+                }
+                level.forget_ended(rate);
+            } else {
+                level.go_on(carried(rate, from, now), false);
+            }
+            if is_busy {
+                // Those above stand still.
+                return;
+            }
+        }
     }
+}
+
+/// What a cell can carry between these times.
+fn carried(rate: NonZeroU64, from: Time, to: Time) -> u128 {
+    let nanos = to.as_nanos().saturating_sub(from.as_nanos());
+    u128::from(nanos) * u128::from(rate.get())
 }
 
 impl<P: Ord, T> Default for Level<P, T> {
     fn default() -> Self {
         Self {
-            progress: 0,
+            progress: BEGIN,
             phones: BTreeMap::new(),
             turn: None,
             by_start: BTreeSet::new(),
             by_end: BTreeSet::new(),
             ideal: BTreeMap::new(),
             ideal_by_end: BTreeSet::new(),
+            ended: BTreeMap::new(),
+            ended_by_end: BTreeSet::new(),
+            memory: Memory::default(),
         }
     }
 }
@@ -416,7 +465,12 @@ impl<P: Ord + Copy, T> Level<P, T> {
     }
 
     /// Chooses who is next. Nobody may have a turn.
-    fn begin_turn(&mut self, rate: NonZeroU64, signal_of: impl Fn(P) -> Signal) {
+    fn begin_turn(
+        &mut self,
+        (now, rate): (Time, NonZeroU64),
+        signal_of: impl Fn(P) -> Signal,
+        remembers: bool,
+    ) {
         let (Some(&first), Some(&shortest)) = (self.by_start.first(), self.by_end.first()) else {
             return;
         };
@@ -443,22 +497,25 @@ impl<P: Ord + Copy, T> Level<P, T> {
         if share != queue.share {
             queue.hear(share);
             let end = queue.all_end;
-            self.set_ideal(phone, Ideal { end, share });
+            self.set_ideal(phone, Ideal { end, share }, remembers);
         }
         let octets = part(size, before, longest, share);
         self.turn = Some(Turn {
             phone,
             octets,
             rest: needs(octets, share),
+            since: now,
         });
     }
 
     /// What a phone would still have if all sent at once.
-    fn set_ideal(&mut self, phone: P, ideal: Ideal) {
+    fn set_ideal(&mut self, phone: P, ideal: Ideal, remembers: bool) {
         self.forget_ideal(phone);
         if ideal.end > self.progress {
             self.ideal_by_end.insert((ideal.end, 0, phone));
             self.ideal.insert(phone, ideal);
+        } else if remembers {
+            self.has_ended(phone, ideal);
         }
     }
 
@@ -466,21 +523,83 @@ impl<P: Ord + Copy, T> Level<P, T> {
         if let Some(Ideal { end, .. }) = self.ideal.remove(&phone) {
             self.ideal_by_end.remove(&(end, 0, phone));
         }
+        if let Some(Ideal { end, .. }) = self.ended.remove(&phone) {
+            self.ended_by_end.remove(&(end, 0, phone));
+        }
     }
 
-    /// Goes on with this much, as if all sent at once.
-    fn go_on(&mut self, mut carried: u128) {
+    fn has_ended(&mut self, phone: P, ideal: Ideal) {
+        self.ended_by_end.insert((ideal.end, 0, phone));
+        self.ended.insert(phone, ideal);
+    }
+
+    /// The progress never goes back to where these ended.
+    fn forget_ended(&mut self, rate: NonZeroU64) {
+        let longest = PART.as_nanos() * u128::from(rate.get());
+        while let Some(&(end, _, phone)) = self.ended_by_end.first()
+            && end + longest <= self.progress
+        {
+            self.forget_ideal(phone);
+        }
+    }
+
+    /// Goes on with this much, as if all sent at once. Returns what nobody would have used.
+    fn go_on(&mut self, mut carried: u128, remembers: bool) -> u128 {
         while let Some(&(end, _, phone)) = self.ideal_by_end.first() {
             let sharing = self.ideal.len() as u128;
             let until_next = (end - self.progress) * sharing;
             if until_next > carried {
                 self.progress += carried / sharing;
-                return;
+                return 0;
             }
             carried -= until_next;
             self.progress = end;
+            let ideal = self.ideal.get(&phone).copied();
             self.forget_ideal(phone);
+            if let Some(ideal) = ideal.filter(|_| remembers) {
+                self.has_ended(phone, ideal);
+            }
         }
+        carried
+    }
+
+    /// At which progress the turn of something begins that comes now. If its packets came before, evenly over some
+    /// time, some would be sent already if all sent at once. So it goes back, and the others have a little less.
+    fn start_of(
+        &mut self,
+        phone: P,
+        now: Time,
+        arrival: Arrival,
+        share: (u16, u16),
+        rate: NonZeroU64,
+    ) -> u128 {
+        if let Some(ideal) = self.ideal.get(&phone) {
+            return ideal.end;
+        }
+        let over = arrival.over.min(PART);
+        if over.is_zero() {
+            return self.progress;
+        }
+        let last = self.ended.get(&phone).map(|ideal| ideal.end);
+        let work = needs(arrival.size.octets, share);
+        let early = self
+            .memory
+            .take(now, over, (work, last), (self.progress, rate));
+        if early.others_lose > 0 {
+            self.progress -= early.others_lose;
+            while let Some(&(end, _, phone)) = self.ended_by_end.last()
+                && end > self.progress
+            {
+                self.ended_by_end.remove(&(end, 0, phone));
+                if let Some(ideal) = self.ended.remove(&phone) {
+                    self.ideal_by_end.insert((end, 0, phone));
+                    self.ideal.insert(phone, ideal);
+                }
+            }
+        }
+        // Its own last thing can still be there now.
+        let last = self.ideal.get(&phone).map_or(0, |ideal| ideal.end);
+        last.max(self.progress - early.got)
     }
 }
 
@@ -510,15 +629,8 @@ fn in_order<T>(mut items: Vec<Item<T>>) -> Vec<Removed<T>> {
     items.collect()
 }
 
-/// How many octets go through in the next turn of something of which `before` are through.
-fn part(Size { octets, each }: Size, before: u64, longest: u128, share: (u16, u16)) -> u64 {
-    let [with_this, with_best] = [share.0, share.1].map(u128::from);
-    let in_time = longest / OCTET * with_this / with_best;
-    let packets = u64::try_from(in_time).unwrap_or(u64::MAX) / each;
-    (octets - before).min(packets.max(1).saturating_mul(each))
-}
-
-/// How much of a cell so many octets need, if it carries this share of what it does with the best signal.
-fn needs(octets: u64, (with_this, with_best): (u16, u16)) -> u128 {
-    (u128::from(octets) * OCTET * u128::from(with_best)).div_ceil(u128::from(with_this))
+/// How many octets that much of a cell is enough for.
+fn octets_in(work: u128, (with_this, with_best): (u16, u16)) -> u64 {
+    let octets = work / OCTET * u128::from(with_this) / u128::from(with_best);
+    u64::try_from(octets).unwrap_or(u64::MAX)
 }

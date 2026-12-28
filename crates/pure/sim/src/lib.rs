@@ -709,7 +709,9 @@ impl<N: Node, H: Hook<N>, R: Randomness> Sim<N, H, R> {
             Input::Start | Input::Timer(_) => None,
         });
         let mut lost: Vec<_> = under_way.collect();
-        lost.extend(self.hook.give_up(ends));
+        let now = self.now;
+        let kept = self.with_reports(observer, |hook, reports| hook.give_up(now, ends, reports));
+        lost.extend(kept);
         self.publish_lost(lost, (fault, cause), observer);
     }
 
