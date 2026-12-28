@@ -153,7 +153,7 @@ impl Smf {
         let old = self.associations.remove(&upf);
         ctx.emit(|| Event::AssociationReleased(upf));
         // "When receiving the response", so not before (TS 29.244 §6.2.8.2).
-        self.lose_sessions(upf, &Change::Gone, ctx);
+        self.lose_sessions(upf, ctx);
         self.upf_stays_away(upf, ctx);
         if let Some(Association::Releasing { again: true }) = old {
             self.wait(upf, ctx);
@@ -166,26 +166,24 @@ impl Smf {
         self.stop(upf, ctx);
         ctx.emit(|| Event::AssociationLost { upf, reason });
         self.wait(upf, ctx);
-        match reason {
-            // It answered, so it works again.
-            Loss::Restarted | Loss::Forgotten => {
-                self.returning.insert(upf);
-                self.lose_sessions(upf, &Change::Forgotten, ctx);
-            }
-            Loss::Failed(_) => {
-                self.lose_sessions(upf, &Change::Gone, ctx);
-                self.upf_stays_away(upf, ctx);
-            }
+        // If it answered, it works again.
+        let is_returning = matches!(reason, Loss::Restarted | Loss::Forgotten);
+        if is_returning {
+            self.returning.insert(upf);
+        }
+        self.lose_sessions(upf, ctx);
+        if !is_returning {
+            self.upf_stays_away(upf, ctx);
         }
     }
 
-    fn lose_sessions(&mut self, upf: NodeId, change: &Change, ctx: &mut Ctx<'_, Self>) {
+    fn lose_sessions(&mut self, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
         let sessions = self.sessions.iter();
         let lost = sessions.filter(|(_, session)| session.upf == upf);
         for id in lost.map(|(&id, _)| id).collect::<Vec<_>>() {
             self.sessions.remove(&id);
             ctx.emit(|| Event::SessionLost(id));
-            self.user_plane_changed(id, change, ctx);
+            self.user_plane_changed(id, &Change::Gone, ctx);
         }
     }
 

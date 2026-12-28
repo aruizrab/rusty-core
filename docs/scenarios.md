@@ -947,7 +947,8 @@ A few things to know:
     ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
     at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
     UPF takes 5 seconds longer, because the SMF waits before it sets up a new association. If another UPF reaches the
-    gNB, that one takes the session at once.
+    gNB, that one takes the session at once. A `close_session` during these 5 seconds does nothing, because the phone
+    does not have the session yet.
   - The UDM does not learn again who serves a phone, until the phone registers or opens a session
     ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So

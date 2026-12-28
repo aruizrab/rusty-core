@@ -54,7 +54,7 @@ impl Smf {
             Stage::Checking { .. }
             | Stage::Authorizing { .. }
             | Stage::Creating { .. }
-            | Stage::Waiting(_)
+            | Stage::Waiting { .. }
             | Stage::Postponed(_)
             | Stage::Suspended => self.answer_update(update, Ok(Updated::default()), ctx),
         }

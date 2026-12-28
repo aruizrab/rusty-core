@@ -245,6 +245,7 @@ impl Core {
             matches!(
                 event,
                 Event::DataSessionOpened { .. }
+                    | Event::DataSessionWaits { .. }
                     | Event::DataSessionRefused { .. }
                     | Event::DataSessionReleased { .. }
                     | Event::NothingToRelease { .. }
@@ -560,6 +561,7 @@ impl Core {
         let context = self.created().unwrap();
         self.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
         assert_eq!(self.sent(), []);
+        assert_eq!(self.reported(), [waits()]);
         context
     }
 
@@ -1205,6 +1207,14 @@ fn without_an_association_nothing_is_kept() {
 
     core.network.smf_does(|smf, ctx| smf.associate(UPF, ctx));
     core.assert_nothing_is_left();
+}
+
+/// What the SMF says when the first phone has to wait for the UPF.
+fn waits() -> Event {
+    Event::DataSessionWaits {
+        supi: supi(1),
+        session: number(),
+    }
 }
 
 /// The phone is told that it has no session, and the AMF that the context is gone.
@@ -3922,14 +3932,19 @@ fn the_first_sessions_after_a_restart_of_the_upf_are_opened() {
     core.assert_nothing_is_left();
 }
 
-/// Otherwise the two could go on for ever.
+/// The two would go on for ever otherwise.
 #[test]
-fn a_session_waits_only_once_for_a_upf() {
+fn a_session_waits_for_a_upf_only_as_long_as_the_phone() {
     let mut core = Core::new();
     let context = core.waits_for_upf();
-    let caught = core.catch(common::ESTABLISHMENT);
-    core.network.run(SECONDS * 5);
-    core.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
+    for after in [5, 10, 15] {
+        let caught = core.catch(common::ESTABLISHMENT);
+        core.network.run(SECONDS * 5);
+        core.upf_refuses(&caught, pfcp::Cause::NoEstablishedPfcpAssociation);
+        if after < 15 {
+            assert_eq!(core.reported(), [waits()], "{after}");
+        }
+    }
     assert_rejected_late(&mut core, context, SmCause::InsufficientResources);
     core.network.run(SECONDS * 60);
     core.assert_nothing_is_left();

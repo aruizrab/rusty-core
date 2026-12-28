@@ -196,6 +196,32 @@ fn a_new_phone_gets_the_other_upf_at_once_after_a_restart() {
     assert!(run.answers.contains(&("newcomer".to_owned(), INTERNET)));
 }
 
+/// The SMF learns from the session that a UPF restarted, and then that the other one did too or is
+/// silent.
+#[test]
+fn a_new_phone_is_served_if_one_of_several_upfs_comes_back() {
+    let both = "  crash: {at: 10s, who: [central, edge], do: restart}";
+    let one = "  silent: {at: 5s, who: {interface: n4, to: central}, do: drop}
+  crash: {at: 10s, who: edge, do: restart}";
+    for faults in [both, one] {
+        let steps = format!(
+            "timeline:
+{faults}
+  join: {{at: 11s, who: newcomer, do: register}}
+  connect: {{at: 11500ms, who: newcomer, do: open_session}}
+  after: {{at: 26s, who: newcomer, do: ping}}"
+        );
+        let phones = "phones:
+  newcomer: {supi: imsi-999700000009999, gnb: west}";
+        let run = run(&edited(&[("timeline:", &steps), ("phones: {}", phones)]));
+        // At the first attempt, which the phone repeats only 16 seconds later.
+        assert!(
+            run.answers.contains(&("newcomer".to_owned(), INTERNET)),
+            "{faults}"
+        );
+    }
+}
+
 /// The one that reaches fewer gNBs is nearer.
 #[test]
 fn the_nearest_upf_is_taken() {

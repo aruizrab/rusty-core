@@ -245,6 +245,13 @@ pub enum Event {
         /// Why.
         reason: ChangeFailure,
     },
+    /// A data session that a phone asked for waits until a UPF that restarted can be used again.
+    DataSessionWaits {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
     /// A phone does not get a data session.
     DataSessionRefused {
         /// The phone.

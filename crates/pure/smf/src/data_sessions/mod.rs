@@ -29,7 +29,7 @@ use rusty_core_codec::{
         nudm::{self, DeregisterSmf},
     },
 };
-use rusty_core_node::{Ctx, NodeId, TimerId};
+use rusty_core_node::{Ctx, NodeId, Time, TimerId};
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -121,11 +121,11 @@ enum Stage {
         terms: Terms,
         /// The message that accepts the session.
         accept: NasContainer,
-        /// Whether it waited for the UPF before that. It does not wait twice.
-        is_repeated: bool,
+        /// Until when it tries again if the UPF does not have the session.
+        until: Time,
     },
     /// The UPF had restarted. It is asked, or asked again, after the next association.
-    Waiting(Terms),
+    Waiting { terms: Terms, until: Time },
     /// The AMF was asked to tell the phone and the gNB.
     Offering(Offer),
     /// The phone was registering, so the AMF has to be asked again.
@@ -263,8 +263,6 @@ pub(crate) enum Change {
     Modified,
     Refused(Operation, pfcp::Cause),
     Gone,
-    /// It is gone because the UPF restarted, which works again.
-    Forgotten,
 }
 
 /// Why a data session ends.
@@ -560,7 +558,7 @@ impl Smf {
             Stage::Activating => self.give_up_activating(id, None, ctx),
             // The UPF or the loss of its association ends these.
             Stage::Creating { .. }
-            | Stage::Waiting(_)
+            | Stage::Waiting { .. }
             | Stage::Connecting { .. }
             | Stage::Suspending { .. } => {}
         }
@@ -577,7 +575,7 @@ impl Smf {
             return;
         };
         let context = plane.context;
-        if let Change::Gone | Change::Forgotten | Change::Refused(Operation::Establish, _) = change
+        if let Change::Gone | Change::Refused(Operation::Establish, _) = change
             && let Some(plane) = self.data_sessions.user_planes.remove(&seid)
         {
             let UserPlane {
@@ -602,10 +600,8 @@ impl Smf {
             Change::Created(created) => self.user_plane_created(id, created, ctx),
             Change::Modified => self.user_plane_modified(id, ctx),
             Change::Refused(_, cause) => self.user_plane_failed(id, refusal_by_upf(*cause), ctx),
-            Change::Forgotten if self.try_again(id, ctx) => {}
-            Change::Gone | Change::Forgotten => {
-                self.user_plane_failed(id, SmCause::InsufficientResources, ctx);
-            }
+            Change::Gone if self.try_again(id, ctx) => {}
+            Change::Gone => self.user_plane_failed(id, SmCause::InsufficientResources, ctx),
         }
     }
 
@@ -636,7 +632,7 @@ impl Smf {
             // They have none.
             Stage::Checking { .. }
             | Stage::Authorizing { .. }
-            | Stage::Waiting(_)
+            | Stage::Waiting { .. }
             | Stage::Releasing(_) => {}
         }
     }

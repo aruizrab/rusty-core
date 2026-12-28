@@ -100,7 +100,7 @@
 //! [`Smf::modify`] and [`Smf::delete`] are what data sessions use.
 //!
 //! A UPF that restarted has lost its sessions, so they end. A session that a phone asks for before
-//! the next association waits for that one, once.
+//! the next association waits for that one, or takes another UPF at once.
 //!
 //! ```text
 //! SMF                               UPF
