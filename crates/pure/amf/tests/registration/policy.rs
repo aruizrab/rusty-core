@@ -3,7 +3,7 @@
 
 use core::time::Duration;
 
-use rusty_core_amf::{Event, Message as Sent};
+use rusty_core_amf::{Event, Message as Sent, PERIODIC_UPDATE};
 use rusty_core_codec::{
     nas::{
         RegistrationComplete, RegistrationRequest, SecurityContext, SecurityModeComplete,
@@ -495,6 +495,22 @@ fn the_pcf_forgets_a_phone_that_leaves() {
     let result = Err(AmError::ResourceContextNotFound);
     let refused = Message::UpdateAmPolicyResponse(Response { id: ID, result });
     assert_eq!(log.pcf, [refused]);
+}
+
+/// It does not say any more that it is still there (TS 24.501 §5.3.7).
+#[test]
+fn the_pcf_forgets_a_phone_that_is_silent() {
+    let (mut network, _) = decided();
+    network.disconnect();
+    assert_eq!(network.wait(PERIODIC_UPDATE).pcf, []);
+    let log = network.wait(PERIODIC_UPDATE + Duration::from_mins(8));
+    let policy = policy(supi(), REFERENCE);
+    assert!(
+        matches!(&log.pcf[..], [Message::DeleteAmPolicy(request)]
+            if request.operation == DeleteAmPolicy { policy }),
+        "{:?}",
+        log.pcf
+    );
 }
 
 #[test]

@@ -24,7 +24,7 @@ use rusty_core_scenario::{
 };
 use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_smf as smf;
-use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Supi};
+use rusty_core_types::{GnbId, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, Command, ConcealmentKey, Phone, WrongNetwork};
 use rusty_core_upf::Gnbs;
@@ -122,19 +122,18 @@ impl Simulation {
 
         let home_network_key = home_network_key(scenario);
         let concealment_key = home_network_key.as_ref().map(concealment_key);
-        let gnbs = scenario.gnbs.values().zip(0..);
-        let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
         let core = Core {
             plmn: network.plmn,
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
             ciphering: nas_ciphering(scenario),
+            periodic_update: network.periodic_update,
             subscribers: subscribers(scenario)?,
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
-            gnbs: Gnbs::Listed(gnbs.collect()),
+            gnbs: addresses_of_gnbs(scenario),
             checks_senders: false,
             upf_address: UPF_ADDRESS,
             epoch: EPOCH,
@@ -600,7 +599,7 @@ fn gnb_address(number: u32) -> Ipv4Addr {
     Ipv4Addr::from_bits(first.to_bits().wrapping_add(number))
 }
 
-fn gnb_node(id: GnbId) -> NodeId {
+pub(crate) fn gnb_node(id: GnbId) -> NodeId {
     NodeId::new(FIRST_GNB_GROUP + u32::from(id.bits()), id.value())
 }
 
@@ -636,9 +635,30 @@ fn create_phone(
     })?)
 }
 
+/// The cells, prepared for where phones go.
+fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
+    /// How many values the map may keep for each phone that moves. A phone needs hundreds with
+    /// each measurement if there are many cells, so this pays off after a few of them.
+    const FOR_EACH_PHONE: usize = 1000;
+    /// That is 64 MiB.
+    const AT_MOST: usize = 1 << 23;
+
+    let mut map = scenario.radio_map()?;
+    let groups = scenario.groups.values();
+    let moving = groups.filter_map(|group| Some((group.mobility.as_ref()?.area(), group.count)));
+    let all = moving
+        .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
+    if let Some((area, count)) = all {
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        map.prepare(area, count.saturating_mul(FOR_EACH_PHONE).min(AT_MOST));
+    }
+    Some(map)
+}
+
 /// Makes the phones of a group share what they need to know about the cells.
 struct Movements<'a> {
     gnbs: &'a BTreeMap<Name, GnbSection>,
+    network: Plmn,
     /// The cells in the order of the gNBs, and what phones do with them.
     radio: Option<(RadioMap, &'a Radio)>,
     /// For each list of gNBs that phones may use.
@@ -649,7 +669,8 @@ impl<'a> Movements<'a> {
     fn new(scenario: &'a Scenario) -> Self {
         Self {
             gnbs: &scenario.gnbs,
-            radio: scenario.radio_map().zip(scenario.radio.as_ref()),
+            network: scenario.network.plmn,
+            radio: radio_map(scenario).zip(scenario.radio.as_ref()),
             cells: BTreeMap::new(),
         }
     }
@@ -661,9 +682,14 @@ impl<'a> Movements<'a> {
         let cells = self.cells.entry(Arc::clone(usable)).or_insert_with(|| {
             let gnbs = self.gnbs.iter();
             let gnbs = gnbs.map(|(name, gnb)| usable.contains(name).then(|| gnb_node(gnb.id)));
+            let areas = self.gnbs.values().map(|gnb| Tai {
+                plmn: self.network,
+                tac: gnb.tracking_area,
+            });
             Arc::new(ue::Cells {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
+                areas: areas.collect(),
             })
         });
         Some(ue::Movement {
@@ -791,4 +817,11 @@ impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
     }
+}
+
+/// Where the UPF finds each gNB.
+fn addresses_of_gnbs(scenario: &Scenario) -> Gnbs {
+    let gnbs = scenario.gnbs.values().zip(0..);
+    let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
+    Gnbs::Listed(gnbs.collect())
 }

@@ -436,3 +436,16 @@ fn over_our_own_sctp_not_everybody_connects() {
 fn over_the_sctp_of_the_kernel_not_everybody_connects() {
     a_gnb_that_is_not_on_the_list_is_disconnected("run-kernel-list", true);
 }
+
+/// Where a machine has `addip_enable`, a peer could get past the list with an address from it.
+#[test]
+#[ignore = "needs a virtual machine"]
+fn over_the_sctp_of_the_kernel_nobody_pretends_to_be_on_the_list() {
+    let list = CONFIGURATION.replace("[192.0.2.1]", "[192.0.2.1, 192.0.2.7]");
+    let commands = ["echo 1 >/proc/sys/net/sctp/addip_enable"];
+    let mut run = Run::prepared("run-pretends", true, &list, &commands);
+    run.lab.pretend("192.0.2.9", "192.0.2.7");
+    run.wait_for_note(
+        "another address than their own, see docs/sctp.md: 1, the last for 192.0.2.7",
+    );
+}

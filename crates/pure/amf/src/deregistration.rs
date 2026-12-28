@@ -156,7 +156,13 @@ impl Amf {
 
     /// Ends the registration of a phone, if it has one, and all that belongs to it in
     /// other functions.
-    fn end_registration(&mut self, supi: Supi, departure: Departure, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn end_registration(
+        &mut self,
+        supi: Supi,
+        departure: Departure,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.silent.forget(supi, ctx);
         if self.phones.end_registration(supi) {
             ctx.emit(|| Event::Deregistered { supi, departure });
         }

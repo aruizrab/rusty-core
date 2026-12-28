@@ -18,6 +18,7 @@ mod network;
 mod paging;
 mod path_switch;
 mod policy;
+mod reachability;
 mod recovery;
 mod reset;
 mod service;
@@ -879,16 +880,15 @@ fn a_new_authentication_replaces_the_keys_of_a_phone_that_left() {
 
 #[test]
 fn a_known_phone_is_rejected_under_protection() {
-    let update = RegistrationKind::PeriodicUpdate;
     let (mut network, mut phone) = Network::registered();
     let request = returning(&network);
     network.leave();
     let faulty = RegistrationRequest {
-        kind: update,
+        kind: RegistrationKind::Emergency,
         ..request.clone()
     };
     let log = network.connect_in(1, phone.protect_initial(faulty.clone()).unwrap());
-    let cause = GmmCause::UeIdentityCannotBeDerived;
+    let cause = GmmCause::ProtocolErrorUnspecified;
     let reject = RegistrationReject::new(cause).into();
     assert_eq!(phone.open(log.nas()), Ok(reject));
     network.assert_released();
