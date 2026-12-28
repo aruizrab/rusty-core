@@ -1,0 +1,332 @@
+// Uses the console of a built site as people do: with a mouse, a finger or only the keyboard, on a
+// laptop and on a phone, in light and dark. scripts/check-site.sh gives the directory of the site in SITE.
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { openBrowser, wait } from "./chrome.mjs";
+
+const LAPTOP = { width: 1280, height: 800 };
+const PHONE = { width: 412, height: 839, isPhone: true };
+
+let browser;
+let profile;
+before(async () => {
+  profile = await mkdtemp(join(tmpdir(), "console-"));
+  browser = await openBrowser(process.env.SITE, profile);
+});
+after(async () => {
+  await browser?.close();
+  await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+});
+
+/** The middle of an element that can be seen, by a selector and its place among those that fit. */
+const middle = (page, selector, nth = 0) =>
+  page.until(`${selector} (${nth}) is in sight`, (selector, nth) => {
+    const box = [...document.querySelectorAll(selector)].at(nth)?.getBoundingClientRect();
+    return box?.width > 0 && [box.x + box.width / 2, box.y + box.height / 2];
+  }, selector, nth);
+const now = (page) => page.do(() => document.querySelector(".now")?.innerText);
+const focused = (page) => page.do(() => {
+  const { ariaLabel, innerText = "", className, tagName } = document.activeElement;
+  return `${tagName}.${className.baseVal ?? className}: ${ariaLabel ?? innerText.trim()}`;
+});
+
+/** Opens the example, which is a recorded run with a map, handovers and faults. */
+async function openExample(size) {
+  const page = await browser.open("/console/", size);
+  await page.until("the start page", () => [...document.querySelectorAll("button")].some((one) => one.innerText === "Open the example"));
+  await page.do(() => [...document.querySelectorAll("button")].find((one) => one.innerText === "Open the example").click());
+  await page.until("the example", () => document.querySelector(".canvas [data-mark]") && document.querySelector(".messages .line"));
+  return page;
+}
+
+const openFilters = (page) => page.do(() => [...document.querySelectorAll(".filters button")].find((one) => one.innerText === "Filters").click());
+
+/** Texts with too little contrast to what is behind them (WCAG 2.2, 1.4.3). */
+function paleTexts() {
+  const pen = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+  const paint = (colors) => {
+    pen.fillStyle = "white";
+    pen.fillRect(0, 0, 1, 1);
+    for (const color of colors) {
+      pen.fillStyle = color;
+      pen.fillRect(0, 0, 1, 1);
+    }
+    return [...pen.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+  };
+  const light = (color) => {
+    const [r, g, b] = color.map((part) => (part / 255 <= 0.04045 ? part / 255 / 12.92 : ((part / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const pale = [];
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const element = texts.currentNode.parentElement;
+    if (!texts.currentNode.data.trim() || !element.checkVisibility({ visibilityProperty: true })) continue;
+    if (element.closest(":disabled, title, .unseen, noscript")) continue;
+    const style = getComputedStyle(element);
+    const isDrawn = element instanceof SVGElement;
+    const behind = [];
+    // In a drawing, a rectangle right before the text is behind it.
+    const plate = isDrawn && element.previousElementSibling?.matches("rect") && element.previousElementSibling;
+    if (plate) behind.unshift(getComputedStyle(plate).fill);
+    for (let at = element; at; at = at.parentElement) if (!(at instanceof SVGElement)) behind.unshift(getComputedStyle(at).backgroundColor);
+    const [ground, ink] = [paint(behind), paint([...behind, isDrawn ? style.fill : style.color])].map(light);
+    const contrast = (Math.max(ground, ink) + 0.05) / (Math.min(ground, ink) + 0.05);
+    const isLarge = Number.parseFloat(style.fontSize) >= (style.fontWeight >= 700 ? 18.66 : 24);
+    if (contrast < (isLarge ? 3 : 4.5)) pale.push(`"${texts.currentNode.data.trim().slice(0, 40)}" has ${contrast.toFixed(1)}`);
+  }
+  return [...new Set(pale)];
+}
+
+/** What is on the screen has to be in reach, readable, and named. */
+async function check(page, where, { isPhone }) {
+  assert.deepEqual(await page.do(paleTexts), [], `${where}: texts are too pale`);
+  const unnamed = (await page.spoken()).filter(({ name, canFocus, role }) => canFocus && !name.trim() && role !== "RootWebArea");
+  assert.deepEqual(unnamed, [], `${where}: a screen reader has no name for something`);
+  const wide = await page.do(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(wide <= 0, `${where}: the page is ${wide} px wider than the screen`);
+  if (!isPhone) return;
+  // The style of the console asks for this, which is more than WCAG 2.2, 2.5.8 does.
+  const small = await page.do(() =>
+    [...document.querySelectorAll("button, select, input:not([type=checkbox], [type=radio])")]
+      .filter((one) => one.checkVisibility() && !one.matches(".link"))
+      .map((one) => [one.ariaLabel ?? one.innerText, one.getBoundingClientRect()])
+      .filter(([, { width, height }]) => width > 0 && (width < 43.5 || height < 43.5))
+      .map(([name, { width, height }]) => `${name}: ${Math.round(width)} × ${Math.round(height)}`),
+  );
+  assert.deepEqual(small, [], `${where}: a finger needs 44 px`);
+}
+
+describe("the console", { concurrency: 3 }, () => {
+  for (const [name, size] of [["a laptop", LAPTOP], ["a phone", PHONE]]) {
+    for (const isDark of [false, true]) {
+      test(`can be read and reached on ${name}, ${isDark ? "dark" : "light"}`, async () => {
+        const page = await browser.open("/console/?run=one-ping", { ...size, isDark });
+        await page.until("the scenario runs", () => document.querySelector(".canvas [data-mark]"));
+        await check(page, "a live run", size);
+        await page.do(() => {
+          const until = document.querySelector(".until select");
+          until.value = "end";
+          until.dispatchEvent(new Event("change", { bubbles: true }));
+          document.querySelector(".until button").click();
+        });
+        await page.until("it gets to the end", () => document.querySelector("[aria-label='One step on']").disabled);
+        await page.do(() => document.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+        await page.until("a window with messages", () => document.querySelector(".window .row"));
+        await check(page, "an event and a window", size);
+        const { width } = await page.do(() => document.querySelector(".window").getBoundingClientRect().toJSON());
+        assert.ok(size.isPhone ? width > 400 : width < 400, `the window is ${width} px wide`);
+        const back = await browser.open("/console/", { ...size, isDark });
+        await back.until("the start page", () => document.querySelector(".runs button"));
+        await check(back, "the start page", size);
+        const saved = await openExample({ ...size, isDark });
+        await openFilters(saved);
+        await saved.until("the filters", () => document.querySelector(".strip"));
+        await check(saved, "a saved run with its filters", size);
+        assert.deepEqual([...page.problems, ...back.problems, ...saved.problems], []);
+      });
+    }
+  }
+
+  /** Presses Tab until the focus is on something. */
+  const tabTo = async (page, what) => {
+    const seen = [];
+    for (let presses = 0; presses < 60; presses++) {
+      await page.press("Tab");
+      const at = await focused(page);
+      // Whoever cannot see where the focus is cannot use the keys. Lines show it with a color.
+      const isSeen = await page.do(() => {
+        const element = document.activeElement;
+        const { outlineStyle, stroke } = getComputedStyle(element);
+        return element === document.body || outlineStyle !== "none" || (element.matches(".grip") && stroke !== "rgba(0, 0, 0, 0)")
+          || [...element.querySelectorAll("*")].some((part) => getComputedStyle(part).outlineStyle !== "none");
+      });
+      assert.ok(isSeen, `nothing shows that the focus is at ${at}`);
+      if (what.test(at)) return;
+      seen.push(at);
+    }
+    throw new Error(`Tab does not get to ${what}, only to:\n${seen.join("\n")}`);
+  };
+
+  test("runs a network with nothing but the keyboard", async () => {
+    const page = await browser.open("/console/", LAPTOP);
+    await page.until("the start page", () => document.querySelector(".runs button"));
+    await tabTo(page, /Things go wrong/);
+    await page.press("Enter");
+    await page.until("the scenario runs", () => document.querySelector(".canvas [data-mark]"));
+    await tabTo(page, /Messages between/);
+    await page.press("Enter");
+    await page.until("a window opens and gets the focus", () => document.activeElement.closest(".window"));
+    await page.press("Escape");
+    await page.until("Escape closes it", () => !document.querySelector(".window"));
+    assert.match(await focused(page), /Messages between/, "the focus goes back to the line");
+    await tabTo(page, /One step on/);
+    const before = await now(page);
+    await page.press("Enter");
+    await page.until("one step", (before) => document.querySelector(".now").innerText !== before, before);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("goes from message to message with the keys", async () => {
+    const page = await openExample(LAPTOP);
+    await page.click(await middle(page, ".messages .line", 2));
+    const isInSight = (from) => {
+      const list = document.querySelector(".messages .scroll");
+      const { top, bottom } = list.getBoundingClientRect();
+      const chosen = list.querySelector(".line[aria-selected=true]");
+      const at = chosen?.getBoundingClientRect();
+      return Number(chosen?.id.replace("line-", "")) >= from && at.top >= top && at.bottom <= bottom;
+    };
+    await page.until("the click chooses a line", isInSight, 1);
+    const { fit, all } = await page.do(() => {
+      const { clientHeight, scrollHeight } = document.querySelector(".messages .scroll");
+      const { height } = document.querySelector(".messages .line").getBoundingClientRect();
+      return { fit: Math.ceil(clientHeight / height), all: Math.floor(scrollHeight / height) };
+    });
+    assert.ok(all > fit + 5, `${all} lines, of which ${fit} fit, are too few for this test`);
+    for (let presses = 0; presses < fit + 5; presses++) await page.press("ArrowDown");
+    await page.until("the list follows the keys", isInSight, fit + 5);
+    const title = await page.do(() => document.querySelector(".detail h2").innerText);
+    await tabTo(page, /^BUTTON\.step/);
+    await page.press("Enter");
+    await page.until("the cause opens", (title) => document.querySelector(".detail h2")?.innerText !== title, title);
+    assert.match(await focused(page), /^H2/, "the focus goes to the title of the cause");
+    assert.deepEqual(page.problems, []);
+  });
+
+  /** Where something is, after everything has been drawn. */
+  const placeOf = async (page, selector, nth = 0) => {
+    await wait(100);
+    return page.do((selector, nth) => {
+      const { x, y } = [...document.querySelectorAll(selector)].at(nth).getBoundingClientRect();
+      return [Math.round(x), Math.round(y)];
+    }, selector, nth);
+  };
+  const away = ([x, y], [fromX, fromY]) => [Math.sign(x - fromX), Math.sign(y - fromY)];
+
+  test("moves what can be dragged also with the keys", async () => {
+    const page = await browser.open("/console/?run=one-ping", LAPTOP);
+    const mark = "[data-mark]";
+    // The network finds its place first.
+    await middle(page, mark);
+    const [first, other] = [await placeOf(page, mark), await placeOf(page, mark, -1)];
+    const start = await middle(page, mark);
+    await page.drag(start, [60, 40]);
+    const dragged = await placeOf(page, mark);
+    assert.deepEqual([dragged[0] - first[0], dragged[1] - first[1]], [60, 40], "a mark follows the mouse");
+    await page.do((mark) => document.querySelector(mark).focus(), mark);
+    await page.press("ArrowLeft", { shift: true });
+    await page.press("ArrowUp", { shift: true });
+    assert.deepEqual(away(await placeOf(page, mark), dragged), [-1, -1], "a mark follows the keys");
+    assert.deepEqual(await placeOf(page, "[data-mark]", -1), other, "the others stay");
+
+    const before = await placeOf(page, "[data-mark]", -1);
+    const corner = await page.do(() => {
+      const { left, top } = document.querySelector(".sheet").getBoundingClientRect();
+      return [left + 12, top + 12];
+    });
+    await page.drag(corner, [50, 30]);
+    const panned = await placeOf(page, "[data-mark]", -1);
+    assert.deepEqual([panned[0] - before[0], panned[1] - before[1]], [50, 30], "the canvas follows the mouse");
+    await page.do(() => document.querySelector(".sheet").focus());
+    await page.press("ArrowRight", { shift: true });
+    assert.deepEqual(away(await placeOf(page, "[data-mark]", -1), panned), [-1, 0], "the canvas follows the keys");
+
+    await page.do(() => document.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    const grip = await middle(page, ".window .title");
+    const window = await placeOf(page, ".window");
+    await page.drag(grip, [-60, 0]);
+    const moved = await placeOf(page, ".window");
+    assert.equal(away(moved, window)[0], -1, "a window follows the mouse");
+    await page.do(() => document.querySelector(".window .title").focus());
+    await page.press("ArrowRight");
+    assert.deepEqual(away(await placeOf(page, ".window"), moved), [1, 0], "a window follows the keys");
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("chooses a time and a speed by dragging and with the keys", async () => {
+    const page = await openExample(LAPTOP);
+    await openFilters(page);
+    const [left, middleOfStrip] = await middle(page, ".strip");
+    const fields = () => page.do(() => [...document.querySelectorAll(".seconds")].map((field) => Number(field.value)));
+    const [first, last] = await fields();
+    await page.drag([left, middleOfStrip], [40, 0]);
+    const [from, to] = await fields();
+    assert.ok(first < from && from < to && to < last, `the mouse chooses from ${from} to ${to} s of ${first} to ${last} s`);
+    await page.do(() => {
+      const field = document.querySelector(".seconds");
+      field.focus();
+      field.select();
+    });
+    await page.type(String(first));
+    await page.press("Enter");
+    await page.until("the field changes the time", (from) => Number(document.querySelector(".seconds").value) < from, from);
+
+    const sliders = await page.do(() => document.querySelectorAll(".player input[type=range]").length);
+    assert.equal(sliders, 2);
+    for (let nth = 0; nth < sliders; nth++) {
+      const value = () => page.do((nth) => Number(document.querySelectorAll(".player input[type=range]")[nth].value), nth);
+      await page.click(await middle(page, ".player input[type=range]", nth));
+      const before = await value();
+      await page.drag(await middle(page, ".player input[type=range]", nth), [30, 0]);
+      const dragged = await value();
+      assert.ok(dragged > before, `slider ${nth} follows the mouse, from ${before} to ${dragged}`);
+      await page.press("ArrowLeft");
+      assert.ok((await value()) < dragged, `slider ${nth} follows the keys`);
+    }
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("moves the network with a finger, and opens a line with a tap", async () => {
+    const page = await openExample(PHONE);
+    const before = await placeOf(page, "[data-mark]");
+    const free = await page.do(() => {
+      const { left, top, width, height } = document.querySelector(".sheet").getBoundingClientRect();
+      for (let y = top + 20; y < top + height - 60; y += 10) {
+        for (let x = left + 20; x < left + width - 80; x += 10) {
+          if (document.elementFromPoint(x, y)?.matches(".sheet")) return [x, y];
+        }
+      }
+    });
+    await page.drag(free, [50, 40], { isFinger: true });
+    assert.deepEqual(away(await placeOf(page, "[data-mark]"), before), [1, 1]);
+    const line = await page.until("a line that a finger can reach", () => {
+      const middles = [...document.querySelectorAll("[data-line]")].map((line) => {
+        const { x, y, width, height } = line.getBoundingClientRect();
+        return { line, at: [x + width / 2, y + height / 2], length: Math.hypot(width, height) };
+      });
+      // Next to a mark, a tap is for the mark.
+      const [longest] = middles.filter(({ line, at }) => document.elementFromPoint(...at) === line).sort((a, b) => b.length - a.length);
+      return longest?.at;
+    });
+    await page.tap(line);
+    await page.until("the messages of the line", () => document.querySelector(".window"));
+    assert.deepEqual(page.problems, []);
+  });
+
+  for (const isStill of [false, true]) {
+    test(isStill ? "keeps messages in one place for who wants less motion" : "shows how messages move", async () => {
+      const page = await browser.open("/console/?run=one-ping", { ...LAPTOP, isStill });
+      await page.until("the scenario runs", () => document.querySelector(".canvas [data-mark]"));
+      const places = await page.do(async () => {
+        document.querySelector(".play").click();
+        const seen = {};
+        const end = performance.now() + 5000;
+        while (performance.now() < end) {
+          await new Promise(requestAnimationFrame);
+          const letter = document.querySelector(".letter")?.getAttribute("transform");
+          if (letter) (seen[document.querySelector(".now").innerText] ??= new Set()).add(letter);
+        }
+        return Object.values(seen).map((places) => places.size);
+      });
+      assert.ok(places.length > 1, "some messages were sent");
+      if (isStill) assert.ok(Math.max(...places) === 1, `a message was in ${Math.max(...places)} places`);
+      else assert.ok(Math.max(...places) > 3, "no message moved");
+      const moving = await page.do(() => document.getAnimations().length);
+      if (isStill) assert.equal(moving, 0);
+    });
+  }
+});
