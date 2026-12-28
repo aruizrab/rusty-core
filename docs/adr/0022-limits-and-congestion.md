@@ -22,8 +22,7 @@ builds on its form. A run of 100,000 phones also has [little time and memory lef
 - **What a message waits is how much later it goes on than if it had the limit for itself.** So a smaller share of a
   cell is waiting too, and so is the time until it is sent again. What it takes alone is not: the `delay` of a link,
   being sent at full speed, also with a weak signal, and being handled by a function. Packets that come together wait
-  for each other, so [a message that stands for many](#one-message-for-many-packets) waits as long as the last of
-  them.
+  for each other, also in [a message that stands for many](#one-message-for-many-packets).
 - **Without a limit in the file, nothing of this exists.** The bytes stay the same, and it costs [next to
   nothing](#what-it-costs).
 
@@ -110,7 +109,8 @@ A cell is a gNB, and its two directions do not disturb each other.
   3. all else by the priority level of its flow, the lowest number first (TS 23.501 §5.7.3.3)
 - **Within a step of this list, all who wait get the same time on air, all at once.** So a phone with a weak signal
   gets less data, and does not slow down the others more than anyone else does. This is an ideal, as a real scheduler
-  hands out slots. Without slots, it costs one step for each message, whatever its size.
+  hands out slots. Without slots, it costs one step for each message, or for [each part
+  of 10 ms](#one-message-for-many-packets).
 - **What is not sent yet when a phone leaves goes back to the one who sent it.** The gNB forwards it to the new gNB as
   it does with late packets today, and the phone sends it there. Without a new gNB, it is lost. NAS messages of the
   AMF can't go through the tunnel to the new gNB. The old one reports each to the AMF with a NAS Non Delivery
@@ -166,51 +166,47 @@ A cell is a gNB, and its two directions do not disturb each other.
 
 Without `real_packets`, one message [stands for a burst](../scenarios.md#traffic).
 
-- **It counts as all its packets**, also with the headers of each, and goes on when the last of them would. It waits
-  as long as that one: all of this time, but for what a single packet takes alone. So one burst on an empty link can
-  make it full, as its real packets do.
-- **If only some fit, the message goes on for these**, with a smaller `stands_for`, and the others are dropped and
-  counted. It keeps the first packet, as a queue does that fills up. If none fits, the message is lost.
-- **It carries how far its packets are spread in time**, in `stands_for`: the time from when the turn of the burst at
-  the last limit began until its last packet left. Real packets leave a slow cell one by one, so they hardly wait at a
-  faster link behind it. Without this, the burst would come there all at once and wait again as a whole.
-- **The next limit counts from the first packet.** If it had nothing to do for a part of that time, right before the
-  burst comes, it counts that part as used for the burst. Only what would not be sent or handled by then has to wait
-  and to fit in the queue. The last packet is still sent after it comes. This is one subtraction, and nothing that
-  others have used is given twice.
-- **Whoever keeps a burst and sends it later sends it at once**, with no spread, such as a UPF for a phone that is
-  idle. A host's answer has none either. Without limits, it is always zero, and no row shows it.
-- **When a phone leaves a cell in the middle of its burst**, the packets that are sent already go on, with a smaller
-  `stands_for`, and the others go back. A packet that is only partly sent goes back too.
+- **It counts as all its packets**, also with the headers of each. All of them have to fit in the queue. If only some
+  do, the message goes on for these, with a smaller `stands_for`, and the others are dropped and counted. It keeps the
+  first packet, as a queue does that fills up. If none fits, the message is lost.
+- **A limit sends or handles it in parts, each a message of its own.** A part is as many packets as the limit gets
+  done in 10 ms if it does nothing else, with the signal that the phone has when its turn begins, and at least one. So
+  the packets of a burst leave a slow cell little by little, as real ones do, and others get in between. If the limit
+  needs less than 10 ms, the burst stays whole. A link of 1 Gbit/s sends 900 packets of 1,358 octets in that time.
+- **Without parts, the burst would wait again as a whole at the next limit.** It would come out of a slow cell all at
+  once, and fill a fast link behind it that its real packets hardly use.
+- **A part waits as long as its last packet**: all of the time since it came, or the burst if it is cut here, but for
+  what a single packet takes alone. So one burst on an empty link can make it full, as its real packets do.
+- **Each part has a `received` row**, with what it waited. All of them have the same cause, the `sent` row of the
+  burst or what happened to it since.
+- **`stands_for` also says how many packets of the burst went before.** A host answers the part with the first one, as
+  it answers the first of real packets, and not the others. Without limits, nothing went before, and no row shows it.
+- **If a phone leaves, a part that is not fully sent goes back**, with those behind it. A function that fails loses
+  the part that it handles and those that wait.
 - [#168](https://github.com/aruizrab/rusty-core/issues/168) uses the same rules for the rates of sessions.
 
-So a burst that has its limits for itself waits as long as its real packets and loses as many, but for the rounding of
-a packet or two, also at several limits in a row. It has one `received` row, with what its last packet waited. With
-others around, it is close, but not the same:
+So bursts wait and lose about as much as their real packets, also at several limits in a row and with others around.
+What differs is the size of a part. It arrives when its last packet does, so its other packets come up to 10 ms late,
+or later if others share the limit. A small packet of somebody else can wait for a whole part. And a queue that is
+shorter than a part of the limit before it loses more. 10 ms is our choice: a tenth of what makes a limit
+[full](#in-the-dataset), and few enough that cutting adds less than 200 messages per second to a limit that is always
+busy.
 
-- **Others do not see it before its last packet comes**, and those that came in the meantime go before all of it, not
-  between its packets. So it, or one of the others, can arrive earlier or later than with real packets.
-- **In a cell that is busy with others, a burst that comes from a slow link starts late.** It gets nothing for the
-  time before, so it can wait longer and lose more. Most links are faster than a cell, so this is rare.
-- **It has one signal**, the one when its turn begins. Real packets take the newest one each.
-- **A function that fails loses all of a burst that it handles**, also the packets that would be through.
-- **A host answers a burst when all of it is there**, and not its first packet. In a cell that is full in both
-  directions, answers come later than with real packets.
+A small model outside of the core compared this. In each run, bursts of 20 to 250 packets each leave a cell of 4
+Mbit/s, and then share a link of 5 and one of 6 Mbit/s, both with queues of 250 kB. 50 small packets per second of
+others are on the links too. Each load ran 60 times:
 
-A small model outside of the core compared this, with bursts of 20 to 250 packets that each leave a cell of 4 Mbit/s
-and then share a link of 5 and one of 6 Mbit/s, both with queues of 250 kB. It ran 60 times for each load:
-
-| Load of the first link | Lost, real packets | Lost, bursts with their spread | Lost, bursts without it |
+| Load of the first link by bursts | Lost, real packets | Lost, bursts in parts | Lost, whole bursts |
 |---|---|---|---|
-| 9% | 0.0% | 0.0% | 7.5% |
-| 50% | 2.3% | 3.0% | 17.2% |
-| 91% | 13.5% | 14.9% | 28.9% |
+| 8% | 0.0% | 0.0% | 7.9% |
+| 48% | 2.5% | 2.6% | 17.9% |
+| 88% | 14.1% | 14.2% | 30.0% |
 
-In 3,000 random rows of one to four links, a burst alone lost at most two packets more or less than its real packets,
-and arrived earlier or later by less than three packets take on the slowest link. The prototype below had no spread,
-and met only one limit where bursts were compared. [#728](https://github.com/aruizrab/rusty-core/issues/728) builds it
-for links, and compares bursts with real packets at two limits in a row. A study that needs each packet uses
-`real_packets`.
+With 0 or 200 small packets per second, the first two columns differ by no more than here. When links are full, a
+single burst can end about 0.3 s earlier or later than its real packets, because others lose the packets that it would
+have lost. The prototype below knew no parts. [#728](https://github.com/aruizrab/rusty-core/issues/728) repeats the
+comparison in the core, with two limits in a row and small packets beside the bursts. A study that needs each packet
+uses `real_packets`.
 
 ## In the dataset
 
@@ -290,7 +286,8 @@ three programs ran side by side:
 - **Switched off, it costs 1% more instructions**, and the recorded files of 500 phones are the same, except for the
   version in the manifest.
 - **Switched on, a run takes about a fifth longer**, a seventh with everything recorded, and with traffic of 20,000
-  smartphones, not recorded, a fourth to a third longer.
+  smartphones, not recorded, a fourth to a third longer. The prototype did not cut bursts into parts, which costs more
+  in slow cells. #727 measures it.
 - **The target of 60 s has no room for limits in a recorded run.** It is meant for the default settings, which have no
   limits, so it still holds. But a recorded run in which every message meets limits is right at 60 s here, and will
   need more, because the prototype wrote no rows of the kind `limit` and no waits. Runs side by side share the disk
@@ -301,7 +298,8 @@ three programs ran side by side:
 - 30 phones with real packets, and the same ones with one message for each burst, needed the same longest time to get
   through a busy cell, waiting and being sent together, to the nanosecond. The prototype did not count waits alone.
   With queues that overflow in one direction, both lost the same 49,744 packets. With both directions full, one lost
-  38,915 and the other 33,193, for the reason [above](#one-message-for-many-packets).
+  38,915 and the other 33,193, because the host there answered a burst only when all of it had come.
+  [Parts](#one-message-for-many-packets) change that.
 
 Instructions are from Valgrind with 1,000 phones, and the times from a shared cloud machine with 4 processors, on 28
 December 2026.
