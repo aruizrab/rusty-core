@@ -582,7 +582,7 @@ impl fmt::Display for TransferError {
             }
         })?;
         for element in &self.elements {
-            write!(f, ", element {} {:?}", element.id, element.error)?;
+            write!(f, ", {element}")?;
         }
         Ok(())
     }

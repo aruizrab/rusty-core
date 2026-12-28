@@ -211,10 +211,10 @@ fn message_name(message: &Message) -> String {
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
-            format!("command to remove a phone from the network: {cause:?}")
+            format!("command to remove a phone from the network ({cause:?})")
         }
         Message::SmfCommand(smf::Command::ReleaseSession { session, cause, .. }) => {
-            format!("command to end session {session} of a phone: {cause:?}")
+            format!("command to end session {session} of a phone ({cause:?})")
         }
         Message::PcfCommand(pcf::Command::Change { slice, change }) => {
             format!(
@@ -660,7 +660,7 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         amf::Event::HandoverFailed { phone, cause } => {
-            format!("gave up the handover of phone {}: {cause:?}", phone.get())
+            format!("gave up the handover of phone {}: {cause}", phone.get())
         }
         amf::Event::PathSwitched { phone, gnb } => format!(
             "sends the packets for phone {} to {}, where it is now",
@@ -694,13 +694,13 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("could not send a message to phone {}: {error}", phone.get())
         }
         amf::Event::WrongPhone(cause) => {
-            format!("got a message for a phone it does not know: {cause:?}")
+            format!("got a message for a phone it does not know: {cause}")
         }
         amf::Event::GnbAccepted(gnb) => {
             format!("accepted gNB {} of network {}", gnb.gnb, gnb.plmn)
         }
         amf::Event::GnbRefused { gnb, cause } => {
-            format!("refused gNB {} of network {}: {cause:?}", gnb.gnb, gnb.plmn)
+            format!("refused gNB {} of network {}: {cause}", gnb.gnb, gnb.plmn)
         }
         amf::Event::GnbLost(gnb) => format!("lost {}", name(names, *gnb)),
         amf::Event::GnbReset { gnb, cause } => {
@@ -920,7 +920,7 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session, reason, ..
         } => {
             let reason = match reason {
-                ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause:?}"),
+                ChangeFailure::Gnb(Some(cause)) => format!("the gNB refused: {cause}"),
                 ChangeFailure::Gnb(None) => "the gNB did only a part of it".to_owned(),
                 ChangeFailure::Phone(cause) => format!("the phone refused: {cause:?}"),
                 ChangeFailure::Silence => "no answer".to_owned(),
@@ -1204,7 +1204,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         gnb::Event::XnNotSetUp { gnb, cause } => {
-            format!("turns {} down on Xn: {cause:?}", name(gnb))
+            format!("turns {} down on Xn: {cause}", name(gnb))
         }
         gnb::Event::XnNotAnswered { gnb } => {
             format!("got no answer from {} on Xn and asks again", name(gnb))
@@ -1249,7 +1249,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             session,
             cause,
         } => format!(
-            "could not set up data session {session} of {}: {cause:?}",
+            "could not set up data session {session} of {}: {cause}",
             name(phone)
         ),
         gnb::Event::SessionModified { phone, session } => {
@@ -1260,7 +1260,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             session,
             cause,
         } => format!(
-            "could not change data session {session} of {}: {cause:?}",
+            "could not change data session {session} of {}: {cause}",
             name(phone)
         ),
         gnb::Event::SessionReleased { phone, session } => {
@@ -1313,7 +1313,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         gnb::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
         gnb::Event::WrongPhone(cause) => {
-            format!("got a message for a phone it does not know: {cause:?}")
+            format!("got a message for a phone it does not know: {cause}")
         }
         gnb::Event::ReportedByAmf(cause) => {
             format!("got an error from the AMF: {}", reason(*cause))
@@ -1538,16 +1538,13 @@ fn xn_reason(cause: Option<xnap::Cause>) -> String {
 
 fn why_not(cause: gnb::HandoverCause) -> String {
     match cause {
-        gnb::HandoverCause::N2(cause) => format!("{cause:?}"),
-        gnb::HandoverCause::Xn(cause) => format!("{cause:?}"),
+        gnb::HandoverCause::N2(cause) => cause.to_string(),
+        gnb::HandoverCause::Xn(cause) => cause.to_string(),
     }
 }
 
-fn given(cause: Option<impl fmt::Debug>) -> String {
-    cause.map_or_else(
-        || "no reason given".to_owned(),
-        |cause| format!("{cause:?}"),
-    )
+fn given(cause: Option<impl fmt::Display>) -> String {
+    cause.map_or_else(|| "no reason given".to_owned(), |cause| cause.to_string())
 }
 
 #[cfg(test)]

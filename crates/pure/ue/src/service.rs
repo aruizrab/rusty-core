@@ -168,6 +168,12 @@ impl Registered {
         self.connected && !service.is_some_and(|it| matches!(it.limit, Limit::Barred { .. }))
     }
 
+    /// Whether T3525 runs.
+    pub(crate) fn asks_for_nothing(&self) -> bool {
+        let service = self.service.as_ref();
+        service.is_some_and(|service| matches!(service.limit, Limit::Pausing(_)))
+    }
+
     /// Remembers what the phone needs a connection for. [`Phone::stay`] asks for one.
     pub(crate) fn needs_connection(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
         let service = self.service.get_or_insert_default();

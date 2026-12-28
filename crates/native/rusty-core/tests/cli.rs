@@ -45,7 +45,7 @@ fn run(args: &[&str]) -> Output {
 }
 
 /// No line about an event is the debug text of a type, which starts with its name, and none has the
-/// fields of a type in it.
+/// debug text of a type with fields in it, such as `Nas(Deregister)`.
 fn assert_tells_in_words(printed: &str) {
     for line in printed.lines() {
         let mut words = line.split_whitespace();
@@ -58,6 +58,11 @@ fn assert_tells_in_words(printed: &str) {
         for sign in ["{", "Some(", "<redacted>"] {
             assert!(!line.contains(sign), "{line}");
         }
+        let mut before = line.split('(').rev().skip(1);
+        assert!(
+            !before.any(|text| text.ends_with(char::is_alphanumeric)),
+            "{line}"
+        );
     }
 }
 
@@ -367,6 +372,41 @@ stop: {at: 150s}
     }
 }
 
+/// Changed octets make messages of N3 and N4 that cannot be read.
+#[test]
+fn what_cannot_be_read_is_shown_in_words() {
+    let example = std::fs::read_to_string(PING).unwrap();
+    let (network, _) = example.split_once("\ncapture:").unwrap();
+    for (interface, line) in [
+        ("n4", "got a message it cannot read: invalid PFCP message: "),
+        (
+            "n3",
+            "got a tunnel packet it cannot read: invalid GTP-U packet: ",
+        ),
+    ] {
+        let steps = format!(
+            "
+timeline:
+  join: {{at: 1s, who: phone-1, do: register}}
+  connect: {{at: 2s, who: phone-1, do: open_session}}
+  ping: {{at: 3s, who: phone-1, do: ping, every: 1s, times: 30}}
+  change: {{at: 2s, who: {{interface: {interface}}}, do: change}}
+
+capture: {{interfaces: []}}
+stop: {{at: 60s}}
+"
+        );
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let path = path.join(format!("changed-{interface}.yaml"));
+        std::fs::write(&path, format!("{network}{steps}")).unwrap();
+
+        let output = run(&["sim", path.to_str().unwrap()]);
+
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(line), "{line} is not in {text}");
+    }
+}
+
 /// The run does what it should, so it is a success.
 #[test]
 fn a_phone_can_leave_in_every_way() {
@@ -392,7 +432,7 @@ fn a_phone_can_leave_in_every_way() {
         (
             "network_deregister",
             [
-                "timeline  sends command to remove a phone from the network: ServicesNotAllowed \
+                "timeline  sends command to remove a phone from the network (ServicesNotAllowed) \
                  to amf\n",
                 "amf       removed a phone from the network: ServicesNotAllowed\n",
                 "phone-1   is not registered any more: the network made it leave \
@@ -412,7 +452,7 @@ fn a_phone_can_leave_in_every_way() {
             "udm       recorded that no AMF serves a phone any more\n",
             "smf       ended session 1 of a phone\n",
             "phone-1   has no data session 1 any more: ",
-            "gnb-1     released phone-1: the AMF wanted it (Nas(Deregister))\n",
+            "gnb-1     released phone-1: the AMF wanted it (NAS cause Deregister)\n",
             ", 0 of 1 phones registered, 2 pings answered\n",
         ]) {
             assert!(text.contains(line), "{line} is not in {text}");
@@ -433,7 +473,7 @@ fn the_network_can_end_a_data_session() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     for line in [
-        "timeline  sends command to end session 1 of a phone: RegularDeactivation to smf\n",
+        "timeline  sends command to end session 1 of a phone (RegularDeactivation) to smf\n",
         "smf       ended session 1 of a phone\n",
         "phone-1   has no data session 1 any more: the network released it (RegularDeactivation)\n",
         ", 1 of 1 phones registered, 2 pings answered\n",

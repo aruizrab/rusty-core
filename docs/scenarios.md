@@ -679,7 +679,8 @@ back](#slices-that-go-away) to the area at any time.
 
 If the network does not answer a sleeping phone, it asks again every 15 s. After five requests without an
 answer it asks for nothing for a minute (TS 24.501 §5.6.1.7). A step that opens or closes a data session in that minute
-fails at once, and pings and traffic are not sent. If the core calls the phone, it answers all the same. After the
+fails at once, and pings and traffic are not sent. The phone still registers or leaves when a step says so, and it
+answers if the core calls it. After the
 minute, a single request without an answer brings the next minute of silence.
 
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
