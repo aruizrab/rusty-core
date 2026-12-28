@@ -585,7 +585,7 @@ impl File {
         first_registrations: &BTreeMap<&Name, Duration>,
         problems: &mut Problems,
     ) {
-        if step.word() != ActionWord::Register {
+        if step.word() != ActionWord::Register || self.have_registered(step) {
             return;
         }
         let length = step.length(self.most(step)).unwrap_or_default();

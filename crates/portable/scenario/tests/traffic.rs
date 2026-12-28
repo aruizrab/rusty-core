@@ -219,6 +219,7 @@ fn a_later_registration_needs_no_time() {
         "zz-return: {at: 29s, who: cameras, do: register}",
         "zz-return: {at: 29s, who: [cameras-1, people-2], do: register}",
         "zz-return: {at: 29s, who: {of: cameras, share: \"50%\"}, do: register}",
+        "zz-return: {at: 29s, who: {at_gnb: gnb-1}, do: register}",
     ] {
         let yaml = edited("timeline:\n", &format!("timeline:\n  {again}\n"));
         let found = Scenario::parse(&yaml);
@@ -239,6 +240,13 @@ fn a_first_registration_needs_time() {
     let without = without.collect::<Vec<_>>().join("\n");
     for who in ["cameras", "cameras-2"] {
         rejects(&without.replace("WHO", who), "zz:", "the run stops before");
+    }
+    // But not those who did a step in which they registered, or who are at a gNB.
+    let some = "aa: {at: 5s, who: {of: cameras, share: \"50%\"}, do: register}\n  zz:";
+    for who in ["{step: aa}", "{at_gnb: gnb-1}"] {
+        let yaml = without.replace("WHO", who).replacen("zz:", some, 1);
+        let found = Scenario::parse(&yaml);
+        assert!(found.is_ok(), "{who}: {found:?}");
     }
     // Some of them may not have registered before.
     for step in [

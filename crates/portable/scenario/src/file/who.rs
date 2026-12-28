@@ -8,7 +8,7 @@ use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Vi
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
-use super::timeline::{For, Kind, StepFile};
+use super::timeline::{ActionWord, For, Kind, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
 use crate::{FaultInterface, Name, Part, Who, faults::DATA_NETWORK};
 
@@ -259,6 +259,19 @@ impl File {
     pub(super) fn total(&self, names: &[&Name]) -> u32 {
         let counts = names.iter().map(|name| self.count_of(name));
         counts.fold(0, u32::saturating_add)
+    }
+
+    /// Whether all who do this step have registered before: those at a gNB, or those who did a
+    /// step in which they registered.
+    pub(super) fn have_registered(&self, step: &StepFile) -> bool {
+        let WhoFile::Choice(choice) = &step.who.value else {
+            return false;
+        };
+        let other = choice
+            .step
+            .as_ref()
+            .and_then(|name| self.timeline.get(&name.value));
+        choice.at_gnb.is_some() || other.is_some_and(|step| step.word() == ActionWord::Register)
     }
 
     /// The most who can do this step. `None` if that depends on the run.

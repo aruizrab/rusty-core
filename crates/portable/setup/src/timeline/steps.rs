@@ -176,13 +176,10 @@ impl Planned {
         })
     }
 
-    /// Whether the AMF does it as soon as it begins.
-    pub(super) fn starts_with_amf(&self) -> bool {
-        match self.pace {
-            Pace::Together => self.who.can_have(AMF),
-            Pace::Gap(_) => self.who.first() == Some(AMF),
-            Pace::Over(_) => false,
-        }
+    /// The stage with this number, from 1.
+    pub(super) fn stage(&self, number: u32) -> Option<&Stage> {
+        let place = usize::try_from(number).ok()?.checked_sub(1)?;
+        self.stages.get(place)
     }
 
     pub(super) fn dice(&self, seed: u64) -> Dice<'_> {

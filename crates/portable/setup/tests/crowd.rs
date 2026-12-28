@@ -109,6 +109,7 @@ fn a_crowd_does_what_the_example_says() {
 #[test]
 fn the_phones_at_a_gnb_are_those_that_are_there() {
     let steps = "timeline:
+  leave: {at: 11s, who: {of: walkers, share: \"50%\"}, do: deregister}
   early: {at: 12s, who: {at_gnb: middle}, do: ping}
   late: {at: 28s, who: {at_gnb: middle}, do: ping}
   some: {at: 28s, who: {of: [bus, walkers], at_gnb: [middle, east]}, do: ping}";
@@ -127,6 +128,14 @@ fn the_phones_at_a_gnb_are_those_that_are_there() {
     run(&mut simulation, 30_000);
 
     assert!(!early.is_empty() && early != late, "{early:?} {late:?}");
+    // Those that left do not count, although they still know the gNB where they were last.
+    let left = log.who("leave");
+    let phones = simulation.sim.nodes();
+    let mut there = phones.filter(|(id, node)| {
+        matches!(node, AnyNode::Phone(phone) if simulation.names[&phone.gnb()] == "middle")
+            && left.contains(id)
+    });
+    assert!(there.next().is_some(), "{left:?}");
     assert_eq!(log.who("early"), early);
     assert_eq!(log.who("late"), late);
     let is_sensor = |phone: &NodeId| simulation.names[phone].starts_with("sensors");

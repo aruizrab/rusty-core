@@ -399,7 +399,7 @@ timeline:
 | Key of a stage | Says |
 |---|---|
 | `share` or `count` | How many have done it after this stage, so it has to be more than in the one before. All stages of a step use the same key. If the last one does not reach everybody, the others never do it |
-| `wait` | How long after the stage before this one begins. Required except for the first. The stage before has to be over by then |
+| `wait` | How long after the stage before this one begins. Required except for the first. The stage before has to be over by then. With a `share` and a `gap`, only its likely length counts, so a long queue can go on into the next stage |
 | `gap` or `over` | How this stage spreads. If absent, all of it at once |
 
 The last one has to be done before the end of the run.
@@ -411,6 +411,7 @@ and without it, it repeats until the run ends. Each round is for the same ones, 
 time in it. The end of the run can cut the last round short.
 
 - `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
+  If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
 - Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
 - `stages` and `every` exclude each other.
 - A phone that [misbehaves](#misbehaving-phones) is told so once, and then does its rounds by itself.
