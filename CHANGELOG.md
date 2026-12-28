@@ -73,6 +73,8 @@ says how a new section is made.
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
 - A phone that updates its registration or registers again while a slice is away gets the slice when it is back, or in an
   area that has it.
+- A data session in a slice that a phone lost ends at once, also if the phone updates its registration twice in a row.
+  Before, the phone could keep it for 16 seconds, and got no answer in it.
 
 ## [0.3.0] - 2026-12-28
 

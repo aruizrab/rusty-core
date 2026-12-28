@@ -290,6 +290,37 @@ stop: {at: 24s}
     assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
 }
 
+/// The phone gets its own slice in the first of two updates in a row, after a handover over Xn. Its
+/// session in the default slice ends although the release comes to the AMF during the second one.
+#[test]
+fn a_session_in_a_lost_slice_ends_between_two_updates() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    requested_slices: ["2"]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+timeline:
+  away: {at: 0s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
+  join: {at: 1s, who: w, do: register}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 14s}
+"#;
+    let (log, names, _) = run(yaml);
+    assert!(log.lost_sessions.contains(&names["w-1"]));
+    assert_eq!(allowed_at_the_end(yaml), ["2"]);
+}
+
 /// The phone may not ask for the slice that is away when it registers anew, and gets it back later.
 #[test]
 fn a_phone_that_registers_anew_while_a_slice_is_away_gets_it_back() {
