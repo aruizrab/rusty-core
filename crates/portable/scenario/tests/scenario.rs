@@ -519,7 +519,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 15] = [
+const WORDS: [(&str, &str, &str, &str); 17] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -602,6 +602,18 @@ const WORDS: [(&str, &str, &str, &str); 15] = [
         "timeline:",
         "timeline:\n  a: {at: 1s, who: {interface: WORD}, do: drop}",
         "sbi",
+    ),
+    (
+        "/$defs/Event/properties/kind",
+        "timeline:",
+        "timeline:\n  a: {when: {kind: WORD, node: phone-1}, who: amf, do: restart}",
+        "received",
+    ),
+    (
+        "/$defs/Event/properties/interface",
+        "timeline:",
+        "timeline:\n  a: {when: {kind: sent, interface: WORD}, who: amf, do: restart}",
+        "n1",
     ),
     (
         "/$defs/RadioFile/properties/environment",
@@ -726,7 +738,7 @@ fn reads_every_unit_of_time() {
 fn hash_is_stable() {
     assert_eq!(
         Scenario::parse(EXAMPLE).unwrap().hash(),
-        "f6be8c176109b8fb30efd3c4f239159094dc7b395f87cb7ae7169eccbb48bd8b"
+        "53af1e7cc967be51456afc47515130a4420b403757c785a1b2bf9d9b9545eb57"
     );
 }
 

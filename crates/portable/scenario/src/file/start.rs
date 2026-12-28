@@ -57,6 +57,19 @@ impl<'de> Deserialize<'de> for SpanFile {
                 Ok(SpanFile::Fixed(time))
             }
 
+            // A number without a unit gets the message of any other wrong time.
+            fn visit_u64<E: serde::de::Error>(self, number: u64) -> Result<SpanFile, E> {
+                self.visit_str(&number.to_string())
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, number: i64) -> Result<SpanFile, E> {
+                self.visit_str(&number.to_string())
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, number: f64) -> Result<SpanFile, E> {
+                self.visit_str(&number.to_string())
+            }
+
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<SpanFile, A::Error> {
                 RangeFile::deserialize(MapAccessDeserializer::new(map)).map(SpanFile::Range)
             }
@@ -365,15 +378,15 @@ impl File {
                 continue;
             };
             let circle = &path[begin..];
-            let names: Vec<_> = circle
+            let members: Vec<_> = circle
                 .iter()
                 .map(|number| steps[*number].0.as_str())
                 .collect();
-            let message = match names[..] {
+            let message = match members[..] {
                 [_] => "a step cannot wait for itself".to_owned(),
                 _ => format!(
                     "these steps wait for each other, so none begins: {}",
-                    names.join(", ")
+                    members.join(", ")
                 ),
             };
             let (_, step) = steps[circle[0]];

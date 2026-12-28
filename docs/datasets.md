@@ -124,7 +124,7 @@ numbers have no sign. They can need all 64 bits, also in `data`, so do not read 
 | `timer_expired` | A timer expired | Its `timer_set` row |
 | `reported` | The node says that its state changed, or that something went wrong | What the node was handling |
 | `fault` | A [fault](scenarios.md#faults) of the scenario struck a message of the node, or the node itself | The `sent` row of the message, or the `fault` that struck it before. None if it struck a node |
-| `step` | A [step](scenarios.md#steps) of the scenario begins or is undone | None |
+| `step` | A [step](scenarios.md#steps) of the scenario begins, is undone or never begins | None |
 | `measured` | An interval is over, and this is a [measurement](#measurements) of the node | The last event that changed the value. None if there was none |
 
 Apart from what a node says when it starts, `octets` and `data` are only where a message is
@@ -135,8 +135,8 @@ measured. Follow
 The reports of the AMF call a phone by a number that the AMF gave it. In reports of a gNB, `phone`
 is the number of the node, as in its `started` row.
 
-`name` of a `step` is `Began` or `Undone`, and `data` has the name of the step in the scenario as `step`, and whether it is
-a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
+`name` of a `step` is `Began`, `Undone` or `NeverBegan`, and `data` has the name of the step in the scenario as `step`, and
+whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone. What the step makes nodes do has this
 row as its cause. A step that is over at once, or only at the end of the run, has no row with `Undone`. For a step with
 `count`, that row comes at the end of its time, also if it struck all messages before.
 

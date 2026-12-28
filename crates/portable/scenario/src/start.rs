@@ -105,10 +105,6 @@ impl Span {
         self.from == self.to
     }
 
-    #[expect(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "serde passes a reference"
-    )]
     fn is_nothing(&self) -> bool {
         self.to.is_zero()
     }
