@@ -479,7 +479,7 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         ),
         (
             moving(3, &path(4), "").replace("{x: 3, y: 0}", "{x: 3, y: 0}, xn: [g0, g1, g0]"),
-            "6 gNBs in lists, and the limit is 5",
+            "6 entries in the lists of gNBs, groups and UPFs, and the limit is 5",
         ),
         // It turns every few milliseconds.
         (
