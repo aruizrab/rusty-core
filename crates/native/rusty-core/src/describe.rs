@@ -231,9 +231,6 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::EndLimit) => {
             "command to end the limit for phones".to_owned()
         }
-        Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
-            format!("command to let phones go to gNB {} too", neighbor.id)
-        }
         Message::NssfCommand(command) => nssf_command_name(command),
     }
 }
