@@ -5,6 +5,7 @@
 mod jsonl;
 mod labels;
 pub(crate) mod parquet;
+mod variant;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
@@ -878,34 +879,20 @@ fn measured_content(
     })
 }
 
-/// Takes the value of an enum apart into the name of its variant and what is in it. For other
-/// values, the result makes no sense, and debug builds panic.
+/// Takes the value of an enum apart into the name of its variant and what is in it.
 fn tagged(value: &impl Serialize) -> io::Result<Content> {
-    let mut text = serde_json::to_string(value)?;
-    let (name, data) = if let Some(name) = text.strip_prefix('"') {
-        (name.strip_suffix('"'), None)
+    let name = variant::name(value).ok_or_else(|| io::Error::other("only an enum has a name"))?;
+    // `"name"` alone, or `{"name":data}`.
+    let mut data = serde_json::to_string(value)?;
+    if data.starts_with('{') {
+        data.pop();
+        data.drain(..name.len() + 4);
     } else {
-        // To read all of it only to find where the name ends would take longer than to write it.
-        let start = text
-            .strip_prefix("{\"")
-            .and_then(|text| text.split_once("\":"));
-        let name = start.map(|(name, _)| name);
-        debug_assert!(
-            serde_json::from_str::<Map<String, Value>>(&text)
-                .is_ok_and(|fields| fields.keys().map(String::as_str).eq(name)),
-            "{text} does not say what it is"
-        );
-        (name, start.and_then(|(_, data)| data.strip_suffix('}')))
-    };
-    let not_an_enum = || io::Error::other(format!("{text} does not say what it is"));
-    let name = name.ok_or_else(not_an_enum)?.to_owned();
-    let data = data.filter(|data| *data != "null").map(str::len);
+        data.clear();
+    }
     Ok(Content {
         name: Some(name.into()),
-        data: data.map(|length| {
-            text.pop();
-            text.split_off(text.len() - length)
-        }),
+        data: (!matches!(&*data, "" | "null")).then_some(data),
         ..Content::default()
     })
 }
