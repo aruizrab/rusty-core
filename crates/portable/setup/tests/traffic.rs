@@ -206,6 +206,8 @@ fn traffic_goes_on_after_each_registration() {
   leave: {at: 10500ms, who: cameras-2, do: switch_off}
   return: {at: 20500ms, who: cameras-2, do: register}
   gone: {at: 20500ms, who: cameras-3, do: deregister}
+  other: {at: 20500ms, who: cameras-4, do: open_session, session: 2}
+  other-ends: {at: 22500ms, who: cameras-4, do: close_session, session: 2}
 ";
     let yaml = edited(&[("timeline:\n", steps)]);
     let run = Run::new(&yaml);
