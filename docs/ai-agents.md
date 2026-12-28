@@ -65,7 +65,8 @@ for those who work on Rusty Core. This downloads and runs a program that is not 
 | Kiro | Only read in its documentation | Not tried |
 | `skills` 1.12.2 | Tried from a local folder, for all four. Not with a download from GitHub | |
 
-This was on 28 December 2026.
+This was on 28 December 2026. That an agent in a second program does a whole task with it is still open in
+[#797](https://github.com/aruizrab/rusty-core/issues/797).
 
 ## Versions
 

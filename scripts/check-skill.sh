@@ -34,7 +34,7 @@ if len(description) > 1024:
 if len(text.splitlines()) >= 500:
     problems.append("SKILL.md has 500 lines or more")
 for built in (text, (work / "release" / "SKILL.md").read_text()):
-    for left in re.findall(r"\{(?:version|release|begins|unreleased)\}", built):
+    for left in re.findall(r"\{(?:version|release|if \w+|end)\}", built):
         problems.append(f"SKILL.md still has {left}")
 
 # Paths in SKILL.md. In the table, they start in references/.
@@ -75,17 +75,34 @@ def blocks(language):
 
 (scenario,), (queries,) = blocks("yaml"), blocks("sql")
 (work / "my.yaml").write_text(scenario)
-# The commands of section 3, with their own exit codes, and the one that a line shows. They record what the queries read.
-(commands,) = [block for block in blocks("sh") if "my.yaml" in block]
-commands = commands.replace('; echo "exit $?"; ', "\n") + "\n" + "\n".join(re.findall(r"`(printf [^`]*)`", text))
 environment = {**os.environ, "PATH": f"{Path(core).parent}:{os.environ['PATH']}"}
-if subprocess.run(["bash", "-euo", "pipefail", "-c", commands], cwd=work, env=environment, stdout=subprocess.DEVNULL).returncode:
-    sys.exit(f"error: one of these commands of SKILL.md failed:\n{commands}")
+def run(command, directory):
+    result = subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=directory, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    if result.returncode:
+        problems.append(f"this of SKILL.md failed: {command}")
+    return result.stdout
+
+# The commands of section 3, with their own exit codes. They record what the queries read. Then section 1, and those inside a line.
+# Not the installation, which needs a release or minutes.
+(commands,) = [block for block in blocks("sh") if "my.yaml" in block]
+run(commands.replace('; echo "exit $?"; ', "\n"), work)
+(check,) = [block for block in blocks("sh") if "my.yaml" not in block]
+version = re.search(r'^  version: "(.*)"$', front, re.M)[1]
+if not run(check, work).startswith(f"rusty-core {version}"):
+    problems.append(f"the program that this commit makes is not the {version} of SKILL.md")
+inline = re.findall(r"`((?:rusty-core|printf|grep) [^`]+)`", text)
+for command in inline:
+    run(command, skill if command.startswith("grep") else work)
+if problems:
+    sys.exit("\n".join(f"error: {problem}" for problem in problems))
 queries = [query for query in queries.replace("runs/first", str(work / "runs/first")).split(";\n") if query.strip()]
 for query in queries:
-    if not duckdb.sql(query).fetchall():
+    rows = duckdb.sql(query).fetchall()
+    if not rows:
         problems.append(f"a query of SKILL.md finds nothing: {query}")
-print(f"{len(paths)} paths and {len(queries)} queries in SKILL.md")
+    if "Which phones got registered" in query and len(rows) != 21:  # phone-1 and the 20 meters.
+        problems.append(f"SKILL.md finds {len(rows)} registered phones, but its scenario has 21")
+print(f"{len(paths)} paths, {len(inline)} commands inside a line and {len(queries)} queries in SKILL.md")
 
 if problems:
     sys.exit("\n".join(f"error: {problem}" for problem in problems))

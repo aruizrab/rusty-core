@@ -21,19 +21,17 @@ export LC_ALL=C
 release=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml)
 [[ -n $release ]] || { echo "error: Cargo.toml has no version" >&2; exit 1; }
 if $released; then
-  version=$release begins=$release+ ref=v$release unreleased=
+  version=$release kind=release ref=v$release
 else
-  # Without Git, for example in an archive of the source, nobody knows the commit.
-  commit=$(git rev-parse --short=12 HEAD 2>/dev/null || true)
-  version=$release+${commit:-unknown} begins=$version ref=${commit:-main}
-  unreleased="\\
-**It was built from a clone, and is newer than the release $release**, which lacks some of what is described here. It fits only a\\
-program that was built from the same commit. So if none is installed, build it from that clone, and do not take a release\\
-archive or a container image.\\
-"
+  # An archive of the source can be inside another repository.
+  [[ $(git rev-parse --show-cdup 2>/dev/null || echo none) == "" ]] ||
+    { echo "error: Git does not know the commit, so nobody could say which program the skill fits. Use a clone" >&2; exit 1; }
+  ref=$(git rev-parse --short=12 HEAD)
+  version=$release+$ref kind=clone
 fi
-sed "s/{version}/$version/g; s/{release}/$release/g; s/{begins}/$begins/g; s/^{unreleased}\$/$unreleased/" \
-  skills/rusty-core.md >"$skill/SKILL.md"
+# Between {if release} or {if clone} and {end} is what only one of them says.
+awk -v kind="$kind" '/^\{if [a-z]+\}$/ {skip = $0 != "{if " kind "}"; next} /^\{end\}$/ {skip = 0; next} !skip' skills/rusty-core.md |
+  sed "s/{version}/$version/g; s/{release}/$release/g" >"$skill/SKILL.md"
 cp LICENSE "$skill/LICENSE"
 
 add() { # path of a file
@@ -65,9 +63,9 @@ find "$references" -name '*.md' | sort | while read -r file; do
     [[ $target == "$references"/* && -e ${target#"$references"/} ]] ||
       { echo "error: ${file#"$references"/} links to $link, which does not exist" >&2; exit 1; }
     from=$(sed 's/[].[*^$\/]/\\&/g' <<<"$link")
-    kind=blob
-    [[ ! -d ${target#"$references"/} ]] || kind=tree
-    to=https://github.com/aruizrab/rusty-core/$kind/$ref/${target#"$references"/}
+    type=blob
+    [[ ! -d ${target#"$references"/} ]] || type=tree
+    to=https://github.com/aruizrab/rusty-core/$type/$ref/${target#"$references"/}
     sed -i -E "s|(\]\(\|src=\")$from([)\"#])|\1$to\2|g" "$file"
   done
 done

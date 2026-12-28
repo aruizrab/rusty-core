@@ -20,28 +20,46 @@ same bytes, so a run is an experiment that anybody can repeat.
 
 This skill is for **Rusty Core {version}**. `references/` has the whole documentation of that version. Paths below start at the
 directory of this file.
-{unreleased}
+{if clone}
+
+**It was built from a clone, and is newer than the release {release}**, which lacks some of what is described here. It fits only a
+program that was built from the same commit.
+{end}
+
 ## 1. Check the program
 
 ```sh
 rusty-core --version    # Prints the version and the commit. It may also be ./rusty-core, or target/release/rusty-core in a clone.
 ```
 
-If the version does not begin with `{begins}`, the references can be wrong about formats, options and columns, because all of
+{if clone}
+It has to begin with `{version}`.
+{end}
+{if release}
+It has to be `{version}`, alone or with a `+` and a commit after it.
+{end}
+Otherwise the references can be wrong about formats, options and columns, because all of
 them change between versions until 1.0. Tell the user. Then use what fits the installed program: `rusty-core --help`,
-`rusty-core schema`, the errors of `rusty-core validate`, and the `docs/` of its own version. Each release archive after
+`rusty-core schema`, the errors of `validate`, and the `docs/` of its own version. Each release archive after
 v0.2.0 has the skill for its version in `skills/`, and in a clone, `docs/` fits what was built from it. Replace the
 program or this skill only if the user agrees.
 
+{if clone}
+If it is not installed, build it from the clone that this skill was made from, at the commit after the `+` above:
+`cargo build --release --locked`. It needs Git, rustup and a C linker, and downloads and runs code of dependencies. Do not take
+a release archive or a container image, because they do not fit this skill.
+{end}
+{if release}
 If it is not installed, take the first of these that works here:
 
-1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v{release}>.
+1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v{version}>.
    Verify it with `gh attestation verify`, as "Download and verify" in `references/README.md` shows, **before** you run it.
    `SHA256SUMS` finds a broken download, but does not prove who made the file. If that fails or a
    network blocks it, say so and let the user decide. Do not work around it silently.
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
-3. **From source**, on other systems too: clone the tag `v{release}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
+3. **From source**, on other systems too: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
+{end}
 
 Nothing here needs root, so never use it to install or simulate. Only `run`, with radios outside, can need one extra right.
 That is up to the user: show them `references/docs/run.md` and let them do it.
@@ -116,9 +134,9 @@ what was asked for, not what happened. With `duckdb`, its command line client or
 ```sql
 -- What the nodes reported. Good for a first look: which reports there are, and how often.
 SELECT node, name, count(*) FROM 'runs/first/events.parquet' WHERE kind = 'reported' GROUP BY ALL ORDER BY ALL;
--- Which phones got registered, and when. The name of a group and a number, or the name of the phone.
+-- Which phones got registered, and when. The AMF reports each of them too, so leave out its row.
 SELECT node, min(time_ns) / 1e9 AS seconds FROM 'runs/first/events.parquet'
-WHERE kind = 'reported' AND name = 'Registered' GROUP BY node ORDER BY seconds;
+WHERE kind = 'reported' AND name = 'Registered' AND node <> 'amf' GROUP BY node ORDER BY seconds;
 -- What each fault struck, and how many other events follow from it.
 SELECT f.data->>'fault' AS fault, count(DISTINCT f.id) AS struck, count(e.id) AS followed
 FROM 'runs/first/events.parquet' f LEFT JOIN 'runs/first/events.parquet' e ON e.label = f.id
