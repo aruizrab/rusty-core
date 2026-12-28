@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
+  the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
+  datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
 - `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
   Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
   where it was, and no longer fails for each recording that is there.
@@ -68,6 +71,9 @@ says how a new section is made.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
+- When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
+  which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
+  AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
 
 ## [0.3.0] - 2026-12-28
 

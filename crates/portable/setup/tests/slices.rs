@@ -140,13 +140,91 @@ fn slices_stay_away_when_the_nssf_restarts() {
     assert_eq!(log.registered, undisturbed.registered);
 }
 
-/// The NSSF still chooses slices for an AMF whose reports got lost, but cannot say which there are.
+/// The AMF and the NSSF lose the first messages about all areas, in one direction or the other. The
+/// phones learn a little later what they would have learned, and have the same slices at the end.
 #[test]
-fn a_lost_report_ends_no_registration() {
-    let lost = "timeline:\n  lost: {at: 0s, do: drop, who: {interface: sbi, from: amf, to: nssf}, count: 3}";
-    let (log, ..) = run(&OUTAGES.replacen("timeline:", lost, 1));
-    assert_eq!((log.registered, log.rejected), (10, 0));
-    assert_eq!((log.changes, log.lost_sessions), Default::default());
+fn a_lost_report_or_answer_is_made_up_for() {
+    let final_slices = |log: &Log| -> BTreeMap<NodeId, Vec<String>> {
+        let last = |told: &Vec<Vec<String>>| told.last().unwrap().clone();
+        let changes = log.changes.iter();
+        changes.map(|(phone, told)| (*phone, last(told))).collect()
+    };
+    let (undisturbed, ..) = run(OUTAGES);
+    for (from, to) in [("amf", "nssf"), ("nssf", "amf")] {
+        for count in 1..=4 {
+            let lost = format!(
+                "timeline:\n  lost: {{at: 0s, for: 900ms, do: drop, who: {{interface: sbi, from: \
+                 {from}, to: {to}}}, count: {count}}}"
+            );
+            let (log, ..) = run(&OUTAGES.replacen("timeline:", &lost, 1));
+            assert_eq!((log.registered, log.rejected), (10, 0), "{from}, {count}");
+            assert_eq!(
+                final_slices(&log),
+                final_slices(&undisturbed),
+                "{from}, {count}"
+            );
+            assert_eq!(log.lost_sessions, undisturbed.lost_sessions);
+        }
+    }
+}
+
+/// A slice goes away in the first area just when the gNB of the second one is back. That does not
+/// concern the phones there, whichever message about all areas is late or lost.
+#[test]
+fn a_change_elsewhere_takes_nothing_from_phones_at_a_new_gnb() {
+    let to_nssf = "{interface: sbi, from: amf, to: nssf}";
+    let to_amf = "{interface: sbi, from: nssf, to: amf}";
+    let mut cases = vec![
+        (
+            "4500ms",
+            format!("at: 3s, do: delay, by: 300ms, who: {to_nssf}"),
+        ),
+        (
+            "4500ms",
+            format!("at: 3s, do: delay, by: 300ms, who: {to_amf}"),
+        ),
+        (
+            "3900ms",
+            format!("at: 3800ms, for: 150ms, do: delay, by: 1s, who: {to_amf}"),
+        ),
+    ];
+    for who in [to_nssf, to_amf] {
+        let first = format!("at: 3s, do: drop, who: {who}, count: 1");
+        let others = (1..4).map(|skip| format!("{first}, skip: {skip}"));
+        cases.extend(others.map(|lost| ("4500ms", lost)));
+        cases.push(("4500ms", first));
+    }
+    for (away, fault) in cases {
+        let yaml = format!(
+            "format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: [\"1\", \"2\", \"3\"]
+  nssf: {{}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}
+  gnb-2: {{id: 000002/24, tracking_area: \"000002\"}}
+phones: {{}}
+groups:
+  far:
+    count: 2
+    first_supi: imsi-999700000000101
+    gnbs: [gnb-2]
+    requested_slices: [\"1\", \"2\"]
+timeline:
+  cut: {{at: 3s, who: gnb-2, do: disconnect}}
+  fault: {{{fault}}}
+  far: {{at: 4100ms, who: far, do: register}}
+  away: {{at: {away}, who: nssf, do: withdraw_slice, slice: \"3\", tracking_areas: [\"000001\"]}}
+capture: {{interfaces: [], export_keys: false}}
+stop: {{at: 12s}}
+"
+        );
+        let (log, ..) = run(&yaml);
+        assert_eq!((log.registered, log.rejected), (2, 0), "{fault}");
+        assert!(log.changes.is_empty(), "{fault}");
+    }
 }
 
 /// Those that register while their only slice is away stay outside. Those that have it register
