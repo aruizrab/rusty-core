@@ -44,7 +44,6 @@ describe("a Parquet file that lies", () => {
 
   const huge = 2 ** 31 - 1;
   for (const [what, file, why] of [
-    ["has more rows than the memory has room for", table({}, 2 ** 30), /a part of it has 1073741824 rows/],
     ["has less than no rows", table({}, -2), /a part of it has -2 rows/],
     ["has fewer rows than its parts", table({}, 2, 1), /it says that it has 1 rows, and its parts have 2/],
     ["has more rows than values", table({}, 3), /damaged/],
@@ -100,6 +99,20 @@ describe("Snappy", () => {
       assert.throws(() => decompress(Uint8Array.from(input), 4), /cannot be decompressed/, String(input));
     }
   });
+});
+
+test("a table that is only too large is not called damaged", async () => {
+  const why = "Error: events.parquet has 1,073,741,824 rows in one part, and the console reads at most 4,000,000.";
+  await assert.rejects(read({ parquet: table({}, 2 ** 30) }), (error) => String(error) === why);
+});
+
+test("a table without a column says which one is missing", async () => {
+  await assert.rejects(
+    read({ parquet: parquetFile([{ name: "time_ns", values: [0] }]) }),
+    /^Error: events\.parquet has no column "id"\.$/,
+  );
+  const { source } = await read({ parquet: table() });
+  await assert.rejects(source.content(0), /^Error: events\.parquet has no column "timer"\.$/);
 });
 
 test("a table with another compression is not called damaged", async () => {
@@ -180,7 +193,7 @@ function damage(file: Uint8Array, seed: number, end: number): Uint8Array<ArrayBu
 
 describe("a damaged recording", () => {
   const clear =
-    /^(events\.\w+ (is damaged or was cut short( \([\w -]+\)| \(it says that it has -?\d+ rows, and its parts have -?\d+\))?|is compressed with [A-Z0-9_]+, and the console only reads Snappy|has a line that is too long for an event)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
+    /^(events\.\w+ (is damaged or was cut short( \([\w -]+\)| \(it says that it has -?\d+ rows, and its parts have -?\d+\))?|is compressed with [A-Z0-9_]+, and the console only reads Snappy|has no column "[^"]*"|has [\d,]+ rows in one part, and the console reads at most 4,000,000|has a line that is too long for an event)|Line [\d,]+ of events\.jsonl is not an event: .+|(An event|Event \S+|Two events|The table|Too many events) .+|\S+ is not the number of an event|The octets of event \S+ are not hexadecimal|There is no event in this (run|part of the run))\.?$/s;
   for (const [format, name, end, seeds] of [
     ["parquet", "events.parquet", 4000, 300],
     ["jsonl", "events.jsonl", 0, 60],

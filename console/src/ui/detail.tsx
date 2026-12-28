@@ -165,6 +165,8 @@ function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
 }
 
 const FIRST_STEPS = 8;
+/** More steps than this in a list without an end only make the page slow, and a recording can have millions of them. */
+const MOST_STEPS = 30;
 
 function Causes({ run, row }: { run: Run; row: number }) {
   const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
@@ -180,12 +182,13 @@ function Causes({ run, row }: { run: Run; row: number }) {
         <>
           <p>When this timer was set, this was sent and never arrived:</p>
           <ul class="steps">
-            {lost.map((other) => (
+            {lost.slice(0, MOST_STEPS).map((other) => (
               <li key={other}>
                 <Step run={run} row={other} />
               </li>
             ))}
           </ul>
+          {lost.length > MOST_STEPS && <p class="soft">And {count(lost.length - MOST_STEPS, "other message")}.</p>}
           <p>The causes, from the last to the first:</p>
         </>
       )}
@@ -221,7 +224,7 @@ function Causes({ run, row }: { run: Run; row: number }) {
 }
 
 function Effects({ run, row }: { run: Run; row: number }) {
-  const { rows, more, isComplete } = useMemo(() => effectsOf(run, row, 30), [run, row]);
+  const { rows, more, isComplete } = useMemo(() => effectsOf(run, row, MOST_STEPS), [run, row]);
   return (
     <section>
       <h3>What it led to</h3>

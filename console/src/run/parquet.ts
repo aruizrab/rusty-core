@@ -37,17 +37,24 @@ async function open(file: File): Promise<Source> {
   };
   const metadata = await parquetMetadataAsync(buffer);
   const events = Number(metadata.num_rows);
+  const columnsOfFile = new Set(metadata.schema.map(({ name }) => name));
   let inGroups = 0;
   for (const { num_rows: some, columns } of metadata.row_groups) {
     if (typeof some !== "bigint") throw new Damage("a part of it does not say how many rows it has");
     // One group is in memory at a time, and a number costs nothing to write.
-    if (some < 0 || some > LIMIT) throw new Damage(`a part of it has ${some} rows`);
+    if (some < 0) throw new Damage(`a part of it has ${some} rows`);
+    if (some > LIMIT) {
+      const [has, most] = [some, LIMIT].map((rows) => rows.toLocaleString("en"));
+      throw new Foreign(`${file.name} has ${has} rows in one part, and the console reads at most ${most}.`);
+    }
     inGroups += Number(some);
     const codec = columns.find(({ meta_data }) => !CODECS.has(meta_data?.codec))?.meta_data?.codec;
     if (codec) throw new Foreign(`${file.name} is compressed with ${codec}, and the console only reads Snappy.`);
   }
   if (events !== inGroups) throw new Damage(`it says that it has ${events} rows, and its parts have ${inGroups}`);
   const rowsOf = async (columns: string[], rowStart: number, rowEnd: number): Promise<unknown[][]> => {
+    const missing = columns.find((name) => !columnsOfFile.has(name));
+    if (missing) throw new Foreign(`${file.name} has no column "${missing}".`);
     let found: unknown[][] = [];
     await parquetRead({
       file: buffer,

@@ -175,6 +175,18 @@ async function visit() {
     const found = await new Promise((resolve) => (worker.onmessage = ({ data }) => resolve(String(data))));
     if (found !== "worked,blocked,blocked") failures.push(`in a worker of the page, own files, other origins and eval: ${found}`);
     frame.contentWindow.Worker = Worker;
+    // A list in the detail that has no end in the file has one in the page.
+    const at = { time_ns: 0, node: "amf" };
+    const lost = Array.from({ length: 5000 }, (_, nth) => ({ ...at, id: nth + 3, cause: 0, kind: "sent", peer: "smf", name: "Ask" }));
+    const waits = [{ ...at, id: 0, kind: "started" }, { ...at, id: 1, cause: 0, kind: "timer_set", name: "Retry" },
+      { ...at, id: 2, kind: "started", node: "smf" }, ...lost,
+      { ...at, id: 9000, time_ns: 5, cause: 1, kind: "timer_expired", name: "Retry" }];
+    await choose("events.jsonl", waits.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    await until("the run with lost messages did not open", () => page.querySelector(".messages .line"));
+    page.querySelector("[role=listbox]").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await until("the last event is not chosen", () => /The timer Retry of amf runs out/.test(page.querySelector(".detail h2")?.innerText));
+    const steps = page.querySelectorAll(".detail .step").length;
+    if (steps > 50 || !page.querySelector(".detail").innerText.includes("And 4,970 other messages.")) failures.push(`the detail shows ${steps} steps`);
     // What cannot be shown ends in a sentence and with a page that still works.
     const refuses = (why) => until(`it does not say ${why}`, () => why.test(page.querySelector(".problem")?.innerText));
     await choose("events.jsonl", `${JSON.stringify({ ...events[0], name: "A".repeat(3_000_000) })}\n`);
