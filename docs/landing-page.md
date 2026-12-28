@@ -28,7 +28,8 @@ tests all of it.
 
 - **Nothing depends on the 3D scene.** Without WebGL 2, the page has a picture at the top, and the parts of the
   network are buttons in a row. The same happens if the device takes the graphics card away for more than three
-  seconds. It draws only while something of it can be seen, and not while it measures how fast the core is.
+  seconds, but the page then keeps its length, with empty space where the scene was, so that visitors keep their
+  place. It draws only while something of it can be seen, and not while it measures how fast the core is.
 - **The core starts by itself**, but not if the browser asks to save data. Then it starts with the first press of play.
 
 | File | Does |
