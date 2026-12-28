@@ -162,13 +162,6 @@
 //! While a registered phone switches to new keys, it cannot read messages with the old ones.
 //! What an SMF has for it waits until that is over.
 //!
-//! # When a gNB fails
-//!
-//! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
-//! §8.7.4 and §8.7.1). If its association is lost, whoever runs the AMF says so with
-//! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
-//! registered stay so and can come back, through any gNB.
-//!
 //! # What it tells the NSSF
 //!
 //! Each time a gNB comes or goes, the AMF reports which slices there are in each area, and then
@@ -176,6 +169,13 @@
 //! §5.3.2.6). It repeats each of these until the NSSF answers. If a change reaches a registered phone
 //! that is connected, the gNB learns the new slices with the same message. A phone that did not
 //! confirm them is told again when it next sends something.
+//!
+//! # When a gNB fails
+//!
+//! A gNB that lost what it knew about its phones resets them, or sets up again (TS 38.413
+//! §8.7.4 and §8.7.1). If its association is lost, whoever runs the AMF says so with
+//! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
+//! registered stay so and can come back, through any gNB.
 //!
 //! # What it leaves out
 //!
