@@ -30,6 +30,24 @@ export async function openParquet(file: File): Promise<Source> {
     });
     return found;
   };
+  /** One column of some rows, reading no more groups than it has to. */
+  const column = async (name: string, places: number[]): Promise<unknown[]> => {
+    const found: unknown[] = [];
+    let start = 0;
+    let next = 0;
+    for (const group of metadata.row_groups) {
+      const end = start + Number(group.num_rows);
+      let last = next;
+      while (last < places.length && (places[last] as number) < end) last++;
+      if (last > next) {
+        const first = places[next] as number;
+        const some = await rows([name], first, (places[last - 1] as number) + 1);
+        for (; next < last; next++) found.push(some[(places[next] as number) - first]?.[0]);
+      }
+      start = end;
+    }
+    return found;
+  };
   const last = events > 0 ? await rows(["time_ns"], events - 1, events) : [];
   const schema = metadata.key_value_metadata?.find(({ key }) => key === "rusty_core.schema")?.value;
   return {
@@ -70,24 +88,11 @@ export async function openParquet(file: File): Promise<Source> {
       return { isCutShort: false };
     },
     async data(places) {
-      const found: (string | undefined)[] = [];
-      let start = 0;
-      let next = 0;
-      for (const group of metadata.row_groups) {
-        const end = start + Number(group.num_rows);
-        let last = next;
-        while (last < places.length && (places[last] as number) < end) last++;
-        if (last > next) {
-          const first = places[next] as number;
-          const some = await rows(["data"], first, (places[last - 1] as number) + 1);
-          for (; next < last; next++) {
-            const value = some[(places[next] as number) - first]?.[0];
-            found.push(typeof value === "string" ? value : undefined);
-          }
-        }
-        start = end;
-      }
-      return found;
+      return (await column("data", places)).map((value) => (typeof value === "string" ? value : undefined));
+    },
+    async octets(places) {
+      // Each value can be a view into a whole page of the file, which must not stay in memory for it.
+      return (await column("octets", places)).map((value) => (value instanceof Uint8Array ? value.slice() : undefined));
     },
     async content(place) {
       const columns = ["id", "cause", "label", "timer", "expires_ns", "octets", "data"];
