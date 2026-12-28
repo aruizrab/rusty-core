@@ -164,7 +164,12 @@ fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
     let mut recorder = Recorder::new(&scenario, yaml, names, addresses, new).unwrap();
     let end = Time::ZERO.after(scenario.stop.at);
     simulation.sim.run_until(end, &mut recorder);
-    recorder.finish().unwrap().files.remove(name).unwrap()
+    recorder
+        .finish(Some(&simulation))
+        .unwrap()
+        .files
+        .remove(name)
+        .unwrap()
 }
 
 /// The rows of the event table of the same run, as `events.jsonl` has them.
