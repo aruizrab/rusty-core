@@ -287,3 +287,23 @@ fn a_new_file_hears_what_is_wrong_in_it() {
     let found = problems(&format!("{NEW}  a: {{at: 1s, who: one, do: dance}}\n"));
     assert!(found[0].message.contains("dance"), "{found:?}");
 }
+
+/// A step has a name too, which cannot be longer than that of a phone.
+#[test]
+fn a_long_name_still_gives_valid_ones() {
+    let long = "x".repeat(63);
+    let named = |yaml: &str| {
+        let yaml = yaml.replace("  one:", &format!("  {long}:"));
+        yaml.replace("phone: one", &format!("phone: {long}"))
+    };
+    let old = named(OLD);
+    let steps = problems(&old)[1..]
+        .iter()
+        .map(step)
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    let scenario = Scenario::parse(&format!("{}  {steps}\n", named(NEW)));
+    let scenario = scenario.expect("a valid scenario");
+    let last = format!("{}-5", &long[..55]);
+    assert!(scenario.timeline.contains_key(&*last), "{steps}");
+}
