@@ -230,3 +230,20 @@ fn it_has_the_keys_of_phones_that_were_added() {
     let whole = Recorded::new(Playback::new(&whole).unwrap()).finish();
     assert_eq!(json(&whole, "keys.json")["phones"]["late"], added["late"]);
 }
+
+#[test]
+fn only_what_is_new_is_told() {
+    let mut run = Recorded::new(Playback::new(PING).unwrap());
+    assert!(run.known.learn(run.playback.simulation()).is_none());
+    let names_in = |change: &str, run: &mut Recorded| {
+        run.playback.change(change, &mut run.recorder).unwrap();
+        let news = run.known.learn(run.playback.simulation()).unwrap();
+        let steps: Vec<_> = news.steps.into_iter().map(|step| step.name).collect();
+        (steps, news.names.is_some())
+    };
+    let step = "timeline: {more: {at: 1s, who: phone-1, do: ping}}";
+    assert_eq!(names_in(step, &mut run), (vec!["more".to_owned()], false));
+    let phone = "phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}";
+    assert_eq!(names_in(phone, &mut run), (vec![], true));
+    assert!(run.known.learn(run.playback.simulation()).is_none());
+}
