@@ -1,5 +1,6 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
+import { begin, type History, textOf } from "./build/scenario.ts";
 import type { Open } from "./canvas/between.ts";
 import { nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
@@ -13,6 +14,8 @@ import { type Filter, firstToFollow, type Group, show, spanOf } from "./run/view
 
 export type Screen =
   | { is: "start" }
+  /** People change a scenario, which is in `draft`. */
+  | { is: "build" }
   | { is: "choose"; datasets: Dataset[] }
   /** Without a share, nobody knows how long it takes. */
   | { is: "reading"; name: string; share?: number }
@@ -21,6 +24,14 @@ export type Screen =
   | ({ is: "run"; about: About; part: Part; isLive?: boolean } & Loaded);
 
 export const screen = signal<Screen>({ is: "start" });
+/** A scenario that people change, with all that it was before. It stays while it runs. */
+export interface Draft {
+  name: string;
+  history: History;
+}
+export const draft = signal<Draft | undefined>(undefined);
+/** The scenario that runs now, to change it. */
+export const source = signal<{ name: string; text: string } | undefined>(undefined);
 /** Why the last attempt to open something failed. */
 export const problem = signal<string | undefined>(undefined);
 
@@ -124,6 +135,7 @@ export function close(): void {
   live = undefined;
   isGoingOn.value = false;
   problem.value = undefined;
+  source.value = undefined;
   screen.value = { is: "start" };
   // It can name the scenario that was open.
   globalThis.history?.replaceState(null, "", location.pathname);
@@ -149,6 +161,14 @@ export async function openDataset(dataset: Dataset): Promise<void> {
   }
 }
 
+/** Opens a scenario to change it. One that was changed here before keeps what it was. */
+export function build(name: string, text: string): void {
+  close();
+  const before = draft.value;
+  if (!before || textOf(before.history) !== text) draft.value = { name, history: begin(text) };
+  screen.value = { is: "build" };
+}
+
 /** Runs a scenario on a core in this page and shows it from its start. `load` gets its text. */
 export async function runScenario(name: string, load: () => string | Promise<string>): Promise<void> {
   close();
@@ -171,7 +191,9 @@ export async function runScenario(name: string, load: () => string | Promise<str
     if (reader !== own) return;
     if (started.isOver) await own.finish();
     const loaded = await own.load({}, () => {});
-    if (reader === own) showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
+    if (reader !== own) return;
+    source.value = { name, text: scenario };
+    showRun(aboutLive(name, started, loaded), {}, loaded, !started.isOver);
   } catch (error) {
     if (reader === own) fail(error);
   }

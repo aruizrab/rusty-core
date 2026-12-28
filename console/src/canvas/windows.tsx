@@ -7,6 +7,7 @@ import { groupOf, neverArrived } from "../run/view.ts";
 import { count, nameOf, seconds, sentence } from "../text.ts";
 import { type Between, countUntil, endsNow, inside, messagesBetween, type Open, sharesWith } from "./between.ts";
 import type { Mark } from "./network.ts";
+import { saveFile } from "./save.ts";
 import { Sign } from "./sign.tsx";
 import { lineHeight } from "./touch.ts";
 
@@ -353,12 +354,7 @@ function Save(props: { run: Run; rows: Int32Array; name: string; onSave: Shared[
         says.value = "The run has no bytes of these";
         return;
       }
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(file);
-      link.download = `${name.replace(/[^\w.-]+/g, "-")}.pcapng`;
-      link.click();
-      // Later, because the browser reads it after the click.
-      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      saveFile(file, `${name}.pcapng`);
       if (messages < rows.length) says.value = `Saved ${messages.toLocaleString("en")}. The others have no bytes.`;
     } catch (error) {
       says.value = messageOf(error);

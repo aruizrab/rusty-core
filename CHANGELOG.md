@@ -38,6 +38,7 @@ says how a new section is made.
 - In the web console, *Why it happened* says for a handover how strong both gNBs were, and takes a timer that ran out many
   times as one line.
 - The web console explains the parts of a network, such as the AMF and the UPF, and its lines and signs under *What is what*.
+- In the web console, you can build a network by hand and run it on a core in the browser.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
   [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.

@@ -1,0 +1,549 @@
+import { useSignal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { Hand } from "../canvas/fingers.ts";
+import { fit, wordsAt } from "../canvas/fit.ts";
+import { MarkOf, Wire } from "../canvas/marks.tsx";
+import type { Mark, Place } from "../canvas/network.ts";
+import { saveFile } from "../canvas/save.ts";
+import { Sign } from "../canvas/sign.tsx";
+import { Tools, useSheet, useView } from "../canvas/view.tsx";
+import { browserCore } from "../core/browser.ts";
+import { Checker } from "../core/check.ts";
+import { type Draft, draft, runScenario } from "../state.ts";
+import { boardOf, gnbAt, keyOf, type Problem, positionAt, problemsIn, scaleOf } from "./board.ts";
+import { ElementCard } from "./element-card.tsx";
+import {
+  addGnb,
+  addGroup,
+  addPhone,
+  type Content,
+  changed,
+  connect,
+  type Kind,
+  move,
+  type Piece,
+  read,
+  redone,
+  textOf,
+  undone,
+} from "./scenario.ts";
+
+/** Up to so many phones, the core checks each change by itself. Setting up more takes noticeably long. */
+const QUICK = 500;
+/** With more parts than this, nobody can tell them apart. */
+const MOST = 100;
+/** Always in sight: where the first gNBs and phones will stand. */
+const HOME = [
+  { x: -5, y: 215 },
+  { x: 260, y: 215 },
+];
+/** Characters. Reading more than these with each key takes noticeably long. */
+const LARGEST = 100_000;
+/** How many phones a new group has. */
+const SOME = 20;
+
+const PARTS: readonly { kind: Kind; name: string; words: string }[] = [
+  { kind: "gnbs", name: "gNB", words: "A base station" },
+  { kind: "phones", name: "Phone", words: "One phone" },
+  { kind: "groups", name: "Group", words: "Many phones that are alike" },
+];
+
+const NOTHING: Content = { pieces: [], core: [], hasRadio: false, pieceAt: () => undefined };
+
+/** People place gNBs and phones here. Whatever they do changes the text of the scenario, which is next to it. */
+export function Builder({ name, history }: Draft) {
+  const text = textOf(history);
+  /** What went wrong with the last thing that somebody tried. */
+  const refusal = useSignal<string | undefined>(undefined);
+  const selected = useSignal<string | undefined>(undefined);
+  const moved = useSignal<ReadonlyMap<string, Place>>(new Map());
+  const isTyping = useRef(false);
+  const area = useRef<HTMLTextAreaElement>(null);
+
+  // While somebody writes, the text can make no sense for a while. The drawing then stays as it was.
+  const last = useRef(NOTHING);
+  const isLarge = text.length > LARGEST;
+  const content = useMemo(() => {
+    try {
+      return isLarge ? NOTHING : read(text);
+    } catch {
+      return undefined;
+    }
+  }, [text, isLarge]);
+  if (content) last.current = content;
+  const { pieces: elements, core, hasRadio: isMap } = last.current;
+
+  const set = (next: Draft["history"]) => {
+    draft.value = { name, history: next };
+  };
+  /** Does something to the text. Returns false if that is not possible, and says why. */
+  const apply = (work: (text: string) => string): boolean => {
+    isTyping.current = false;
+    try {
+      set(changed(history, work(text)));
+      refusal.value = undefined;
+      return true;
+    } catch (error) {
+      refusal.value = error instanceof Error ? error.message : String(error);
+      return false;
+    }
+  };
+  const go = (way: typeof undone) => {
+    isTyping.current = false;
+    refusal.value = undefined;
+    set(way(history));
+  };
+
+  const phones = elements.reduce((sum, { count }) => sum + count, 0) - elements.filter(isGnb).length;
+  const isChecked = !isLarge && phones <= QUICK;
+  const problems = useProblems(text, isChecked);
+  const byElement = useMemo(() => {
+    const found = new Map<string, string[]>();
+    for (const { line, words } of problems ?? []) {
+      const about = line === undefined ? undefined : content?.pieceAt(line);
+      if (about) found.set(keyOf(about), [...(found.get(keyOf(about)) ?? []), words]);
+    }
+    return found;
+  }, [problems, content]);
+
+  // The scale stays while the same things are on the map, or a gNB that somebody moves would move all others.
+  const scaleFor = useRef<{ names: string; scale: ReturnType<typeof scaleOf> }>(undefined);
+  const names = elements.filter(isGnb).map(keyOf).join();
+  if (scaleFor.current?.names !== names) scaleFor.current = { names, scale: scaleOf(elements) };
+  const scale = isMap ? scaleFor.current.scale : undefined;
+
+  /** What is dragged now, and where it is. */
+  const drag = useSignal<{ key: string; at: Place } | undefined>(undefined);
+  const board = useMemo(() => boardOf(elements, core, scale, moved.value), [elements, core, scale, moved.value]);
+  const dragged = drag.value;
+  const marks = dragged
+    ? board.marks.map((mark) => (mark.key === dragged.key ? { ...mark, x: dragged.at[0], y: dragged.at[1] } : mark))
+    : board.marks;
+  const { box, size } = useSheet();
+  const { view, zoom, pan, hold, showAll } = useView(box, size.value, fit([...marks, ...HOME], marks, size.value));
+  const toPlace = (x: number, y: number): Place | undefined => {
+    const edge = box.current?.getBoundingClientRect();
+    if (!edge || x < edge.left || x > edge.right || y < edge.top || y > edge.bottom) return undefined;
+    return [(x - edge.left - view.x) / view.zoom, (y - edge.top - view.y) / view.zoom];
+  };
+  const elementOf = (key: string | undefined) => elements.find((element) => keyOf(element) === key);
+
+  const put = (key: string, at: Place) => {
+    const element = elementOf(key);
+    const gnb = element && !isGnb(element) ? gnbAt(board, at) : undefined;
+    if (element && gnb !== undefined) apply((now) => connect(now, element.name, gnb));
+    else if (element && isGnb(element) && scale) apply((now) => move(now, element.name, positionAt(scale, at)));
+    else moved.value = new Map(moved.value).set(key, at);
+  };
+
+  const add = (kind: Kind, at?: Place) => {
+    let name = "";
+    const gnbs = elements.filter(isGnb).map((element) => element.name);
+    const onto = at && gnbAt(board, at);
+    const near = selected.value?.startsWith("gnbs ") ? elementOf(selected.value)?.name : undefined;
+    const gnb = onto ?? (at ? nearestGnb(board.marks, at) : near) ?? gnbs.at(-1);
+    const isDone = apply((now) => {
+      const made =
+        kind === "gnbs"
+          ? addGnb(now, scale && positionAt(scale, at ?? besideAll(board.marks)))
+          : kind === "phones"
+            ? addPhone(now, gnb as string)
+            : addGroup(now, [gnb as string], SOME);
+      name = made.name;
+      return made.text;
+    });
+    if (!isDone) return;
+    const key = keyOf({ kind, name });
+    if (at && !onto && !(scale && kind === "gnbs")) moved.value = new Map(moved.value).set(key, at);
+    selected.value = key;
+  };
+
+  const hand = useRef(new Hand());
+  useLayoutEffect(() => {
+    const lift = (event: PointerEvent) => {
+      hand.current.up(event.pointerId);
+      const now = drag.peek();
+      drag.value = undefined;
+      if (now && event.type === "pointerup") latest.current(now.key, now.at);
+    };
+    addEventListener("pointerup", lift);
+    addEventListener("pointercancel", lift);
+    return () => {
+      removeEventListener("pointerup", lift);
+      removeEventListener("pointercancel", lift);
+    };
+  }, []);
+  const latest = useRef(put);
+  latest.current = put;
+
+  const onPointerMove = (event: PointerEvent & { currentTarget: SVGSVGElement }) => {
+    if (event.buttons === 0) hand.current.up(event.pointerId);
+    const gesture = hand.current.move(event.pointerId, { x: event.clientX, y: event.clientY }, false);
+    if (!gesture) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const { x, y } = gesture;
+    if (gesture.is === "pinch") {
+      const { left, top } = event.currentTarget.getBoundingClientRect();
+      pan(x, y);
+      zoom(gesture.by, gesture.middle.x - left, gesture.middle.y - top);
+    } else if (gesture.key === undefined) pan(x, y);
+    else {
+      const mark = marks.find(({ key }) => key === gesture.key);
+      hold();
+      if (mark) drag.value = { key: mark.key, at: [mark.x + x / view.zoom, mark.y + y / view.zoom] };
+    }
+  };
+  const select = (key: string | undefined) => {
+    // The click at the end of a movement is none.
+    if (hand.current.isMoving) hand.current.isMoving = false;
+    else selected.value = selected.value === key ? undefined : key;
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const key = (event.target as Element).closest<SVGElement>("[data-mark]")?.dataset.mark;
+    if (event.key === "Escape") selected.value = undefined;
+    else if (key !== undefined && (event.key === "Enter" || event.key === " ")) {
+      hand.current.isMoving = false;
+      select(key);
+    } else {
+      const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!way || !event.shiftKey) return;
+      const [x, y] = way as [number, number];
+      const mark = marks.find((one) => one.key === key);
+      if (mark) {
+        hold();
+        // Next to a gNB, a phone would be connected and stay where it was. The card does that with the keys.
+        const at: Place = [mark.x + x * 20, mark.y + y * 20];
+        const element = elementOf(mark.key);
+        if (element && !isGnb(element)) moved.value = new Map(moved.value).set(mark.key, at);
+        else put(mark.key, at);
+      } else pan(-x * 40, -y * 40);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const showLine = (line: number) => {
+    const lines = text.split("\n");
+    const from = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+    area.current?.focus();
+    area.current?.setSelectionRange(from, from + (lines[line - 1]?.length ?? 0));
+  };
+
+  const target = dragged && !isGnb(elementOf(dragged.key)) ? gnbAt(board, dragged.at) : undefined;
+  const chosen = elementOf(selected.value);
+  const words = wordsAt(view.zoom);
+  const isTooMuch = isLarge || elements.length > MOST;
+  const run = () => void runScenario(name, () => text);
+  return (
+    <main
+      class="build"
+      onKeyDown={(event) => {
+        // In a field, the browser undoes what was typed there.
+        if (!(event.ctrlKey || event.metaKey) || (event.target as Element).closest("input, textarea")) return;
+        const key = event.key.toLowerCase();
+        if (key !== "z" && key !== "y") return;
+        event.preventDefault();
+        go(key === "y" || event.shiftKey ? redone : undone);
+      }}
+    >
+      <div class="parts">
+        <fieldset>
+          <legend class="unseen">Add something. Drag it to its place, or press it</legend>
+          {PARTS.map((part) => (
+            <PartButton
+              key={part.kind}
+              {...part}
+              isDisabled={isLarge || (part.kind !== "gnbs" && !elements.some(isGnb))}
+              onAdd={(x, y) => {
+                const at = x === undefined || y === undefined ? undefined : toPlace(x, y);
+                if (x === undefined || at) add(part.kind, at);
+              }}
+            />
+          ))}
+        </fieldset>
+        <button type="button" disabled={history.at === 0} onClick={() => go(undone)}>
+          Undo
+        </button>
+        <button type="button" disabled={history.at === history.texts.length - 1} onClick={() => go(redone)}>
+          Redo
+        </button>
+        <span class="gap" />
+        <button type="button" onClick={() => saveFile(new Blob([text], { type: "application/yaml" }), fileName(name))}>
+          Save the file
+        </button>
+        <button type="button" class="main" onClick={run}>
+          <Sign d="M4 2.5 13 8 4 13.5Z" isFull /> Run it
+        </button>
+      </div>
+      <div class="canvas">
+        {/* biome-ignore lint/a11y/useSemanticElements: There are no HTML elements for groups in SVG. */}
+        <svg
+          ref={box}
+          class="sheet"
+          style={{ "--words": `${words}px` }}
+          tabindex={0}
+          role="group"
+          aria-label="The network. Shift and the arrow keys move the view, or the mark that has the focus."
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            const key = (event.target as Element).closest<SVGElement>("[data-mark]")?.dataset.mark;
+            hand.current.down(event.pointerId, { x: event.clientX, y: event.clientY }, event.isPrimary, key);
+          }}
+          onPointerMove={onPointerMove}
+          onClick={(event) => {
+            if (!(event.target as Element).closest("[data-mark]")) select(undefined);
+          }}
+          onKeyDown={onKeyDown}
+        >
+          <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}>
+            {!isTooMuch &&
+              board.links.map((link) => (
+                <Wire
+                  key={link.key}
+                  link={link}
+                  from={marks[link.a] as Mark}
+                  to={marks[link.b] as Mark}
+                  isLive={false}
+                  isLit={false}
+                />
+              ))}
+            {!isTooMuch &&
+              marks.map((mark) => (
+                <MarkOf
+                  key={mark.key}
+                  mark={mark}
+                  status={byElement.has(mark.key) ? { is: "bad", words: "✕ Not right yet" } : { is: "", words: "" }}
+                  isSelected={mark.key === selected.value || (mark.role === "gnb" && mark.name === target)}
+                  isLive={false}
+                  isLit={false}
+                  isFar={view.zoom < 0.6}
+                  onSelect={() => select(elementOf(mark.key) ? mark.key : undefined)}
+                />
+              ))}
+          </g>
+        </svg>
+        {elements.length === 0 && !isLarge && <p class="hint">Drag a gNB here, or press “gNB” above.</p>}
+        {isTooMuch && <p class="hint">Too many parts to draw. Change them in the file.</p>}
+        <Tools zoom={zoom}>
+          <button
+            type="button"
+            aria-label="Tidy up"
+            title="Tidy up: show everything, at its first place"
+            onClick={() => {
+              moved.value = new Map();
+              scaleFor.current = undefined;
+              showAll();
+            }}
+          >
+            <Sign d="M2 6V2H6M10 2H14V6M14 10V14H10M6 14H2V10" />
+          </button>
+        </Tools>
+        {isMap && <p class="left">The radio decides which gNB a phone uses, by where they are.</p>}
+        {chosen && (
+          <ElementCard
+            key={selected.value}
+            element={chosen}
+            gnbs={elements.filter(isGnb).map((element) => element.name)}
+            isMap={isMap}
+            problems={byElement.get(keyOf(chosen)) ?? []}
+            onChange={apply}
+            onRename={(next) => {
+              const place = moved.value.get(keyOf(chosen));
+              const key = keyOf({ kind: chosen.kind, name: next });
+              if (place) moved.value = new Map(moved.value).set(key, place);
+              selected.value = key;
+            }}
+            onClose={() => {
+              const { value } = selected;
+              selected.value = undefined;
+              box.current?.querySelector<SVGElement>(`[data-mark="${CSS.escape(value ?? "")}"]`)?.focus();
+            }}
+          />
+        )}
+      </div>
+      <section class="file" aria-label="The scenario">
+        <div class="says" role="status">
+          {refusal.value ? (
+            <p class="bad">✕ {refusal.value}</p>
+          ) : problems === undefined ? (
+            <p class="soft">
+              {isChecked ? "The core checks it…" : "This is so large that the core only checks it when you run it."}
+            </p>
+          ) : problems.length === 0 ? (
+            <p class="ok">✓ The core can run this</p>
+          ) : (
+            <Problems all={problems} content={content} onLine={showLine} onSelect={(key) => (selected.value = key)} />
+          )}
+        </div>
+        <label>
+          <span>
+            The scenario, in{" "}
+            <a target="_blank" href="https://github.com/aruizrab/rusty-core/blob/main/docs/scenarios.md" rel="noopener">
+              this format
+            </a>
+          </span>
+          <textarea
+            ref={area}
+            spellcheck={false}
+            autocapitalize="off"
+            autocorrect="off"
+            wrap="off"
+            value={text}
+            onInput={({ currentTarget }) => {
+              refusal.value = undefined;
+              // All that is typed in one go is one step back.
+              const before = isTyping.current ? undone(history) : history;
+              isTyping.current = true;
+              set(changed(before, currentTarget.value));
+            }}
+            onBlur={() => {
+              isTyping.current = false;
+            }}
+          />
+        </label>
+      </section>
+    </main>
+  );
+}
+
+const isGnb = (element: Piece | undefined) => element?.kind === "gnbs";
+
+const fileName = (name: string) => (/\.ya?ml$/.test(name) ? name : `${name}.yaml`);
+
+function nearestGnb(marks: readonly Mark[], [x, y]: Place): string | undefined {
+  const far = (mark: Mark) => Math.hypot(mark.x - x, mark.y - y);
+  return marks.filter(({ role }) => role === "gnb").sort((a, b) => far(a) - far(b))[0]?.name;
+}
+
+/** Where another gNB stands without covering one. */
+function besideAll(marks: readonly Mark[]): Place {
+  const gnbs = marks.filter(({ role }) => role === "gnb");
+  const lowest = gnbs.sort((a, b) => b.y - a.y)[0];
+  return lowest ? [lowest.x, lowest.y + 110] : [60, 215];
+}
+
+/** What the core says about the text, once it had time to look. */
+function useProblems(text: string, isChecked: boolean): Problem[] | undefined {
+  const found = useSignal<{ text: string; problems: Problem[] } | undefined>(undefined);
+  const checker = useMemo(() => new Checker(browserCore), []);
+  useEffect(() => () => checker.close(), [checker]);
+  useEffect(() => {
+    if (!isChecked) return;
+    let isOld = false;
+    const timer = setTimeout(async () => {
+      const message = await checker.check(text).catch((error: Error) => error.message);
+      if (!isOld) found.value = { text, problems: message === undefined ? [] : problemsIn(message) };
+    }, 300);
+    return () => {
+      isOld = true;
+      clearTimeout(timer);
+    };
+  }, [text, isChecked, checker, found]);
+  return found.value?.text === text ? found.value.problems : undefined;
+}
+
+function Problems(props: {
+  all: readonly Problem[];
+  content: Content | undefined;
+  onLine: (line: number) => void;
+  onSelect: (key: string) => void;
+}) {
+  const { all, content, onLine, onSelect } = props;
+  return (
+    <ul>
+      {all.map(({ words, line }) => {
+        const about = line === undefined ? undefined : content?.pieceAt(line);
+        return (
+          <li key={`${line} ${words}`}>
+            <span class="bad">✕</span> {about && <b>{about.name}: </b>}
+            {words}{" "}
+            {line !== undefined && (
+              <button
+                type="button"
+                class="link"
+                onClick={() => {
+                  if (about) onSelect(keyOf(about));
+                  onLine(line);
+                }}
+              >
+                Line {line}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Dragged onto the canvas, it adds something there. Pressed, it adds that at a free place. */
+function PartButton(props: {
+  kind: Kind;
+  name: string;
+  words: string;
+  isDisabled: boolean;
+  onAdd: (x?: number, y?: number) => void;
+}) {
+  const { kind, name, words, isDisabled, onAdd } = props;
+  const from = useRef<Place | undefined>(undefined);
+  const at = useSignal<Place | undefined>(undefined);
+  const wasDragged = useRef(false);
+  const shape = {
+    gnbs: <path d="M0-9 9 0 0 9-9 0Z" />,
+    phones: <circle r="7.5" />,
+    groups: (
+      <>
+        <circle cx="3" cy="-3" r="6" />
+        <circle cx="-2" cy="2" r="6" />
+      </>
+    ),
+  }[kind];
+  const drawing = (
+    <svg class="shape" viewBox="-11 -11 22 22" width="22" height="22" aria-hidden="true">
+      {shape}
+    </svg>
+  );
+  return (
+    <button
+      type="button"
+      class="part"
+      title={isDisabled ? "Add a gNB first" : `${words}. Drag it to its place, or press this`}
+      disabled={isDisabled}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        from.current = [event.clientX, event.clientY];
+        wasDragged.current = false;
+      }}
+      onPointerMove={(event) => {
+        if (!from.current) return;
+        const [x, y] = from.current;
+        if (!at.value && Math.hypot(event.clientX - x, event.clientY - y) < 6) return;
+        at.value = [event.clientX, event.clientY];
+      }}
+      onPointerUp={() => {
+        const place = at.value;
+        from.current = undefined;
+        at.value = undefined;
+        wasDragged.current = place !== undefined;
+        if (place) onAdd(...place);
+      }}
+      onPointerCancel={() => {
+        from.current = undefined;
+        at.value = undefined;
+      }}
+      onClick={() => {
+        // The click at the end of a movement is none.
+        if (wasDragged.current) wasDragged.current = false;
+        else onAdd();
+      }}
+    >
+      {drawing} {name}
+      {at.value && (
+        <span class="ghost" style={{ left: `${at.value[0]}px`, top: `${at.value[1]}px` }}>
+          {drawing}
+        </span>
+      )}
+    </button>
+  );
+}
