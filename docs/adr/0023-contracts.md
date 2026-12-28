@@ -78,7 +78,7 @@ the rates as they are.
 | `session_rate` | The most of each data session, as `uplink` and `downlink` | 50 and 100 Mbit/s |
 | `phone_rate` | The most of all its data sessions together | 1 Gbit/s each, which [#204](https://github.com/aruizrab/rusty-core/issues/204) brings |
 | `slice_rate` | The most of its data sessions in one slice, by slice: `{"2": {downlink: 5Mbps}}` | No limit |
-| `five_qi` | The kind of quality, by its number in 3GPP (5QI, TS 23.501 table 5.7.4-1), as in a policy: 9 is ordinary internet, 1 is calls | 9 |
+| `five_qi` | The kind of quality of the ordinary flow, by its number in 3GPP (5QI, TS 23.501 table 5.7.4-1), as in a policy: 9 is ordinary internet. Only one without a guaranteed rate (§5.7.2.7). `validate` refuses others, such as 1 for calls, which are for `flows` | 9 |
 | `serving_priority` | Which traffic goes first when a cell is full, 1 to 127. **Lower goes first** | That of the 5QI |
 | `admission_priority` | Whose data session or flow gets in first when there is no room, 1 to 15. **Lower gets in first**. It does not count for `phones` of a [cell](0022-limits-and-congestion.md#cells), because a gNB does not know it yet when a phone connects | 8 |
 | `flows` | Flows of their own, by name, see below | One flow for everything |
@@ -125,9 +125,10 @@ flows:
 - **When a cell has no room for a guaranteed rate**, the flow takes the place of others with a guaranteed rate and a
   higher `admission_priority`, the highest first. If that is not enough, it is refused, and nobody loses anything.
   3GPP lets an operator choose who may do that and who can lose a place (TS 23.501 §5.7.2.2). Here, all may and can.
-  `validate` refuses a `guaranteed` above the `slice_rate`, because the gNB would refuse it even in an empty cell
-  (§5.7.1.10).
-- **`five_qi` and `serving_priority` of `slow_down` and `change_policy` change the ordinary flow**, not these.
+  If the guaranteed rates of a phone in one slice are together more than its `slice_rate`, the gNB refuses what is too
+  much even in an empty cell (§5.7.1.10). `validate` refuses a contract where that is certain.
+- **`five_qi` and `serving_priority` of `slow_down` and `change_policy` change the ordinary flow**, not these. So
+  `five_qi` there takes the same numbers as in the contract.
 - **`session_rate` and `phone_rate` don't count flows with a guaranteed rate** (§5.7.2.6). `slice_rate` does.
 
 ### Who enforces a rate
@@ -143,9 +144,9 @@ flows:
   keeps to all rates that it is told, as 3GPP wants, also to the defaults and also for phones without a contract. In
   other files nobody does, as today. So it is one switch for the whole run, and no node has to know where a rate comes
   from.
-- **So a file without contracts gives the same bytes as before.** A step sets a rate with `session_rate` or
-  `phone_rate`, which are new keys, and the [old ones](#changes-during-a-run) are refused. So no file that worked
-  before starts to drop packets by itself.
+- **So a file without contracts gives the same bytes as before.** A step sets a rate with `session_rate`, `phone_rate`
+  or `flows`, which are new keys, and the [old ones](#changes-during-a-run) are refused. So no file that worked before
+  starts to drop packets by itself.
 - **A gNB never gives a phone more than the `session_rate` of all its open sessions together**, even if `phone_rate`
   is higher (§5.7.2.6). So a contract with a high `phone_rate` mostly needs a `session_rate` too. `validate` says so
   if it is higher than what one session can have.
@@ -292,7 +293,7 @@ These files are for after the milestone. Their numbers are our own assumptions.
 
 | File | Shows |
 |---|---|
-| [`after-the-data.yaml`](0023-examples/after-the-data.yaml) | Four phones watch the same video. After 1 GB, the first gets slower, the second less important, the third pays and the fourth is stopped until it buys more |
+| [`after-the-data.yaml`](0023-examples/after-the-data.yaml) | Four phones watch the same video. After 1 GB, one gets slower, one less important, one pays, and one is stopped until it buys more |
 | [`month-end.yaml`](0023-examples/month-end.yaml) | The last hour of a month in a full cell: many use up their data, and get slower or go last, and the new period begins for everybody at once |
 | [`company.yaml`](0023-examples/company.yaml) | Contracts in profiles and in a mix, a flow for calls, a policy for a share of a group, and a charging function that fails |
 

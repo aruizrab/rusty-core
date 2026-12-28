@@ -202,7 +202,7 @@ there. An attack at one certain moment is a step.
 How the 5G part of a phone tries again is fixed by 3GPP and the same for all
 ([#720](https://github.com/aruizrab/rusty-core/issues/720) lists the clauses). The app on top is free. `on_failure`
 names a reaction, or takes one and changes values: `{like: stubborn, answer_within: 10s}`. Without `like`, all keys
-have to be there.
+have to be there that mean something for it, so `rest_for` not with `tries: unlimited`.
 
 | Key | Says | `patient` | `stubborn` | `broken` |
 |---|---|---|---|---|
