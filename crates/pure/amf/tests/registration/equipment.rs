@@ -160,3 +160,41 @@ fn a_saved_amf_goes_on_while_it_checks_a_device() {
     let log = answer(&mut network, &log, EquipmentStatus::Permitted);
     finishes(&mut network, &mut phone, &log);
 }
+
+#[test]
+fn checks_the_device_of_a_phone_that_comes_back_with_its_keys() {
+    let (mut network, mut phone, _) = asked();
+    let log = name_device(&mut network, &mut phone);
+    let log = answer(&mut network, &log, EquipmentStatus::Permitted);
+    finishes(&mut network, &mut phone, &log);
+    let request = returning(&network);
+    network.leave();
+
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+
+    assert_eq!(log.ausf, []);
+    asks_for_the_device(&mut phone, &log);
+    let log = name_device(&mut network, &mut phone);
+    let log = answer(&mut network, &log, EquipmentStatus::Prohibited);
+    assert_eq!(log.failure(), Failure::Rejected(GmmCause::IllegalMe));
+}
+
+#[test]
+fn refuses_a_device_identity_in_place_of_the_subscription() {
+    let imei = MobileIdentity::Imei("00999700000001".parse().unwrap());
+    for identity in [imei, MobileIdentity::Imeisv(device())] {
+        let mut network = Network::with_eir();
+        let unknown = nas::RegistrationRequest {
+            identity: guti(),
+            ..request()
+        };
+        network.connect(unknown);
+        let response = IdentityResponse {
+            identity: Some(identity),
+        };
+        let log = network.say(response);
+        let cause = GmmCause::UeIdentityCannotBeDerived;
+        assert_eq!(log.failure(), Failure::Rejected(cause));
+        assert_eq!(log.eir, []);
+    }
+}

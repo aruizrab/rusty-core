@@ -12,7 +12,7 @@ use rusty_core_amf as amf;
 use rusty_core_codec::{nas::GmmCause, sbi::neir::EquipmentStatus};
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::{Eir, FaultKind, Scenario};
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, SetupError, Simulation, Timer};
 use rusty_core_types::Supi;
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -131,4 +131,17 @@ fn a_register_that_does_not_answer_keeps_nobody_out() {
     assert!(is_registered(&simulation, "phone-1"));
     assert!(is_registered(&simulation, "phone-2"));
     assert_eq!((log.not_checked, log.checked.len()), (2, 0));
+}
+
+#[test]
+fn no_phone_has_the_name_of_the_register() {
+    let yaml = EXAMPLE.replace("phone-1", "eir");
+    let mut scenario = Scenario::parse(&yaml).unwrap();
+    assert!(Simulation::new(&scenario).is_ok());
+    scenario.network.eir = Some(Eir::default());
+    let name = "eir".parse().unwrap();
+    assert_eq!(
+        Simulation::new(&scenario).err(),
+        Some(SetupError::NameInUse(name))
+    );
 }
