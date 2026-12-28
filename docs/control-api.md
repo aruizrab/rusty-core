@@ -128,7 +128,8 @@ rusty-core call stop-recording run=run-1
   too, but is [not valid](datasets.md#is-the-dataset-valid), because the run was cut off. So stop it first.
 - At a limit, it is completed there, its state is `RECORDING_STATE_FULL`, and the run goes on.
 - If something goes wrong, for example with the disk, its state is `RECORDING_STATE_FAILED`, `problem` says why, and the run goes on.
-- A run waits if the disk is slower than it. Other runs and calls do not wait for that.
+- A run waits if the disk is slower than it. Other runs and calls do not wait for that, but all wait while a recording is
+  completed. That took up to 0.3 seconds with 10,000 phones, on a disk that works.
 - A fork is not recorded with its parent. A restored run with `record` in `RestoreRun` is recorded with everything from its start.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
@@ -229,7 +230,7 @@ recordings:                # Without this, nobody can record.
   keep_free_mib: 1024      # How much of the disk stays free. This is the default. On Windows, nobody checks it.
 ```
 
-A recording can get larger than its limit by what waits to be written, usually less than 20 MiB. One that goes on
+A recording can get larger than its limit by what waits to be written, usually a few MiB. One that goes on
 counts for the total with the most that it may take, so the next one may get less, or is refused once less than 1 MiB is
 left. The core never deletes a recording. If it is killed, those that went on stay without a `manifest.json`.
 
