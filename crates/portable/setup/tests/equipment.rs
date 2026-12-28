@@ -112,7 +112,7 @@ fn a_stolen_device_is_kept_out() {
         };
         assert_eq!(
             phone.is_registered(),
-            simulation.registered_at_end.contains(&id)
+            simulation.expected().registered.contains(&id)
         );
     }
 }

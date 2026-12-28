@@ -182,10 +182,12 @@ impl Amf {
     /// not serve it any more. Nothing depends on the answers.
     fn clean_up(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
         self.end_sessions(supi, ctx);
+        self.end_policy(supi, ctx);
         if self.known_to_udm.remove(&supi) {
             let operation = DeregisterAmf {
                 supi,
                 guami: self.config.guami,
+                recovery_time: self.recovery_time,
             };
             let id = self.phones.new_question();
             let request = sbi::Request { id, operation };

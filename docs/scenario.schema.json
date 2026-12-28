@@ -40,7 +40,7 @@
         },
         {
           "const": "ping",
-          "description": "The phone sends one ping to a host in the data network of a session.",
+          "description": "The phone sends one ping to a server in the data network of a session.",
           "type": "string"
         },
         {
@@ -61,6 +61,11 @@
         {
           "const": "wrong_keys",
           "description": "The phone misbehaves: it protects messages with keys that the core does not have.",
+          "type": "string"
+        },
+        {
+          "const": "take_over",
+          "description": "The phone misbehaves: it says that it comes from another gNB, to take over the connection of\na phone that does.",
           "type": "string"
         },
         {
@@ -100,7 +105,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
         }
       ]
@@ -208,6 +213,39 @@
       ],
       "type": "object"
     },
+    "Choice": {
+      "additionalProperties": false,
+      "description": "Some of many. They are chosen when the step begins, and stay the same if it repeats.",
+      "properties": {
+        "at_gnb": {
+          "$ref": "#/$defs/Names",
+          "description": "Only phones that use one of these gNBs when the step begins."
+        },
+        "count": {
+          "description": "Exactly so many of them. The seed and the name of the step decide which ones.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "except": {
+          "$ref": "#/$defs/Name",
+          "description": "Only those who have not begun this other step."
+        },
+        "of": {
+          "$ref": "#/$defs/Names",
+          "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
+        },
+        "share": {
+          "$ref": "#/$defs/Percent",
+          "description": "The chance of each one to be among them, such as \"80%\". More than zero. The seed and the\nname of the step decide it, for each one alone."
+        },
+        "step": {
+          "$ref": "#/$defs/Name",
+          "description": "Only those who have begun this other step."
+        }
+      },
+      "type": "object"
+    },
     "Ciphering": {
       "description": "Encryption of NAS signaling (TS 33.501 §5.5).",
       "oneOf": [
@@ -304,7 +342,7 @@
         },
         {
           "const": "n3",
-          "description": "Between a gNB and the UPF.",
+          "description": "Between a gNB and a UPF.",
           "type": "string"
         },
         {
@@ -314,12 +352,12 @@
         },
         {
           "const": "n4",
-          "description": "Between the SMF and the UPF.",
+          "description": "Between the SMF and a UPF.",
           "type": "string"
         },
         {
           "const": "n6",
-          "description": "Between the UPF and the data network.",
+          "description": "Between a UPF and a server in the data network.",
           "type": "string"
         },
         {
@@ -448,6 +486,11 @@
           "type": "array",
           "uniqueItems": true
         },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
         "slice": {
           "$ref": "#/$defs/SliceText",
           "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
@@ -512,12 +555,12 @@
         },
         {
           "const": "n3",
-          "description": "Between gNB and UPF.",
+          "description": "Between a gNB and a UPF.",
           "type": "string"
         },
         {
           "const": "n4",
-          "description": "Between SMF and UPF.",
+          "description": "Between the SMF and a UPF.",
           "type": "string"
         },
         {
@@ -533,7 +576,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,\n`nssf`, `pcf` or `internet`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf` or `pcf`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -605,9 +648,27 @@
       ]
     },
     "Name": {
-      "description": "Name of a gNB, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
+      "description": "Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
       "pattern": "^[a-z0-9-]{1,63}$",
       "type": "string"
+    },
+    "Names": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "One phone, group of phones, gNB or core function."
+        },
+        {
+          "description": "All of these. With `gap`, they queue in this order.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "A name, or several."
     },
     "NetworkFile": {
       "additionalProperties": false,
@@ -637,6 +698,17 @@
           },
           "description": "How signaling is protected."
         },
+        "servers": {
+          "additionalProperties": false,
+          "description": "Servers in the data network by name, such as one near some gNBs. There is always one called\n`internet` in the center. They answer all that phones send them.",
+          "maxProperties": 253,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Server"
+            }
+          },
+          "type": "object"
+        },
         "slices": {
           "description": "Slices that every gNB supports and every phone may use.",
           "items": {
@@ -646,6 +718,23 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "upf_choice": {
+          "$ref": "#/$defs/UpfChoice",
+          "default": "nearest",
+          "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone\nand serve the slice. Needs the key `upfs`."
+        },
+        "upfs": {
+          "additionalProperties": false,
+          "description": "The user plane functions (UPFs), which forward the packets of phones, by name. If absent, the\nnetwork has one called `upf`, which reaches every gNB and server.",
+          "maxProperties": 256,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Upf"
+            }
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -706,6 +795,21 @@
         "supi",
         "gnb"
       ],
+      "type": "object"
+    },
+    "PhoneRate": {
+      "additionalProperties": false,
+      "description": "What a phone may use in both directions. At least one of them.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may receive. As before if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may send. As before if absent."
+        }
+      },
       "type": "object"
     },
     "Position": {
@@ -794,6 +898,11 @@
       },
       "type": "object"
     },
+    "Server": {
+      "additionalProperties": false,
+      "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
+      "type": "object"
+    },
     "SessionType": {
       "description": "What a data session carries (TS 23.501 §5.6.10).",
       "oneOf": [
@@ -834,6 +943,35 @@
       "pattern": "^0*[1-9][0-9]*(m/s|km/h)$",
       "type": "string"
     },
+    "Stage": {
+      "additionalProperties": false,
+      "description": "One of the parts in which a step happens. It has either `share` or `count`.",
+      "properties": {
+        "count": {
+          "description": "How many have done the step after this stage. More than after the one before.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "gap": {
+          "$ref": "#/$defs/Time",
+          "description": "Those of this stage do it one after the other, with this time in between."
+        },
+        "over": {
+          "$ref": "#/$defs/Time",
+          "description": "Each one does it at a random time of its own before this much has passed."
+        },
+        "share": {
+          "$ref": "#/$defs/Percent",
+          "description": "The share of all who have done the step after this stage, such as \"10%\". More than after\nthe one before."
+        },
+        "wait": {
+          "$ref": "#/$defs/Time",
+          "description": "How long after the stage before it begins. The first one has none."
+        }
+      },
+      "type": "object"
+    },
     "StepFile": {
       "additionalProperties": false,
       "description": "Something that happens.",
@@ -871,7 +1009,7 @@
         },
         "every": {
           "$ref": "#/$defs/Time",
-          "description": "A phone that misbehaves does so again and again, with this time in between."
+          "description": "The whole step repeats, with this time from the beginning of one round to that of the\nnext."
         },
         "fault": {
           "description": "Whether it counts as a fault, so that the recording marks what follows from it. If absent,\nthat depends on what it does.",
@@ -887,11 +1025,20 @@
         },
         "gap": {
           "$ref": "#/$defs/Time",
-          "description": "The phones of a group do it one after the other, in the order of their numbers, with this\ntime in between."
+          "description": "They do it one after the other, in the order of their numbers, with this time in between."
         },
         "over": {
           "$ref": "#/$defs/Time",
-          "description": "Each phone does it at a random time of its own before this much has passed."
+          "description": "Each one does it at a random time of its own before this much has passed."
+        },
+        "phone_rate": {
+          "$ref": "#/$defs/PhoneRate",
+          "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
+        },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
         },
         "session": {
           "default": 1,
@@ -916,8 +1063,16 @@
           "$ref": "#/$defs/SliceText",
           "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
         },
+        "stages": {
+          "description": "They do it in these parts, one after the other. Each one says how many have done it by\nthen.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "times": {
-          "description": "How often it does so. Until the end of the run if absent.",
+          "description": "How many rounds there are. Until the end of the run if absent.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
@@ -937,7 +1092,7 @@
         },
         "who": {
           "$ref": "#/$defs/Who",
-          "description": "Who does it, or to whom it happens: a phone, a group of phones, a gNB or a core function\nby its name, or for `drop`, `delay`, `change` and `duplicate` a link."
+          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link."
         }
       },
       "required": [
@@ -1048,11 +1203,77 @@
       ],
       "type": "object"
     },
+    "Upf": {
+      "additionalProperties": false,
+      "description": "A UPF, and what it reaches.",
+      "properties": {
+        "gnbs": {
+          "description": "The gNBs that it reaches over N3. All if absent, and `[]` for none.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "servers": {
+          "description": "The servers that it reaches over N6, by the names in `servers`, and `internet` for the one that\nis always there. All if absent, and `[]` for none.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "slices": {
+          "description": "The slices whose data sessions it takes. All if absent.",
+          "items": {
+            "$ref": "#/$defs/SliceText"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "upfs": {
+          "description": "Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if\nabsent. The core does not send packets this way yet.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "weight": {
+          "description": "Its share of the data sessions, compared with the UPFs that the core could choose instead. For\nexample, one with 3 gets three times as many as one with 1. One with 0 is a spare, which only\ngets some if no other can. 1 if absent.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "UpfChoice": {
+      "description": "What decides which UPF a data session gets, among those that work, reach the gNB of the phone and\nserve the slice.",
+      "oneOf": [
+        {
+          "const": "nearest",
+          "description": "The nearest one, which is the one that reaches the fewest gNBs. Equally near ones share the\ndata sessions by weight.",
+          "type": "string"
+        },
+        {
+          "const": "weighted",
+          "description": "All share the data sessions by weight, however near they are.",
+          "type": "string"
+        }
+      ]
+    },
     "Who": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Name",
-          "description": "A name."
+          "$ref": "#/$defs/Names",
+          "description": "These."
+        },
+        {
+          "$ref": "#/$defs/Choice",
+          "description": "Some of them."
         },
         {
           "$ref": "#/$defs/Link",

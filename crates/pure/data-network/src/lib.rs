@@ -1,14 +1,15 @@
-//! Simulated data network, such as the internet: what a phone reaches through the UPF.
+//! Simulated data network, such as the internet: what a phone reaches through a UPF.
 //!
 //! A [`DataNetwork`] is a [`Node`] with one host, which answers pings (IETF RFC 1122
 //! §3.2.2.6) and [test traffic](rusty_core_codec::load), and nothing else. It sends
-//! everything back through its UPF, and does not
+//! everything back through the UPF from which it came, and does not
 //! check whether a phone has the address that a packet comes from.
 
 #![no_std]
 
 extern crate alloc;
 
+use alloc::collections::BTreeSet;
 use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
@@ -22,8 +23,8 @@ use serde::{Deserialize, Serialize};
 /// What a data network is connected to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
-    /// The UPF that leads to the phones.
-    pub upf: NodeId,
+    /// The UPFs that lead to the phones. A packet is answered through the one that it came from.
+    pub upfs: BTreeSet<NodeId>,
     /// The address of the host. No phone may have it.
     pub host: Ipv4Addr,
 }
@@ -62,7 +63,7 @@ pub enum Event {
     },
     /// A packet was dropped, because it is neither a ping nor test traffic for the host.
     Dropped,
-    /// A message was dropped, because it does not come from the UPF.
+    /// A message was dropped, because it does not come from a UPF.
     Unexpected {
         /// The sender.
         from: NodeId,
@@ -76,7 +77,7 @@ impl DataNetwork {
         Self { config }
     }
 
-    fn receive(&self, packet: &IpPacket, ctx: &mut Ctx<'_, Self>) {
+    fn receive(&self, upf: NodeId, packet: &IpPacket, ctx: &mut Ctx<'_, Self>) {
         let ping = Echo::decode(&packet.octets)
             .filter(|echo| echo.kind == EchoKind::Request && echo.destination == self.config.host);
         // An answer is as long as its ping, so it always fits.
@@ -86,7 +87,7 @@ impl DataNetwork {
             let load = LoadPacket::decode(&packet.octets)
                 .filter(|load| load.destination == self.config.host);
             match load {
-                Some(load) => self.receive_load(load, packet, ctx),
+                Some(load) => self.receive_load(load, (upf, packet), ctx),
                 None => ctx.emit(|| Event::Dropped),
             }
             return;
@@ -97,18 +98,27 @@ impl DataNetwork {
             // The answer to an example is an example for as many.
             stands_for: packet.stands_for,
         };
-        ctx.send(self.config.upf, answer);
+        ctx.send(upf, answer);
     }
 }
 
 impl DataNetwork {
-    fn receive_load(&self, load: LoadPacket, packet: &IpPacket, ctx: &mut Ctx<'_, Self>) {
+    fn receive_load(
+        &self,
+        load: LoadPacket,
+        (upf, packet): (NodeId, &IpPacket),
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let from = load.source;
         ctx.emit(|| Event::TrafficReceived {
             from,
             amount: packet.amount(),
         });
         let Some(wanted) = load.wanted else { return };
+        if packet.stands_for.is_some_and(|example| example.before > 0) {
+            // Only the first packet of a burst asks.
+            return;
+        }
         ctx.emit(|| Event::TrafficSent {
             to: from,
             amount: wanted.amount(),
@@ -121,7 +131,7 @@ impl DataNetwork {
         // The answer to an example is an example.
         let is_real = packet.stands_for.is_none();
         for packet in wanted.send(answer, is_real) {
-            ctx.send(self.config.upf, packet);
+            ctx.send(upf, packet);
         }
     }
 }
@@ -134,8 +144,8 @@ impl Node for DataNetwork {
     fn handle(&mut self, input: Input<IpPacket, Timer>, ctx: &mut Ctx<'_, Self>) {
         match input {
             Input::Start => {}
-            Input::Message { from, message } if from == self.config.upf => {
-                self.receive(&message, ctx);
+            Input::Message { from, message } if self.config.upfs.contains(&from) => {
+                self.receive(from, &message, ctx);
             }
             Input::Message { from, .. } => ctx.emit(|| Event::Unexpected { from }),
             Input::Timer(timer) => match timer {},

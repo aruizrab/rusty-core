@@ -46,10 +46,17 @@ pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
 ///
 /// # Errors
 ///
-/// A [`Failure`] if the snapshot is wrong. Otherwise what `take` throws.
+/// A [`Failure`] if the snapshot is wrong, or has changes. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordSnapshot)]
 pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
-    let started = Snapshot::from_json(json.as_bytes()).and_then(Restoring::start);
+    let snapshot = Snapshot::from_json(json.as_bytes()).map_err(wrong)?;
+    // A recorder learns at the start which nodes there are, and a dataset has one scenario.
+    if !snapshot.actions().is_empty() {
+        let problem =
+            "something was added to this run while it was running, so it cannot be recorded";
+        return Err(wrong(problem));
+    }
+    let started = Restoring::start(snapshot);
     let (mut playback, restoring) = started.map_err(wrong)?;
     record(&playback.clone(), take, |recorder, files| {
         while !restoring
@@ -64,13 +71,13 @@ pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
 }
 
 type Create = Box<dyn FnMut(&str) -> io::Result<Shared>>;
-type Memory<'a> = Recorder<'a, Shared, Create>;
+type Memory = Recorder<Shared, Create>;
 
 /// `start` is the run before anything happened, and `play` returns it at the end.
 fn record(
     start: &Playback,
     take: &Function,
-    play: impl FnOnce(&mut Memory<'_>, &Files<'_>) -> Result<Playback, JsValue>,
+    play: impl FnOnce(&mut Memory, &Files<'_>) -> Result<Playback, JsValue>,
 ) -> Result<String, JsValue> {
     let simulation = start.simulation();
     let files = Files {
@@ -84,11 +91,11 @@ fn record(
         contents.insert(name.to_owned(), file.clone());
         Ok(file)
     });
-    let mut recorder: Memory<'_> = Recorder::new(
+    let mut recorder: Memory = Recorder::new(
         start.scenario(),
         start.yaml(),
-        &simulation.names,
-        &simulation.addresses,
+        simulation.names.clone(),
+        simulation.addresses.clone(),
         create,
     )
     .map_err(internal)?;
@@ -99,7 +106,9 @@ fn record(
     if !played.has_ended() {
         recorder.stopped_at(played.moment());
     }
-    let dataset = recorder.finish().map_err(internal)?;
+    let dataset = recorder
+        .finish(Some(played.simulation()))
+        .map_err(internal)?;
     files.hand_over(0)?;
     Ok(dataset.checksum)
 }

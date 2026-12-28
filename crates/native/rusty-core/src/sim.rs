@@ -1,18 +1,13 @@
 //! Runs a scenario on virtual time and tells what happens, one line per event.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
+    collections::BTreeMap,
     io::{self, Write},
 };
 
-use rusty_core_codec::traffic::Amount;
-use rusty_core_gnb::Gnb;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::{NamedStep, Scenario};
-use rusty_core_setup::{AMF, AnyNode, Event, Message, Simulation, Timer, outside_name};
-use rusty_core_types::PduSessionId;
-use rusty_core_ue::TrafficCounts;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, outside_name};
 
 use crate::describe::describe;
 
@@ -50,195 +45,16 @@ pub(crate) fn run(
 ///
 /// If `out` cannot be written to.
 pub(crate) fn conclude(simulation: &Simulation, mut out: impl Write) -> io::Result<Vec<String>> {
-    let (totals, failed) = outcome(simulation);
+    let (totals, failed) = simulation.outcome();
     writeln!(out, "{}  end: {totals}", simulation.sim.now())?;
     out.flush()?;
     Ok(failed)
-}
-
-/// What there is at the end of a run, and what is not as it should be, as in [`conclude`].
-pub(crate) fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
-    let Simulation {
-        sim,
-        names,
-        registered_at_end,
-        sessions_at_end,
-        answered_pings: expected_answers,
-        unpredictable,
-        uncounted_pings,
-        uncounted_traffic,
-        ..
-    } = simulation;
-    let mut totals = Totals::default();
-    let mut sessions = BTreeSet::new();
-    let mut failed = Vec::new();
-    let mut lost = BTreeMap::<NodeId, Amount>::new();
-    for (_, node) in sim.nodes() {
-        if let AnyNode::Gnb(gnb) = node {
-            for (phone, amount) in gnb.lost_between_gnbs() {
-                let of_phone = lost.entry(phone).or_default();
-                *of_phone = of_phone.plus(amount);
-                totals.lost += amount.packets;
-            }
-            // Only a fault keeps a phone from coming, so this explains nothing in a run without.
-            totals.lost += gnb.lost_before_arrival().packets;
-        }
-    }
-    let amf = match sim.node(AMF) {
-        Some(AnyNode::Amf(amf)) => Some(amf),
-        _ => None,
-    };
-    for (id, node) in sim.nodes() {
-        let name = || name(names, id);
-        match node {
-            AnyNode::Gnb(gnb) => {
-                totals.gnbs += 1;
-                totals.connected += u32::from(gnb.is_ready());
-                failed.extend(wrong_links(gnb, &name(), names));
-            }
-            AnyNode::Phone(phone) => {
-                totals.phones += 1;
-                // A phone that the core gave up takes itself for registered until it hears of it.
-                let is_registered =
-                    phone.is_registered() && amf.is_some_and(|amf| amf.is_registered(phone.supi()));
-                totals.registered += u32::from(is_registered);
-                let is_predictable = !unpredictable.contains(&id);
-                match (is_registered, registered_at_end.contains(&id)) {
-                    _ if !is_predictable => {}
-                    (false, true) if phone.is_registered() => {
-                        failed.push(format!("the core has given up {}", name()));
-                    }
-                    (false, true) => failed.push(format!("{} is not registered", name())),
-                    (true, false) => failed.push(format!("{} is registered", name())),
-                    (true, true) | (false, false) => {}
-                }
-                let open = phone.data_sessions().filter(|_| is_registered);
-                let open = open.map(|(session, _)| (id, session));
-                let open: Vec<_> = open.collect();
-                totals.sessions += open.len();
-                if is_predictable {
-                    sessions.extend(open);
-                }
-                let answers = phone.answered_pings();
-                totals.answers += answers;
-                let expected = expected_answers.get(&id).copied().unwrap_or(0);
-                if answers != expected && !uncounted_pings.contains(&id) {
-                    let name = name();
-                    failed.push(format!(
-                        "{name} has {answers} of {expected} answers to its pings"
-                    ));
-                }
-                let traffic = phone.traffic();
-                totals.add_traffic(&traffic);
-                let (got, all) = (traffic.received, traffic.wanted);
-                let lost = lost.get(&id).copied().unwrap_or_default();
-                if got != all && got.plus(lost) != all && !uncounted_traffic.contains(&id) {
-                    let name = name();
-                    failed.push(format!(
-                        "{name} got {} of {} packets of the traffic that it asked for",
-                        got.packets, all.packets
-                    ));
-                }
-            }
-            AnyNode::Amf(_)
-            | AnyNode::Ausf(_)
-            | AnyNode::Udm(_)
-            | AnyNode::Nssf(_)
-            | AnyNode::Pcf(_)
-            | AnyNode::Eir(_)
-            | AnyNode::Smf(_)
-            | AnyNode::Upf(_)
-            | AnyNode::DataNetwork(_) => {}
-        }
-    }
-    failed.extend(wrong_sessions(sessions_at_end, &sessions, names));
-    (totals, failed)
-}
-
-/// What is not as it should be with the links of the gNB that is called `name`.
-fn wrong_links(gnb: &Gnb, name: &str, names: &BTreeMap<NodeId, String>) -> Vec<String> {
-    let mut wrong = Vec::new();
-    if !gnb.is_ready() {
-        wrong.push(format!("{name} is not connected to the core"));
-    }
-    let missing = gnb.missing_xn().map(|other| self::name(names, other));
-    let missing: Vec<_> = missing.collect();
-    if !missing.is_empty() {
-        let others = missing.join(", ");
-        wrong.push(format!("{name} is not connected over Xn to {others}"));
-    }
-    wrong
 }
 
 /// Whether a run in which this is `wrong` at the end failed. With faults, nobody can say what should
 /// happen. That it ends is all that is certain.
 pub(crate) fn is_failure(scenario: &Scenario, wrong: &[String]) -> bool {
     !wrong.is_empty() && !scenario.has_interference()
-}
-
-/// What there is at the end of a run.
-#[derive(Default)]
-pub(crate) struct Totals {
-    gnbs: u32,
-    connected: u32,
-    phones: u32,
-    registered: u32,
-    sessions: usize,
-    answers: u64,
-    /// Packets of traffic.
-    sent: u64,
-    received: u64,
-    /// Packets for phones that had just left for another gNB.
-    lost: u64,
-    bursts_not_sent: u64,
-}
-
-impl Totals {
-    const fn add_traffic(&mut self, traffic: &TrafficCounts) {
-        self.sent = self.sent.saturating_add(traffic.sent.packets);
-        self.received = self.received.saturating_add(traffic.received.packets);
-        self.bursts_not_sent = self.bursts_not_sent.saturating_add(traffic.bursts_not_sent);
-    }
-}
-
-impl fmt::Display for Totals {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            gnbs,
-            connected,
-            phones,
-            registered,
-            sessions,
-            answers,
-            sent,
-            received,
-            lost,
-            bursts_not_sent,
-        } = self;
-        write!(f, "{connected} of {gnbs} gNBs connected")?;
-        if *phones > 0 {
-            write!(f, ", {registered} of {phones} phones registered")?;
-        }
-        if *sessions > 0 {
-            write!(f, ", {sessions} data sessions open")?;
-        }
-        if *answers > 0 {
-            write!(f, ", {answers} pings answered")?;
-        }
-        if *sent > 0 {
-            write!(
-                f,
-                ", {sent} packets of traffic sent and {received} received"
-            )?;
-        }
-        if *lost > 0 {
-            write!(f, ", {lost} packets lost in handovers")?;
-        }
-        if *bursts_not_sent > 0 {
-            write!(f, ", {bursts_not_sent} bursts not sent")?;
-        }
-        Ok(())
-    }
 }
 
 /// The name of a node, or its number if it has none.
@@ -309,28 +125,11 @@ impl<W: Write> Observer<AnyNode> for Printer<'_, W> {
     }
 }
 
-/// The data sessions that are missing and those that should not be there.
-fn wrong_sessions(
-    expected: &BTreeSet<(NodeId, PduSessionId)>,
-    open: &BTreeSet<(NodeId, PduSessionId)>,
-    names: &BTreeMap<NodeId, String>,
-) -> Vec<String> {
-    let missing = expected.difference(open).map(|(phone, session)| {
-        let name = name(names, *phone);
-        format!("{name} does not have data session {session}")
-    });
-    let extra = open.difference(expected).map(|(phone, session)| {
-        let name = name(names, *phone);
-        format!("{name} has data session {session}")
-    });
-    missing.chain(extra).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use rusty_core_setup::Between;
+    use rusty_core_setup::{Between, Expected};
     use rusty_core_sim::Sim;
 
     use super::*;
@@ -370,6 +169,7 @@ mod tests {
                 without_amf.insert(id, node.clone(), Time::ZERO).unwrap();
             }
         }
+        *without_amf.hook_mut() = simulation.sim.hook().clone();
         simulation.sim = without_amf;
         let mut out = Vec::new();
 
@@ -386,12 +186,18 @@ mod tests {
         assert!(text.ends_with(end), "{text}");
     }
 
-    /// No scenario leads to this either, so the test changes what should happen.
+    /// No scenario leads to this, so the test changes what should happen. A first run says when
+    /// everything is known.
+    fn end_differently(yaml: &str, end: Time, change: impl FnOnce(&mut Expected)) -> Vec<String> {
+        let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+        simulation.sim.run_until(end, &mut ());
+        change(&mut simulation.sim.hook_mut().expected);
+        simulation.outcome().1
+    }
+
     #[test]
     fn names_a_phone_that_should_not_be_registered() {
-        let mut simulation = example();
-        simulation.registered_at_end.clear();
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| expected.registered.clear());
         assert_eq!(failed, ["phone-1 is registered"]);
     }
 
@@ -436,35 +242,16 @@ mod tests {
     }
 
     #[test]
-    fn names_data_sessions_that_are_not_as_they_should_be() {
-        let phone = NodeId::new(1000, 1);
-        let names = [(phone, "phone-1".to_owned())].into();
-        let sessions = |numbers: [u8; 2]| {
-            let id = |number| PduSessionId::new(number).unwrap();
-            numbers.map(|number| (phone, id(number))).into()
-        };
-        assert_eq!(
-            wrong_sessions(&sessions([1, 2]), &sessions([2, 3]), &names),
-            [
-                "phone-1 does not have data session 1",
-                "phone-1 has data session 3"
-            ]
-        );
-    }
-
-    #[test]
     fn names_a_phone_with_too_few_or_too_many_answers() {
-        let mut simulation = example();
-        let phone = *simulation.registered_at_end.first().unwrap();
-        simulation.answered_pings.insert(phone, 2);
-        let failed = run(&mut simulation, END, Vec::new(), ()).unwrap();
+        let failed = end_differently(EXAMPLE, END, |expected| {
+            let phone = *expected.registered.first().unwrap();
+            expected.answered_pings.insert(phone, 2);
+        });
         assert_eq!(failed, ["phone-1 has 0 of 2 answers to its pings"]);
 
         let ping = include_str!("../../../../scenarios/one-ping.yaml");
-        let mut simulation = Simulation::new(&Scenario::parse(ping).unwrap()).unwrap();
-        simulation.answered_pings.clear();
         let end = Time::from_nanos(5_000_000_000);
-        let failed = run(&mut simulation, end, Vec::new(), ()).unwrap();
+        let failed = end_differently(ping, end, |expected| expected.answered_pings.clear());
         assert_eq!(failed, ["phone-1 has 2 of 0 answers to its pings"]);
     }
 

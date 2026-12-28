@@ -6,8 +6,7 @@ machine.
 
 Each release after v0.2.0 has an image, for x86-64 and ARM64: `ghcr.io/aruizrab/rusty-core:v0.3.0` for that version, and
 `latest` for the newest official one. It holds the signed programs of the release, with the licenses of all that is in
-them. v0.2.0 has none, so these commands fail until a [newer official release](https://github.com/aruizrab/rusty-core/releases)
-is out. Until then, build it yourself as shown below.
+them.
 
 ```sh
 docker pull ghcr.io/aruizrab/rusty-core:latest
@@ -52,6 +51,31 @@ the files are yours. The name of a recording has to begin with `runs/`. A scenar
 mkdir -p runs
 docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "$PWD/scenarios:/mine:ro" \
   rusty-core sim /mine/traffic.yaml runs/first
+```
+
+## A program for each recording
+
+[`batch --then`](scenarios.md#a-program-of-your-own) starts a program of yours, which has to be in the image too. This one
+has no shell, so it only runs a program without libraries. For a script, take an image that has what the script needs,
+and add the core to it. In a new directory, save `send.sh` from [the example](scenarios.md#a-program-of-your-own), your
+scenarios in `scenarios`, and this as `Dockerfile`:
+
+```dockerfile
+FROM debian:trixie-slim
+COPY --from=rusty-core /rusty-core /usr/local/bin/
+COPY --chmod=755 send.sh /usr/local/bin/
+USER 65532:65532
+ENTRYPOINT ["rusty-core"]
+```
+
+With a static program instead, `FROM rusty-core` and one `COPY` are enough.
+
+```sh
+mkdir -p runs archive
+docker build --tag my-batch .
+docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "$PWD/archive:/archive" --env ARCHIVE=/archive \
+  --volume "$PWD/scenarios:/scenarios:ro" my-batch \
+  batch --seeds 1-100 --record /runs/many --then send.sh --then-delete /scenarios/one-ping.yaml
 ```
 
 ## Connect simulators

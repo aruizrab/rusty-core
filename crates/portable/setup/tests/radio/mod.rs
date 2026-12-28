@@ -43,12 +43,30 @@ pub(crate) fn radio(
         n3_address,
         upfs: BTreeMap::from([(configuration.n3_address, UPF)]),
         inactivity_timer: None,
+        most_phones: None,
         neighbors: std::collections::BTreeMap::new(),
     });
     radio
         .insert(GNB, AnyNode::Gnb(Box::new(gnb.unwrap())), Time::ZERO)
         .unwrap();
-    let supi: Supi = supi.parse().unwrap();
+    add_phone(
+        &mut radio,
+        PHONE,
+        configuration,
+        keys,
+        supi.parse().unwrap(),
+    );
+    radio
+}
+
+/// Adds a phone at the gNB that waits for commands.
+pub(crate) fn add_phone(
+    radio: &mut Sim<AnyNode, Between>,
+    id: NodeId,
+    configuration: &Configuration,
+    keys: &KeyFile,
+    supi: Supi,
+) {
     let concealment_key = keys.home_network.first_key_value().map(|(id, key)| {
         let public_key = key.private_key.public_key(Profile::B).unwrap();
         ConcealmentKey::new(*id, public_key).unwrap()
@@ -65,8 +83,7 @@ pub(crate) fn radio(
         movement: None,
     });
     let phone = AnyNode::Phone(Box::new(phone.unwrap()));
-    radio.insert(PHONE, phone, Time::ZERO).unwrap();
-    radio
+    radio.insert(id, phone, Time::ZERO).unwrap();
 }
 
 pub(crate) fn phone(radio: &Sim<AnyNode, Between>) -> &Phone {

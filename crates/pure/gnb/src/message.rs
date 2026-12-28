@@ -6,8 +6,11 @@ use core::{fmt, time::Duration};
 use rusty_core_codec::{
     gtpu,
     ngap::{
-        self, Cause, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId, RrcEstablishmentCause,
+        self, Cause, ChainingCount, DecodeError, EncodeError, NasPdu, NodeName, RanUeNgapId,
+        RrcEstablishmentCause,
     },
+    rrc::HandoverCommand,
+    session::Ambr,
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -15,9 +18,25 @@ use rusty_core_node::{HideKeys, NodeId};
 use rusty_core_types::{PduSessionId, Qfi, STmsi, Teid};
 use serde::{Deserialize, Serialize};
 
+use crate::Neighbor;
+
+/// What an operator tells the gNB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    /// Phones can go to this gNB too from now on. It changes nothing if the gNB knows it already.
+    AddNeighbor {
+        /// Who gets its messages.
+        gnb: NodeId,
+        /// What it is like.
+        neighbor: Neighbor,
+    },
+}
+
 /// What a gNB receives and sends.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
+    /// To the gNB, from whoever operates it.
+    Command(Command),
     /// The octets of one NGAP message, to or from the AMF.
     N2(Vec<u8>),
     /// From whoever carries N2, in the name of the AMF: the association with it is lost.
@@ -34,11 +53,16 @@ pub enum Message {
     Uplink(Uplink),
     /// To a phone.
     Downlink(Downlink),
+    /// From whoever carries the radio, in the name of a phone: this was not sent yet when the phone left
+    /// the cell. In a real gNB, it never leaves its queue.
+    NotSent(Downlink),
 }
 
 impl HideKeys for Message {
     fn without_keys(&self) -> Self {
         match self {
+            // It carries no key.
+            Self::Command(command @ Command::AddNeighbor { .. }) => Self::Command(*command),
             Self::N2(octets) => Self::N2(ngap::without_keys(octets)),
             Self::N2Lost => Self::N2Lost,
             Self::N3(datagram) => Self::N3(datagram.without_keys()),
@@ -46,6 +70,7 @@ impl HideKeys for Message {
             Self::Xn(octets) => Self::Xn(xnap::without_keys(octets)),
             Self::Uplink(uplink) => Self::Uplink(uplink.without_keys()),
             Self::Downlink(downlink) => Self::Downlink(downlink.without_keys()),
+            Self::NotSent(downlink) => Self::NotSent(downlink.without_keys()),
         }
     }
 }
@@ -54,12 +79,14 @@ impl HideKeys for Message {
 impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Command(command) => command.fmt(f),
             Self::N2(octets) => write!(f, "N2({} octets)", octets.len()),
             Self::N2Lost => f.write_str("N2Lost"),
             Self::N3(datagram) | Self::XnU(datagram) => datagram.fmt(f),
             Self::Xn(octets) => write!(f, "Xn({} octets)", octets.len()),
             Self::Uplink(uplink) => uplink.fmt(f),
             Self::Downlink(downlink) => downlink.fmt(f),
+            Self::NotSent(downlink) => write!(f, "NotSent({downlink:?})"),
         }
     }
 }
@@ -93,9 +120,15 @@ pub enum Uplink {
     /// The phone hears another gNB clearly better than this one. It stands for a measurement
     /// report (TS 38.331 §5.5.5) about event A3, and comes again as long as that is so.
     HearsBetter(NodeId),
-    /// The phone comes from another gNB, which gave it this identity. It stands for the end of a
+    /// The phone comes from another gNB. It stands for the `RRCReconfigurationComplete` that ends a
     /// reconfiguration with sync (TS 38.331 §5.3.5.3).
-    Arrive(u16),
+    Arrive {
+        /// The identity that the phone got for this.
+        identity: u16,
+        /// Shows that it has the key for this gNB, see
+        /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
+        code: [u8; 4],
+    },
     /// The phone has no connection, and listens for pages with this identity from now on. There
     /// is no such message in RRC: a real gNB sends a page to nobody in particular, and everyone
     /// in the cell hears it (TS 38.331 §5.3.2). Here the gNB has to know who that is.
@@ -118,7 +151,7 @@ impl HideKeys for Uplink {
             }
             | Self::Nas(NasPdu(_))
             | Self::HearsBetter(_)
-            | Self::Arrive(_)
+            | Self::Arrive { .. }
             | Self::Listen(_)
             | Self::StopListening(_)
             | Self::Release => self.clone(),
@@ -138,14 +171,20 @@ impl HideKeys for Uplink {
 /// What the gNB tells a phone over the radio. See [`Uplink`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Downlink {
-    /// The phone cannot connect, because the gNB cannot pass its first message on.
-    Reject,
+    /// The phone cannot connect, because the gNB cannot pass its first message on or has no room (TS 38.331
+    /// §5.3.15).
+    Reject {
+        /// If there is no room, after how many seconds the phone may try again: 1 to 16.
+        wait: Option<u8>,
+    },
     /// A message from the core.
     Nas(NasPdu),
     /// A packet from the data network of a session.
     Data {
         /// The session.
         session: PduSessionId,
+        /// The flow that the UPF put it in.
+        flow: Qfi,
         /// The packet.
         packet: IpPacket,
     },
@@ -156,18 +195,30 @@ pub enum Downlink {
         /// The session.
         session: PduSessionId,
     },
+    /// The phone keeps a session, but the radio has nothing for it any more, because the core had
+    /// the gNB release it without a word to the phone. This stands for the RRC message that
+    /// releases it (TS 38.331 §5.3.5.6.4).
+    SessionReleased {
+        /// The session.
+        session: PduSessionId,
+    },
     /// The phone has to go to another gNB, with its sessions. It stands for a reconfiguration
     /// with sync (TS 38.331 §5.3.5.5.2).
     HandOver {
         /// The gNB.
         to: NodeId,
-        /// How that one recognizes the phone.
-        identity: u16,
+        /// What that one says to the phone: how it recognizes it, and from which key the phone
+        /// makes the next one.
+        command: HandoverCommand,
         /// The sessions that do not move, because the core or the other gNB did not take them. They
         /// stay open, but the phone has to ask for their user plane there.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         without: Vec<PduSessionId>,
     },
+    /// The phone has new keys for the core. From now on, the key that it shares with the gNB comes
+    /// from those, with this count. It stands for a reconfiguration with sync in the same cell
+    /// (TS 33.501 §6.9.2.3.2, §6.9.4.4), after which the phone has nothing to say here.
+    NewKey(ChainingCount),
     /// The phone, which came from another gNB, has its connection here now. It stands for the end
     /// of the random access (TS 38.331 §5.3.5.3).
     Arrived,
@@ -184,16 +235,23 @@ pub enum Downlink {
 impl HideKeys for Downlink {
     fn without_keys(&self) -> Self {
         match self {
-            Self::Reject
+            Self::Reject { .. }
             | Self::Nas(NasPdu(_))
             | Self::SessionReady { .. }
+            | Self::SessionReleased { .. }
             | Self::HandOver { .. }
+            | Self::NewKey(_)
             | Self::Arrived
             | Self::Page(_)
             | Self::Release
             | Self::NoConnection => self.clone(),
-            Self::Data { session, packet } => Self::Data {
+            Self::Data {
+                session,
+                flow,
+                packet,
+            } => Self::Data {
                 session: *session,
+                flow: *flow,
                 packet: packet.without_keys(),
             },
         }
@@ -257,16 +315,30 @@ pub enum Event {
         /// The phone.
         phone: NodeId,
     },
-    /// A phone was turned away, because the AMF has not accepted the gNB or the
-    /// first message of the phone is too long.
+    /// A phone was turned away, because the AMF has not accepted the gNB, the
+    /// first message of the phone is too long, or there are too many phones.
     PhoneRejected {
         /// The phone.
         phone: NodeId,
+        /// If there are too many phones, how many seconds it has to wait.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait: Option<u8>,
     },
+    /// The gNB begins to turn phones away, because it has as many as it takes.
+    Full,
+    /// It takes phones again.
+    Free,
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {
         /// The phone.
         phone: NodeId,
+    },
+    /// All data sessions of a phone together may use another rate.
+    PhoneLimited {
+        /// The phone.
+        phone: NodeId,
+        /// The most that they may use now.
+        limit: Ambr,
     },
     /// A phone can use a data session.
     SessionSetUp {
@@ -422,6 +494,12 @@ pub enum Event {
         /// The sender.
         from: NodeId,
     },
+    /// A phone claimed to be one that comes from another gNB, but does not have its key. The gNB goes
+    /// on waiting for the right one.
+    ArrivalRefused {
+        /// The phone that made the claim.
+        phone: NodeId,
+    },
     /// The AMF sent something that is not a valid message.
     Undecodable(DecodeError),
     /// The AMF named a phone in a way that does not fit what the gNB knows.
@@ -478,6 +556,8 @@ pub enum DropReason {
     TooLong,
     /// The phone is on its way to or from another gNB.
     BetweenGnbs,
+    /// It was not sent yet when the phone lost its connection.
+    NotSent,
 }
 
 /// Why a phone is no longer connected.

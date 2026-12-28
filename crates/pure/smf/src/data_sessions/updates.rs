@@ -8,14 +8,12 @@ use rusty_core_codec::{
     ngap::SetupResponseTransfer,
     sbi::{
         Request,
-        nsmf::{
-            self, FromGnb, SmContextRef, UpdateError, UpdateSmContext, Updated, UserPlaneState,
-        },
+        nsmf::{self, FromGnb, SmContextRef, UpdateSmContext, Updated, UserPlaneState},
     },
 };
 use rusty_core_node::{Ctx, NodeId};
 
-use super::{Asker, Stage, answer_other_session, answer_unreadable, answer_update, update_error};
+use super::{Asker, NotUpdated, Stage, answer_other_session, answer_unreadable, update_error};
 use crate::Smf;
 
 impl Smf {
@@ -39,7 +37,7 @@ impl Smf {
         } = request.operation;
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
-            return answer_update(update, Err(update_error(error)), ctx);
+            return self.answer_update(update, Err(update_error(error)), ctx);
         }
         if release.is_some() {
             return self.release_for_amf(context, update, ctx);
@@ -53,7 +51,7 @@ impl Smf {
             return self.hand_over(context, update, state, (nas.as_ref(), gnb.as_ref()), ctx);
         }
         match (nas, gnb) {
-            (None, None) => answer_update(update, Ok(Updated::default()), ctx),
+            (None, None) => self.answer_update(update, Ok(Updated::default()), ctx),
             (Some(nas), None) => self.phone_said(context, update, &nas, ctx),
             (None, Some(FromGnb::SetUp(transfer))) => {
                 let response = SetupResponseTransfer::decode(&transfer.0).ok();
@@ -85,7 +83,7 @@ impl Smf {
             // They come in separate messages of the gNB, so the AMF does not join them.
             | (Some(_), Some(_)) => {
                 let error = nsmf::Error::SystemFailure;
-                answer_update(update, Err(update_error(error)), ctx);
+                self.answer_update(update, Err(update_error(error)), ctx);
             }
         }
     }
@@ -102,7 +100,7 @@ impl Smf {
         };
         let unreadable = |nas| {
             let error = nsmf::Error::N1SmError;
-            Err(UpdateError {
+            Err(NotUpdated {
                 nas,
                 ..update_error(error)
             })
@@ -111,12 +109,12 @@ impl Smf {
             Ok(message) if message.session == Some(session.session) => message,
             Ok(message) => {
                 let nas = answer_other_session(&message);
-                return answer_update(update, unreadable(nas), ctx);
+                return self.answer_update(update, unreadable(nas), ctx);
             }
             Err(error) => {
                 let nas =
                     answer_unreadable(error, |procedure, of| self.is_under_way(id, procedure, of));
-                return answer_update(update, unreadable(nas), ctx);
+                return self.answer_update(update, unreadable(nas), ctx);
             }
         };
         let transaction = message.transaction;
@@ -128,13 +126,13 @@ impl Smf {
                 // The phone gets its answer from the release that is under way
                 // (TS 24.501 §6.3.3.5 c).
                 (Some(_), Stage::Releasing(_)) => {
-                    return answer_update(update, Ok(Updated::default()), ctx);
+                    return self.answer_update(update, Ok(Updated::default()), ctx);
                 }
                 // The phone does not have the session yet (TS 24.501 §6.4.3.6 a).
                 (Some(_), _) => {
                     let cause = SmCause::InvalidSessionIdentity;
                     let nas = session.message(transaction, ReleaseReject { cause });
-                    return answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
+                    return self.answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 }
                 // TS 24.501 §7.3.1 c.
                 (None, _) => SmCause::InvalidPtiValue,
@@ -166,7 +164,7 @@ impl Smf {
             _ => SmCause::MessageTypeNotCompatible,
         };
         let nas = session.message(transaction, Status { cause });
-        answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
+        self.answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
     }
 
     /// Whether the phone can end this procedure with an answer in this transaction.
@@ -224,7 +222,7 @@ impl Smf {
             {
                 self.phone_not_modified(id, update, cause, ctx);
             }
-            _ => answer_update(update, Ok(Updated::default()), ctx),
+            _ => self.answer_update(update, Ok(Updated::default()), ctx),
         }
     }
 }

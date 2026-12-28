@@ -92,14 +92,15 @@ pub enum FaultEffect<'a, M: HideKeys> {
         /// The other end.
         from: NodeId,
     },
-    /// A message that the node sent was under way when the connection was lost.
+    /// A message that the node sent was under way when the connection was lost, or waited to be sent
+    /// when the node restarted.
     LostUnderWay {
         /// Where it was going.
         to: NodeId,
         /// The message as it would have arrived.
         message: Observed<'a, M>,
         /// The event that would have caused its arrival, because the cause of this one is the
-        /// lost connection.
+        /// lost connection or the restart.
         request: EventId,
     },
 }

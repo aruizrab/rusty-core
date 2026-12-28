@@ -5,10 +5,11 @@ use rusty_core_codec::ngap::{
     CriticalityDiagnostics, DownlinkNasTransport, DownlinkRanStatusTransfer, ErrorIndication,
     HandoverFailure, InitialContextSetupFailure, InitialUeMessage, NasPdu, NgReset,
     PathSwitchRequest, PduSessionResourceModifyRequest, PduSessionResourceReleaseCommand,
-    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextReleaseCommand,
-    UeNgapIds, UplinkNasTransport,
+    PduSessionResourceSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
+    UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::Snssai;
 
 use crate::{
     Amf, Event, Failure, Message, Timer,
@@ -66,6 +67,12 @@ impl Amf {
                     self.context_not_set_up(failure.amf_ue_id, failure.cause, ctx);
                 }
             }
+            ngap::Message::UeContextModificationResponse(response) => {
+                self.limit_changed(from, &response, ctx);
+            }
+            ngap::Message::UeContextModificationFailure(failure) => {
+                self.limit_not_changed(from, &failure, ctx);
+            }
             ngap::Message::UeContextReleaseRequest(request) => {
                 let id = request.amf_ue_id;
                 if self.identify(from, id, request.ran_ue_id, ctx) {
@@ -120,13 +127,15 @@ impl Amf {
                 }
             }
             ngap::Message::HandoverCancel(cancel) => {
-                let id = cancel.amf_ue_id;
-                if self.identify(from, id, cancel.ran_ue_id, ctx) {
-                    self.handover_cancelled(id, in_answer(ignored), ctx);
+                if self.identify(from, cancel.amf_ue_id, cancel.ran_ue_id, ctx) {
+                    self.handover_cancelled(cancel.amf_ue_id, in_answer(ignored), ctx);
                 }
             }
             ngap::Message::PathSwitchRequest(request) if self.gnbs.contains_key(&from) => {
                 self.path_switch_requested(from, request, in_answer(ignored), ctx);
+            }
+            ngap::Message::NasNonDeliveryIndication(message) => {
+                self.not_delivered(from, message, ignored, ctx);
             }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
             message => {
@@ -304,6 +313,18 @@ impl Amf {
 
     /// Hands a NAS message to the gNB of a phone. Returns whether it could be sent.
     pub(crate) fn send_nas(&self, id: AmfUeNgapId, nas: NasPdu, ctx: &mut Ctx<'_, Self>) -> bool {
+        self.send_nas_with_slices(id, nas, None, ctx)
+    }
+
+    /// The same, and tells the gNB which slices the phone may use from now on, if there are any
+    /// (TS 38.413 §9.2.5.2).
+    pub(crate) fn send_nas_with_slices(
+        &self,
+        id: AmfUeNgapId,
+        nas: NasPdu,
+        allowed_slices: Option<&[Snssai]>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
         let Some(connection) = self.phones.connection(id) else {
             return false;
         };
@@ -311,7 +332,10 @@ impl Amf {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
             nas,
-            allowed_slices: None,
+            // The list cannot be empty (§9.3.1.31).
+            allowed_slices: allowed_slices
+                .filter(|it| !it.is_empty())
+                .map(<[_]>::to_vec),
         };
         send_ngap(connection.gnb, &message.into(), ctx)
     }
@@ -371,6 +395,9 @@ impl Amf {
         let held = self.phones.take_held(id);
         let supi = self.phones.supi(id);
         self.suspend_sessions(id, ctx);
+        for _ in self.phones.take_not_delivered(id) {
+            ctx.emit(|| Event::NotRepeated(id));
+        }
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
@@ -388,6 +415,13 @@ fn failure_of(message: &ngap::Message) -> Option<ngap::Message> {
     let (cause, diagnostics) = (Some(WRONG_STATE), None);
     let failure = match message {
         ngap::Message::InitialContextSetupRequest(request) => InitialContextSetupFailure {
+            amf_ue_id: request.amf_ue_id,
+            ran_ue_id: request.ran_ue_id,
+            cause,
+            diagnostics,
+        }
+        .into(),
+        ngap::Message::UeContextModificationRequest(request) => UeContextModificationFailure {
             amf_ue_id: request.amf_ue_id,
             ran_ue_id: request.ran_ue_id,
             cause,
@@ -485,7 +519,7 @@ fn in_answer(ignored: Option<CriticalityDiagnostics>) -> Option<CriticalityDiagn
 
 /// Tells the gNB about elements that were ignored, if it wants to know. These messages
 /// have no answer that could say so (§10.3.4.2).
-fn report_ignored(
+pub(crate) fn report_ignored(
     gnb: NodeId,
     id: AmfUeNgapId,
     ran_id: RanUeNgapId,

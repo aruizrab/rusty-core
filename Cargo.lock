@@ -1936,6 +1936,7 @@ version = "0.3.0"
 dependencies = [
  "getrandom 0.4.4",
  "mimalloc",
+ "prost",
  "rand_chacha",
  "rand_core",
  "rustix",
@@ -1968,6 +1969,7 @@ dependencies = [
  "signal-hook",
  "smoltcp",
  "tokio",
+ "tonic",
  "tun-rs",
 ]
 
@@ -2125,6 +2127,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-limits"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-node",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rusty-core-node"
 version = "0.3.0"
 dependencies = [
@@ -2247,6 +2258,7 @@ dependencies = [
  "rusty-core-data-network",
  "rusty-core-eir",
  "rusty-core-gnb",
+ "rusty-core-limits",
  "rusty-core-node",
  "rusty-core-nssf",
  "rusty-core-pcf",

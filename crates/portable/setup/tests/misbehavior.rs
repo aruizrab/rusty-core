@@ -157,11 +157,16 @@ fn wrong_keys_do_no_harm() {
     does_no_harm_at_any_time("wrong_keys, times: 1000, every: 20ms");
 }
 
+#[test]
+fn claims_to_come_from_another_gnb_do_no_harm() {
+    does_no_harm_at_any_time("take_over, times: 1000, every: 20ms");
+}
+
 /// The answers to its last messages must not end its new registration, also if it sends them at
 /// the very moment when it has to register, or if another command comes first.
 #[test]
 fn a_phone_that_is_interrupted_is_served() {
-    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
         let endless = format!("{misbehavior}, times: 10000, every: 20ms");
         does_no_harm(&[
             (900, "register"),
@@ -183,7 +188,7 @@ fn a_phone_that_is_interrupted_is_served() {
 fn an_answer_that_misbehavior_can_lose_is_not_expected() {
     let start = [(900, "register"), (2000, "open_session"), (3000, "ping")];
     let mut lost = 0;
-    for misbehavior in ["replay", "flood", "malformed", "wrong_keys"] {
+    for misbehavior in ["replay", "flood", "malformed", "wrong_keys", "take_over"] {
         let misbehavior = format!("{misbehavior}, times: 5, every: 1ms");
         for later in [false, true] {
             let at = 5000 + u32::from(later);
@@ -192,11 +197,11 @@ fn an_answer_that_misbehavior_can_lose_is_not_expected() {
                 let (simulation, _) = run(&scenario(seed, &steps));
                 let mut names = simulation.names.iter();
                 let (villain, _) = names.find(|(_, name)| *name == VILLAIN).unwrap();
-                let is_counted = !simulation.uncounted_pings.contains(villain);
+                let is_counted = !simulation.expected().uncounted_pings.contains(villain);
                 assert_eq!(is_counted, later, "seed {seed}: {misbehavior}");
                 let (.., answers) = state(&simulation, VILLAIN);
                 if is_counted {
-                    assert_eq!(simulation.answered_pings[villain], 2);
+                    assert_eq!(simulation.expected().answered_pings[villain], 2);
                     assert_eq!(answers, 2, "seed {seed}: {misbehavior}");
                 } else {
                     lost += 2 - answers;

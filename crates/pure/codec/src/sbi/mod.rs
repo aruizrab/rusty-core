@@ -30,10 +30,12 @@ pub mod nnssf;
 pub mod npcf;
 pub mod nsmf;
 pub mod nudm;
+mod recovery;
 mod slices;
 
 use core::fmt;
 
+pub use recovery::{Life, Peers, RecoveryTime};
 use rusty_core_types::{Suci, Supi};
 use serde::{Deserialize, Serialize};
 pub use slices::{InvalidSlices, SubscribedSlices};

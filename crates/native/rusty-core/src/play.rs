@@ -3,6 +3,7 @@
 //! Standard output gets what `sim` would print. Answers to commands go to standard error, so that
 //! they do not mix.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, StdoutLock, Write};
 use std::path::Path;
@@ -14,13 +15,17 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+use prost::Message;
+use rusty_core_control::v1alpha1::{self as api, step_request::To};
+use rusty_core_control::{Control, Limits};
 use rusty_core_dataset::Recorder;
-use rusty_core_node::Time;
-use rusty_core_playback::{Pace, Playback, Progress, Restoring, Snapshot, Speed, Until};
+use rusty_core_node::{Observer, Time};
+use rusty_core_playback::{Playback, Snapshot};
+use rusty_core_setup::AnyNode;
 
 use crate::{
-    cannot_write_output, identity, judge, load, note_nothing_is_recorded, print,
-    record::{Readers, Recording},
+    cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
+    record::{Options, Recording},
     sim::{Printer, conclude},
 };
 
@@ -38,7 +43,7 @@ quit            Stop here
 An empty line repeats the last step or message.";
 
 /// Steps between two looks at what somebody enters.
-const SLICE: u64 = 1_000;
+const SLICE: u32 = 1_000;
 
 /// How long an interrupt can go unnoticed while nobody enters anything.
 const WAIT: Duration = Duration::from_millis(50);
@@ -48,83 +53,121 @@ const FRAME: Duration = Duration::from_millis(20);
 
 /// Plays a scenario from its start, and records it if there is a directory.
 pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> {
-    let (yaml, _) = load(path)?;
-    let playback = Playback::new(&yaml);
-    let playback = playback.map_err(|error| format!("{}: {error}", path.display()))?;
-    session(path, Origin::Start(playback), directory)
+    let (scenario, _) = load(path)?;
+    let core = Core::new("CreateRun", &api::CreateRunRequest { scenario });
+    let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
+    session(path, core, false, directory)
 }
 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
-    let json = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let started = Snapshot::from_json(&json).and_then(Restoring::start);
-    let (playback, restoring) = started.map_err(|error| format!("{}: {error}", path.display()))?;
-    let origin = Origin::Snapshot {
-        playback,
-        restoring,
+    let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
+    let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
+    let saved = Snapshot::from_json(snapshot.as_bytes()).map_err(|error| explain(&error))?;
+    // A recorder learns at the start which nodes there are, and a dataset has one scenario.
+    if !saved.actions().is_empty() {
+        return Err(explain(
+            &"something was added to this run while it was running, which only `serve` can restore",
+        ));
+    }
+    drop(saved);
+    let core = Core::new("RestoreRun", &api::RestoreRunRequest { snapshot });
+    session(
+        path,
+        core.map_err(|error| explain(&error))?,
         is_fork,
-    };
-    session(path, origin, directory)
+        directory,
+    )
 }
 
-/// Where a run comes from.
-enum Origin {
-    /// It has not started yet.
-    Start(Playback),
-    /// It has to get to where it was first.
-    Snapshot {
-        playback: Playback,
-        restoring: Restoring,
-        is_fork: bool,
-    },
+/// A core of the control API in this program, with one run. So whatever is done to the run here,
+/// others can do too.
+struct Core {
+    control: Control,
+    /// The name of the run.
+    run: String,
+    since: Instant,
 }
 
-impl Origin {
-    const fn playback(&self) -> &Playback {
-        match self {
-            Self::Start(playback) | Self::Snapshot { playback, .. } => playback,
-        }
+impl Core {
+    /// With the run that this call makes.
+    fn new(method: &str, request: &impl Message) -> Result<Self, String> {
+        let mut core = Self {
+            control: Control::new(Limits::NONE),
+            run: String::new(),
+            since: Instant::now(),
+        };
+        let made: api::Run = core.call(method, request, &mut ())?;
+        core.run = made.run;
+        Ok(core)
     }
 
-    /// The run, where it should be. The recording gets everything that happened before.
+    fn call<A: Message + Default>(
+        &mut self,
+        method: &str,
+        request: &impl Message,
+        mut observer: &mut dyn Observer<AnyNode>,
+    ) -> Result<A, String> {
+        let request = request.encode_to_vec();
+        let answer = self.control.call_watched(method, &request, &mut observer);
+        let answer = answer.map_err(|error| error.message)?;
+        A::decode(&*answer).map_err(|error| error.to_string())
+    }
+
+    /// Goes on for a moment. Returns how long nothing has to be done, or nothing if it is paused.
+    fn advance(&mut self, mut observer: &mut dyn Observer<AnyNode>) -> Option<Duration> {
+        let now = self.since.elapsed();
+        self.control.advance_watched(now, SLICE, &mut observer)
+    }
+
+    fn playback(&self) -> &Playback {
+        let playback = self.control.playback(&self.run);
+        playback.expect("nobody else can delete the run")
+    }
+
+    /// Goes to where the run was saved, if it comes from a snapshot. The recording gets
+    /// everything that happened before.
     fn arrive(
-        self,
-        mut recording: Option<&mut Recording<'_>>,
+        &mut self,
+        is_fork: bool,
+        recording: Option<&mut Recording>,
         interrupted: &AtomicBool,
-    ) -> Result<Playback, String> {
-        let (mut playback, restoring, is_fork) = match self {
-            Self::Start(playback) => return Ok(playback),
-            Self::Snapshot {
-                playback,
-                restoring,
-                is_fork,
-            } => (playback, restoring, is_fork),
+    ) -> Result<(), String> {
+        let mut recorder = recording.map(Recording::observer);
+        let mut nobody = ();
+        let observer: &mut dyn Observer<AnyNode> = match &mut recorder {
+            Some(recorder) => recorder,
+            None => &mut nobody,
         };
-        loop {
-            let is_there = match &mut recording {
-                Some(recording) => {
-                    restoring.advance(&mut playback, SLICE, &mut recording.observer())
-                }
-                None => restoring.advance(&mut playback, SLICE, &mut ()),
-            };
-            if is_there.map_err(|error| error.to_string())? {
-                break;
-            }
+        while self.advance(observer).is_some() {
             if interrupted.load(Ordering::Relaxed) {
                 return Err("interrupted before the run was where it was saved".to_owned());
             }
         }
-        if is_fork {
-            playback.fork().map_err(|error| error.to_string())
-        } else {
-            Ok(playback)
+        let run = self.run.clone();
+        let now: api::Run = self.call("GetRun", &api::GetRunRequest { run }, &mut ())?;
+        if !now.problem.is_empty() {
+            return Err(now.problem);
         }
+        if is_fork {
+            let run = self.run.clone();
+            let fork: api::Run = self.call("ForkRun", &api::ForkRunRequest { run }, &mut ())?;
+            let run = std::mem::replace(&mut self.run, fork.run);
+            let gone = self.call("DeleteRun", &api::DeleteRunRequest { run }, &mut ())?;
+            let api::DeleteRunResponse {} = gone;
+        }
+        Ok(())
     }
 }
 
 /// Does what standard input says until the run ends or nobody has anything more to say.
-fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), String> {
-    let playback = origin.playback();
+fn session(
+    path: &Path,
+    mut core: Core,
+    is_fork: bool,
+    directory: Option<&Path>,
+) -> Result<(), String> {
+    let playback = core.playback();
     let scenario = playback.scenario().clone();
     let yaml = playback.yaml().to_owned();
     let (names, addresses) = {
@@ -137,8 +180,8 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         format!("cannot record in {}: {error}", directory.display())
     };
     let start = |directory| {
-        let new = |create| Recorder::new(&scenario, &yaml, &names, &addresses, create);
-        Recording::start(directory, Readers::Usual, new)
+        let new = |create| Recorder::new(&scenario, &yaml, names.clone(), addresses, create);
+        Recording::start(directory, &Options::simulation(1), new)
     };
     // Before there is a directory, which has to go if somebody interrupts.
     let interrupted = interrupts()?;
@@ -147,18 +190,15 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         note_nothing_is_recorded(&scenario);
     }
 
-    let playback = match origin.arrive(recording.as_mut(), &interrupted) {
-        Ok(playback) => playback,
-        Err(error) => {
-            // There is no run that anybody could want to keep.
-            let abandoned = recording.map_or(Ok(()), Recording::abandon);
-            abandoned.map_err(cannot_record)?;
-            return Err(format!("{}: {error}", path.display()));
-        }
-    };
+    if let Err(error) = core.arrive(is_fork, recording.as_mut(), &interrupted) {
+        // There is no run that anybody could want to keep.
+        let abandoned = recording.map_or(Ok(()), Recording::abandon);
+        abandoned.map_err(cannot_record)?;
+        return Err(format!("{}: {error}", path.display()));
+    }
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
-        playback,
+        core,
         printer: Printer::new(&names, &steps, out),
         recording,
         directory,
@@ -169,12 +209,13 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
     // From here on, whatever happens, what was recorded is worth keeping.
     let ended = print(format_args!("{}\n", identity(&scenario))).and_then(|()| session.serve());
     let Session {
-        playback,
+        core,
         printer,
         mut recording,
         ..
     } = session;
     drop(printer);
+    let playback = core.playback();
     let mut result = ended;
     if playback.has_ended() && result.is_ok() {
         let out = BufWriter::new(io::stdout().lock());
@@ -185,16 +226,18 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
     let (Some(directory), Some(mut recording)) = (directory, recording.take()) else {
         return result;
     };
-    if let Some(parent) = playback.parent() {
-        recording.recorder().forked_from(parent.clone());
-    }
-    if !playback.has_ended() {
-        recording.recorder().stopped_at(playback.moment());
+    if let Some(recorder) = recording.recorder() {
+        if let Some(parent) = playback.parent() {
+            recorder.forked_from(parent.clone());
+        }
+        if !playback.has_ended() {
+            recorder.stopped_at(playback.moment());
+        }
     }
     // A run that did not end as it should is worth keeping too.
-    let checksum = recording.finish().map_err(cannot_record)?;
-    let place = directory.display();
-    let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
+    let end = Some(playback.simulation());
+    let completed = recording.finish(end).map_err(cannot_record)?;
+    let printed = print_recorded(directory, &completed);
     result.and(printed)
 }
 
@@ -205,7 +248,8 @@ enum Command {
     Message(u64),
     Event(u64),
     To(Time),
-    Play(Speed),
+    /// As many virtual seconds in each second.
+    Play(f64),
     End,
     Save(String),
     Where,
@@ -214,9 +258,9 @@ enum Command {
 }
 
 struct Session<'a> {
-    playback: Playback,
+    core: Core,
     printer: Printer<'a, BufWriter<StdoutLock<'static>>>,
-    recording: Option<Recording<'a>>,
+    recording: Option<Recording>,
     /// Where it is recorded.
     directory: Option<&'a Path>,
     input: Receiver<String>,
@@ -231,7 +275,7 @@ impl Session<'_> {
     fn serve(&mut self) -> Result<(), String> {
         self.tell_place();
         let mut next = None;
-        while !self.playback.has_ended() {
+        while !self.core.playback().has_ended() {
             let Some(line) = next.take().or_else(|| self.wait()) else {
                 break;
             };
@@ -246,43 +290,34 @@ impl Session<'_> {
                 self.again = command.clone();
             }
             match command {
-                Command::Step(steps) => self.go(Until::Steps(steps))?,
-                Command::Message(messages) => {
-                    for _ in 0..messages {
-                        self.go(Until::Message)?;
-                        if self.is_over() {
-                            break;
-                        }
-                    }
-                }
+                Command::Step(steps) => self.step(To::Steps(steps))?,
+                Command::Message(messages) => self.step(To::Messages(messages))?,
                 Command::Event(number) => {
-                    let next = self.playback.moment().next_event.as_u64();
-                    if number < next {
-                        tell(&format!("event {number} does not come: the next is {next}"));
-                    } else {
-                        self.go(Until::Event(number))?;
-                        if self.playback.moment().next_event.as_u64() <= number
-                            && self.playback.has_ended()
-                        {
-                            tell(&format!("the run ended before event {number}"));
-                        }
+                    self.step(To::Event(number))?;
+                    let playback = self.core.playback();
+                    // The last events come only with the end.
+                    if playback.has_ended() && playback.moment().next_event.as_u64() <= number {
+                        tell(&format!("the run ended before event {number}"));
                     }
                 }
                 Command::To(time) => {
-                    let now = self.playback.place().time;
+                    let (now, end) = {
+                        let playback = self.core.playback();
+                        (playback.place().time, playback.end())
+                    };
                     if time < now {
                         tell(
                             "a run cannot go back, but one from an earlier snapshot can start there",
                         );
                     } else {
-                        self.go(Until::Time(time))?;
+                        self.go_to(time.min(end))?;
                     }
                 }
                 // An empty line only pauses.
                 Command::Play(speed) => {
                     next = self.play(speed)?.filter(|line| !line.trim().is_empty());
                 }
-                Command::End => self.go(Until::Time(Time::MAX))?,
+                Command::End => self.go_to(self.core.playback().end())?,
                 Command::Save(file) => self.save(Path::new(&file)),
                 Command::Where => {}
                 Command::Help => {
@@ -300,10 +335,6 @@ impl Session<'_> {
         self.interrupted.load(Ordering::Relaxed)
     }
 
-    fn is_over(&self) -> bool {
-        self.playback.has_ended() || self.is_interrupted()
-    }
-
     /// The next line, or `None` if there will be none or somebody interrupts the program.
     fn wait(&self) -> Option<String> {
         while !self.is_interrupted() {
@@ -316,88 +347,130 @@ impl Session<'_> {
         None
     }
 
-    /// Goes there as fast as it can, unless somebody interrupts the program.
-    fn go(&mut self, until: Until) -> Result<(), String> {
-        // In slices, the steps have to be counted here.
-        let goal = match until {
-            Until::Steps(steps) => Some(self.playback.place().steps.saturating_add(steps)),
-            Until::Message | Until::Event(_) | Until::Time(_) => None,
+    fn step(&mut self, to: To) -> Result<(), String> {
+        let run = self.core.run.clone();
+        self.go("Step", &api::StepRequest { run, to: Some(to) })
+    }
+
+    fn go_to(&mut self, time: Time) -> Result<(), String> {
+        let play = api::PlayRequest {
+            run: self.core.run.clone(),
+            speed: None,
+            until_ns: Some(time.as_nanos()),
         };
-        loop {
-            let until = goal.map_or(until, |goal| {
-                Until::Steps(goal.saturating_sub(self.playback.place().steps))
-            });
-            if self.advance(until, SLICE)? != Progress::Limited || self.is_interrupted() {
+        self.go("Play", &play)
+    }
+
+    /// Makes a call and goes on as fast as it can until it is done, unless somebody interrupts the
+    /// program.
+    fn go(&mut self, method: &str, request: &impl Message) -> Result<(), String> {
+        if !self.call(method, request)? {
+            return Ok(());
+        }
+        while !self.is_interrupted() {
+            if self.advance()?.is_none() {
                 return Ok(());
             }
         }
+        self.pause()
     }
 
-    /// Goes on, and shows and records what happens.
-    fn advance(&mut self, until: Until, most: u64) -> Result<Progress, String> {
-        let printer = &mut self.printer;
-        let progress = match &mut self.recording {
+    /// Makes a call that changes the run, and says whether it worked. If not, it tells why.
+    fn call(&mut self, method: &str, request: &impl Message) -> Result<bool, String> {
+        let called = self.watched(|core, observer| {
+            let called: Result<api::Run, _> = core.call(method, request, observer);
+            called
+        })?;
+        if let Err(error) = &called {
+            tell(error);
+        }
+        Ok(called.is_ok())
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        let run = self.core.run.clone();
+        self.call("Pause", &api::PauseRequest { run }).map(drop)
+    }
+
+    fn advance(&mut self) -> Result<Option<Duration>, String> {
+        self.watched(Core::advance)
+    }
+
+    /// Lets the core do something, and shows and records what happens.
+    fn watched<T>(
+        &mut self,
+        work: impl FnOnce(&mut Core, &mut dyn Observer<AnyNode>) -> T,
+    ) -> Result<T, String> {
+        let done = match &mut self.recording {
             Some(recording) => {
-                let mut observers = (printer, recording.observer());
-                self.playback.advance(until, most, &mut observers)
+                let mut observers = (&mut self.printer, recording.observer());
+                work(&mut self.core, &mut observers)
             }
-            None => self.playback.advance(until, most, printer),
+            None => work(&mut self.core, &mut self.printer),
         };
         self.printer.flush().map_err(cannot_write_output)?;
-        let problem = self.recording.as_ref().and_then(Recording::problem);
-        problem.map_or(Ok(progress), |error| Err(format!("cannot record: {error}")))
+        if let Some(recording) = &mut self.recording {
+            recording.flush();
+        }
+        let problem = self.recording.as_mut().and_then(Recording::problem);
+        problem.map_or(Ok(done), |error| Err(format!("cannot record: {error}")))
     }
 
     /// Plays until the run ends or somebody enters something, and returns that.
-    fn play(&mut self, speed: Speed) -> Result<Option<String>, String> {
+    fn play(&mut self, speed: f64) -> Result<Option<String>, String> {
+        let play = api::PlayRequest {
+            run: self.core.run.clone(),
+            speed: Some(speed),
+            until_ns: None,
+        };
+        if !self.call("Play", &play)? {
+            return Ok(None);
+        }
         tell("playing, press Enter to pause");
-        let pace = Pace::new(self.playback.place().time, speed);
-        let started = Instant::now();
         // Without anybody to pause it, it plays to its end.
         let mut is_attended = true;
-        loop {
-            let due = pace.due(started.elapsed());
-            let wait = match self.advance(Until::Time(due), SLICE)? {
-                Progress::Ended => return Ok(None),
-                // It is behind.
-                Progress::Limited => Duration::ZERO,
-                Progress::Reached => {
-                    let next = self.playback.next_step().unwrap_or(self.playback.end());
-                    pace.until(next)
-                        .saturating_sub(started.elapsed())
-                        .min(FRAME)
-                }
-            };
-            if self.is_interrupted() {
+        let mut line = None;
+        while line.is_none() && !self.is_interrupted() {
+            let Some(wait) = self.advance()? else {
                 return Ok(None);
-            }
+            };
+            let wait = wait.min(FRAME);
             if !is_attended {
                 thread::sleep(wait);
                 continue;
             }
             match self.input.recv_timeout(wait) {
-                Ok(line) => return Ok(Some(line)),
+                Ok(entered) => line = Some(entered),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => is_attended = false,
             }
         }
+        // It has played while this waited, too.
+        if self.advance()?.is_some() {
+            self.pause()?;
+        }
+        Ok(line)
     }
 
     /// Writes a snapshot, and never over another file.
-    fn save(&self, path: &Path) {
+    fn save(&mut self, path: &Path) {
         if self.is_in_recording(path) {
             tell("only the recording can write in its directory, so save it somewhere else");
             return;
         }
         let write = |json: String| File::create_new(path)?.write_all(json.as_bytes());
         let file = path.display();
-        let told = match self.playback.snapshot() {
-            Ok(snapshot) => match write(snapshot.to_json()) {
-                Ok(()) => format!("saved in {file}, sha256:{}", snapshot.sha256()),
-                Err(error) => format!("cannot save in {file}: {error}"),
-            },
-            Err(error) => error.to_string(),
-        };
+        let run = self.core.run.clone();
+        let saved = self
+            .core
+            .call("SaveRun", &api::SaveRunRequest { run }, &mut ());
+        let saved = saved.and_then(|api::SavedRun { snapshot }| {
+            let hash = Snapshot::from_json(snapshot.as_bytes()).map(|saved| saved.sha256());
+            let hash = hash.map_err(|error| error.to_string())?;
+            let written = write(snapshot).map(|()| format!("saved in {file}, sha256:{hash}"));
+            written.map_err(|error| format!("cannot save in {file}: {error}"))
+        });
+        let (Ok(told) | Err(told)) = saved;
         tell(&told);
     }
 
@@ -414,19 +487,20 @@ impl Session<'_> {
     }
 
     fn tell_place(&self) {
-        let (place, moment) = (self.playback.place(), self.playback.moment());
+        let playback = self.core.playback();
+        let (place, moment) = (playback.place(), playback.moment());
         let (time, steps) = (place.time, place.steps);
         let done = match steps {
             1 => "1 step".to_owned(),
             _ => format!("{steps} steps"),
         };
-        if self.playback.has_ended() {
+        if playback.has_ended() {
             tell(&format!("ended at {time} after {done}"));
             return;
         }
-        let next = match self.playback.next_step() {
+        let next = match playback.next_step() {
             Some(next) => format!("The next step is at {next}"),
-            None => format!("No step is left until the end at {}", self.playback.end()),
+            None => format!("No step is left until the end at {}", playback.end()),
         };
         let event = moment.next_event.as_u64();
         tell(&format!(
@@ -447,34 +521,35 @@ impl Command {
                 .parse()
                 .map_err(|_| format!("`{rest}` is not a number, so use it like `{word} 5`")),
         };
-        let command = match word {
-            "" => return Ok(None),
-            "step" => Self::Step(count()?),
-            "message" => Self::Message(count()?),
-            "event" if !rest.is_empty() => Self::Event(count()?),
-            "to" if !rest.is_empty() => Self::To(time(rest).ok_or_else(|| {
-                format!("`{rest}` is not a time, so use it like `to 1.5` or `to 1500ms`")
-            })?),
-            "play" if rest.is_empty() => Self::Play(Speed::REAL_TIME),
-            "play" => {
-                let speed = rest.parse().ok().and_then(Speed::new);
-                Self::Play(speed.ok_or_else(|| {
-                    format!("`{rest}` is not a speed above zero, so use it like `play 2`")
-                })?)
-            }
-            "save" if !rest.is_empty() => Self::Save(rest.to_owned()),
-            "end" | "where" | "help" | "quit" if !rest.is_empty() => {
-                return Err(format!("`{word}` stands alone"));
-            }
-            "end" => Self::End,
-            "where" => Self::Where,
-            "help" => Self::Help,
-            "quit" => Self::Quit,
-            "to" => return Err("use it like `to 1.5` or `to 1500ms`".to_owned()),
-            "event" => return Err("use it like `event 100`".to_owned()),
-            "save" => return Err("use it like `save here.json`".to_owned()),
-            _ => return Err(format!("there is no command `{word}`, see `help`")),
-        };
+        let command =
+            match word {
+                "" => return Ok(None),
+                "step" => Self::Step(count()?),
+                "message" => Self::Message(count()?),
+                "event" if !rest.is_empty() => Self::Event(count()?),
+                "to" if !rest.is_empty() => Self::To(time(rest).ok_or_else(|| {
+                    format!("`{rest}` is not a time, so use it like `to 1.5` or `to 1500ms`")
+                })?),
+                "play" if rest.is_empty() => Self::Play(1.0),
+                "play" => {
+                    let speed = rest.parse().ok();
+                    Self::Play(speed.ok_or_else(|| {
+                        format!("`{rest}` is not a speed, so use it like `play 2`")
+                    })?)
+                }
+                "save" if !rest.is_empty() => Self::Save(rest.to_owned()),
+                "end" | "where" | "help" | "quit" if !rest.is_empty() => {
+                    return Err(format!("`{word}` stands alone"));
+                }
+                "end" => Self::End,
+                "where" => Self::Where,
+                "help" => Self::Help,
+                "quit" => Self::Quit,
+                "to" => return Err("use it like `to 1.5` or `to 1500ms`".to_owned()),
+                "event" => return Err("use it like `event 100`".to_owned()),
+                "save" => return Err("use it like `save here.json`".to_owned()),
+                _ => return Err(format!("there is no command `{word}`, see `help`")),
+            };
         Ok(Some(command))
     }
 }
@@ -583,14 +658,26 @@ mod tests {
         assert_eq!(read("step"), Some(Command::Step(1)));
         assert_eq!(read(" message  3 "), Some(Command::Message(3)));
         assert_eq!(read("event 7"), Some(Command::Event(7)));
-        assert_eq!(read("play"), Some(Command::Play(Speed::REAL_TIME)));
+        assert_eq!(read("play"), Some(Command::Play(1.0)));
         let file = "a file.json".to_owned();
         assert_eq!(read("save a file.json"), Some(Command::Save(file)));
-        for wrong in [
-            "step x", "step -1", "event", "to", "to x", "play 0", "play -1", "play nan", "save",
-            "quit now", "fly",
+        assert_eq!(read("end"), Some(Command::End));
+        assert_eq!(read("where"), Some(Command::Where));
+        assert_eq!(read("help"), Some(Command::Help));
+        assert_eq!(read("quit"), Some(Command::Quit));
+        for (wrong, expected) in [
+            ("step x", "`x` is not a number, "),
+            ("step -1", "`-1` is not a number, "),
+            ("event", "use it like `event 100`"),
+            ("to", "use it like `to 1.5`"),
+            ("to x", "`x` is not a time, "),
+            ("play fast", "`fast` is not a speed, "),
+            ("save", "use it like `save here.json`"),
+            ("quit now", "`quit` stands alone"),
+            ("fly", "there is no command `fly`"),
         ] {
-            assert!(Command::parse(wrong).is_err(), "{wrong}");
+            let error = Command::parse(wrong).unwrap_err();
+            assert!(error.starts_with(expected), "{wrong}: {error}");
         }
     }
 }

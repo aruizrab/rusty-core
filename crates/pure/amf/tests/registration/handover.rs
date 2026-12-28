@@ -10,12 +10,12 @@ use rusty_core_codec::{
         self, AmfUeNgapId, BearerStatus, Cause, CauseRadioNetwork, CriticalityDiagnostics,
         DownlinkRanStatusTransfer, ErrorIndication, GlobalGnbId, HandoverCancel, HandoverFailure,
         HandoverNotify, HandoverRefusedTransfer, HandoverRequest, HandoverRequestAcknowledge,
-        HandoverRequired, HandoverTarget, HandoverType, IeDiagnostics, IeError, RanUeNgapId,
-        SessionItem, SessionToTakeOver, Transfer, UeContextReleaseComplete,
-        UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
+        HandoverRequired, HandoverTarget, HandoverType, IeDiagnostics, IeError,
+        NasNonDeliveryIndication, NasPdu, RanUeNgapId, SessionItem, SessionToTakeOver, Transfer,
+        UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds, UplinkRanStatusTransfer,
     },
     sbi::{
-        Request,
+        RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
             self, Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
@@ -30,7 +30,7 @@ use rusty_core_types::GnbId;
 use crate::{
     data_sessions::{
         FIRST, SECOND, accept, activated, answer, answer_update, gnb_set_up, items, later, offer,
-        open, say, session, transfer, transferred, update,
+        open, say, sent_to_phone, session, transfer, transferred, update,
     },
     network::*,
     recovery::{age, offer_new_keys, protected},
@@ -118,6 +118,7 @@ fn stays() -> Result<Updated, UpdateError> {
         error: Error::HandoverRefused,
         nas: None,
         gnb: Some(ToGnb::DoNotHandOver(Transfer(vec![9]))),
+        recovery_time: RecoveryTime::ZERO,
     })
 }
 
@@ -591,6 +592,240 @@ fn what_an_smf_has_for_the_phone_waits_until_it_arrived() {
     assert!(answers.eq(&transferred(Ok(Transferred::Initiated))));
 }
 
+/// The AMF sends a message of an SMF to the phone, but it does not get there. This is what the gNB says then.
+pub(crate) fn not_delivered(network: &mut Network, octet: u8) -> NasNonDeliveryIndication {
+    let cause = CauseRadioNetwork::NgIntraSystemHandoverTriggered;
+    NasNonDeliveryIndication {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        nas: Some(sent_to_phone(network, octet)),
+        cause: Some(Cause::RadioNetwork(cause)),
+    }
+}
+
+/// The messages of an SMF that the phone gets, with its number at the gNB. It refuses every count but later ones.
+pub(crate) fn repeated(phone: &mut SecurityContext, log: &Log) -> Vec<(RanUeNgapId, u8)> {
+    let messages = log.n2.iter().filter_map(|message| match message {
+        ngap::Message::DownlinkNasTransport(it) => {
+            let Ok(nas::Message::DlNasTransport(nas)) = phone.open(&it.nas.0) else {
+                panic!("unexpected {it:?}");
+            };
+            Some((it.ran_ue_id, nas.payload.0[1]))
+        }
+        _ => None,
+    });
+    messages.collect()
+}
+
+/// TS 24.501 §5.4.2.7 e, for example.
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_after_the_handover() {
+    let (mut network, mut phone) = with_sessions();
+    let missed = [1, 2, 3].map(|octet| not_delivered(&mut network, octet));
+    let id = commanded(&mut network);
+    // The gNB can tell in any order.
+    let [first, second, third] = missed;
+    for told in [third, first.clone(), second] {
+        network.n2(told).assert_silent();
+    }
+    // Once is enough.
+    let told = network.n2(first.clone()).reported;
+    assert_eq!(told, [Event::NotRepeated(network.id)]);
+    // The handover takes longer than such a message would wait otherwise.
+    network.wait(Duration::from_secs(9));
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    let expected = [1, 2, 3].map(|octet| (NEW_RAN_ID, octet));
+    assert_eq!(repeated(&mut phone, &log), expected);
+    assert_eq!(network.n2(first).reported, [Event::NotRepeated(id)]);
+}
+
+/// It waits for six seconds until the handover begins, and then for as long as that takes.
+#[test]
+fn a_message_that_missed_the_phone_before_the_handover_waits_for_its_end() {
+    for (before, during) in [(4, 1), (4, 4), (1, 6)] {
+        let (mut network, mut phone) = with_sessions();
+        let told = not_delivered(&mut network, 1);
+        network.n2(told).assert_silent();
+        network.wait(Duration::from_secs(before));
+        let id = commanded(&mut network);
+        network.wait(Duration::from_secs(during));
+        let log = network.n2_from(OTHER_GNB, arrived(id));
+        assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+    }
+    // The AMF says so if that is too late.
+    let (mut network, _) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    network.n2(told).assert_silent();
+    network.wait(Duration::from_millis(6001));
+    let log = network.n2(required(&network));
+    assert!(log.reported.contains(&Event::NotRepeated(network.id)));
+}
+
+/// The phone is lost before it moves.
+#[test]
+fn a_message_that_missed_a_phone_which_is_lost_is_not_repeated() {
+    let (mut network, _) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    network.n2(told).assert_silent();
+    let log = network.n2(UeContextReleaseRequest {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        sessions: None,
+        cause: Some(Cause::RadioNetwork(
+            CauseRadioNetwork::RadioConnectionWithUeLost,
+        )),
+    });
+    let mut reported = log.reported;
+    let complete = UeContextReleaseComplete {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        location: None,
+        sessions: None,
+        diagnostics: None,
+    };
+    reported.extend(network.n2(complete).reported);
+    let expected = [
+        Event::NotRepeated(network.id),
+        Event::PhoneReleased(network.id),
+    ];
+    assert_eq!(reported, expected);
+}
+
+/// Otherwise a gNB could have a phone handle an old message of an SMF for as long as it likes.
+#[test]
+fn a_gnb_can_have_a_message_sent_again_only_once() {
+    let wait = Duration::from_millis(6001);
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    let id = commanded(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(repeated(&mut phone, &log), []);
+    // The old gNB does not confirm that it let the phone go.
+    let log = network.n2(told.clone());
+    assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+    for _ in 0..3 {
+        network.wait(wait);
+        let log = network.n2(told.clone());
+        assert_eq!(repeated(&mut phone, &log), []);
+    }
+
+    // The gNB of the phone prepares handovers and cancels them. It also got the copy.
+    let (mut network, mut phone) = with_sessions();
+    let mut told = not_delivered(&mut network, 1);
+    let cancel = HandoverCancel {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        cause: Some(BETTER_CELL),
+    };
+    for round in 0..4 {
+        commanded(&mut network);
+        let log = network.n2(told.clone());
+        assert_eq!(log.reported.len(), usize::from(round > 0));
+        let log = network.n2(cancel.clone());
+        let copies = log.n2.iter().find_map(|message| match message {
+            ngap::Message::DownlinkNasTransport(it) => Some(it.nas.clone()),
+            _ => None,
+        });
+        assert_eq!(copies.is_some(), round == 0);
+        assert_eq!(repeated(&mut phone, &log).len(), usize::from(round == 0));
+        if let Some(copy) = copies {
+            let copy = NasNonDeliveryIndication {
+                nas: Some(copy),
+                ..told.clone()
+            };
+            commanded(&mut network);
+            let log = network.n2(copy.clone());
+            assert_eq!(log.reported, [Event::NotRepeated(network.id)]);
+            network.n2(cancel.clone());
+            told = copy;
+        }
+        network.wait(wait);
+    }
+}
+
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_if_it_stays() {
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    commanded(&mut network);
+    network.n2(told).assert_silent();
+    let ran_id = network.ran_id();
+    let cancel = HandoverCancel {
+        amf_ue_id: network.id,
+        ran_ue_id: ran_id,
+        cause: Some(BETTER_CELL),
+    };
+    let log = network.n2(cancel);
+    assert_eq!(repeated(&mut phone, &log), [(ran_id, 1)]);
+}
+
+/// The new gNB can be faster than the old one, which knows the phone by its old number. The phone has a later
+/// message by then.
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_also_after_the_phone_arrived() {
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    let id = commanded(&mut network);
+    let release = ToGnb::Release(Transfer(vec![3]));
+    transfer(&mut network, SMF, 5, release).assert_silent();
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    let Some(ngap::Message::PduSessionResourceReleaseCommand(command)) = log.n2.last() else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    assert!(phone.open(&command.nas.as_ref().unwrap().0).is_ok());
+    let log = network.n2(told);
+    assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+}
+
+/// Otherwise any gNB could have messages sent to any phone.
+#[test]
+fn only_a_gnb_that_had_the_phone_can_say_that_a_message_missed_it() {
+    let (mut network, mut phone) = with_sessions();
+    let told = NasNonDeliveryIndication {
+        ran_ue_id: RanUeNgapId(4242),
+        ..not_delivered(&mut network, 1)
+    };
+    let log = network.n2_from(OTHER_GNB, told);
+    let [ngap::Message::ErrorIndication(ErrorIndication { cause, .. })] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    let unknown = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
+    assert_eq!(*cause, Some(unknown));
+    // Nothing was kept either.
+    let id = commanded(&mut network);
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(repeated(&mut phone, &log), []);
+}
+
+#[test]
+fn only_what_the_amf_sent_and_the_handover_stopped_is_sent_again() {
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    let lost = CauseRadioNetwork::RadioConnectionWithUeLost;
+    let for_another_reason = NasNonDeliveryIndication {
+        cause: Some(Cause::RadioNetwork(lost)),
+        ..told.clone()
+    };
+    let changed = NasNonDeliveryIndication {
+        nas: told.nas.clone().map(|mut nas| {
+            nas.0[8] ^= 1;
+            nas
+        }),
+        ..told.clone()
+    };
+    let made_up = NasNonDeliveryIndication {
+        nas: Some(NasPdu(vec![0x66])),
+        ..told
+    };
+    let id = commanded(&mut network);
+    for told in [for_another_reason, changed, made_up] {
+        let log = network.n2(told);
+        assert_eq!(log.reported, [Event::NotRepeated(network.id)]);
+    }
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert_eq!(repeated(&mut phone, &log), []);
+}
+
 /// TS 38.413 §8.4.5: before and after the new gNB is ready.
 #[test]
 fn the_old_gnb_can_cancel() {
@@ -911,6 +1146,7 @@ fn a_handover_copes_with_changes() {
         error: Error::ContextNotFound,
         nas: None,
         gnb: None,
+        recovery_time: RecoveryTime::ZERO,
     });
     let answers = [gone, for_gnb(ToGnb::SetUp(Transfer(vec![2])))];
     let log = answer_all(&mut network, &asked, answers);

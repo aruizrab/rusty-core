@@ -12,8 +12,7 @@ use common::{
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{Tunnel, TunnelAddress},
-    traffic::{Amount, IpPacket, TunnelDatagram},
+    traffic::{Amount, Example, IpPacket, TunnelDatagram},
 };
 use rusty_core_gnb::{Downlink, DropReason, Event, Gnb, Message, Uplink};
 use rusty_core_sim::Sim;
@@ -30,9 +29,12 @@ fn qfi(number: u8) -> Qfi {
 }
 
 /// What an example can stand for.
-const MANY: Option<Amount> = Some(Amount {
-    packets: 1000,
-    octets: 60_000,
+const MANY: Option<Example> = Some(Example {
+    amount: Amount {
+        packets: 1000,
+        octets: 60_000,
+    },
+    before: 0,
 });
 
 /// The gNB carries anything and does not look into it.
@@ -127,6 +129,7 @@ fn a_packet_in_a_tunnel_goes_to_its_phone() {
     };
     let expected = Downlink::Data {
         session: session(1),
+        flow: qfi(1),
         packet: IpPacket {
             octets: b"packet".to_vec(),
             stands_for: datagram.stands_for,
@@ -149,18 +152,8 @@ fn a_phone_can_only_use_its_own_sessions_and_flows() {
 }
 
 #[test]
-fn a_packet_that_cannot_reach_a_upf_is_dropped() {
-    let mut bench = Bench::with_phone(7);
-    let mut elsewhere = wanted();
-    let teid = TO_UPF;
-    let address = TunnelAddress::V4([192, 0, 2, 101].into());
-    elsewhere.uplink = Tunnel { address, teid };
-    let elsewhere = item(2, elsewhere.encode().unwrap());
-    bench.amf(set_up(vec![good(1), elsewhere]));
-    assert_eq!(bench.gnb().data_sessions(PHONE).count(), 2);
-
-    let did = bench.phone(PHONE, from_phone(2, 1, ip(b"packet")));
-    assert_eq!(did, [dropped(DropReason::NoRoute)]);
+fn a_packet_that_does_not_fit_in_a_tunnel_is_dropped() {
+    let mut bench = Bench::with_session();
     let long = vec![0; usize::from(u16::MAX)];
     let did = bench.phone(PHONE, from_phone(1, 1, ip(&long)));
     assert_eq!(did, [dropped(DropReason::TooLong)]);
@@ -248,6 +241,7 @@ fn every_session_has_its_own_tunnel() {
         let did = bench.upf(&for_phone(Teid(number.into()), number, b"packet"));
         let expected = Downlink::Data {
             session: session(number),
+            flow: qfi(number),
             packet: ip(b"packet"),
         };
         assert_eq!(did, [Did::ToPhone(PHONE, expected)]);
@@ -263,7 +257,7 @@ fn the_gnb_answers_what_is_not_about_a_phone() {
         container: None,
         message,
     };
-    // TS 29.281 §7.2.2: with the number of the request.
+    // TS 29.281 §4.3.1: with the number of the request.
     let did = bench.upf(&about_nothing(gtpu::Message::EchoRequest));
     let expected = about_nothing(gtpu::Message::EchoResponse);
     assert_eq!(answers(&did), [expected]);

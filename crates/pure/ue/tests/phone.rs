@@ -600,7 +600,7 @@ fn says_who_it_is_when_registered() {
 #[test]
 fn notices_when_the_radio_fails() {
     for (downlink, failure) in [
-        (Downlink::Reject, Failure::NoConnection),
+        (Downlink::Reject { wait: None }, Failure::NoConnection),
         (Downlink::Release, Failure::ConnectionLost),
     ] {
         let mut bench = Bench::registering();

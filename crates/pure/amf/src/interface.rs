@@ -10,7 +10,7 @@ use rusty_core_codec::{
         namf, nausf,
         neir::{self, EquipmentStatus},
         nnssf::{self, AreaSlices},
-        nsmf, nudm,
+        npcf, nsmf, nudm,
     },
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -48,6 +48,8 @@ pub enum Message {
     Neir(neir::Message),
     /// To or from the NSSF.
     Nnssf(nnssf::Message),
+    /// To or from the PCF.
+    Npcf(npcf::Message),
     /// To or from an SMF.
     Nsmf(nsmf::Message),
     /// To or from the UDM.
@@ -63,6 +65,7 @@ impl HideKeys for Message {
             Self::Nausf(message) => Self::Nausf(message.without_keys()),
             Self::Neir(message) => Self::Neir(message.without_keys()),
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
+            Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
         }
@@ -81,6 +84,7 @@ impl fmt::Debug for Message {
             Self::Nausf(message) => message.fmt(f),
             Self::Neir(message) => message.fmt(f),
             Self::Nnssf(message) => message.fmt(f),
+            Self::Npcf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
         }
@@ -100,6 +104,8 @@ pub enum Timer {
     Removal(AmfUeNgapId),
     /// The AUSF, the UDM or the NSSF has to answer.
     Function(AmfUeNgapId),
+    /// The NSSF has to answer what the AMF says about all areas, or the AMF says it again.
+    Report,
     /// T3555: the phone has to confirm other slices.
     Configuration(AmfUeNgapId),
     /// The gNB has to let the phone go.
@@ -218,6 +224,9 @@ pub enum Event {
     /// The NSSF says that from now on these slices may be used, and in which areas. An area
     /// without any is absent.
     SlicesAvailable(Vec<AreaSlices>),
+    /// The NSSF does not answer what the AMF tells it about all areas, although the AMF said it
+    /// several times. The AMF begins again a little later.
+    NssfSilent,
     /// A registered phone confirmed that it may use only these slices from now on. If there are
     /// none, it registers again.
     SlicesChanged {
@@ -236,6 +245,22 @@ pub enum Event {
         phone: AmfUeNgapId,
         /// The set.
         set: AmfSet,
+    },
+    /// The gNB of this phone goes by a new limit for all its data sessions together.
+    LimitChanged(AmfUeNgapId),
+    /// The gNB of a phone does not.
+    LimitNotChanged {
+        /// The phone.
+        phone: AmfUeNgapId,
+        /// Why, if the gNB said so.
+        cause: Option<Cause>,
+    },
+    /// The PCF does not decide about a phone, so the subscription counts.
+    NoPolicy {
+        /// The phone.
+        supi: Supi,
+        /// What the PCF says.
+        error: npcf::AmError,
     },
     /// The number of registered phones changed to this, connected or not.
     RegisteredPhones(usize),
@@ -290,6 +315,9 @@ pub enum Event {
         /// Why.
         cause: Cause,
     },
+    /// A gNB could not give a message to this phone, and the AMF does not send it again. The phone does not move,
+    /// or not soon enough, or it is not a message that the AMF sent there lately, or the AMF did that already.
+    NotRepeated(AmfUeNgapId),
     /// A phone moved to another gNB without the AMF, which sends its packets there now.
     PathSwitched {
         /// The phone.
@@ -357,7 +385,9 @@ pub enum Event {
         /// The session.
         session: PduSessionId,
     },
-    /// An SMF said that a data session is gone.
+    /// An SMF restarted. The sessions that it had before end.
+    PeerRestarted(NodeId),
+    /// An SMF said that a data session is gone, or restarted and has lost it.
     SessionReleased {
         /// The phone, which need not be connected.
         supi: Supi,

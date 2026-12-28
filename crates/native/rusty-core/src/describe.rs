@@ -33,7 +33,7 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, Message, StepEvent, StepName, Timer};
+use rusty_core_setup::{Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer};
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
@@ -60,9 +60,9 @@ pub(crate) fn describe(
         EventKind::Lost(_) => "does not exist, so a message for it was lost".to_owned(),
         EventKind::Reported(Event::Amf(event)) => amf_event(event, names),
         EventKind::Reported(Event::Ausf(event)) => ausf_event(event),
-        EventKind::Reported(Event::Udm(event)) => udm_event(event),
+        EventKind::Reported(Event::Udm(event)) => udm_event(event, names),
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
-        EventKind::Reported(Event::Pcf(event)) => pcf_event(event),
+        EventKind::Reported(Event::Pcf(event)) => pcf_event(event, names),
         EventKind::Reported(Event::Eir(event)) => eir_event(event),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
@@ -71,12 +71,9 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Phone(event)) => phone_event(event, names)?,
         // There are many, and nobody wants to read them one by one.
         EventKind::Reported(Event::Measured(_)) => return None,
-        EventKind::Reported(Event::Step(StepEvent::Began(StepName { step, .. }))) => {
-            format!("step {step} begins")
-        }
-        EventKind::Reported(Event::Step(StepEvent::Undone(StepName { step, .. }))) => {
-            format!("step {step} is undone")
-        }
+        EventKind::Reported(Event::Limit(event)) => limit_event(event, names)?,
+        EventKind::Reported(Event::Step(event)) => step_event(event),
+        EventKind::Reported(Event::Changed(change)) => change_name(change),
         EventKind::Reported(Event::Misdirected { from }) => {
             format!("cannot handle a message from {}", name(names, *from))
         }
@@ -98,6 +95,33 @@ pub(crate) fn describe(
     })
 }
 
+fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
+    let direction = |limit| match limit {
+        Limit::Downlink => "to",
+        Limit::Uplink => "from",
+    };
+    Some(match event {
+        LimitEvent::Dropped {
+            limit,
+            peer,
+            amount: Amount { packets, .. },
+            rest: _,
+        } => {
+            let (direction, peer) = (direction(*limit), name(names, *peer));
+            let plural = if *packets == 1 { "" } else { "s" };
+            format!("has no room for {packets} packet{plural} {direction} {peer}, which are lost")
+        }
+        LimitEvent::Returned { limit, peer, .. } => {
+            let (direction, peer) = (direction(*limit), name(names, *peer));
+            format!("had not sent something {direction} {peer}, which is gone")
+        }
+        LimitEvent::Full { limit } => format!("is full {} phones", direction(*limit)),
+        LimitEvent::Free { limit } => format!("has room again {} phones", direction(*limit)),
+        // As for measurements, there are many.
+        LimitEvent::Waited { .. } => return None,
+    })
+}
+
 /// Whether [`describe`] has something to say about an event. It is much faster, and has to name the
 /// same events.
 #[cfg(any(test, target_os = "linux"))]
@@ -107,7 +131,11 @@ pub(crate) fn is_described(kind: &EventKind<'_, Message, Timer, Event>) -> bool 
         EventKind::Input(_)
             | EventKind::TimerSet { .. }
             | EventKind::TimerCancelled { .. }
-            | EventKind::Reported(Event::Measured(_) | Event::Phone(ue::Event::Measured { .. }))
+            | EventKind::Reported(
+                Event::Measured(_)
+                    | Event::Phone(ue::Event::Measured { .. })
+                    | Event::Limit(LimitEvent::Waited { .. })
+            )
     )
 }
 
@@ -166,31 +194,7 @@ fn message_name(message: &Message) -> String {
         }
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
-        Message::Nausf(message) => match message {
-            nausf::Message::Authenticate(_) => "authentication request",
-            nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
-                "authentication challenge"
-            }
-            nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
-                "authentication error"
-            }
-            nausf::Message::Confirm(_) => "authentication confirmation request",
-            nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => {
-                "authentication result"
-            }
-            nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
-                "authentication confirmation error"
-            }
-            nausf::Message::ContinueEap(_) => "EAP response",
-            nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
-                Ok(nausf::EapStep::Request(_)) => "EAP request",
-                Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
-                    "authentication result"
-                }
-                Err(_) => "authentication error",
-            },
-        }
-        .to_owned(),
+        Message::Nausf(message) => nausf_name(message).to_owned(),
         Message::Neir(message) => neir_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
@@ -206,6 +210,8 @@ fn message_name(message: &Message) -> String {
         Message::N6(packet) => packet_name(packet),
         Message::Uplink(uplink) => uplink_name(uplink),
         Message::Downlink(downlink) => downlink_name(downlink),
+        Message::UplinkNotSent(uplink) => format!("{}, not sent", uplink_name(uplink)),
+        Message::DownlinkNotSent(downlink) => format!("{}, not sent", downlink_name(downlink)),
         Message::Command(command) => command_name(command),
         // Leaves out which phone it is.
         Message::AmfCommand(amf::Command::Deregister { cause, .. }) => {
@@ -223,6 +229,12 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::Revert { slice }) => {
             format!("command to end the change for slice {slice}")
         }
+        Message::PcfCommand(pcf::Command::LimitPhones(limit)) => {
+            format!("command to limit each phone: {}", limit_of_phones(limit))
+        }
+        Message::PcfCommand(pcf::Command::EndLimit) => {
+            "command to end the limit for phones".to_owned()
+        }
         Message::NssfCommand(nssf::Command::Withdraw { slice, areas }) => {
             format!(
                 "command to take slice {slice} away {}",
@@ -235,6 +247,34 @@ fn message_name(message: &Message) -> String {
                 places(areas.as_ref())
             )
         }
+        Message::GnbCommand(gnb::Command::AddNeighbor { neighbor, .. }) => {
+            format!("command to let phones go to gNB {} too", neighbor.id)
+        }
+    }
+}
+
+const fn nausf_name(message: &nausf::Message) -> &'static str {
+    match message {
+        nausf::Message::Authenticate(_) => "authentication request",
+        nausf::Message::AuthenticateResponse(Response { result: Ok(_), .. }) => {
+            "authentication challenge"
+        }
+        nausf::Message::AuthenticateResponse(Response { result: Err(_), .. }) => {
+            "authentication error"
+        }
+        nausf::Message::Confirm(_) => "authentication confirmation request",
+        nausf::Message::ConfirmResponse(Response { result: Ok(_), .. }) => "authentication result",
+        nausf::Message::ConfirmResponse(Response { result: Err(_), .. }) => {
+            "authentication confirmation error"
+        }
+        nausf::Message::ContinueEap(_) => "EAP response",
+        nausf::Message::ContinueEapResponse(Response { result, .. }) => match result {
+            Ok(nausf::EapStep::Request(_)) => "EAP request",
+            Ok(nausf::EapStep::Success { .. } | nausf::EapStep::Failure(_)) => {
+                "authentication result"
+            }
+            Err(_) => "authentication error",
+        },
     }
 }
 
@@ -279,6 +319,8 @@ const fn nnssf_name(message: &nnssf::Message) -> &'static str {
         }
         nnssf::Message::UpdateAvailability(_) => "report of supported slices",
         nnssf::Message::UpdateAvailabilityResponse(_) => "answer to the supported slices",
+        nnssf::Message::DeleteAvailability(_) => "withdrawal of the supported slices",
+        nnssf::Message::DeleteAvailabilityResponse(_) => "answer to the withdrawal",
         nnssf::Message::Subscribe(_) => "subscription to changes of slices",
         nnssf::Message::SubscribeResponse(_) => "answer to the subscription",
         nnssf::Message::Notify(_) => "notice that slices changed",
@@ -299,7 +341,27 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         npcf::Message::UpdateNotifyResponse(_) => "answer to the notice about a session policy",
         npcf::Message::DeleteSmPolicy(_) => "session policy deletion request",
         npcf::Message::DeleteSmPolicyResponse(_) => "session policy deletion response",
+        npcf::Message::CreateAmPolicy(_) => "phone policy request",
+        npcf::Message::CreateAmPolicyResponse(Response { result: Ok(_), .. }) => {
+            "phone policy response"
+        }
+        npcf::Message::CreateAmPolicyResponse(Response { result: Err(_), .. }) => {
+            "phone policy error"
+        }
+        npcf::Message::UpdateAmPolicy(_) => "notice that a phone policy changed",
+        npcf::Message::UpdateAmPolicyResponse(_) => "answer to the notice about a phone policy",
+        npcf::Message::DeleteAmPolicy(_) => "phone policy deletion request",
+        npcf::Message::DeleteAmPolicyResponse(_) => "phone policy deletion response",
     }
+}
+
+/// How much all data sessions of a phone may use together.
+fn limit_of_phones(limit: &pcf::Limit) -> String {
+    policy(&pcf::Change {
+        uplink: limit.uplink,
+        downlink: limit.downlink,
+        five_qi: None,
+    })
 }
 
 /// What a policy changes.
@@ -329,13 +391,26 @@ fn list(things: impl IntoIterator<Item = impl fmt::Display>) -> String {
     things.join(", ")
 }
 
+fn change_name(change: &Change) -> String {
+    let named = |what: &str, names: &[String]| {
+        (!names.is_empty()).then(|| format!("{what} {}", list(names)))
+    };
+    let parts = [
+        named("phones", &change.phones),
+        named("groups", &change.groups),
+        named("steps", &change.steps),
+    ];
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    format!("somebody adds {}", parts.join("; "))
+}
+
 fn uplink_name(uplink: &gnb::Uplink) -> String {
     match uplink {
         gnb::Uplink::Connect { .. } => "radio connection request",
         gnb::Uplink::Nas(_) => "NAS message",
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
-        gnb::Uplink::Arrive(_) => "arrival from another gNB",
+        gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
         gnb::Uplink::Release => "loss of the radio connection",
@@ -345,17 +420,24 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
 
 fn downlink_name(downlink: &gnb::Downlink) -> String {
     match downlink {
-        gnb::Downlink::Reject => "radio connection reject",
+        gnb::Downlink::Reject { .. } => "radio connection reject",
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
+        gnb::Downlink::SessionReleased { .. } => "radio release of a session",
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
+        gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
         gnb::Downlink::Page(_) => "page",
         gnb::Downlink::Release => "radio connection release",
         gnb::Downlink::NoConnection => "missing connection",
     }
     .to_owned()
+}
+
+fn peer_restarted(names: &BTreeMap<NodeId, String>, peer: NodeId) -> String {
+    let peer = name(names, peer);
+    format!("noticed that {peer} restarted, and dropped what it had before")
 }
 
 fn packet_name(packet: &IpPacket) -> String {
@@ -432,12 +514,41 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
         ue::Misbehavior::Flood => "flood the core with registrations",
         ue::Misbehavior::Malformed => "send malformed messages",
         ue::Misbehavior::WrongKeys => "use wrong keys",
+        ue::Misbehavior::TakeOver => "take over connections of others",
+    }
+}
+
+fn step_event(event: &StepEvent) -> String {
+    let members = |members: Option<usize>| match members {
+        None => String::new(),
+        Some(members) => format!(" for {members}"),
+    };
+    let StepName { step, .. } = event.step();
+    match event {
+        StepEvent::Began { members: count, .. } => {
+            format!("step {step} begins{}", members(*count))
+        }
+        StepEvent::NextRound {
+            round,
+            members: count,
+            ..
+        } => format!("round {round} of step {step} begins{}", members(*count)),
+        StepEvent::NextStage {
+            stage,
+            members: count,
+            ..
+        } => format!(
+            "stage {stage} of step {step} begins{}",
+            members(Some(*count))
+        ),
+        StepEvent::Undone(_) => format!("step {step} is undone"),
     }
 }
 
 #[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        amf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         amf::Event::SlicesChanged { phone, allowed } if allowed.is_empty() => {
             format!(
                 "took all slices from phone {}, which registers again",
@@ -450,6 +561,17 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 phone.get(),
                 all_slices(allowed)
             )
+        }
+        amf::Event::LimitChanged(phone) => format!("changed the limit of phone {}", phone.get()),
+        amf::Event::LimitNotChanged { phone, cause } => {
+            format!(
+                "could not change the limit of phone {}: {}",
+                phone.get(),
+                reason(*cause)
+            )
+        }
+        amf::Event::NoPolicy { error, .. } => {
+            format!("got no policy for a phone: {error:?}")
         }
         amf::Event::SlicesNotConfirmed(phone) => {
             format!(
@@ -503,6 +625,10 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             let areas: Vec<_> = areas.collect();
             format!("learns which slices there are: {}", areas.join("; "))
         }
+        amf::Event::NssfSilent => {
+            "got no answer from the NSSF about the slices in its areas, and tries again later"
+                .to_owned()
+        }
         amf::Event::BetterServedBy { phone, set } => format!(
             "cannot pass phone {} on to AMF set {set}, which has more of its slices",
             phone.get()
@@ -547,6 +673,12 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             name(names, *gnb),
             new_number.get()
         ),
+        amf::Event::NotRepeated(phone) => {
+            format!(
+                "does not send again what did not reach phone {}",
+                phone.get()
+            )
+        }
         amf::Event::HandoverFailed { phone, cause } => {
             format!("gave up the handover of phone {}: {cause:?}", phone.get())
         }
@@ -668,6 +800,9 @@ const fn word(status: EquipmentStatus) -> &'static str {
 fn nssf_event(event: &nssf::Event) -> String {
     match event {
         nssf::Event::AvailabilityUpdated(set) => format!("knows what AMF set {set} supports"),
+        nssf::Event::AvailabilityDeleted(set) => {
+            format!("forgot what AMF set {set} supports")
+        }
         nssf::Event::SliceWithdrawn { slice, areas } => {
             format!("took slice {slice} away {}", places(areas.as_ref()))
         }
@@ -680,8 +815,9 @@ fn nssf_event(event: &nssf::Event) -> String {
     }
 }
 
-fn pcf_event(event: &pcf::Event) -> String {
+fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        pcf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         pcf::Event::PolicyChanged {
             slice,
             change,
@@ -698,6 +834,17 @@ fn pcf_event(event: &pcf::Event) -> String {
         pcf::Event::ChangeRefused { session, error, .. } => {
             format!("could not change the policy of session {session} of a phone: {error:?}")
         }
+        pcf::Event::PhonesLimited { limit, phones } => format!(
+            "limited each phone to {}, which changes it for {phones} registered phones",
+            limit_of_phones(limit)
+        ),
+        pcf::Event::LimitEnded { phones } => {
+            format!("ended the limit for phones, which changes it for {phones} registered phones")
+        }
+        pcf::Event::LimitRefused { error, .. } => {
+            format!("could not change the limit of a phone: {error:?}")
+        }
+        pcf::Event::AmfRefused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
         _ => format!("{event:?}"),
@@ -726,8 +873,9 @@ fn ausf_event(event: &ausf::Event) -> String {
 }
 
 /// Leaves out which subscriber it is about.
-fn udm_event(event: &udm::Event) -> String {
+fn udm_event(event: &udm::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        udm::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         udm::Event::ChallengeMade(_) => "made a challenge".to_owned(),
         udm::Event::Resynchronized(_) => "goes on with the sequence number of the phone".to_owned(),
         udm::Event::ResultRecorded(result) if result.success => {
@@ -754,11 +902,42 @@ fn udm_event(event: &udm::Event) -> String {
 /// Leaves out which subscriber it is about.
 fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
+        smf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
         smf::Event::DataSessionOpened {
             session, address, ..
         } => format!("opened session {session} of a phone with address {address}"),
+        smf::Event::DataSessionWaits { session, .. } => {
+            format!("lets session {session} of a phone wait for a UPF that restarted")
+        }
         smf::Event::DataSessionRefused { session, cause, .. } => {
             format!("refused session {session} of a phone: {cause:?}")
+        }
+        smf::Event::UpfChosen {
+            session,
+            upf,
+            reason,
+            ..
+        } => {
+            let reason = match reason {
+                smf::UpfReason::OnlyOneInReach => "no other one for the slice reaches the gNB",
+                smf::UpfReason::OnlyOneWorking => "it cannot use the others",
+                smf::UpfReason::OnlyOneWithAddresses => "the others have no address left",
+                smf::UpfReason::OnlyOneNotSpare => "the others are spares",
+                smf::UpfReason::Nearest => "it is the nearest",
+                smf::UpfReason::FewestSessions => "it then has the fewest sessions for its weight",
+            };
+            let upf = name(names, *upf);
+            format!("chose {upf} for session {session} of a phone, because {reason}")
+        }
+        smf::Event::NoUpf {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                smf::NoUpf::OutOfReach => "none for the slice reaches the gNB",
+                smf::NoUpf::NotWorking => "it cannot use any that reaches the gNB",
+                smf::NoUpf::NoAddresses => "those that reach the gNB have no address left",
+            };
+            format!("has no UPF for session {session} of a phone, because {reason}")
         }
         smf::Event::DataSessionReleased { session, .. } => {
             format!("ended session {session} of a phone")
@@ -800,7 +979,29 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 "moves session {session} of a phone without the packets on their way, because {reason}"
             )
         }
+        other => n4_event(other, names),
+    }
+}
+
+/// What the SMF says about the UPFs and what it has there.
+fn n4_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
+        smf::Event::NotAssociated { upf, reason } => {
+            format!("cannot use {}: {reason:?}", name(names, *upf))
+        }
+        smf::Event::AssociationLost { upf, reason } => {
+            let reason = match reason {
+                smf::Loss::Restarted => "it restarted".to_owned(),
+                smf::Loss::Forgotten => "it does not know the SMF any more".to_owned(),
+                smf::Loss::Failed(failure) => format!("{failure:?}"),
+            };
+            let upf = name(names, *upf);
+            format!("lost {upf} and all sessions there: {reason}")
+        }
+        smf::Event::AssociationReleased(upf) => {
+            format!("does not use {} any more", name(names, *upf))
+        }
         smf::Event::SessionEstablished { session, .. } => {
             format!("has the tunnels of session {:#x} in the UPF", session.0)
         }
@@ -883,8 +1084,19 @@ fn opened_session(
 }
 
 fn changed_session(session: PduSessionId, ambr: Ambr, flows: &[FlowDescription]) -> String {
-    let flows =
-        (flows.iter()).map(|flow| format!(", flow {} with 5QI {}", flow.flow, flow.five_qi.get()));
+    let flows = flows.iter().map(|flow| {
+        let guaranteed = flow.rates.map(|rates| {
+            let (down, up) = (rates.guaranteed_downlink, rates.guaranteed_uplink);
+            format!(
+                " and at least {} to it and {} from it",
+                rate(down),
+                rate(up)
+            )
+        });
+        let guaranteed = guaranteed.unwrap_or_default();
+        let number = flow.five_qi.get();
+        format!(", flow {} with 5QI {number}{guaranteed}", flow.flow)
+    });
     let flows: Vec<_> = flows.collect();
     format!(
         "has a changed data session {session}: up to {} to the phone and {} from it{}",
@@ -931,12 +1143,22 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             "was neither accepted nor refused by the AMF and asks again".to_owned()
         }
         gnb::Event::PhoneConnected { phone, .. } => format!("connected {}", name(phone)),
-        gnb::Event::PhoneRejected { phone } => format!("turned {} away", name(phone)),
+        gnb::Event::PhoneRejected { phone, wait: None } => format!("turned {} away", name(phone)),
+        gnb::Event::PhoneRejected {
+            phone,
+            wait: Some(wait),
+        } => format!(
+            "has no room for {}, which has to wait {wait} s",
+            name(phone)
+        ),
+        gnb::Event::Full => "has as many phones as it takes".to_owned(),
+        gnb::Event::Free => "has room for phones again".to_owned(),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {
             format!("can serve {}", name(phone))
         }
-        gnb::Event::SessionSetUp { .. }
+        gnb::Event::PhoneLimited { .. }
+        | gnb::Event::SessionSetUp { .. }
         | gnb::Event::SessionNotSetUp { .. }
         | gnb::Event::SessionModified { .. }
         | gnb::Event::SessionNotModified { .. }
@@ -955,20 +1177,13 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneSentAway { phone, to } => {
             format!("sent {} to {}", name(phone), name(to))
         }
-        gnb::Event::PhoneExpected { ran_ue_id } => {
-            format!("expects phone {} from another gNB", ran_ue_id.0)
-        }
-        gnb::Event::PhoneNotTaken { cause } => {
-            format!("cannot take a phone from another gNB: {}", why_not(*cause))
-        }
-        gnb::Event::PhoneArrived { phone, ran_ue_id } => {
-            format!("took over {} as phone {}", name(phone), ran_ue_id.0)
-        }
+        gnb::Event::PhoneExpected { .. }
+        | gnb::Event::PhoneNotTaken { .. }
+        | gnb::Event::PhoneArrived { .. }
+        | gnb::Event::PhoneNotArrived { .. }
+        | gnb::Event::ArrivalRefused { .. } => arrival_event(event, names),
         gnb::Event::PathSwitched { phone } => {
             format!("gets the packets for {} from the core now", name(phone))
-        }
-        gnb::Event::PhoneNotArrived { ran_ue_id } => {
-            format!("waited in vain for phone {}", ran_ue_id.0)
         }
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
@@ -1000,10 +1215,42 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     }
 }
 
+/// What a gNB reports about phones that come from another one.
+fn arrival_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let name = |id: &NodeId| name(names, *id);
+    match event {
+        gnb::Event::PhoneExpected { ran_ue_id } => {
+            format!("expects phone {} from another gNB", ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotTaken { cause } => {
+            format!("cannot take a phone from another gNB: {}", why_not(*cause))
+        }
+        gnb::Event::PhoneArrived { phone, ran_ue_id } => {
+            format!("took over {} as phone {}", name(phone), ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotArrived { ran_ue_id } => {
+            format!("waited in vain for phone {}", ran_ue_id.0)
+        }
+        gnb::Event::ArrivalRefused { phone } => {
+            format!(
+                "refused {}, which does not have the key of the phone that it claims to be",
+                name(phone)
+            )
+        }
+        _ => format!("{event:?}"),
+    }
+}
+
 /// What happens to the data sessions of a phone at its gNB.
 fn radio_session_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
     let name = |id: &NodeId| name(names, *id);
     match event {
+        gnb::Event::PhoneLimited { phone, limit } => format!(
+            "limits all data sessions of {} together to {} up, {} down",
+            name(phone),
+            rate(limit.uplink),
+            rate(limit.downlink)
+        ),
         gnb::Event::SessionSetUp { phone, session } => {
             format!("set up data session {session} of {}", name(phone))
         }
@@ -1123,6 +1370,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SlicesChanged(slices) => changed_slices(slices),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
+        ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
@@ -1254,7 +1502,10 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_codec::{
+        nas::sm::SmCause,
+        session::{FiveQi, FlowRates},
+    };
     use rusty_core_node::{Observer, RunEvent, Time};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{AnyNode, Simulation};
@@ -1262,6 +1513,17 @@ mod tests {
     use rusty_core_ue::{Event, SessionEnd, SessionFailure};
 
     use super::*;
+
+    /// What was added.
+    struct Said(Vec<String>);
+
+    impl Observer<AnyNode> for Said {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, rusty_core_setup::Event>) {
+            if let EventKind::Reported(rusty_core_setup::Event::Changed(change)) = &event.kind {
+                self.0.push(change_name(change));
+            }
+        }
+    }
 
     /// How many events have a description, and how many do not.
     #[derive(Default)]
@@ -1277,6 +1539,24 @@ mod tests {
     }
 
     #[test]
+    fn tells_what_somebody_adds_to_a_run() {
+        let yaml = include_str!("../../../../scenarios/one-ping.yaml");
+        let mut playback = rusty_core_playback::Playback::new(yaml).unwrap();
+        let added = "
+phones:
+  late: {supi: imsi-999700000000901, gnb: gnb-1}
+  later: {supi: imsi-999700000000902, gnb: gnb-1}
+timeline:
+  begin: {at: 0s, who: late, do: register}
+  cut: {at: 1s, who: gnb-1, do: disconnect}
+";
+        let mut said = Said(Vec::new());
+        playback.change(added, &mut said).unwrap();
+        let text = "somebody adds phones late, later; steps begin, cut";
+        assert_eq!(said.0, [text]);
+    }
+
+    #[test]
     fn it_is_known_without_a_description_whether_there_is_one() {
         let mut described = Described::default();
         let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scenarios");
@@ -1288,6 +1568,30 @@ mod tests {
             simulation.sim.run_until(end, &mut described);
         }
         assert!(described.0.iter().all(|&count| count > 100));
+    }
+
+    #[test]
+    fn tells_the_guaranteed_rate_of_a_flow() {
+        let rate = |kbps: u64| BitRate::new(kbps * 1000).unwrap();
+        let ambr = Ambr {
+            downlink: rate(2000),
+            uplink: rate(1000),
+        };
+        let flow = FlowDescription {
+            flow: Qfi::new(2).unwrap(),
+            five_qi: FiveQi::new(1).unwrap(),
+            rates: Some(FlowRates {
+                guaranteed_downlink: rate(64),
+                guaranteed_uplink: rate(32),
+                maximum_downlink: rate(128),
+                maximum_uplink: rate(96),
+            }),
+        };
+        assert_eq!(
+            changed_session(PduSessionId::new(1).unwrap(), ambr, &[flow]),
+            "has a changed data session 1: up to 2 Mbit/s to the phone and 1 Mbit/s from it, \
+             flow 2 with 5QI 1 and at least 64 kbit/s to it and 32 kbit/s from it"
+        );
     }
 
     /// No scenario leads to some of these.
@@ -1341,6 +1645,7 @@ mod tests {
                     flows: vec![FlowDescription {
                         flow: Qfi::new(1).unwrap(),
                         five_qi: FiveQi::new(8).unwrap(),
+                        rates: None,
                     }],
                 },
                 "has a changed data session 1: up to 20 Mbit/s to the phone and 1500 kbit/s from \
@@ -1377,6 +1682,65 @@ mod tests {
         }
     }
 
+    /// A network can have several.
+    #[test]
+    fn names_the_upf_that_cannot_be_used() {
+        use rusty_core_codec::pfcp::delivery::Failure;
+
+        let upf = NodeId::new(5, 1);
+        let names = BTreeMap::from([(upf, "edge".to_owned())]);
+        let lost = |reason| smf::Event::AssociationLost { upf, reason };
+        let (supi, session) = (
+            "imsi-999700000000001".parse().unwrap(),
+            PduSessionId::new(1).unwrap(),
+        );
+        for (event, text) in [
+            (smf::Event::Associated(upf), "can use edge"),
+            (
+                smf::Event::UpfChosen {
+                    supi,
+                    session,
+                    upf,
+                    reason: smf::UpfReason::Nearest,
+                },
+                "chose edge for session 1 of a phone, because it is the nearest",
+            ),
+            (
+                smf::Event::NoUpf {
+                    supi,
+                    session,
+                    reason: smf::NoUpf::OutOfReach,
+                },
+                "has no UPF for session 1 of a phone, because none for the slice reaches the gNB",
+            ),
+            (
+                smf::Event::NotAssociated {
+                    upf,
+                    reason: Failure::Silence,
+                },
+                "cannot use edge: Silence",
+            ),
+            (
+                lost(smf::Loss::Restarted),
+                "lost edge and all sessions there: it restarted",
+            ),
+            (
+                lost(smf::Loss::Forgotten),
+                "lost edge and all sessions there: it does not know the SMF any more",
+            ),
+            (
+                lost(smf::Loss::Failed(Failure::Silence)),
+                "lost edge and all sessions there: Silence",
+            ),
+            (
+                smf::Event::AssociationReleased(upf),
+                "does not use edge any more",
+            ),
+        ] {
+            assert_eq!(smf_event(&event, &names), text);
+        }
+    }
+
     /// The output of a run is not the place for the identities of subscribers.
     #[test]
     fn data_sessions_in_the_core_do_not_name_the_subscriber() {
@@ -1400,6 +1764,10 @@ mod tests {
                     cause,
                 },
                 "refused session 1 of a phone: NetworkFailure",
+            ),
+            (
+                smf::Event::DataSessionWaits { supi, session },
+                "lets session 1 of a phone wait for a UPF that restarted",
             ),
             (
                 smf::Event::DataSessionReleased { supi, session },

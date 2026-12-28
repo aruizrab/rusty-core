@@ -2,6 +2,7 @@
 //!
 //! [`Scenario::parse`] turns a YAML file into a [`Scenario`] in which every
 //! reference is known to resolve. `docs/scenarios.md` describes the format.
+//! An [`OpenScenario`] can grow while it runs.
 //! [`Configuration`] and [`KeyFile`] are for a core that radios from outside connect to, and
 //! [`ServerConfiguration`] is for the server of the control API.
 
@@ -16,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+pub mod chance;
 mod faults;
 mod file;
 mod groups;
@@ -24,8 +26,10 @@ mod radio;
 mod server;
 mod timeline;
 mod traffic;
+mod user_plane;
 
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
+pub use file::{Added, Growth, OpenScenario};
 pub use groups::Group;
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
@@ -33,8 +37,11 @@ pub use live::{
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
-pub use timeline::{NamedStep, PhoneStep, PolicyChange, Spread, Step, What, Withdrawal};
-pub use traffic::{Device, GroupTraffic, Timing, Traffic};
+pub use timeline::{
+    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+};
+pub use traffic::{Device, GroupTraffic, Timing};
+pub use user_plane::{Upf, UpfChoice};
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -63,8 +70,7 @@ pub struct Scenario {
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
-    /// Everything that happens, by the name of the step. [`Scenario::every_step`] says what that is
-    /// for each phone.
+    /// Everything that happens, by the name of the step.
     pub timeline: BTreeMap<Name, Step>,
     /// What to record.
     pub capture: Capture,
@@ -97,6 +103,16 @@ pub struct Network {
     /// The file format has no words for it yet (issue #766).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eir: Option<Eir>,
+    /// The functions that forward packets, by name. If empty, there is one called `upf`, which
+    /// reaches every gNB and server.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub upfs: BTreeMap<Name, Upf>,
+    /// What decides which of them a data session gets.
+    #[serde(skip_serializing_if = "UpfChoice::is_default")]
+    pub upf_choice: UpfChoice,
+    /// The names of the servers in the data network, besides `internet`, which is always there.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub servers: BTreeSet<Name>,
     /// How signaling is protected.
     pub security: Security,
 }
@@ -309,11 +325,8 @@ pub enum Action {
     CloseSession(PduSessionId),
     /// The network releases this data session (TS 24.501 §6.3.3).
     NetworkCloseSession(PduSessionId),
-    /// The phone sends one ping in this data session.
-    Ping(PduSessionId),
-    /// The phone exchanges traffic with a host in the data network from now on. Only phones
-    /// in groups do this.
-    StartTraffic(Traffic),
+    /// The phone sends one ping.
+    Ping(Ping),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -345,6 +358,30 @@ pub enum MisbehaviorKind {
     Malformed,
     /// It sends messages protected with keys that the core does not have.
     WrongKeys,
+    /// It says that it comes from another gNB, to take over the connection of a phone that does.
+    TakeOver,
+}
+
+/// A ping of a phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Ping {
+    /// The data session that it uses.
+    pub session: PduSessionId,
+    /// The server that has to answer: one of [`Network::servers`]. The one called `internet` if
+    /// absent.
+    pub server: Option<Name>,
+}
+
+/// Only the number of the session if there is no server, so that files without one keep their hash.
+impl Serialize for Ping {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { session, server } = self;
+        match server {
+            None => session.serialize(serializer),
+            Some(server) => (session, server).serialize(serializer),
+        }
+    }
 }
 
 /// The data session that a phone asks for.
@@ -387,9 +424,9 @@ pub enum Interface {
     N1,
     /// Between gNB and AMF.
     N2,
-    /// Between gNB and UPF.
+    /// Between a gNB and a UPF.
     N3,
-    /// Between SMF and UPF.
+    /// Between the SMF and a UPF.
     N4,
     /// Between two gNBs.
     Xn,
@@ -404,9 +441,10 @@ pub struct Size {
     pub gnbs: usize,
     /// The steps that strike messages, or that restart or disconnect a node.
     pub faults: usize,
-    /// What phones are told to do, one by one.
+    /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,
-    /// All entries in the lists of gNBs that groups and gNBs have.
+    /// All entries in the lists of gNBs that groups and gNBs have, and in the lists of UPFs. A list
+    /// that a UPF leaves out counts with all that it stands for.
     pub listed_gnbs: usize,
     /// The most points that a phone passes on its way.
     pub points: usize,
@@ -426,6 +464,18 @@ pub enum TableFormat {
     Parquet,
 }
 
+impl OpenSession {
+    /// A data session with the usual properties.
+    #[must_use]
+    pub fn new(session: PduSessionId) -> Self {
+        Self {
+            session,
+            session_type: SessionType::default(),
+            dnn: None,
+        }
+    }
+}
+
 impl TableFormat {
     /// What a run writes without being asked.
     pub(crate) const DEFAULT: [Self; 1] = [Self::Parquet];
@@ -435,7 +485,7 @@ fn is_only_parquet(tables: &[TableFormat]) -> bool {
     tables == TableFormat::DEFAULT
 }
 
-/// Name of a gNB, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.
+/// Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
@@ -526,7 +576,7 @@ impl Scenario {
     ///
     /// Returns the first syntax or type error, or what is different in an older format.
     pub fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
-        file::size(yaml)
+        Growth::start(yaml).map(|growth| growth.size())
     }
 
     /// Like [`Scenario::parse`], but with this seed instead of the one in the file. Also returns

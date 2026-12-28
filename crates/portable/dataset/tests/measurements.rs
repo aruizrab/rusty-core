@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
+const SEVERAL_UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const SECOND: u64 = 1_000_000_000;
 
@@ -49,7 +50,7 @@ fn run(yaml: &str) -> Run {
     let (names, addresses) = (&simulation.names, &simulation.addresses);
     let create = |_: &str| Ok(Vec::new());
     let mut asking = Asking {
-        recorder: Recorder::new(&scenario, yaml, names, addresses, create).unwrap(),
+        recorder: Recorder::new(&scenario, yaml, names.clone(), addresses.clone(), create).unwrap(),
         current: CurrentMetrics::default(),
     };
     let end = Time::ZERO.after(scenario.stop.at);
@@ -61,7 +62,7 @@ fn run(yaml: &str) -> Run {
         assert_eq!(asking.current.take_changed(names), None);
     }
     let waiting = asking.recorder.waiting();
-    let mut files = asking.recorder.finish().unwrap().files;
+    let mut files = asking.recorder.finish(Some(&simulation)).unwrap().files;
     assert_eq!(files["metrics.txt"].len() as u64, waiting);
     let jsonl = String::from_utf8(files.remove("events.jsonl").unwrap()).unwrap();
     let rows = jsonl
@@ -152,6 +153,28 @@ fn a_ping_is_measured() {
     );
 }
 
+/// What the UPFs measure adds up to what the gNBs sent, and each says how much of it was its own.
+#[test]
+fn each_upf_is_measured() {
+    let run = run(SEVERAL_UPFS);
+    for (upf, gnb) in [("edge", "west"), ("central", "east")] {
+        let of_upf = |name: &str| {
+            let rows =
+                (run.measured.iter()).filter(|row| row["node"] == upf && row["name"] == name);
+            let values = rows.map(|row| row["data"]["value"].as_u64().unwrap());
+            (values.clone().count(), values.sum::<u64>())
+        };
+        let packets = run.events.iter().filter(|row| {
+            row["kind"] == "received" && row["node"] == upf && row["interface"] == "n3"
+        });
+        let from_gnb = packets.clone().filter(|row| row["peer"] == gnb).count() as u64;
+        assert_eq!(packets.count() as u64, from_gnb);
+        assert!(from_gnb > 0);
+        assert_eq!(of_upf("GTP.InDataPktN3UPF"), (30, from_gnb), "{upf}");
+        assert!(run.metrics.contains(&format!("{{node=\"{upf}\"}}")));
+    }
+}
+
 /// The table in Parquet has a part at its end that grows with the run.
 #[test]
 fn the_end_of_the_event_table_counts_too() {
@@ -160,7 +183,8 @@ fn the_end_of_the_event_table_counts_too() {
     let simulation = Simulation::new(&scenario).unwrap();
     let (names, addresses) = (&simulation.names, &simulation.addresses);
     let create = |_: &str| Ok(Vec::new());
-    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
+    let mut recorder =
+        Recorder::new(&scenario, yaml, names.clone(), addresses.clone(), create).unwrap();
     let mut next = EventId::default();
     for _ in 0..200_000 {
         let id = next.take_next();
@@ -173,7 +197,7 @@ fn the_end_of_the_event_table_counts_too() {
         });
     }
     let waiting = recorder.waiting();
-    let files = recorder.finish().unwrap().files;
+    let files = recorder.finish(Some(&simulation)).unwrap().files;
     let counted = waiting - files["metrics.txt"].len() as u64;
     // Parquet ends with the length of this part and four letters.
     let table = &files["events.parquet"];

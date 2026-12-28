@@ -6,7 +6,7 @@ scenario, seed and version of Rusty Core give the same bytes in simulation.
 ## Run
 
 ```sh
-cargo run -- sim scenarios/one-ping.yaml [directory]
+rusty-core sim scenarios/one-ping.yaml [directory]
 ```
 
 This prints the hash of the scenario, its seed, and one line for each thing that
@@ -31,6 +31,9 @@ A run fails if, at the end:
 
 With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
 succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
+
+A recording says in [`validation.json`](datasets.md#is-the-dataset-valid) whether the dataset is valid, which
+is more than whether the run failed.
 
 A phone can `register` several times. It then drops its connection, whatever it is
 doing, and starts again with the temporary identity and the keys that it has. If a
@@ -64,10 +67,11 @@ session again. A scenario cannot change what the core uses:
 
 | What | Value |
 |---|---|
-| Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice |
-| gNBs, towards the UPF | From 10.128.0.1 on |
-| SMF and UPF | 172.16.0.1 and 172.16.0.2 |
-| Host that answers pings and traffic | 198.51.100.1 |
+| Phones | 10.0.0.1 to 10.127.255.254, [a part of it](#upfs-and-servers) for each slice and UPF |
+| gNBs, towards the UPFs | From 10.128.0.1 on |
+| SMF | 172.16.0.1 |
+| UPFs | From 172.16.0.2 on, in the order of their names |
+| Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
 | Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
@@ -75,7 +79,7 @@ With a directory, the run is also [recorded](datasets.md) there.
 You can check any scenario without running it:
 
 ```sh
-cargo run -- validate scenarios/one-phone.yaml
+rusty-core validate scenarios/one-phone.yaml
 ```
 
 This prints the hash, or each problem with its line and column.
@@ -85,17 +89,23 @@ This prints the hash, or each problem with its line and column.
 `batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
 
 ```sh
-cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
+rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
 ```
 
 | Option | Says | If absent |
 |---|---|---|
 | `--seeds` | The first and the last seed, or only one | Each file runs once, with its own seed |
 | `--jobs` | How many runs go on at the same time | As many as there are processors |
-| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7` | Nothing is recorded |
+| `--part` | Which part of the runs to do, such as `0/50`, see [Several machines](#several-machines) | All of them |
+| `--record` | Where to make a [directory](datasets.md) for each run, such as `runs/many/one-ping-seed-7`, and [a line about it](#which-runs-there-are) | Nothing is recorded |
+| `--then` | A program that gets each recording, see [A program of your own](#a-program-of-your-own) | |
+| `--then-delete` | That a recording is deleted once this program had it | They stay |
 
-It prints a line for each run once it and all before it are done, in the order of the list: what `sim` says at the end, and the checksum of the recording.
-The last line says how many succeeded, and how fast that was. If any failed, the exit code is 1.
+It prints a line for each run once it and all before it are done, in the order of the list, or by name with `--part`:
+what `sim` says at the end, and the checksum of the recording. The last line says how many succeeded, and how fast that
+was. If any failed, the exit code is 1.
+With `--record`, one more line names the [invalid datasets](datasets.md#is-the-dataset-valid), if there are any.
+The exit code does not depend on them.
 
 - **Each run is the same as alone.** The runs share nothing, so neither the others nor `--jobs` change a byte. A
   recording has the scenario with the seed that was used, and `sim` makes the same recording from it. For that,
@@ -103,10 +113,99 @@ The last line says how many succeeded, and how fast that was. If any failed, the
 - **A run that fails does not stop the others.** That is also true for a file that cannot be read or is not
   valid, and for a bug that ends a run. But the system ends all of them if the memory runs out. Each run needs as much
   [memory](performance.md) as alone, so use `--jobs` if they are large.
-- **Nothing is overwritten.** A run whose directory exists already fails. So the same `--record` with other
-  seeds adds to what is there. After an interrupt, delete the directories without a `manifest.json`, which were cut
-  short, before you run the rest again.
-- **Runs are called like their files**, so two files in one list need different names.
+- **It goes on where it was.** Start the same command again after an interrupt or a crash: finished runs stay, and the
+  others are made. A directory gets its name only once it is complete. Until then it is in `.unfinished`, and the next
+  `batch` there deletes what a killed one left.
+- **Nothing is overwritten.** The same `--record` with other seeds or files adds to what is there. A run fails if its
+  name is taken by another scenario, seed or version, or by something else.
+- **Runs are called like their files**, so two files in one list need different names. The empty
+  file `.lock` in the directory belongs to `batch`.
+
+#### Which runs there are
+
+Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7.json`, with one line of JSON:
+
+| Key | Says |
+|---|---|
+| `name` | The name of the run and its directory |
+| `scenario`, `seed`, `version` | As in the [manifest](datasets.md#repeat-a-run) |
+| `succeeded` | Whether it ended as it should |
+| `valid` | Whether the [dataset is valid](datasets.md#is-the-dataset-valid) |
+| `result` | The text that `batch` prints about it |
+| `sha256` | The checksum of the recording |
+| `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
+| `deleted` | Whether `--then-delete` applied to it |
+
+A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
+directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
+would end the same way. One that could not be recorded, for example because the disk was full, has no file and is tried again.
+
+All these files together are the table of the batch: `cat runs/many/*.json` puts them into one, and
+[DuckDB](https://duckdb.org) reads them, and also the events of all runs, as they are:
+
+```sql
+SELECT name, seed, result FROM 'runs/many/*.json' WHERE NOT succeeded;
+SELECT filename, count(*) FROM read_parquet('runs/many/*/events.parquet', filename = true) GROUP BY ALL;
+```
+
+#### A program of your own
+
+`--then` starts a program for each recording as soon as it is complete, for example to compress it and send it away:
+
+```sh
+cat >send.sh <<'END'
+#!/bin/sh
+set -e
+name=$(basename "$1")
+part=$ARCHIVE/$name.$$.part
+tar -czf "$part" -C "$(dirname "$1")" "$name"
+mv "$part" "$ARCHIVE/$name.tar.gz"
+END
+chmod +x send.sh
+mkdir -p archive
+ARCHIVE=$PWD/archive rusty-core batch --seeds 1-100 --record runs/many --then ./send.sh --then-delete scenarios/one-ping.yaml
+```
+
+- **What it gets:** the directory, with its whole path, as its only argument. Everything else, such as addresses and
+  passwords, it can take from the environment, which is that of `batch`. It is started directly and not through a shell, so no name of a file becomes
+  a command. The [line about the run](#which-runs-there-are) is next to the directory, in `"$1.json"`, and says
+  whether the run succeeded. The program gets the runs that failed too.
+- **If it fails**, which it says with an exit code other than 0, the recording stays, also with `--then-delete`. The batch goes on, names these
+  recordings at the end, and its exit code is 1. Start it again, and it calls only the program for them.
+- **If it is slow**, the batch waits: as many programs run at the same time as `--jobs` allows runs, and each has to end before the next run starts in its place.
+  So no more than that many recordings wait on the disk.
+- **It can get a recording twice**, for example if the machine dies before `batch` could write down that it had it. If only
+  `batch` was killed, the first call may even still go on. So it should put its result in place only when it is whole, and
+  replace what is there, as above.
+- **Another program gets the recordings too.** `batch` remembers each program as you wrote it after `--then`. So you can first
+  try one, or call several, one command after the other. Use `--then-delete` only for the last.
+- **It has only one recording at a time** and should change nothing but this one. No run reads the files of another, so it cannot change what they record.
+- **What it prints** goes to the standard error of `batch`, so that the standard output has only the lines of the runs.
+- A recording that is gone is given to nobody, and that is no failure. One that was made without `--then` is handed over when you add it later.
+
+[In a container](container.md#a-program-for-each-recording), the program has to be in the image.
+
+#### Several machines
+
+Give each machine the same version, the same files in any order, the same seeds, and another part. Parts count from 0, so with
+three machines they are `0/3`, `1/3` and `2/3`:
+
+```sh
+rusty-core batch --seeds 1-100 --part 0/3 --record runs/many scenarios/first-dataset.yaml
+```
+
+Each finds its runs by itself, without a queue or any contact. Together the parts are the whole batch, each run once, with the
+same bytes. If a machine dies, start its part again.
+
+- **Directories:** the machines can share one, or each has its own, and you copy them together afterwards. A machine that
+  goes on with the part of another needs the `.json` files of that part, or it makes all its runs again.
+- **The same part twice at the same time** costs only time: the first to finish a run keeps its place, and the other sees that it is the same.
+- **A shared file system** must pass on file locks between the machines, as NFS does unless it is mounted with `nolock`
+  or `local_lock`. Otherwise a machine takes the unfinished runs of another for left behind and deletes them, and those fail.
+- **In Kubernetes**, an [indexed job](https://kubernetes.io/docs/tasks/job/indexed-parallel-processing-static/) numbers its
+  pods from 0 too. No script is needed: the arguments `--part` and `$(JOB_COMPLETION_INDEX)/50` are enough for a job with
+  `completions: 50`.
+- **More parts than runs** leave some without any, which then succeed.
 
 ## Format
 
@@ -122,7 +221,7 @@ that support JSON Schema use it for completion when the file starts with:
 |---|---|
 | `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
-| `network` | Identity of the network, its slices and how it protects signaling |
+| `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), and how it protects signaling |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
@@ -139,8 +238,9 @@ Every section but `radio` and `groups` is required, and unknown keys are errors,
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone and a group cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or
-`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`.
+phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
@@ -159,6 +259,73 @@ a gNB that exists, and no step may come after the end of the run. After each
 happen, so that they can collide. A phone can open a data session only while it is
 registered. After each `open_session`, the phone and the network can each close the session
 once. The schema cannot express these rules, so use `validate` to be sure.
+
+## UPFs and servers
+
+User plane functions (UPFs) forward the packets of phones between gNBs and the data network. A network has one called
+`upf`, unless the section `network` lists others. It can also have servers besides `internet`, for example one near some
+gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml).
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  upfs:
+    central: {servers: [internet], weight: 3}
+    edge: {gnbs: [west], servers: [cache, internet], upfs: [central]}
+    spare: {servers: [internet], weight: 0}
+  servers:
+    cache: {}
+```
+
+| Key of a UPF | Says | If absent |
+|---|---|---|
+| `gnbs` | The gNBs that it reaches (N3) | All |
+| `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
+| `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
+| `slices` | The slices whose data sessions it takes. It gets none if it reaches no server | All |
+| `weight` | Its share of the data sessions, 0 to 65,535 | 1 |
+
+A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
+
+- **The core chooses the UPF when a data session opens** (TS 23.501 §6.3.3.3), among those that reach the gNB of the
+  phone and a server, serve the slice, work, and have an address left. It takes the nearest one, which is the one that
+  reaches the fewest gNBs.
+  Equally near ones share the data sessions by `weight`: the next one goes where, counted with it, there are the fewest open
+  ones of the slice for the weight, and to the first name if that is equal. So with the same weights, they take turns.
+- **If that UPF has just lost its state, or does not answer, the core chooses again** for 15 seconds, which is a little less
+  than the phone waits. If the only ones left have lost their state, the data session waits until one works again, which
+  the SMF reports as `DataSessionWaits`. Until the core has noticed after 12.5 seconds that a UPF does not answer, other data
+  sessions can still go there ([#868](https://github.com/aruizrab/rusty-core/issues/868)).
+- **`upf_choice: weighted`** in the section `network` makes all of them share, however near they are. The default is
+  `nearest`.
+- **A UPF with `weight: 0` is a spare.** It only gets data sessions if no other UPF can take them, even if it is nearer.
+- **If no UPF is left, the core refuses the data session.** That also happens in a slice that no UPF near the phone serves,
+  which `validate` does not report if the slice has a UPF elsewhere.
+- **The events say what was chosen and why.** In a scenario with more than one UPF, the SMF reports `UpfChosen` with a
+  `reason`, such as `Nearest` or `OnlyOneWorking`, or `NoUpf`. [Events](datasets.md#events) lists them.
+- **The core does not know which server a phone is going to use**, so give a UPF near the phones all that they need.
+- **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
+  `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
+  if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
+  packets with the reason `NoRoute`. It also goes by the slice if the [group](#groups) has the key `slice`. The core
+  decides on the slice of other phones during the run, so only `sim` finds out that no UPF near them serves it.
+- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
+  and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
+  gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
+  connection when it gets there
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. Count the slices of
+  each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
+  as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
+  sessions go to other UPFs, or are refused if none is left.
+- **The core does not send packets from one UPF to another yet**
+  ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
+  a gNB that would need it to get to a server.
+
+Phones at different UPFs have addresses from different ranges. [Steps](#steps), captures, tables and
+[measurements](datasets.md#measurements) have the name or the address of each UPF. A UPF that loses its state only takes the
+data sessions of its own phones along.
 
 ## Slices
 
@@ -204,6 +371,8 @@ another one. This is what happens to phones:
   a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
   default slice while 2 is away, and loses that again when 2 is back.
+- If the core gets no answer from such a phone, it asks five times in 30 seconds, and then again when the phone next sends
+  something. The gNB learns the new slices together with the phone.
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core
@@ -213,6 +382,9 @@ another one. This is what happens to phones:
   there again, and without, it [keeps away](#quiet-phones).
 
 Each step is a change of its own, also if two begin at the same moment. A phone can then learn of one after the other.
+
+The NSSF does not repeat what it tells the AMF. If that is lost, because of a fault for example, the AMF learns of the
+change with the next one, or when a gNB comes or goes.
 
 A phone opens its data sessions in one slice: its default if it gets that one, or else the lowest one that it asks for.
 If this slice goes away at any time, a run does not fail because the phone is not registered, has no data session,
@@ -238,14 +410,14 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
 | `for` | After how long the change ends | It stays |
 | `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `downlink` | The most that it may receive | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. The changes of one slice may not overlap, but one can start when another
-ends. Without such a step, data sessions may do the same as without a PCF.
+A change of a slice needs at least one of the last three. The changes of one slice may not overlap, but one can start
+when another ends. Without such a step, data sessions may do the same as without a PCF.
 
 - A data session that opens during a change has it from the start.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
@@ -255,6 +427,22 @@ ends. Without such a step, data sessions may do the same as without a PCF.
   of its slice.
 - **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
   alike.
+
+The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
+That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
+
+```yaml
+  slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
+```
+
+`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+has no `slice`, and two of them may not overlap. It counts for all phones, and their gNB learns it: with the first data
+session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
+`PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
+gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
+the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
+phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
+which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
@@ -274,10 +462,11 @@ timeline:
 | Key | Says | If absent |
 |---|---|---|
 | `at` | When it begins, from the start of the run | Required |
-| `who` | Who does it, or to whom it happens | Required |
+| `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required |
 | `do` | What happens | Required |
 | `for` | After how long it is undone. Only for messages, slices and policies | At the end of the run |
-| `over`, `gap` | How the phones of a group [spread](#many-phones-in-one-step) | All at once |
+| `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
+| `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
 
 What `do` can say depends on `who`:
@@ -286,7 +475,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
@@ -307,8 +496,8 @@ What `do` can say depends on `who`:
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
-| `ping` | sends one ping to a host in the data network |
-| `replay`, `flood`, `malformed`, `wrong_keys` | [misbehaves](#misbehaving-phones) |
+| `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
+| `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
 
@@ -317,6 +506,7 @@ A step about a data session has more keys, all optional:
 | `session` | Number of the data session, from 1 to 15 | 1 |
 | `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
 | `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
+| `server` | The [server](#upfs-and-servers) that has to answer. Only for `ping` | `internet` |
 
 ```yaml
 timeline:
@@ -349,18 +539,73 @@ that it could not. The same happens if the session is in use already, or if the 
 the phone to wait before it asks again. A phone that registers again starts without data
 sessions.
 
+### Who does a step
+
+`who` can name one, several or some of many. Try [`crowd.yaml`](../scenarios/crowd.yaml).
+
+| `who` | Means |
+|---|---|
+| `fans-7`, `fans`, `gnb-2` | One phone, a whole group, one gNB |
+| `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
+| `{of: fans, share: "80%"}` | A share of them |
+| `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
+| `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
+| `{step: stream}` | Those who have begun the step `stream` by then |
+| `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
+
+The keys of a choice work together: `{of: fans, at_gnb: north, share: "50%"}` is about half of the fans that are there.
+With `at_gnb` or `step` alone, all phones and groups count. To choose from gNBs or core functions, always say `of`.
+`share`, `count` and `except` need one of the other keys.
+
+- **A `share` is the chance of each one**, so a small group can miss it: 80% of 200 fans were 154 in the example.
+  `count` is exact, unless only the run shows that there are fewer to choose from, such as at a gNB. Then all of them
+  do it, and the run goes on.
+- **The seed and the name of the step decide who it is.** So two steps with the same share are for different phones,
+  and `step` is for the same ones again. If the group gets more phones, a share stays the same except for the new
+  ones. With `count`, a new one can take the place of another.
+- **They are chosen once**, when the step begins, also if it repeats or has stages.
+
+Whether a phone could do what it was told is often up to the run, for example if it is one of a share. The run then
+does not fail because it was not registered or had no data session.
+
 ### Many phones in one step
 
-If `who` is a group, each of its phones does the step. Without another key, all do it at once:
+If a step is for many, all do it at once. One of these keys changes that:
 
 | Key | Says |
 |---|---|
-| `gap` | They do it one after the other, in the order of their numbers, with this time in between |
+| `gap` | They do it one after the other, in the order of the list and their numbers, with this time in between |
 | `over` | Each does it at a random time of its own, before this much has passed. The seed decides |
+| `stages` | They do it in parts, such as a few first and then the others |
 
-`gap` and `over` exclude each other, and the last phone has to be done before the end of the run. If the phones
-[misbehave](#misbehaving-phones) again and again with `every`, neither `over` nor the whole queue of `gap` may take longer
-than that, so that rounds do not overlap.
+```yaml
+timeline:
+  leave:
+    at: 40min
+    who: fans
+    do: deregister
+    stages: [{share: "10%"}, {share: "50%", wait: 2min, over: 1min}, {share: "100%", wait: 2min, gap: 100ms}]
+```
+
+| Key of a stage | Says |
+|---|---|
+| `share` or `count` | How many have done it after this stage, so it has to be more than in the one before. All stages of a step use the same key. If the last one does not reach everybody, the others never do it |
+| `wait` | How long after the stage before this one begins. Required except for the first. The stage before has to be over by then. With a `share` and a `gap`, only its likely length counts, so a long queue can go on into the next stage |
+| `gap` or `over` | How this stage spreads. If absent, all of it at once |
+
+The last one has to be done before the end of the run.
+
+### Steps that repeat
+
+With `every`, the whole step happens again after this time: `every: 15min`. `times` says how often it happens in all,
+and without it, it repeats until the run ends. Each round is for the same ones, and with `over`, each has a new random
+time in it. The end of the run can cut the last round short.
+
+- `over`, `for` and the whole queue of a `gap` have to fit into `every`, so that one round is over before the next.
+  If only the run decides who is in the queue, as with `at_gnb`, nobody checks that, and rounds can overlap.
+- Links, `withdraw_slice` and `change_policy` need `for` too, because otherwise nothing would end between two rounds.
+- `stages` and `every` exclude each other.
+- A phone that [misbehaves](#misbehaving-phones) is told so once, and then does its rounds by itself.
 
 ### Misbehaving phones
 
@@ -373,6 +618,7 @@ A phone can also do what no honest one does. Try
 | `flood` | requests to be registered, each on a new connection, without ever answering |
 | `malformed` | messages with random damage or of random octets, most of them with valid protection (but then never a request to leave), and such packets if it has a data session |
 | `wrong_keys` | messages that make sense, but are protected with keys that the core does not have |
+| `take_over` | claims that it comes from another gNB, to get the connection of a phone that is [handed over](#movement) at this moment. It tries every identity that the gNB can have given such a phone, but does not have its key |
 
 | Key | Says | If absent |
 |---|---|---|
@@ -385,6 +631,11 @@ timeline:
   break: {at: 5s, who: phone-1, do: malformed, every: 20ms, times: 500}
   join-again: {at: 20s, who: phone-1, do: register}
 ```
+
+Without faults, messages take no time, so a phone that is handed over arrives in the same instant in which the gNB
+expects it. For `take_over` to meet it on its way, a fault has to delay it, as in
+[`stolen-handover.yaml`](../scenarios/stolen-handover.yaml). A gNB that refuses a claim to a connection because of the
+key reports `ArrivalRefused`.
 
 A phone can misbehave at any time, also before it registers. It stops early when it has to
 `register`, `deregister` or `switch_off`, or misbehave in another way. If it sent
@@ -475,6 +726,7 @@ timeline:
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `server` | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
@@ -565,6 +817,9 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
+The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
+§6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.
+
 <a id="xn"></a>
 
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
@@ -598,7 +853,7 @@ for each phone and measurement, so choose a longer `measure_every` for many phon
 ### Traffic
 
 A phone with `traffic` sends bursts of UDP packets to a host in the data network, through the
-gNB and the UPF. For each burst, the host can send one back. Try
+gNB and its UPF. The key `server` of the group says to [which one](#upfs-and-servers). For each burst, the host can send one back. Try
 [`traffic.yaml`](../scenarios/traffic.yaml).
 
 ```yaml
@@ -667,13 +922,13 @@ The output shows the name of the step with everything that it does. This can go 
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB, and for `disconnect` a gNB. If the
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, a UPF or a gNB, and for `disconnect` a gNB. If the
 AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
 | `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
-| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
+| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function, such as a UPF, or a server, such as `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 
 These four also have more keys of their own:
@@ -688,7 +943,8 @@ These four also have more keys of their own:
 
 A few things to know:
 
-- `change` does not work on `sbi`, because these messages have no octets yet.
+- `change` does not work on `sbi`, because these messages have no octets yet. On `radio` it changes only the messages
+  between phones and the core (NAS) and IP packets, not what a phone and a gNB say to each other.
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
@@ -703,10 +959,27 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers which slices are away. The PCF also remembers the changes and which data sessions are open. Messages that
-  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
-  connection the next time.
-
+  The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
+  which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
+  phone only learns that its gNB restarted when it uses its connection the next time.
+- The other functions notice a restart when they next hear from the restarted function, and then
+  drop everything of its former life. Until then, they still count on it:
+  - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the
+    next time it registers a session at the UDM or the PCF. The gNBs then release its old sessions. A
+    phone is not told, so `open_session` with the same number still says that the session is in use. The phone
+    learns that it is gone when it wants to use or close it, for example with a `ping`, and can then open a new one.
+    If closing it is the first that the SMF hears after its restart, the phone gets no answer until it asks again 16
+    seconds later ([#709](https://github.com/aruizrab/rusty-core/issues/709)).
+  - After a restart of the AMF, it is the next session that the AMF asks an SMF for, and the next phone
+    that it registers at the UDM or the PCF. The phones have to register again.
+  - After a restart of the UPF, it is the next session that the SMF asks it for or changes, or the next time they
+    ask each other whether they still work, which they do every 60 seconds. A restarted SMF contacts the UPF
+    at once. The phones are told that their sessions ended. The first session that a phone opens after a restart of the
+    UPF takes 5 seconds longer, because the SMF waits before it sets up a new association. If another UPF reaches the
+    gNB, that one takes the session at once. A `close_session` during these 5 seconds does nothing, because the phone
+    does not have the session yet.
+  - The UDM does not learn again who serves a phone, until the phone registers or opens a session
+    ([#686](https://github.com/aruizrab/rusty-core/issues/686)).
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or
   `change_policy` with `fault: true` gets a label, for example if the operator makes a mistake.

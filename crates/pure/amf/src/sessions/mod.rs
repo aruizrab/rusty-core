@@ -8,13 +8,14 @@ mod activation;
 pub(crate) mod contexts;
 mod downlink;
 pub(crate) mod radio;
+mod restart;
 mod uplink;
 
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer},
     sbi::{
         RequestId, namf,
-        nsmf::{self, SmContextRef, ToGnb},
+        nsmf::{self, ReleaseError, SmContextRef, ToGnb, UpdateError},
     },
 };
 use rusty_core_node::{Ctx, NodeId};
@@ -81,14 +82,22 @@ impl Amf {
             nsmf::Message::NotifySmContextStatus(request) => {
                 self.session_gone(from, &request, ctx);
             }
-            nsmf::Message::CreateSmContextResponse(response) => {
+            nsmf::Message::CreateSmContextResponse(mut response) => {
+                self.check_creation(from, &mut response, ctx);
                 self.creation_answered(from, response, ctx);
             }
             nsmf::Message::UpdateSmContextResponse(response) => {
+                if let Err(UpdateError { recovery_time, .. }) = response.result {
+                    self.check_error(from, response.id, recovery_time, ctx);
+                }
                 self.update_answered(from, response, ctx);
             }
             // The AMF has forgotten the session already.
-            nsmf::Message::ReleaseSmContextResponse(_) => {}
+            nsmf::Message::ReleaseSmContextResponse(response) => {
+                if let Err(ReleaseError { recovery_time, .. }) = response.result {
+                    self.check_error(from, response.id, recovery_time, ctx);
+                }
+            }
             nsmf::Message::CreateSmContext(_)
             | nsmf::Message::UpdateSmContext(_)
             | nsmf::Message::ReleaseSmContext(_)

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusty_core_codec::damage::damage;
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::NodeId;
 use rusty_core_scenario::{FaultInterface, MessageEffect, MessageFault, Name, Scenario, What};
 use rusty_core_sim::{Interference, RandomStream, Sending, Tampering};
 use serde::{Deserialize, Serialize};
@@ -29,14 +29,15 @@ struct OnMessages {
     interface: FaultInterface,
     from: Option<NodeId>,
     to: Option<NodeId>,
-    start: Time,
-    /// From this moment on, nothing happens any more.
-    end: Time,
+    /// Whether it strikes messages now.
+    is_on: bool,
     /// In percent.
     chance: u8,
-    /// How many messages it still lets pass before it strikes one.
+    /// How many messages it lets pass before it strikes one, and how many it can strike. Any
+    /// number if absent.
+    each_time: (u32, Option<u32>),
+    /// What is left of that.
     skip: u32,
-    /// How many messages it can still strike. Any number if absent.
     left: Option<u32>,
     effect: Effect,
     /// Decides which messages it strikes.
@@ -55,28 +56,53 @@ enum Effect {
 }
 
 impl Faults {
-    /// Prepares the steps of a scenario that strike messages.
+    /// Prepares the steps of a scenario that strike messages. The first step has the number
+    /// `first`.
     ///
     /// # Errors
     ///
     /// If a name belongs to no node.
     pub(crate) fn new(
         scenario: &Scenario,
+        first: u32,
         find: impl Fn(&Name) -> Result<NodeId, SetupError>,
     ) -> Result<Self, SetupError> {
         let mut all = Vec::new();
-        for ((name, step), number) in scenario.timeline.iter().zip(0..) {
+        for ((name, step), number) in scenario.timeline.iter().zip(first..) {
             let What::Messages(fault) = &step.what else {
                 continue;
             };
-            let end = step.end().unwrap_or(scenario.stop.at);
-            let time = [step.at, end.min(scenario.stop.at)].map(|at| Time::ZERO.after(at));
             let ends = [&fault.from, &fault.to];
             let [from, to] = ends.map(|end| end.as_ref().map(&find).transpose());
             let random = random_streams(scenario.seed, name);
-            all.push(OnMessages::new(fault, number, time, [from?, to?], random));
+            all.push(OnMessages::new(fault, number, [from?, to?], random));
         }
         Ok(Self(all))
+    }
+
+    /// Adds those of steps that are added while the run goes on.
+    pub(crate) fn add(&mut self, new: Self) {
+        self.0.extend(new.0);
+    }
+
+    /// The step with this number begins or repeats.
+    pub(crate) fn start(&mut self, number: u32) {
+        if let Some(fault) = self.of_step(number) {
+            fault.is_on = true;
+            (fault.skip, fault.left) = fault.each_time;
+        }
+    }
+
+    /// The step is undone.
+    pub(crate) fn stop(&mut self, number: u32) {
+        if let Some(fault) = self.of_step(number) {
+            fault.is_on = false;
+        }
+    }
+
+    fn of_step(&mut self, number: u32) -> Option<&mut OnMessages> {
+        let mut faults = self.0.iter_mut();
+        faults.find(|fault| fault.number == number)
     }
 
     /// What happens to this message.
@@ -116,7 +142,6 @@ impl OnMessages {
     fn new(
         fault: &MessageFault,
         number: u32,
-        [start, end]: [Time; 2],
         [from, to]: [Option<NodeId>; 2],
         [chances, content]: [RandomStream; 2],
     ) -> Self {
@@ -125,11 +150,11 @@ impl OnMessages {
             interface: fault.interface,
             from,
             to,
-            start,
-            end,
+            is_on: false,
             chance: fault.chance,
-            skip: fault.skip.unwrap_or(0),
-            left: fault.count,
+            each_time: (fault.skip.unwrap_or(0), fault.count),
+            skip: 0,
+            left: None,
             effect: match fault.effect {
                 MessageEffect::Drop => Effect::Drop,
                 MessageEffect::Delay(by) => Effect::Delay(by),
@@ -146,7 +171,7 @@ impl OnMessages {
     /// that fault would change which messages this one strikes later.
     fn strikes(&mut self, sending: &Sending<'_, Message>) -> bool {
         let is = |wanted: Option<NodeId>, node| wanted.is_none_or(|wanted| wanted == node);
-        let strikes = (self.start..self.end).contains(&sending.now)
+        let strikes = self.is_on
             && self.left != Some(0)
             && is(self.from, sending.from)
             && is(self.to, sending.to)
@@ -185,7 +210,10 @@ impl OnMessages {
 /// a phone that listens, because no network carries them.
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_)) => return None,
+        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_))
+        // No node sends these.
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_) => return None,
         Message::Uplink(_) | Message::Downlink(_) => FaultInterface::Radio,
         Message::N2(_) => FaultInterface::N2,
         Message::N3(_) => FaultInterface::N3,
@@ -204,7 +232,8 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => {
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => {
             return None;
         }
     })
@@ -224,21 +253,25 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
         Message::Uplink(
             Uplink::HearsBetter(_)
-            | Uplink::Arrive(_)
+            | Uplink::Arrive { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release,
         )
         | Message::Downlink(
-            Downlink::Reject
+            Downlink::Reject { .. }
             | Downlink::SessionReady { .. }
+            | Downlink::SessionReleased { .. }
             | Downlink::HandOver { .. }
+            | Downlink::NewKey(_)
             | Downlink::Arrived
             | Downlink::Page(_)
             | Downlink::Release
             | Downlink::NoConnection,
         )
         | Message::N2Lost
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Neir(_)
@@ -250,6 +283,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }

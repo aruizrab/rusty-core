@@ -7,5 +7,6 @@ cd "$(dirname "$0")/.."
 
 git checkout --quiet --detach
 scripts/prepare-release.sh "$1" "$(date --utc +%F)"
+git add skills/rusty-core # Files can be new.
 git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
   commit --quiet --all --message "chore: release $1"

@@ -84,7 +84,7 @@ impl Burst {
         let (count, stands_for) = if real {
             (self.packets, None)
         } else {
-            (1, Some(self.amount()))
+            (1, Some(self.amount().into()))
         };
         (0..count).map(move |_| {
             let octets = first.encode(self.octets);
@@ -218,7 +218,7 @@ mod tests {
         let example: Vec<_> = burst.send(asking(), false).collect();
         let expected = IpPacket {
             octets: real[0].octets.clone(),
-            stands_for: Some(amount),
+            stands_for: Some(amount.into()),
         };
         assert_eq!(example, [expected]);
     }

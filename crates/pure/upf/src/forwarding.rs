@@ -10,7 +10,7 @@ use rusty_core_codec::{
         ApplyAction, CreatePdr, Direction, ForwardingParameters, LocalTunnel, NetworkInstance,
         OuterHeaderCreation, Pdi, PhoneTraffic, Seid, SourceInterface, Tunnel,
     },
-    traffic::{Amount, IpPacket, Ipv4Header, TunnelDatagram},
+    traffic::{Amount, Example, IpPacket, Ipv4Header, TunnelDatagram, amount_of},
 };
 use rusty_core_node::{Ctx, NodeId};
 use rusty_core_types::{Qfi, Teid};
@@ -47,7 +47,7 @@ pub(crate) enum Decision<'a> {
 /// A user packet, or the example for several.
 pub(crate) struct UserPacket<'a> {
     pub(crate) octets: &'a [u8],
-    pub(crate) stands_for: Option<Amount>,
+    pub(crate) stands_for: Option<Example>,
 }
 
 impl<'a> From<&'a IpPacket> for UserPacket<'a> {
@@ -61,10 +61,7 @@ impl<'a> From<&'a IpPacket> for UserPacket<'a> {
 
 impl UserPacket<'_> {
     pub(crate) fn amount(&self) -> Amount {
-        self.stands_for.unwrap_or(Amount {
-            packets: 1,
-            octets: self.octets.len() as u64,
-        })
+        amount_of(self.stands_for, self.octets.len())
     }
 }
 
@@ -336,7 +333,8 @@ impl Upf {
         packet: &IpPacket,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(network) = self.config.data_networks.get(&from).cloned() else {
+        let network = self.config.data_networks.get(&from);
+        let Some(network) = network.map(|network| network.name.clone()) else {
             ctx.emit(|| Event::Ignored);
             return;
         };
@@ -433,7 +431,8 @@ impl Upf {
                 (gnb, Message::N3(datagram))
             } else {
                 let octets = packet.octets.to_vec();
-                let network = self.data_network(orders.forwarding.network.as_ref());
+                let network = orders.forwarding.network.as_ref();
+                let network = self.data_network(network, packet.octets);
                 (network, Message::N6(IpPacket { octets, stands_for }))
             };
         ctx.send(to.ok_or(DropReason::NoRoute)?, message);
@@ -457,12 +456,25 @@ impl Upf {
         send_about_tunnels(gnb, &marker, ctx);
     }
 
-    /// The data network with this name, or the only one.
-    fn data_network(&self, name: Option<&NetworkInstance>) -> Option<NodeId> {
-        let mut networks = self.config.data_networks.iter();
-        let (node, _) = networks.find(|(_, network)| name.is_none_or(|name| *network == name))?;
-        let is_clear = name.is_some() || networks.next().is_none();
-        is_clear.then_some(*node)
+    /// Where in the data network with this name, or in the only one, the receiver of a packet is.
+    fn data_network(&self, name: Option<&NetworkInstance>, octets: &[u8]) -> Option<NodeId> {
+        let networks = &self.config.data_networks;
+        let first = networks.values().next().map(|network| &network.name);
+        let only = first.filter(|first| networks.values().all(|network| network.name == **first));
+        let name = name.or(only)?;
+        let parts = || networks.iter().filter(|(_, network)| network.name == *name);
+        let own = || {
+            let receiver = Ipv4Header::decode(octets)?.destination;
+            parts().find(|(_, part)| {
+                let hosts = part.hosts.as_ref();
+                hosts.is_some_and(|hosts| hosts.contains(&receiver))
+            })
+        };
+        // Most networks have only one part, and then nobody has to look at the packet.
+        let has_hosts = parts().any(|(_, part)| part.hosts.is_some());
+        let own = has_hosts.then(own).flatten();
+        let part = own.or_else(|| parts().find(|(_, part)| part.hosts.is_none()));
+        part.map(|(node, _)| *node)
     }
 
     pub(crate) fn drop(
