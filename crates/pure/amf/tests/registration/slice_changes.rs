@@ -22,7 +22,7 @@ use crate::{
     },
     deregistration,
     handover::{answer_all, arrived, commanded, prepare, updates},
-    network::{self, *},
+    network::*,
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
     service,
@@ -359,7 +359,7 @@ fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
         // Its old connection, if it still has one.
         let is_release = |sent: &_| matches!(sent, ngap::Message::UeContextReleaseCommand(_));
         log.n2.retain(|sent| !is_release(sent));
-        phone = network::phone(NasAlgorithm::Aes);
+        phone = crate::network::phone(NasAlgorithm::Aes);
         phone.open(log.nas()).unwrap();
         let asked = network.ask_for(&mut phone, &[asks]);
         let log = network.select(&asked, Ok(selected(&[asks])));
