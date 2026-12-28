@@ -63,7 +63,7 @@ for those who work on Rusty Core. This downloads and runs a program that is not 
 | Codex 0.180.0 | Tried | Not tried |
 | Gemini CLI 0.74.1 | Tried | Not tried |
 | Kiro | Only read in its documentation | Not tried |
-| `skills` 1.12.2 | Tried with a local copy for all four, not with a download from GitHub | |
+| `skills` 1.12.2 | Tried from a local folder, for all four. Not with a download from GitHub | |
 
 This was on 28 December 2026.
 
@@ -75,7 +75,21 @@ update the program, replace the folder too.
 
 ## Does it help?
 
-RESULTS
+Yes: agents get to the answer sooner. The answers were about as good without it, so do not expect a different quality.
+
+On 28 December 2026, we gave fresh agents the tasks in [`skills/evals`](../skills/evals), each once with the skill and once without:
+
+| Model | Tasks | Checks passed, with and without | Time | Tokens |
+|---|---|---|---|---|
+| Claude Sonnet 5.6 | All four | 16 and 16 of 17 | 6 instead of 13 minutes | 334,000 instead of 373,000 |
+| Claude Haiku 5.5, after improving the skill | Three, without the installation | 12 and 12 of 13 | 6 instead of 22 minutes | 276,000 instead of 432,000 |
+
+- **Most of the time is saved where Rusty Core cannot do something.** With the skill, an agent reads that nobody enforces rates. Without it, both
+  models built and ran experiments to find out.
+- **Without the skill, the smaller model also said two wrong things** that no check looks for: that phones with a late data session had lost it, and
+  that phones which had nothing to send may be stuck because of a bug.
+- **What this does not show:** each task ran only once in each way, the skill's author wrote the tasks and the checks and graded the answers, and only Claude
+  models took part. Agents without the skill could read the schema and the help of the program.
 
 ## Is it safe?
 

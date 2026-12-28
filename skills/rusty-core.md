@@ -29,15 +29,16 @@ rusty-core --version    # rusty-core {version}+<commit>. It may also be ./rusty-
 
 If the part before the `+` is not `{version}`, the references can be wrong about formats, options and columns, because all of
 them change between versions until 1.0. Tell the user. Then use what fits the installed program: `rusty-core --help`,
-`rusty-core schema`, the errors of `rusty-core validate`, and the `docs/` of its own version. Each release archive has the
-skill for its version in `skills/`, and in a clone, `docs/` fits what was built from it. Replace the
+`rusty-core schema`, the errors of `rusty-core validate`, and the `docs/` of its own version. Each release archive after
+v0.2.0 has the skill for its version in `skills/`, and in a clone, `docs/` fits what was built from it. Replace the
 program or this skill only if the user agrees.
 
 If it is not installed, take the first of these that works here:
 
 1. **Release archive**, for Linux on x86-64 and ARM64, from <https://github.com/aruizrab/rusty-core/releases/tag/v{version}>.
    Verify it with `gh attestation verify`, as "Download and verify" in `references/README.md` shows, **before** you run it.
-   `SHA256SUMS` finds a broken download, but does not prove who made the file. If you cannot verify it, say so and let the user decide.
+   `SHA256SUMS` finds a broken download, but does not prove who made the file. If that fails or a
+   network blocks it, say so and let the user decide. Do not work around it silently.
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
 3. **From source**, on other systems too: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
@@ -82,6 +83,10 @@ stop:
 
 - Only `radio`, `groups` and `faults` can be left out. Without single phones, write `phones: {}` and `timeline: []`.
 - `faults` and `groups` are maps of names, not lists. The timeline cannot name phones of a group: for one, use `phones`.
+- **`validate` checks the file, not whether the core can do it.** For example, `session_type: ipv6` is valid, but the core refuses such
+  sessions, and `ipv4v6` gives an IPv4 session with exit code 0. Limits of rates are known to the nodes, but nothing enforces them.
+- Phones of a group register once and open their data session once. If they lose the session, for example because the AMF restarts, they
+  do not open it again, and their traffic stops. For more than that, use `phones` with steps in the `timeline`.
 - Leave time between steps that depend on each other, and before `stop`. Then late answers and retries still fit in.
 - Quote identifiers of digits only, such as `"000001"`.
 - Before you promise something, search `references/docs/scenarios.md` for it. If it is not there, this version cannot do it. Say so,
@@ -91,14 +96,14 @@ stop:
 
 ```sh
 rusty-core validate my.yaml                          # Prints a hash, or each problem with its line and column.
-rusty-core sim my.yaml runs/first >first.log; echo "exit $?"; tail -n 3 first.log
+rusty-core sim my.yaml runs/first >first.log; echo "exit $?"; tail -n 3 first.log | cut -c 1-600
 rusty-core batch --seeds 1-20 --record runs/many my.yaml
 ```
 
 - `sim` prints a line for each message. With many phones, that is too much to read, so send it to a file.
 - **Exit code 0 is not the whole answer.** Without faults, 1 means that a phone or gNB did not get what it should. With
   `faults`, a run exits with 0 whatever happens, and its last lines say what would be wrong without them. Read these lines, and
-  report them.
+  report them. The line can be long, because it names each phone.
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.
 - For more than about 10,000 phones or much traffic, look at `references/docs/performance.md` first.
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.
@@ -123,6 +128,13 @@ WITH RECURSIVE why AS (
   SELECT * FROM 'runs/first/events.parquet' WHERE id = 100
   UNION ALL SELECT e.* FROM 'runs/first/events.parquet' e JOIN why ON e.id = why.cause)
 SELECT id, time_ns / 1e9 AS seconds, node, kind, peer, name, data FROM why ORDER BY id;
+-- Which phones the faults struck. A row on N2, N4 or between core functions does not name its phone, but one of its causes does.
+WITH RECURSIVE events AS (FROM 'runs/first/events.parquet'), back AS (
+  SELECT id AS fault, data->>'fault' AS name, cause, node, peer FROM events WHERE kind = 'fault'
+  UNION ALL SELECT back.fault, back.name, e.cause, e.node, e.peer FROM events e JOIN back ON e.id = back.cause)
+SELECT name, phone, count(DISTINCT fault) AS struck
+FROM (SELECT *, unnest([node, peer]) AS phone FROM back) WHERE phone SIMILAR TO '(phone|meters)-[0-9]+' -- Your names.
+GROUP BY ALL ORDER BY ALL;
 ```
 
 If there is no DuckDB and nothing may be installed, add `tables: [jsonl]` to `capture`, run again, and read `events.jsonl` with
@@ -131,6 +143,8 @@ Python or `jq`.
 - **Time is virtual.** Messages take no time unless a fault delays them, so a duration of 0 is right and not a bug.
 - **A label misses some effects.** A dropped message has no followers. To find all effects, run the same scenario and seed without
   the fault and compare. See "Labels" in `references/docs/datasets.md`.
+- **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The last line
+  of `sim` and the reports of phones say what the phones think. The measurement `RM.RegisteredSubNbrMax` says what the AMF knows. Say which one you mean.
 - One message has several rows: `sent`, `received`, and `fault` if one struck it. Count only one `kind`.
 - Names of events can change with each version, so look at which ones there are before you filter by one.
 - Measurements such as registered phones over time are rows with `kind = 'measured'`, named as in 3GPP TS 28.552.
