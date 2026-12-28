@@ -12,6 +12,7 @@ import {
 import { members } from "../run/json.ts";
 import { LiveSource } from "../run/live.ts";
 import { load, open } from "../run/load.ts";
+import type { Row } from "../run/run.ts";
 import type { Transport } from "./client.ts";
 import { Live } from "./live.ts";
 
@@ -101,6 +102,11 @@ class Example implements Transport {
   close() {}
 }
 
+const none = {
+  ...{ cause: undefined, label: undefined, peer: undefined, interface: undefined, name: undefined },
+  ...{ timer: undefined, expiresNs: undefined, octets: undefined, data: undefined },
+};
+
 describe("a live run", () => {
   test("becomes the same run as its recording, piece by piece", async () => {
     const source = new LiveSource();
@@ -127,6 +133,49 @@ describe("a live run", () => {
       assert.deepEqual(await source.content(own), await opened.source.content(other));
     }
     live.close();
+  });
+
+  test("keeps every octet and digit of many events, and what an event does not have", async () => {
+    const source = new LiveSource();
+    const large = 2n ** 64n - 1n;
+    const all = Array.from({ length: 40_000 }, (_, at) => ({
+      ...{ id: BigInt(at), timeNs: BigInt(at), node: `node-${at % 7}`, kind: "sent" },
+      ...(at % 2 && { cause: BigInt(at - 1), peer: "", interface: "n2", octets: new Uint8Array(at % 300).fill(at) }),
+      ...(at % 3 && {
+        label: 0n,
+        timer: large,
+        expiresNs: large - BigInt(at),
+        name: `Name ${at}`,
+        data: `{"é":${at}}`,
+      }),
+    }));
+    for (let from = 0; from < all.length; from += 700) {
+      const some = { events: all.slice(from, from + 700), cursor: BigInt(from) };
+      source.append(toBinary(StreamEventsResponseSchema, create(StreamEventsResponseSchema, some)));
+    }
+    assert.deepEqual([source.events, source.end], [40_000, 39_999]);
+    const places = all.map((_, at) => at);
+    const [octets, data] = [await source.octets(places), await source.data(places)];
+    const rows: Row[] = [];
+    await source.read({ from: 0, to: 1e9 }, { before() {}, add: (row) => rows.push(row) > 0 }, () => {});
+    for (const [at, { id, timeNs, node, kind, ...event }] of all.entries()) {
+      const { cause, label, peer, interface: on, name, timer, expiresNs } = { ...none, ...event };
+      const small = (value: bigint | undefined) => (value === undefined ? value : Number(value));
+      const numbers = { id: at, time: at, cause: small(cause), label: small(label) };
+      assert.deepEqual(rows[at], { ...numbers, node, kind, peer, interface: on, name, place: at });
+      assert.deepEqual([octets[at], data[at]], [event.octets, event.data]);
+      const content = await source.content(at);
+      assert.deepEqual(
+        [content.id, content.cause, content.label],
+        [id, cause, label].map((one) => one?.toString()),
+      );
+      assert.deepEqual(
+        [content.timer, content.expires],
+        [timer, expiresNs].map((one) => one?.toString()),
+      );
+      assert.deepEqual([content.octets, content.data], [event.octets, event.data]);
+    }
+    await assert.rejects(source.content(40_000), /no such event/);
   });
 
   test("does not take a message for lost that is still on its way", async () => {
