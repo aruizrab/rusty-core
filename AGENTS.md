@@ -14,6 +14,9 @@ access to your conversation must be able to continue from the issue alone.
   comment with your approach. If no issue exists, create one.
 - Comment when the plan changes, when you are blocked, and before you stop with
   work unfinished. Push the branch first.
+- [Nothing may exist only elsewhere](docs/tracking.md#nothing-only-elsewhere): no code, decision, order or lesson only in
+  your session, notes or files. Nothing personal about the maintainer goes here.
+- Read [docs/working.md](docs/working.md) before you change the core. It lists the traps.
 - Use what you built before you call it done, and have a fresh agent try to break it, as
   [docs/trying.md](docs/trying.md) says. Passing tests are not enough.
 - Get every pull request reviewed by a fresh agent on the model that

@@ -56,6 +56,23 @@ mechanical parts:
 
 It cannot do this for pull requests from forks, so a maintainer does.
 
+## Nothing only elsewhere
+
+Whoever has only this repository must be able to take up the work. So nothing that this needs may stay in a session, on a
+machine, or in the notes or files of an agent:
+
+- **Code:** push it before you stop, also unfinished. If your pull request is on the branch, or the work waits for
+  another one, use a branch of its own without a pull request, which starts no checks. A comment on the issue names the
+  branch, what it stands on, which commits belong to the issue, and what is missing.
+- **Order:** when several pull requests are ready, [#938](https://github.com/aruizrab/rusty-core/issues/938) says which one lands next.
+- **Decisions of the maintainer** that were made elsewhere: write on the issue what was decided and when. Where
+  [GOVERNANCE.md](../GOVERNANCE.md#merging) wants their own comment, ask for it.
+- **What you learned:** put it where the next one will look. That is the document about the topic, a comment in the code, or
+  [Working on the core](working.md) for traps. Measurements and sources for open work go on its issue.
+
+The other way round, this repository is public. Never write personal things about the maintainer here, such as whom they work with
+or why they need something, and no links to private chats or files. If you are not sure, leave it out and ask them.
+
 ## Comments
 
 Labels say what the state is; comments say why. Comment on the issue when you:
