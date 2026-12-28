@@ -113,7 +113,10 @@ folder=skills/rusty-core
 version=$(sed -nE 's/^  version: "(.*)"$/\1/p' "$folder/SKILL.md" 2>/dev/null || true)
 [[ -n $version ]] || version=$(sed -nE 's/^version = "(.*)"$/\1/p' Cargo.toml)
 tag=refs/tags/v$version
-git rev-parse --verify --quiet "$tag" >/dev/null || git fetch --quiet --depth 1 origin "$tag:$tag" 2>/dev/null || true
+# CI has only the last commit. A clone with the whole history has to keep it.
+depth=()
+[[ $(git rev-parse --is-shallow-repository) == false ]] || depth=(--depth 1)
+git rev-parse --verify --quiet "$tag" >/dev/null || git fetch --quiet "${depth[@]}" origin "$tag:$tag" 2>/dev/null || true
 [[ -z $(git status --porcelain --ignored -- "$folder") ]] || fail "$folder has changes that are not committed"
 published=$(git rev-parse --verify --quiet "HEAD:$folder" || true)
 if git rev-parse --verify --quiet "$tag" >/dev/null; then
