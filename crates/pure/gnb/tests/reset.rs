@@ -198,7 +198,7 @@ fn sets_up_again_after_it_lost_the_amf() {
     assert_eq!(bench.send(AMF, Message::N2Lost), expected);
     assert!(!bench.gnb().is_ready());
     let did = bench.phone(PHONE, connect());
-    assert_eq!(did[0], Did::ToPhone(PHONE, Downlink::Reject));
+    assert_eq!(did[0], Did::ToPhone(PHONE, Downlink::Reject { wait: None }));
 
     // Losing it once more does not start a second attempt.
     let did = bench.send(AMF, Message::N2Lost);

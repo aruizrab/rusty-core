@@ -49,6 +49,9 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
+  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
+  `Unreadable`.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.
@@ -75,6 +78,9 @@ says how a new section is made.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
+- The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
+  So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
+  minutes. A scenario with such faults gives another run.
 
 ## [0.3.0] - 2026-12-28
 

@@ -367,7 +367,10 @@ fn a_phone_registers_before_the_nssf_knows_its_area() {
         let asked = network.ask_for(&mut phone, &["2", "3", "9"]);
         let mut expected = vec![refused("9", SliceRefusal::NotInNetwork)];
         if is_answered {
-            let log = network.wait(REPORT_TIMEOUT);
+            let mut log = network.wait(REPORT_TIMEOUT);
+            // The question about the phone is repeated too. What counts is whether the NSSF knew
+            // the area when it was asked for the first time, because this may be that answer.
+            assert_eq!(log.nssf.pop(), asked.nssf.last().cloned());
             answer(&mut network, &log, there(&[(1, &["1", "2"])]));
             expected.insert(0, refused("3", SliceRefusal::NotInArea));
         }
