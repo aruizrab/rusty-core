@@ -136,7 +136,7 @@ A run can also start with an empty network and no fixed end, recorded or not, an
 
 The console, the command line and agents control the command `run` with the same actions as a simulated network. Its phones and gNBs belong to other programs, or are real. So the core can send a phone away, fail or change its policy, but nobody can add a phone or move it from here.
 
-The network itself cannot be paused, saved or forked, because what is outside goes on. What was recorded can be: the view pauses, goes back to where the recording started, and steps message by message.
+The network itself cannot be paused, saved or forked, because what is outside goes on. But the view can pause, go back and step message by message, as far back as the recording started. Without a recording, it reaches back only a little.
 
 - The control API for a core in `run`: [#559](https://github.com/aruizrab/rusty-core/issues/559)
 - Act on it, with the same actions: [#860](https://github.com/aruizrab/rusty-core/issues/860), [#633](https://github.com/aruizrab/rusty-core/issues/633)
@@ -196,7 +196,7 @@ After each dataset a program of the user can be called, for example to compress 
 
 Even ranges do not give even results. So after a batch, the results show what really happened, and Rusty Core can add runs where there is too little of something, until there is enough or a limit that the user sets is reached.
 
-A workspace is an optional folder that `rusty-core init` makes, with a place for scenarios, batches and datasets. It decides only where a dataset goes when nobody says so: there, simulations are recorded by themselves, named and numbered, and nothing is overwritten. The same scenario gives the same result anywhere, so CI and clusters need no workspace. The console and agents can use it only if whoever starts the server allows it.
+A workspace is an optional folder that `rusty-core init` makes, with a place for scenarios, batches and datasets. It decides only where a dataset goes when nobody says so: there, simulations are recorded by themselves, named and numbered, and nothing is overwritten. The same scenario gives the same result anywhere, so CI and clusters need no workspace. Through the control API, the console and agents can use it only if whoever starts the server allows it.
 
 - One file with ranges for whatever a scenario can say: [#698](https://github.com/aruizrab/rusty-core/issues/698)
 - Runs spread evenly over the ranges, each a normal scenario: [#701](https://github.com/aruizrab/rusty-core/issues/701)
@@ -537,7 +537,7 @@ it.
 |---|---|---|
 | Datasets, Modes | The same bytes every time only in `sim` | Outside programs and networks decide the timing in the other modes |
 | Datasets | A run that a person or agent steers repeats only by replaying the recorded actions | People and language models do not repeat themselves |
-| Pause and fork, Control API, Console | Pause, step, snapshot and fork only in `sim`, for now. `sim` can also play in real time ([#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)). With a core in `run`, only the view of what was recorded can pause, go back and step ([#859](https://github.com/aruizrab/rusty-core/issues/859)) | A peer outside the process keeps its own state, which cannot be saved or rewound |
+| Pause and fork, Control API, Console | Pause, step, snapshot and fork only in `sim`, for now. `sim` can also play in real time ([#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)). With a core in `run`, only the view can pause, go back and step ([#859](https://github.com/aruizrab/rusty-core/issues/859)) | A peer outside the process keeps its own state, which cannot be saved or rewound |
 | Kernel independence | No module of ours is ever needed. But where a node's kernel has no SCTP **and** the cluster forbids `NET_RAW`, outside radios cannot attach ([ADR 7](adr/0007-sctp-backends.md)) | SCTP needs the kernel or a raw socket. A relay is planned in [#189](https://github.com/aruizrab/rusty-core/issues/189) |
 | Kernel independence | On nodes where the kernel's own SCTP module is loaded, that module has to be used | It aborts every association that is not its own |
 | Real bytes, Datasets | By default, calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and the capture renders them as HTTP/2. A setting chooses real HTTP/2 there too ([#285](https://github.com/aruizrab/rusty-core/issues/285)), but the TCP and TLS connection exists only in `distributed` | Writing and parsing them inside one process costs time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |

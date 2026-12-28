@@ -9,7 +9,7 @@ principle leads to a bad result, say so in an issue instead of working around it
 Rusty Core makes simulations and datasets, and lets outside simulators connect. Training models is one use of the
 datasets, not something that it does.
 
-1. **A run must be right before it is fast.** A wrong run is worth nothing, and neither is a simulation that does not
+1. **A run must be right before it is fast.** A wrong run is worth nothing, and so is a simulation that does not
    repeat. What the core cannot do, it refuses and says so. It never pretends.
 2. **The user decides what happens in a run.** Topology, phones, timing and faults come from the scenario. What the
    core chooses by itself shows in the recording.
