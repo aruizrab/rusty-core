@@ -323,6 +323,7 @@ impl Amf {
         let handover = self.phones.handover(id);
         let target = handover.map(|handover| (handover.gnb, handover.new_id));
         let profile = self.phones.profile(id);
+        let allowed_slices = self.slices_for_next_gnb(id);
         let limit = self.limit_of(id);
         let (Some((security_context, has_new_key)), Some((gnb, new_id)), Some(profile)) =
             (key, target, profile)
@@ -342,7 +343,7 @@ impl Amf {
             has_new_key,
             nas: None,
             sessions,
-            allowed_slices: profile.registration.allowed_slices,
+            allowed_slices,
             container,
             guami: self.config.guami,
         };

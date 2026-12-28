@@ -12,8 +12,8 @@ use rusty_core_codec::{
     sbi::{
         Request, RequestId, SubscribedSlices,
         nnssf::{
-            self, AreaSlices, Error, Notify, SelectSlices, SelectedSlices, Subscribe,
-            UpdateAvailability,
+            self, AreaSlices, DeleteAvailability, Error, Notify, SelectSlices, SelectedSlices,
+            Subscribe, UpdateAvailability,
         },
     },
 };
@@ -24,9 +24,22 @@ use crate::{network::*, recovery::protected, update::changed};
 
 /// Longer than the AMF waits for another function.
 const FOREVER: Duration = Duration::from_secs(120);
+/// How long the NSSF may take to answer about all areas, and how long the AMF then waits.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(2);
+const REPORT_PAUSE: Duration = Duration::from_secs(30);
 
 pub(crate) fn network() -> Network {
     Network::with_nssf(NasAlgorithm::Aes, None, Some(NSSF))
+}
+
+/// The NSSF has answered what the AMF said about all areas. All slices are there.
+pub(crate) fn settled() -> Network {
+    let mut network = network();
+    let log = network.n2(setup(1, "999-70"));
+    let all = reported(&log).operation.supported.clone();
+    let log = answer(&mut network, &log, all.clone());
+    answer(&mut network, &log, all);
+    network
 }
 
 fn own_set() -> AmfSet {
@@ -62,8 +75,13 @@ impl Network {
 
     /// The NSSF says on its own what there is now.
     pub(crate) fn notify(&mut self, authorized: Vec<AreaSlices>) -> Log {
+        self.notify_with(3, authorized)
+    }
+
+    /// The same, with the number of the notice.
+    fn notify_with(&mut self, number: u64, authorized: Vec<AreaSlices>) -> Log {
         let operation = Notify { authorized };
-        let id = RequestId(3);
+        let id = RequestId(number);
         let mut log = self.nssf_says(nnssf::Message::Notify(Request { id, operation }));
         let answers = core::mem::take(&mut log.nssf);
         let [nnssf::Message::NotifyResponse(response)] = &answers[..] else {
@@ -100,14 +118,42 @@ fn question(asked: &Log) -> &Request<SelectSlices> {
 }
 
 /// What the AMF says about itself once a gNB is there.
-pub(crate) fn reported(log: &Log) -> (&Request<UpdateAvailability>, &Request<Subscribe>) {
+pub(crate) fn reported(log: &Log) -> &Request<UpdateAvailability> {
     match &log.nssf[..] {
-        [
-            nnssf::Message::UpdateAvailability(update),
-            nnssf::Message::Subscribe(subscribe),
-        ] => (update, subscribe),
+        [nnssf::Message::UpdateAvailability(update)] => update,
         other => panic!("unexpected {other:?}"),
     }
+}
+
+fn subscribed(log: &Log) -> &Request<Subscribe> {
+    match &log.nssf[..] {
+        [nnssf::Message::Subscribe(subscribe)] => subscribe,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn deleted(log: &Log) -> &Request<DeleteAvailability> {
+    match &log.nssf[..] {
+        [nnssf::Message::DeleteAvailability(delete)] => delete,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// The NSSF answers what the AMF said with these slices.
+pub(crate) fn answer(network: &mut Network, log: &Log, slices: Vec<AreaSlices>) -> Log {
+    let answer = match &log.nssf[..] {
+        [nnssf::Message::UpdateAvailability(update)] => {
+            nnssf::Message::UpdateAvailabilityResponse(update.respond(Ok(slices)))
+        }
+        [nnssf::Message::Subscribe(subscribe)] => {
+            nnssf::Message::SubscribeResponse(subscribe.respond(Ok(slices)))
+        }
+        [nnssf::Message::DeleteAvailability(delete)] => {
+            nnssf::Message::DeleteAvailabilityResponse(delete.respond(Ok(())))
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+    network.nssf_says(answer)
 }
 
 /// A gNB that also has slice 9, which the AMF does not have, and that alone in area 3.
@@ -125,12 +171,14 @@ fn gnb() -> NgSetupRequest {
 fn says_which_slices_there_are() {
     let mut network = network();
     let log = network.n2(gnb());
-    let (update, subscribe) = reported(&log);
+    let update = reported(&log);
     assert_eq!(update.operation.amf_set, own_set());
     // The other gNB has the first two areas too.
     let everywhere = there(&[(1, &["1", "2", "3"]), (2, &["2"])]);
-    assert_eq!(update.operation.supported, everywhere);
+    assert_eq!(update.operation.supported, everywhere.clone());
     let areas = [location(1).tai, location(2).tai];
+    let next = answer(&mut network, &log, everywhere);
+    let subscribe = subscribed(&next);
     assert_eq!(subscribe.operation.areas, areas);
     assert_ne!(update.id, subscribe.id);
 
@@ -140,8 +188,11 @@ fn says_which_slices_there_are() {
     // There is nothing to say about gNBs whose slices the AMF does not have.
     let mut useless = gnb();
     useless.tracking_areas.drain(..2);
-    network.n2_from(OTHER_GNB, useless.clone());
-    assert_eq!(network.n2(useless).nssf, []);
+    let log = network.n2_from(OTHER_GNB, useless);
+    assert_eq!(
+        reported(&log).operation.supported,
+        there(&[(1, &["1", "2", "3"]), (2, &["2"])])
+    );
 }
 
 #[test]
@@ -347,17 +398,16 @@ fn the_slices_of_a_lost_gnb_are_gone() {
         gnb.tracking_areas[1].plmns[0].slices = slices(&["3"]);
         let log = network.n2(gnb);
         let both = there(&[(1, &["1", "2", "3"]), (2, &["2", "3"])]);
-        assert_eq!(reported(&log).0.operation.supported, both);
+        assert_eq!(reported(&log).operation.supported, both);
 
         let log = lose(&mut network);
         assert_eq!(network.amf().gnb(GNB), None);
-        let (update, subscribe) = reported(&log);
         let left = there(&[(1, &["1", "2", "3"]), (2, &["2"])]);
-        assert_eq!(update.operation.supported, left);
-        assert_eq!(subscribe.operation.areas.len(), 2);
+        assert_eq!(reported(&log).operation.supported, left);
 
         assert_eq!(lose(&mut network).nssf, [], "it is gone already");
-        network.send(OTHER_GNB, Sent::N2Lost).assert_silent();
+        // There is none left now.
+        deleted(&network.send(OTHER_GNB, Sent::N2Lost));
     }
 }
 
@@ -366,23 +416,151 @@ fn only_the_last_answer_about_all_areas_counts() {
     let mut network = network();
     let first = network.n2(setup(1, "999-70"));
     let second = network.n2(gnb());
-    let ((old_update, old_subscribe), (update, subscribe)) = (reported(&first), reported(&second));
     let (all, some) = (there(&[(1, &["1"])]), there(&[(1, &["3"])]));
 
-    let late = nnssf::Message::UpdateAvailabilityResponse(old_update.respond(Ok(all.clone())));
-    assert_eq!(network.nssf_says(late).reported, []);
-    let late = nnssf::Message::SubscribeResponse(old_subscribe.respond(Ok(all.clone())));
-    assert_eq!(network.nssf_says(late).reported, []);
+    let log = answer(&mut network, &first, some.clone());
+    assert_eq!((&log.nssf[..], &log.reported[..]), (&[][..], &[][..]));
+    let subscribe = answer(&mut network, &second, all.clone());
+    assert_eq!(subscribe.reported, [Event::SlicesAvailable(all.clone())]);
+    let log = answer(&mut network, &second, some.clone());
+    assert_eq!((&log.nssf[..], &log.reported[..]), (&[][..], &[][..]));
 
-    let answer = nnssf::Message::UpdateAvailabilityResponse(update.respond(Ok(all.clone())));
-    let expected = [Event::SlicesAvailable(all)];
-    assert_eq!(network.nssf_says(answer).reported, expected);
-    let answer = nnssf::Message::SubscribeResponse(subscribe.respond(Ok(some.clone())));
-    let expected = [Event::SlicesAvailable(some)];
-    assert_eq!(network.nssf_says(answer).reported, expected);
-    let refusal = Err(Error::MandatoryIeIncorrect);
-    let answer = nnssf::Message::SubscribeResponse(subscribe.respond(refusal));
-    assert_eq!(network.nssf_says(answer).reported, [Event::Ignored]);
+    let log = answer(&mut network, &subscribe, some.clone());
+    assert_eq!(log.reported, [Event::SlicesAvailable(some)]);
+    // A copy of the answer, which was on its way for longer.
+    let log = answer(&mut network, &subscribe, all);
+    assert_eq!(log.reported, []);
+    network.wait(FOREVER).assert_silent();
+}
+
+/// The NSSF gets nothing that it would refuse again.
+#[test]
+fn a_refused_request_is_not_repeated() {
+    let mut network = network();
+    let first = network.n2(gnb());
+    let refused = Err(Error::SnssaiNotSupported);
+    let answer_to_report =
+        nnssf::Message::UpdateAvailabilityResponse(reported(&first).respond(refused));
+    let log = network.nssf_says(answer_to_report);
+    assert_eq!(log.reported, [Event::Ignored]);
+    log.assert_silent();
+    network.wait(FOREVER).assert_silent();
+
+    let first = network.n2(gnb());
+    let next = answer(&mut network, &first, vec![]);
+    let refused = Err(Error::MandatoryIeIncorrect);
+    let log = network.nssf_says(nnssf::Message::SubscribeResponse(
+        subscribed(&next).respond(refused),
+    ));
+    assert_eq!(log.reported, [Event::Ignored]);
+    network.wait(FOREVER).assert_silent();
+}
+
+/// The gNB at [`GNB`] is the last one with slices that the AMF has.
+fn alone() -> (Network, Log) {
+    let mut network = network();
+    network.send(OTHER_GNB, Sent::N2Lost);
+    let log = network.n2(gnb());
+    (network, log)
+}
+
+/// TS 29.531 §5.3.2.2, §5.3.2.3 and §5.3.2.6. The request or the answer is lost.
+#[test]
+fn repeats_what_the_nssf_does_not_answer() {
+    let some = there(&[(1, &["1"])]);
+    let (mut network, first) = alone();
+    let again = network.wait(REPORT_TIMEOUT);
+    assert_eq!(again.nssf, first.nssf);
+    reported(&again);
+
+    let first = answer(&mut network, &again, some.clone());
+    let again = network.wait(REPORT_TIMEOUT);
+    assert_eq!(again.nssf, first.nssf);
+    subscribed(&again);
+    answer(&mut network, &again, some);
+    network.wait(FOREVER).assert_silent();
+
+    let first = network.send(GNB, Sent::N2Lost);
+    let again = network.wait(REPORT_TIMEOUT);
+    assert_eq!(again.nssf, first.nssf);
+    deleted(&again);
+    answer(&mut network, &again, vec![]);
+    network.wait(FOREVER).assert_silent();
+}
+
+/// TS 29.500 §5.2.8 limits how often a request is repeated.
+#[test]
+fn begins_again_later_if_the_nssf_stays_silent() {
+    let (mut network, first) = alone();
+    let log = network.wait(REPORT_TIMEOUT * 5);
+    assert_eq!(log.nssf, [&first.nssf[..]; 4].concat());
+    assert_eq!(log.reported, [Event::NssfSilent]);
+    network
+        .wait(REPORT_PAUSE.saturating_sub(Duration::from_millis(1)))
+        .assert_silent();
+    let next = network.wait(Duration::from_millis(1));
+    let (old, new) = (reported(&first), reported(&next));
+    assert_eq!(old.operation.supported, new.operation.supported);
+    assert!(old.id < new.id);
+    assert!(old.operation.originated < new.operation.originated);
+    // It is repeated like the first one.
+    assert_eq!(network.wait(REPORT_TIMEOUT).nssf, next.nssf);
+}
+
+/// TS 29.531 §5.3.2.6.
+#[test]
+fn deletes_its_report_when_the_last_gnb_is_gone() {
+    let (mut network, _) = alone();
+    // The report has no answer yet, so the NSSF may have it.
+    deleted(&network.send(GNB, Sent::N2Lost));
+
+    // A gNB that comes back meanwhile counts, and the deletion is not repeated.
+    let log = network.n2(gnb());
+    reported(&log);
+    assert_eq!(network.wait(REPORT_TIMEOUT).nssf, log.nssf);
+
+    // One without any slice of the AMF is as good as none.
+    let mut useless = gnb();
+    useless.tracking_areas.drain(..2);
+    let log = network.n2(useless.clone());
+    deleted(&log);
+    answer(&mut network, &log, vec![]).assert_silent();
+    // There is nothing more to delete.
+    assert_eq!(network.n2(useless).nssf, []);
+    // This is about a gNB that is gone.
+    let log = network.notify(there(&[(1, &["1"])]));
+    assert_eq!(log.reported, []);
+}
+
+/// Nobody knows which is newer.
+#[test]
+fn asks_again_if_a_notice_crosses_an_answer() {
+    let mut network = network();
+    let (all, some) = (there(&[(1, &["1", "2"])]), there(&[(1, &["1"])]));
+    let log = network.n2(gnb());
+    network.notify(some.clone());
+    let log = answer(&mut network, &log, all.clone());
+    subscribed(&log);
+    assert_eq!(log.reported, []);
+    let old = there(&[(1, &["3"])]);
+    network.notify_with(4, some.clone());
+    let log = answer(&mut network, &log, old);
+    subscribed(&log);
+    assert_eq!(log.reported, []);
+    let log = answer(&mut network, &log, all.clone());
+    assert_eq!(log.reported, [Event::SlicesAvailable(all)]);
+    log.assert_silent();
+}
+
+#[test]
+fn an_older_notice_does_not_replace_a_newer_one() {
+    let mut network = network();
+    let (new, old) = (there(&[(1, &["1"])]), there(&[(1, &["2"])]));
+    let log = network.notify_with(6, new.clone());
+    assert_eq!(log.reported, [Event::SlicesAvailable(new)]);
+    assert_eq!(network.notify_with(5, old.clone()).reported, []);
+    let log = network.notify_with(7, old.clone());
+    assert_eq!(log.reported, [Event::SlicesAvailable(old)]);
 }
 
 #[test]
@@ -390,7 +568,8 @@ fn does_not_answer_what_only_an_nssf_can() {
     let mut network = network();
     let areas = vec![location(1).tai];
     let id = RequestId(1);
-    let operation = Subscribe { areas };
+    let originated = Duration::ZERO;
+    let operation = Subscribe { areas, originated };
     let log = network.nssf_says(nnssf::Message::Subscribe(Request { id, operation }));
     assert_eq!(log.reported, [Event::Ignored]);
     log.assert_silent();

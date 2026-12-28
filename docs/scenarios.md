@@ -306,6 +306,8 @@ another one. This is what happens to phones:
   a slice that goes away end. It does not open them again by itself. In the events of a run, this is `SlicesChanged`
   of the phone and the AMF. A slice that comes back can also end sessions: a phone that asks only for slice 2 gets its
   default slice while 2 is away, and loses that again when 2 is back.
+- If the core gets no answer from such a phone, it asks five times in 30 seconds, and then again when the phone next sends
+  something. The gNB learns the new slices together with the phone.
 - One without a connection learns it when it connects again, and one that is being handed over learns it after that.
   A handover into another tracking area can change its slices too.
 - A registered phone that loses all its slices also loses its connection. It registers again at once, and the core

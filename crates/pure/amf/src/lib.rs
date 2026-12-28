@@ -169,6 +169,14 @@
 //! [`Message::N2Lost`]. In each case the connections of these phones end. Those that are
 //! registered stay so and can come back, through any gNB.
 //!
+//! # What it tells the NSSF
+//!
+//! Each time a gNB comes or goes, the AMF reports which slices there are in each area, and then
+//! subscribes to changes. When the last gNB is gone, it has the NSSF delete the report (TS 29.531
+//! §5.3.2.6). It repeats each of these until the NSSF answers. If a change reaches a registered phone
+//! that is connected, the gNB learns the new slices with the same message. A phone that did not
+//! confirm them is told again when it next sends something.
+//!
 //! # What it leaves out
 //!
 //! - It never loses a part of its own state, so it does not start an NG Reset.
@@ -188,12 +196,6 @@
 //!   give them the cause and the location of the phone (issue #381).
 //! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
-//! - If a message between the AMF and the NSSF about which slices there are in the areas is lost, the
-//!   AMF does not ask again. Registered phones then learn nothing, and a slice can be refused for
-//!   another reason than the right one. The slices of a phone that registers still come from the NSSF.
-//! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
-//!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
-//! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.

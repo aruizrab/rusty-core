@@ -140,13 +140,32 @@ fn slices_stay_away_when_the_nssf_restarts() {
     assert_eq!(log.registered, undisturbed.registered);
 }
 
-/// The NSSF still chooses slices for an AMF whose reports got lost, but cannot say which there are.
+/// The AMF and the NSSF lose the first messages about all areas, in one direction or the other. The
+/// phones learn a little later what they would have learned, and have the same slices at the end.
 #[test]
-fn a_lost_report_ends_no_registration() {
-    let lost = "timeline:\n  lost: {at: 0s, do: drop, who: {interface: sbi, from: amf, to: nssf}, count: 3}";
-    let (log, ..) = run(&OUTAGES.replacen("timeline:", lost, 1));
-    assert_eq!((log.registered, log.rejected), (10, 0));
-    assert_eq!((log.changes, log.lost_sessions), Default::default());
+fn a_lost_report_or_answer_is_made_up_for() {
+    let final_slices = |log: &Log| -> BTreeMap<NodeId, Vec<String>> {
+        let last = |told: &Vec<Vec<String>>| told.last().unwrap().clone();
+        let changes = log.changes.iter();
+        changes.map(|(phone, told)| (*phone, last(told))).collect()
+    };
+    let (undisturbed, ..) = run(OUTAGES);
+    for (from, to) in [("amf", "nssf"), ("nssf", "amf")] {
+        for count in 1..=4 {
+            let lost = format!(
+                "timeline:\n  lost: {{at: 0s, for: 900ms, do: drop, who: {{interface: sbi, from: \
+                 {from}, to: {to}}}, count: {count}}}"
+            );
+            let (log, ..) = run(&OUTAGES.replacen("timeline:", &lost, 1));
+            assert_eq!((log.registered, log.rejected), (10, 0), "{from}, {count}");
+            assert_eq!(
+                final_slices(&log),
+                final_slices(&undisturbed),
+                "{from}, {count}"
+            );
+            assert_eq!(log.lost_sessions, undisturbed.lost_sessions);
+        }
+    }
 }
 
 /// Those that register while their only slice is away stay outside. Those that have it register

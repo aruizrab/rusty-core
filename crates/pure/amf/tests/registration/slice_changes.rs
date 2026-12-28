@@ -11,10 +11,7 @@ use rusty_core_codec::{
         SecurityContext, SliceRefusal, UlNasTransport,
     },
     ngap::{self, Cause, CauseNas},
-    sbi::{
-        nnssf,
-        nsmf::{ReleaseCause, SmContextRef},
-    },
+    sbi::nsmf::{ReleaseCause, SmContextRef},
 };
 
 use crate::{
@@ -23,18 +20,22 @@ use crate::{
         offer, releases, say, wish,
     },
     deregistration,
-    handover::{answer_all, arrived, commanded, updates},
+    handover::{answer_all, arrived, commanded, prepare, updates},
     network::*,
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
     service,
-    slice_selection::{network, refused, reported, selected, there},
+    slice_selection::{answer, network, refused, reported, selected, settled, there},
     update::changed,
 };
 
 /// A registered phone that asked for these slices and got all of them.
 fn registered(requested: &[&str]) -> (Network, SecurityContext) {
-    let (mut network, mut phone) = network().secure();
+    registered_in(settled(), requested)
+}
+
+fn registered_in(network: Network, requested: &[&str]) -> (Network, SecurityContext) {
+    let (mut network, mut phone) = network.secure();
     let asked = network.ask_for(&mut phone, requested);
     let log = network.select(&asked, Ok(selected(requested)));
     open_accept(&mut phone, &log);
@@ -154,7 +155,7 @@ fn a_phone_and_its_sessions_follow_the_slices() {
 /// The phone asks for nothing, so it gets a default slice, and nobody names slices to it.
 #[test]
 fn a_phone_that_asked_for_nothing_only_learns_what_it_has() {
-    let (mut network, mut phone) = network().secure();
+    let (mut network, mut phone) = settled().secure();
     let asked = network.ask_for(&mut phone, &[]);
     let log = network.select(&asked, Ok(selected(&["1"])));
     open_accept(&mut phone, &log);
@@ -277,10 +278,6 @@ fn asks_a_silent_phone_five_times() {
     assert_eq!(log.n2, []);
     assert_eq!(allowed(&network), slices(&["1", "2"]));
     network.wait(PHONE_TIMEOUT).assert_silent();
-    // Too late.
-    let log = confirm(&mut network, &mut phone);
-    assert_eq!(log.reported, [Event::UnexpectedNas(network.id)]);
-
     // The next change is another chance.
     let next = command(&mut phone, &only(&mut network, &["2"]));
     assert_eq!(next.allowed_slices, Some(slices(&["2"])));
@@ -339,7 +336,7 @@ fn a_phone_without_a_connection_learns_it_when_it_is_back() {
 /// While it registers, the phone was promised a slice that is gone by now.
 #[test]
 fn a_change_during_a_registration_follows_it() {
-    let (mut network, mut phone) = network().secure();
+    let (mut network, mut phone) = settled().secure();
     let asked = network.ask_for(&mut phone, &["1", "2"]);
     let log = network.select(&asked, Ok(selected(&["1", "2"])));
     open_accept(&mut phone, &log);
@@ -620,18 +617,15 @@ fn a_phone_that_comes_back_does_not_use_a_slice_that_is_away() {
 /// The NSSF says nothing about an area of which it does not know.
 #[test]
 fn a_lost_report_takes_no_slice_from_a_phone() {
-    let (mut network, mut phone) = registered(&["1", "2"]);
+    let (mut network, mut phone) = registered_in(network(), &["1", "2"]);
     let log = network.n2_from(OTHER_GNB, setup(2, "999-70"));
-    let (update, subscribe) = reported(&log);
-    let answer = nnssf::Message::SubscribeResponse(subscribe.respond(Ok(vec![])));
-    let log = network.nssf_says(answer);
-    assert_eq!((&log.n2[..], &log.reported[..]), (&[][..], &[][..]));
+    reported(&log);
     let elsewhere = there(&[(2, &["2"])]);
     assert_eq!(network.notify(elsewhere.clone()).n2, []);
 
     // If it knows the area, there really is no slice.
-    let answer = nnssf::Message::UpdateAvailabilityResponse(update.respond(Ok(elsewhere)));
-    let log = network.nssf_says(answer);
+    let subscribe = answer(&mut network, &log, elsewhere.clone());
+    let log = answer(&mut network, &subscribe, elsewhere);
     assert!(command(&mut phone, &log).register);
 }
 
@@ -776,4 +770,79 @@ fn a_change_waits_for_the_end_of_a_path_switch() {
         told,
         Ok(nas::Message::ConfigurationUpdateCommand(_))
     ));
+}
+
+/// It can answer again, so it is asked again.
+#[test]
+fn a_phone_that_did_not_answer_is_asked_again_when_it_says_something() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let first = command(&mut phone, &only(&mut network, &["1"]));
+    // While the AMF waits for the answer, nothing else makes it ask.
+    let other = |network: &mut Network, phone: &mut SecurityContext| {
+        let log = network.uplink(protected(phone, RegistrationComplete));
+        assert_eq!(log.reported, [Event::UnexpectedNas(network.id)]);
+        log
+    };
+    other(&mut network, &mut phone).assert_silent();
+    network.wait(PHONE_TIMEOUT * 5);
+
+    // Nobody knows who sent this.
+    network.uplink(vec![0; 3]).assert_silent();
+    let log = other(&mut network, &mut phone);
+    let again = command(&mut phone, &log);
+    assert_eq!(again.allowed_slices, first.allowed_slices);
+    let log = confirm(&mut network, &mut phone);
+    assert_eq!(log.reported, [changed_to(&network, &["1"])]);
+    log.assert_silent();
+    other(&mut network, &mut phone).assert_silent();
+}
+
+/// The slices that the only message to the gNB names to it (TS 38.413 §9.2.5.2).
+fn told_to_gnb(log: &Log) -> Option<Vec<rusty_core_types::Snssai>> {
+    match &log.n2[..] {
+        [ngap::Message::DownlinkNasTransport(transport)] => transport.allowed_slices.clone(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn the_gnb_learns_the_slices_with_the_phone() {
+    let (mut network, mut phone) = registered(&["1", "2"]);
+    let log = only(&mut network, &["1"]);
+    assert_eq!(told_to_gnb(&log), Some(slices(&["1"])));
+    // The first message may not have reached the gNB.
+    let copy = network.wait(PHONE_TIMEOUT);
+    assert_eq!(told_to_gnb(&copy), Some(slices(&["1"])));
+    // An answer to an update says it too.
+    let request = RegistrationRequest {
+        requested_slices: Some(slices(&["1", "2"])),
+        ..changed(&network, None)
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    assert_eq!(told_to_gnb(&log), Some(slices(&["1"])));
+    network.uplink(protected(&mut phone, RegistrationComplete));
+    // The list cannot be empty (TS 38.413 §9.3.1.31).
+    let log = only(&mut network, &["3"]);
+    assert_eq!(told_to_gnb(&log), None);
+}
+
+/// Nothing else would tell the new gNB, if the phone confirms the change there.
+#[test]
+fn the_next_gnb_learns_the_slices_that_the_phone_was_told() {
+    let (mut network, _) = movable();
+    network.notify(there(&[(1, &["1"]), (2, &["1"])]));
+    assert_eq!(allowed(&network), slices(&["1", "2"]));
+    assert_eq!(prepare(&mut network).allowed_slices, slices(&["1"]));
+
+    for (left, expected) in [(&["1"][..], &["1"][..]), (&["3"], &["1", "2"])] {
+        let (mut network, _) = movable();
+        network.notify(there(&[(1, left), (2, left)]));
+        let request = moved(&network, &[5, 6], &[]);
+        let asked = network.n2_from(OTHER_GNB, request);
+        let log = answer_all(&mut network, &asked, [done(1), done(2)]);
+        let ngap::Message::PathSwitchRequestAcknowledge(answer) = &log.n2[0] else {
+            panic!("unexpected {:?}", log.n2);
+        };
+        assert_eq!(answer.allowed_slices, slices(expected));
+    }
 }

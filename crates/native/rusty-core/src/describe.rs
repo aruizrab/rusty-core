@@ -271,6 +271,8 @@ const fn nnssf_name(message: &nnssf::Message) -> &'static str {
         }
         nnssf::Message::UpdateAvailability(_) => "report of supported slices",
         nnssf::Message::UpdateAvailabilityResponse(_) => "answer to the supported slices",
+        nnssf::Message::DeleteAvailability(_) => "withdrawal of the supported slices",
+        nnssf::Message::DeleteAvailabilityResponse(_) => "answer to the withdrawal",
         nnssf::Message::Subscribe(_) => "subscription to changes of slices",
         nnssf::Message::SubscribeResponse(_) => "answer to the subscription",
         nnssf::Message::Notify(_) => "notice that slices changed",
@@ -555,6 +557,10 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             let areas: Vec<_> = areas.collect();
             format!("learns which slices there are: {}", areas.join("; "))
         }
+        amf::Event::NssfSilent => {
+            "got no answer from the NSSF about the slices in its areas, and tries again later"
+                .to_owned()
+        }
         amf::Event::BetterServedBy { phone, set } => format!(
             "cannot pass phone {} on to AMF set {set}, which has more of its slices",
             phone.get()
@@ -702,6 +708,9 @@ fn gnb_at_amf(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
 fn nssf_event(event: &nssf::Event) -> String {
     match event {
         nssf::Event::AvailabilityUpdated(set) => format!("knows what AMF set {set} supports"),
+        nssf::Event::AvailabilityDeleted(set) => {
+            format!("forgot what AMF set {set} supports")
+        }
         nssf::Event::SliceWithdrawn { slice, areas } => {
             format!("took slice {slice} away {}", places(areas.as_ref()))
         }

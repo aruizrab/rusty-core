@@ -6,13 +6,13 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use rusty_core_codec::sbi::{
     Request, RequestId, Response, SubscribedSlices,
     nnssf::{
-        self, AreaSlices, Error, Notify, SelectSlices, SelectedSlices, Subscribe,
-        UpdateAvailability,
+        self, AreaSlices, DeleteAvailability, Error, Notify, SelectSlices, SelectedSlices,
+        Subscribe, UpdateAvailability,
     },
 };
 use rusty_core_node::{EventKind, Node, NodeId, Observer, RunEvent, Time};
@@ -127,6 +127,7 @@ impl Network {
         let operation = UpdateAvailability {
             amf_set: set,
             supported: there(areas),
+            originated: Duration::ZERO,
         };
         let update = nnssf::Message::UpdateAvailability(Request { id: ID, operation });
         let (answer, reported) = self.ask(amf, update);
@@ -140,7 +141,10 @@ impl Network {
 
     fn subscribe(&mut self, amf: NodeId, areas: &[u32]) -> Result<Vec<AreaSlices>, Error> {
         let areas = areas.iter().copied().map(tai).collect();
-        let operation = Subscribe { areas };
+        let operation = Subscribe {
+            areas,
+            originated: Duration::ZERO,
+        };
         let subscribe = nnssf::Message::Subscribe(Request { id: ID, operation });
         match self.ask(amf, subscribe).0 {
             nnssf::Message::SubscribeResponse(Response { id: ID, result }) => result,
@@ -244,6 +248,7 @@ fn a_slice_of_another_network_is_refused() {
     let operation = UpdateAvailability {
         amf_set: set(),
         supported: there(&[(1, &[1]), (2, &[1, 7])]),
+        originated: Duration::ZERO,
     };
     let message = nnssf::Message::UpdateAvailability(Request { id: ID, operation });
     let (_, reported) = network.ask(AMF, message);
@@ -391,7 +396,10 @@ fn an_area_of_another_network_is_refused() {
     assert_eq!(network.select(AMF, foreign_tai(), &[]), error);
 
     let areas = vec![foreign_tai()];
-    let operation = Subscribe { areas };
+    let operation = Subscribe {
+        areas,
+        originated: Duration::ZERO,
+    };
     let message = nnssf::Message::Subscribe(Request { id: ID, operation });
     let (_, reported) = network.ask(AMF, message);
     assert_eq!(reported, [Event::Refused(Error::MandatoryIeIncorrect)]);
@@ -401,13 +409,96 @@ fn an_area_of_another_network_is_refused() {
         slices: slices(&[1]),
     }];
     let amf_set = set();
-    let operation = UpdateAvailability { amf_set, supported };
+    let operation = UpdateAvailability {
+        amf_set,
+        supported,
+        originated: Duration::ZERO,
+    };
     let message = nnssf::Message::UpdateAvailability(Request { id: ID, operation });
     let (_, reported) = network.ask(AMF, message);
     assert_eq!(reported, [Event::Refused(Error::MandatoryIeIncorrect)]);
     // What it said before still counts.
     let log = network.withdraw(1, None);
     assert_eq!(told(&log), there(&[(1, &[2, 3])]));
+}
+
+/// When the AMF asked, and the number of its request.
+fn at<T>(second: u64, number: u64, operation: impl FnOnce(Duration) -> T) -> Request<T> {
+    Request {
+        id: RequestId(number),
+        operation: operation(Duration::from_secs(second)),
+    }
+}
+
+fn delete(second: u64, number: u64) -> nnssf::Message {
+    let delete = |originated| DeleteAvailability { originated };
+    nnssf::Message::DeleteAvailability(at(second, number, delete))
+}
+
+/// TS 29.531 §5.3.2.6. The answer to a copy is different, as HTTP has it.
+#[test]
+fn forgets_what_an_amf_deletes() {
+    let mut network = Network::with_amf();
+    network.update(OTHER_AMF, other_set(), &[(1, &[1])]);
+    let expected = [
+        (Ok(()), Event::AvailabilityDeleted(set())),
+        (
+            Err(Error::ResourceNotFound),
+            Event::Refused(Error::ResourceNotFound),
+        ),
+    ];
+    for (result, event) in expected {
+        let (answer, reported) = network.ask(AMF, delete(1, 1));
+        let id = RequestId(1);
+        let response = Response { id, result };
+        assert_eq!(answer, nnssf::Message::DeleteAvailabilityResponse(response));
+        assert_eq!(reported, [event]);
+    }
+    assert_eq!(network.withdraw(1, None).sent, []);
+    network.restore(1, None);
+    // No other AMF has slice 2 any more, and the one that asks says nothing about itself.
+    let answer = network.select(OTHER_AMF, tai(1), &[2]).unwrap();
+    assert_eq!(answer.allowed, [slice(1)]);
+}
+
+/// Copies of requests can arrive after newer ones.
+#[test]
+fn refuses_what_is_older_than_the_last_request() {
+    let update = |second, number| {
+        let update = |originated| UpdateAvailability {
+            amf_set: set(),
+            supported: there(&[(1, &[1])]),
+            originated,
+        };
+        nnssf::Message::UpdateAvailability(at(second, number, update))
+    };
+    let subscribe = |second, number| {
+        let areas = vec![tai(1)];
+        let subscribe = |originated| Subscribe { areas, originated };
+        nnssf::Message::Subscribe(at(second, number, subscribe))
+    };
+    let mut network = Network::new();
+    network.ask(AMF, update(5, 5));
+    network.ask(AMF, subscribe(5, 6));
+    let late = [Event::Refused(Error::LateOverlappingRequest)];
+    for message in [
+        update(4, 7),
+        update(5, 5),
+        subscribe(5, 5),
+        delete(5, 5),
+        delete(4, 9),
+    ] {
+        assert_eq!(network.ask(AMF, message).1, late);
+    }
+    assert_eq!(told(&network.withdraw(1, None)), []);
+    // The same again is not older, and each AMF counts for itself.
+    assert_eq!(network.ask(AMF, subscribe(5, 6)).1, []);
+    let known = [Event::AvailabilityUpdated(set())];
+    assert_eq!(network.ask(OTHER_AMF, update(1, 1)).1, known);
+    assert_eq!(network.ask(AMF, update(6, 1)).1, known);
+    let gone = [Event::AvailabilityDeleted(set())];
+    assert_eq!(network.ask(AMF, delete(7, 2)).1, gone);
+    assert_eq!(network.ask(AMF, update(6, 1)).1, late);
 }
 
 #[test]
