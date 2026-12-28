@@ -189,7 +189,7 @@ The documents write `cargo run --` for a clone. With an installed program, that 
 | How many phones, how fast, how much memory | `docs/performance.md` |
 | Control runs from a program, over REST or gRPC | `docs/control-api.md` |
 | UERANSIM, PacketRusher or other radios outside | `docs/run.md`, `docs/container.md`, `docs/sctp.md` |
-| See a recording in a browser | `docs/console.md` |
+| Run a network or see a recording in a browser | `docs/console.md` |
 | What works, what is planned, what changed | `README.md`, `CHANGELOG.md` |
 | How it is built and why, and its security | `docs/architecture.md`, `docs/adr/`, `docs/threat-model.md` |
 

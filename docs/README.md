@@ -10,7 +10,7 @@
 - [Control API](control-api.md): create, play and watch runs from other programs, over gRPC or REST.
 - [Radios outside](run.md): the core in real time, for simulators such as UERANSIM and real networks.
 - [Skill for AI agents](ai-agents.md): let Claude Code, Codex, Gemini CLI, Kiro and others use Rusty Core for you.
-- [Web console](console.md): see in a browser what happened to a phone in a recorded run, and why.
+- [Web console](console.md): run a network in a browser or open a recorded run, and see what happened to a phone and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
 - [In a container](container.md): build the image, and start the core with UERANSIM or PacketRusher next to it.
