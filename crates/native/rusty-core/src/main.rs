@@ -13,6 +13,7 @@ use rusty_core_scenario::{Problem, Scenario, json_schema};
 use rusty_core_setup::{AnyNode, Simulation};
 
 mod batch;
+mod call;
 mod describe;
 mod play;
 mod record;
@@ -22,6 +23,7 @@ mod serve;
 mod sim;
 
 use batch::Batch;
+use call::End;
 
 /// That of musl lets only one thread at a time allocate, so runs side by side would wait for each
 /// other most of the time.
@@ -66,6 +68,9 @@ Usage:
 ",
     "  rusty-core serve [<configuration>]   Offer the control API, with which programs
                                        create and watch runs, until it is interrupted
+  rusty-core call [<option>...] [<call> [<field>=<value>...]]
+                                       Make a call of the control API of a live
+                                       core. --help lists the calls and options
   rusty-core validate <file>           Check a scenario without running it
   rusty-core schema                    Print the JSON Schema of scenario files
   rusty-core --version                 Print the version"
@@ -110,6 +115,14 @@ fn main() -> ExitCode {
             Ok(batch) => batch.run(),
             Err(message) => {
                 eprintln!("{message}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
+        [Some("call"), ..] => match call::call(&args[1..]) {
+            Ok(()) => Ok(()),
+            Err(End::Failed(message)) => Err(message),
+            Err(End::Usage(message)) => {
+                eprintln!("{message}\nSee `rusty-core call --help`.");
                 return ExitCode::from(2);
             }
         },

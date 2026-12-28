@@ -27,6 +27,7 @@ service ControlService {
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse) {
     option (google.api.http) = {get: "/v1alpha1/runs"};
   }
+  // One run: where it is, and how many phones and gNBs it has.
   rpc GetRun(GetRunRequest) returns (Run) {
     option (google.api.http) = {get: "/v1alpha1/runs/{run}"};
   }

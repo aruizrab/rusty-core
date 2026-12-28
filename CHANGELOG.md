@@ -66,6 +66,8 @@ Everything that is new or different:
   it runs. It listens on this machine only, unless it has a TLS certificate, and every call needs
   a token. See
   [The control API](docs/control-api.md).
+- The new command `call` makes every call of that API from the command line, one at a time for scripts or as a
+  prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - Phones can prove who they are with EAP-AKA' instead of 5G-AKA, with the new key
   [`authentication`](docs/scenarios.md#format) of a phone or group. In the events of a run, the challenge of 5G-AKA in
   `GenerateAuthDataResponse` and `AuthenticateResponse`, and what is expected as its answer, are now inside of `FiveGAka`.

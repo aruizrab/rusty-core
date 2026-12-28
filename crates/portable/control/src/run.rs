@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusty_core_node::{EventId, Time};
+use rusty_core_node::{EventId, Observer, Time};
 use rusty_core_playback::{
     ChangeError, Pace, Playback, Progress, RestoreError, Restoring, Snapshot, Speed, StartError,
     Until,
@@ -10,7 +10,7 @@ use rusty_core_playback::{
 use rusty_core_scenario::{Growth, Problem, Scenario, Size};
 use rusty_core_setup::{AnyNode, Simulation};
 
-use crate::events::{Events, Watch};
+use crate::events::Events;
 use crate::{Code, Error, Limits, v1alpha1 as api};
 
 pub(crate) struct Run {
@@ -125,14 +125,21 @@ impl Run {
     }
 
     /// Adds something to the run, and returns the event that stands for it.
-    pub(crate) fn change(&mut self, change: &str, limits: &Limits) -> Result<EventId, Error> {
+    pub(crate) fn change(
+        &mut self,
+        change: &str,
+        limits: &Limits,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Result<EventId, Error> {
         let run = self.ready()?;
         let actions = run.actions();
         let octets: usize = actions.iter().map(|action| action.added.len()).sum();
         let octets = octets.saturating_add(change.len());
         check_changes(actions.len() + 1, run.yaml().len(), octets, limits)?;
         let size = grown(&self.size, change, limits)?;
-        let event = self.playback.change(change, &mut self.events.watch());
+        let event = self
+            .playback
+            .change(change, &mut (self.events.watch(), observer));
         let event = event.map_err(|error| match error {
             ChangeError::Ended => Error::new(Code::FailedPrecondition, error.to_string()),
             ChangeError::Scenario(problems) => cannot_change(&problems),
@@ -165,6 +172,10 @@ impl Run {
 
     pub(crate) fn simulation(&self) -> &Simulation {
         self.playback.simulation()
+    }
+
+    pub(crate) const fn playback(&self) -> &Playback {
+        &self.playback
     }
 
     pub(crate) const fn events(&self) -> &Events {
@@ -291,7 +302,12 @@ impl Run {
 
     /// Goes on by at most `inputs` steps, or fewer if they lead to many events, if it plays or is
     /// restored. Returns how long nothing has to be done, or nothing if it stands still.
-    pub(crate) fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {
+    pub(crate) fn advance(
+        &mut self,
+        now: Duration,
+        inputs: u32,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Option<Duration> {
         if self.problem.is_some() {
             return None;
         }
@@ -299,7 +315,7 @@ impl Run {
         let changes = self.playback.actions().len();
         // One at a time, because a single one can lead to thousands of messages.
         for _ in 0..inputs.max(1) {
-            let pause = match self.make_step(now) {
+            let pause = match self.make_step(now, observer) {
                 Ok(pause) => pause?,
                 Err(problem) => {
                     self.problem = Some(problem);
@@ -319,8 +335,12 @@ impl Run {
     }
 
     /// Makes one step at most. The answer is that of [`Run::advance`], or why the run fails.
-    fn make_step(&mut self, now: Duration) -> Result<Option<Duration>, String> {
-        let mut events = self.events.watch();
+    fn make_step(
+        &mut self,
+        now: Duration,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Result<Option<Duration>, String> {
+        let mut events = (self.events.watch(), observer);
         let pause = match &mut self.stage {
             Stage::Paused => return Ok(None),
             Stage::Playing(play) => play.make_step(&mut self.playback, now, &mut events),
@@ -350,7 +370,7 @@ impl Play {
         &mut self,
         run: &mut Playback,
         now: Duration,
-        events: &mut Watch<'_>,
+        events: &mut impl Observer<AnyNode>,
     ) -> Option<Duration> {
         let from = run.place();
         let until = match (self.goal, self.speed) {

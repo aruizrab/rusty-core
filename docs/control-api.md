@@ -115,6 +115,37 @@ usually miss nothing. That is no promise: with many readers, or a slow one, the 
 event, play in steps with `until_ns`, and after each read on from the last `cursor`, with `stop_at_newest=true`. Or record the run with
 [`sim`](datasets.md).
 
+### Command line
+
+`rusty-core call` makes any of these calls, on any core that you have the token of. It knows them from the definition, so
+`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields:
+
+```sh
+(umask 077 && cat >token)      # Paste the token here, then Enter and Ctrl+D. Or use a token_file, see below.
+export RUSTY_CORE_TOKEN_FILE=token
+rusty-core call create-run scenario=@scenarios/one-ping.yaml    # With @, the content of a file.
+rusty-core call play run=run-1 speed=2
+rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE
+rusty-core call stream-events run=run-1 stop_at_newest=true filter.kinds=sent filter.interfaces=n1
+rusty-core call --json get-run run=run-1 | jq -r .state
+rusty-core call save-run run=run-1 --to run.json                # The same file as `save` in `play` writes.
+```
+
+- `--core https://core.example.org:5117 --certificates ca.pem` reaches a core on another machine. The file has the certificate of
+  the core, or that of the authority behind it. A core without TLS works on this machine only, because others could read the
+  token on its way. `RUSTY_CORE_ADDRESS` and `RUSTY_CORE_CERTIFICATES` are for those who use the same core all the time.
+- **There is no option for the token itself**, because everybody on a machine can see the options of a program.
+- Without `--json`, an answer has one field on each line, without the empty ones, and a stream one event. With it, answers are those of REST,
+  one on each line.
+- If a call fails, the reason is on standard error, and the exit code is 1, or 2 if there is no such call or field.
+
+Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream. From a file or another program, it
+stops at the first call that fails:
+
+```sh
+printf 'step run=run-1 steps=5\nget-run run=run-1\n' | rusty-core call
+```
+
 ### REST
 
 - With `GET` and `DELETE`, fields are in the query: `page_size=10`, `filter.kinds=sent`. Repeat a name for a list.

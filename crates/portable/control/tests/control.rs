@@ -1721,3 +1721,16 @@ fn restoring_changes_has_the_same_limits() {
         assert!(error.message.contains(problem), "{error}");
     }
 }
+
+#[test]
+fn without_room_for_events_a_run_goes_the_same_way() {
+    let ends = [Limits::default(), Limits::NONE].map(|limits| {
+        let mut control = Control::new(limits);
+        create(&mut control, PING).unwrap();
+        play(&mut control, "run-1", None, None).unwrap();
+        advance(&mut control, 1_000);
+        get(&mut control, "run-1").unwrap()
+    });
+    assert!(ends[0].events > 100, "{:?}", ends[0]);
+    assert_eq!(ends[1], ends[0]);
+}

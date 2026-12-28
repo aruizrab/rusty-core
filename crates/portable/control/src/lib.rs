@@ -32,6 +32,9 @@ use std::time::Duration;
 
 use prost::Message;
 use rusty_core_dataset::VERSION;
+use rusty_core_node::Observer;
+use rusty_core_playback::Playback;
+use rusty_core_setup::AnyNode;
 
 pub use error::{Code, Error};
 use events::{Filter, MAX_SEEN};
@@ -63,10 +66,30 @@ pub struct Limits {
     pub waiting: u32,
     /// The length of a scenario file, with everything that is added to its run.
     pub scenario_octets: usize,
-    /// The memory for the events of one run, roughly. It can be up to twice as much.
+    /// The memory for the events of one run, roughly. It can be up to twice as much. With 0, they
+    /// are only counted, which is quicker.
     pub event_octets: usize,
     /// How often something can be added to one run.
     pub changes: u32,
+}
+
+impl Limits {
+    /// For somebody who has a core for themselves, and could run any scenario anyway. Nobody can
+    /// read events from it.
+    pub const NONE: Self = Self {
+        runs: u32::MAX,
+        phones: u32::MAX,
+        gnbs: u32::MAX,
+        faults: u32::MAX,
+        phone_steps: u32::MAX,
+        points: u32::MAX,
+        listed_gnbs: u32::MAX,
+        turns: u32::MAX,
+        waiting: u32::MAX,
+        scenario_octets: usize::MAX,
+        event_octets: 0,
+        changes: u32::MAX,
+    };
 }
 
 impl Default for Limits {
@@ -182,6 +205,20 @@ impl Control {
     ///
     /// If the call is wrong or cannot be done. Then it has changed nothing.
     pub fn call(&mut self, method: &str, request: &[u8]) -> Result<Vec<u8>, Error> {
+        self.call_watched(method, request, &mut ())
+    }
+
+    /// Does the same, and shows `observer` what happens in the run meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Control::call`].
+    pub fn call_watched(
+        &mut self,
+        method: &str,
+        request: &[u8],
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Result<Vec<u8>, Error> {
         let method = Unary::named(method).ok_or_else(|| unknown_method(method))?;
         match method {
             Unary::Hello => {
@@ -210,14 +247,14 @@ impl Control {
                 let run = self.run_mut(&request.run)?;
                 run.step(request.to)?;
                 // Usually, it is there at once. Steps need no clock.
-                run.advance(Duration::ZERO, STEPS);
+                run.advance(Duration::ZERO, STEPS, observer);
                 Ok(run.describe(request.run).encode_to_vec())
             }
             Unary::ChangeRun => {
                 let api::ChangeRunRequest { run: name, change } = decode(request)?;
                 let limits = self.limits;
                 let run = self.run_mut(&name)?;
-                let event = run.change(&change, &limits)?.as_u64();
+                let event = run.change(&change, &limits, observer)?.as_u64();
                 let run = Some(run.describe(name));
                 Ok(api::ChangeRunResponse { run, event }.encode_to_vec())
             }
@@ -332,8 +369,19 @@ impl Control {
     ///
     /// Returns how long nothing has to be done if no call comes, or nothing if no run plays.
     pub fn advance(&mut self, now: Duration, inputs: u32) -> Option<Duration> {
+        self.advance_watched(now, inputs, &mut ())
+    }
+
+    /// Does the same, and shows `observer` what happens in all runs.
+    pub fn advance_watched(
+        &mut self,
+        now: Duration,
+        inputs: u32,
+        observer: &mut impl Observer<AnyNode>,
+    ) -> Option<Duration> {
         let runs = self.runs.values_mut();
-        runs.filter_map(|run| run.advance(now, inputs)).min()
+        let pauses = runs.filter_map(|run| run.advance(now, inputs, observer));
+        pauses.min()
     }
 
     /// Does the same, but only for runs that play with a speed. Whoever waited as long as
@@ -341,8 +389,15 @@ impl Control {
     /// call finds these runs where they were before the wait, and one that it pauses loses that time.
     pub fn keep_up(&mut self, now: Duration, inputs: u32) {
         for run in self.runs.values_mut().filter(|run| run.has_speed()) {
-            run.advance(now, inputs);
+            run.advance(now, inputs, &mut ());
         }
+    }
+
+    /// What there is to know about a run beyond the answers of the API, for a program that has
+    /// its core in itself.
+    #[must_use]
+    pub fn playback(&self, run: &str) -> Option<&Playback> {
+        self.run(run).ok().map(Run::playback)
     }
 
     fn hello(&self) -> api::HelloResponse {
