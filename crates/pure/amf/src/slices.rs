@@ -8,24 +8,6 @@ use rusty_core_codec::{
 };
 use rusty_core_types::Snssai;
 
-/// The slices that a phone wants if it asks for these, and may not ask for others that it was refused.
-/// Without a request, it wants its default ones.
-pub(crate) fn wanted(
-    requested: &[Snssai],
-    refused_before: impl Iterator<Item = Snssai>,
-) -> Vec<Snssai> {
-    let mut wanted = requested.to_vec();
-    if !wanted.is_empty() {
-        for slice in refused_before {
-            if wanted.len() < SubscribedSlices::MAX_ALLOWED && !wanted.contains(&slice) {
-                wanted.push(slice);
-            }
-        }
-        wanted.shrink_to_fit();
-    }
-    wanted
-}
-
 /// The slices that a phone asked for and may not use (TS 24.501 §4.6.2.2). `in_network` are
 /// those that it may use somewhere in the network, and `available` those that there are where
 /// it is.
@@ -93,23 +75,6 @@ mod tests {
             reason,
         });
         assert_eq!(refused, expected);
-    }
-
-    #[test]
-    fn a_phone_still_wants_what_it_was_refused() {
-        for (requested, refused, expected) in [
-            (vec![3], vec![2], vec![3, 2]),
-            (vec![3, 2], vec![2, 4], vec![3, 2, 4]),
-            (vec![], vec![2], vec![]),
-            (
-                vec![1, 2, 3, 4, 5, 6, 7],
-                vec![8, 9],
-                vec![1, 2, 3, 4, 5, 6, 7, 8],
-            ),
-        ] {
-            let wanted = wanted(&slices(requested), slices(refused).into_iter());
-            assert_eq!(wanted, slices(expected));
-        }
     }
 
     #[test]

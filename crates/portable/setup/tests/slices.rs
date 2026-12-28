@@ -259,6 +259,72 @@ stop: {at: 20s}
     assert_eq!(told, &["1", "2", "3"], "all except the last one to go");
 }
 
+/// All slices that the phone wants are away in the first area, so it has only its default one. It gives
+/// that up again in the second area, whatever it asked for on its way.
+#[test]
+fn a_phone_that_moves_gives_up_the_default_slice_that_it_got_instead() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2", "3"], nssf: {}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, xn: []}
+  east: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, xn: []}
+phones: {}
+groups:
+  w:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    requested_slices: ["2", "3"]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 200km/h, points: [{x: 50, y: 20}, {x: 950, y: 20}]}
+timeline:
+  join: {at: 1s, who: w, do: register}
+  two: {at: 4s, who: nssf, do: withdraw_slice, slice: "2", tracking_areas: ["000001"]}
+  three: {at: 5s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000001"]}
+  again: {at: 6s, who: w, do: open_session, session: 2}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 24s}
+"#;
+    assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
+}
+
+/// The phone may not ask for the slice that is away when it registers anew, and gets it back later.
+#[test]
+fn a_phone_that_registers_anew_while_a_slice_is_away_gets_it_back() {
+    let yaml = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1", "2", "3"], nssf: {}}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001"}
+phones:
+  w-1: {supi: imsi-999700000000001, gnb: west, requested_slices: ["2", "3"]}
+timeline:
+  join: {at: 1s, who: w-1, do: register}
+  away: {at: 4s, for: 6s, who: nssf, do: withdraw_slice, slice: "2"}
+  again: {at: 6s, who: w-1, do: register}
+capture: {interfaces: [], export_keys: false}
+stop: {at: 20s}
+"#;
+    assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
+}
+
+/// The slices of the only phone at the end, as the AMF knows them.
+fn allowed_at_the_end(yaml: &str) -> Vec<String> {
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut ());
+    let amf = simulation.names.iter().find(|(_, name)| *name == "amf");
+    let Some(AnyNode::Amf(amf)) = simulation.sim.node(*amf.unwrap().0) else {
+        panic!("no AMF");
+    };
+    let registration = amf.registration("imsi-999700000000001".parse().unwrap());
+    let slices = &registration.unwrap().allowed_slices;
+    slices.iter().map(ToString::to_string).collect()
+}
+
 /// Those that register while their only slice is away stay outside. Those that have it register
 /// again, and are rejected. Nobody expected more.
 #[test]

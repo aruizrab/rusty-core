@@ -25,8 +25,8 @@ use crate::{
 /// if there is an NSSF, because only that changes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entitlement {
-    /// Those that the phone wants: what it asked for last, and before that, what it was refused and
-    /// may not ask for at the moment. At most [`SubscribedSlices::MAX_ALLOWED`].
+    /// Those that the phone wants: what it asks for, and what it cannot ask for at the moment. At
+    /// most [`SubscribedSlices::MAX_ALLOWED`].
     pub wanted: Vec<Snssai>,
     /// Those that it may use.
     pub subscribed: SubscribedSlices,
@@ -35,6 +35,39 @@ pub(crate) struct Entitlement {
     /// Whether the phone may have other slices or another area than it was told last, because it
     /// has not confirmed them.
     pub is_in_doubt: bool,
+}
+
+impl Entitlement {
+    /// The phone asks for these slices, and had others until now.
+    ///
+    /// It leaves out what it was refused where it was (TS 24.501 §4.6.2.2), and still wants that. If
+    /// it did not confirm its slices, nobody knows what it was refused.
+    pub(crate) fn ask(&mut self, requested: &[Snssai], had: &[Snssai], of_network: &[Snssai]) {
+        let in_network = slices::in_network(&self.subscribed, of_network);
+        let could_ask = |slice: &Snssai| had.contains(slice) && !self.is_in_doubt;
+        let could_not_ask = |slice: &Snssai| in_network.contains(slice) && !could_ask(slice);
+        let is_substitute = |slice: &Snssai| {
+            self.subscribed.default().contains(slice) && !self.wanted.contains(slice)
+        };
+        // A phone that was refused all that it wants asks for the default slices that it got instead.
+        // If it asks for nothing, it wants the default ones.
+        if !requested.is_empty()
+            && requested.iter().all(is_substitute)
+            && self.wanted.iter().any(could_not_ask)
+            && !self.wanted.iter().any(could_ask)
+        {
+            return;
+        }
+        let mut wanted = requested.to_vec();
+        if !requested.is_empty() {
+            let others = self.wanted.iter().copied().filter(could_not_ask);
+            let others = others.filter(|slice| !requested.contains(slice));
+            wanted.extend(others);
+            wanted.truncate(SubscribedSlices::MAX_ALLOWED);
+            wanted.shrink_to_fit();
+        }
+        self.wanted = wanted;
+    }
 }
 
 /// Other slices for a phone.
@@ -325,4 +358,71 @@ impl Amf {
 /// Starts T3555.
 fn start_timer(id: AmfUeNgapId, ctx: &mut Ctx<'_, Amf>) -> TimerId {
     ctx.set_timer(PHONE_TIMEOUT, Timer::Configuration(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slices(types: &[u8]) -> Vec<Snssai> {
+        types.iter().map(|sst| Snssai::new(*sst, None)).collect()
+    }
+
+    /// What a phone wants after it asks for `requested`. It wanted `wanted` and had `had` before. Slice
+    /// 1 is its default one, and the network does not have slice 10.
+    fn wants(requested: &[u8], wanted: &[u8], had: &[u8], is_in_doubt: bool) -> Vec<Snssai> {
+        let others = slices(&[2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        let mut entitlement = Entitlement {
+            wanted: slices(wanted),
+            subscribed: SubscribedSlices::new(slices(&[1]), others).unwrap(),
+            area: "999-70-000001".parse().unwrap(),
+            is_in_doubt,
+        };
+        let of_network = slices(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        entitlement.ask(&slices(requested), &slices(had), &of_network);
+        entitlement.wanted
+    }
+
+    #[test]
+    fn a_phone_still_wants_what_it_cannot_ask_for() {
+        for (requested, wanted, had, is_in_doubt, expected) in [
+            (&[2, 3][..], &[][..], &[][..], false, &[2, 3][..]),
+            (&[3], &[2, 3], &[3], false, &[3, 2]),
+            (&[3, 2], &[2, 3, 4], &[3], false, &[3, 2, 4]),
+            (&[3], &[2, 3], &[2, 3], true, &[3, 2]),
+            // It could ask for slice 2, or may not have it anywhere.
+            (&[3], &[2, 3], &[2, 3], false, &[3]),
+            (&[3], &[10, 3], &[3], false, &[3]),
+            // Without a request, it wants the default ones.
+            (&[], &[2], &[1], false, &[]),
+            // At most eight.
+            (
+                &[1, 2, 3, 4, 5, 6, 7],
+                &[8, 9],
+                &[1],
+                false,
+                &[1, 2, 3, 4, 5, 6, 7, 8],
+            ),
+        ] {
+            let result = wants(requested, wanted, had, is_in_doubt);
+            assert_eq!(result, slices(expected), "{requested:?} after {wanted:?}");
+        }
+    }
+
+    #[test]
+    fn a_phone_does_not_want_the_default_slice_that_it_got_instead() {
+        for (requested, wanted, had, is_in_doubt, expected) in [
+            (&[1][..], &[2, 3][..], &[1][..], false, &[2, 3][..]),
+            (&[1], &[2], &[2], true, &[2]),
+            // Here it wants it.
+            (&[1], &[1, 2], &[1], false, &[1, 2]),
+            (&[1], &[2], &[2], false, &[1]),
+            (&[1], &[2, 3], &[3], false, &[1, 2]),
+            (&[1], &[10], &[1], false, &[1]),
+            (&[1, 4], &[2], &[1], false, &[1, 4, 2]),
+        ] {
+            let result = wants(requested, wanted, had, is_in_doubt);
+            assert_eq!(result, slices(expected), "{requested:?} after {wanted:?}");
+        }
+    }
 }

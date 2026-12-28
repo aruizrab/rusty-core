@@ -71,7 +71,8 @@ says how a new section is made.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
-- A phone that updates its registration while a slice is away gets the slice when it is back, or in an area that has it.
+- A phone that updates its registration or registers again while a slice is away gets the slice when it is back, or in an
+  area that has it.
 
 ## [0.3.0] - 2026-12-28
 
