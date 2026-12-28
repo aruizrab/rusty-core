@@ -450,8 +450,10 @@ stop: {at: 200s}
     await page.press("Enter");
     await page.until("it pings", () => /phone-1-pings: {at: 3s, /.test(document.querySelector("textarea").value));
     assert.doesNotMatch(await file(page), /registers-2/, "the arrow keys add nothing by themselves");
-    await page.do(() => document.querySelector("[aria-label='When: Send a ping']").select());
+    await page.do(() => [...document.querySelectorAll(".steps label")].find((one) => one.innerText.includes("Send a ping")).control.select());
     await page.type("5");
+    // The answer of the core draws the page again, which must not take away what somebody is typing.
+    await canRun(page);
     await page.press("Enter");
     await page.until("it pings later", () => /phone-1-pings: {at: 5s, /.test(document.querySelector("textarea").value));
     await canRun(page);
