@@ -10,14 +10,17 @@ use serde::Deserialize;
 use serde_saphyr::{Location, Spanned};
 
 use super::radio::MobilityFile;
+use super::user_plane::{Gnbs, chosen_server};
 use super::{
     File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
     present, requested_slices, without_default, word,
 };
-use crate::{Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing};
+use crate::{
+    Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
+};
 
 /// The most phones that all groups can have together. This is our choice: so many can have
-/// a data session at once, whatever slices they use.
+/// a data session at once, whatever slices they use, if the slices times the UPFs are at most 16.
 const MAX_PHONES: u32 = 500_000;
 
 /// Phones that have the same configuration. They are called like the group, followed by a
@@ -79,6 +82,11 @@ pub(super) struct GroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Percent", extend("default" = "100%"))]
     real_packets: Option<Spanned<Percent>>,
+    /// The server that the phones exchange this traffic with, by its name in `servers`. If absent,
+    /// `internet`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
+    server: Option<Spanned<Name>>,
     /// How the phones move, from when they first register on. If absent, they are nowhere, and always
     /// hear their gNB.
     #[serde(default, deserialize_with = "present")]
@@ -150,11 +158,13 @@ impl GroupFile {
                     None => None,
                 },
                 real_percent: 100,
+                server: None,
             },
         };
         let share = self.real_packets.as_ref();
         Some(GroupTraffic {
             real_percent: share.map_or(100, |share| share.value.0),
+            server: chosen_server(self.server.clone()),
             ..traffic
         })
     }
@@ -186,6 +196,12 @@ impl GroupFile {
         {
             let message = "`real_packets` needs the key `device` or `traffic`".to_owned();
             problems.add(share.referenced, message);
+        }
+        if let Some(server) = &self.server
+            && !self.sends()
+        {
+            let message = "`server` needs the key `device` or `traffic`".to_owned();
+            problems.add(server.referenced, message);
         }
         let Some(traffic) = &self.traffic else { return };
         let TrafficFile {
@@ -227,6 +243,26 @@ impl GroupFile {
     /// How many gNBs its phones can use, with those that are there twice by mistake.
     pub(super) const fn listed_gnbs(&self) -> usize {
         self.gnbs.value.len()
+    }
+
+    /// The gNBs that its phones use, or the one with this number.
+    pub(super) fn used_gnbs(&self, number: Option<u32>) -> Gnbs<'_> {
+        let gnbs = &self.gnbs.value;
+        let all = || gnbs.iter().map(|gnb| &gnb.value).collect();
+        if self.mobility.is_some() {
+            return Gnbs::Any(all());
+        }
+        // They take turns.
+        let position = number.and_then(|number| usize::try_from(number.checked_sub(1)?).ok());
+        let position = position.and_then(|position| position.checked_rem(gnbs.len()));
+        Gnbs::Each(match position {
+            Some(position) => gnbs
+                .get(position)
+                .map(|gnb| &gnb.value)
+                .into_iter()
+                .collect(),
+            None => all(),
+        })
     }
 
     /// Roughly how often each of its phones turns in this time.
@@ -346,6 +382,17 @@ impl File {
         }
 
         group.check_traffic(problems);
+        if group.sends() {
+            let sends = group.traffic.as_ref().map(|traffic| traffic.referenced);
+            let sends = sends.or(group.device.as_ref().map(|device| device.referenced));
+            let at = sends.unwrap_or(group.gnbs.referenced);
+            let server = group.server.as_ref();
+            let at = server.map_or(at, |server| server.referenced);
+            let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+            if let Some(message) = self.why_no_server(server, &group.used_gnbs(None)) {
+                problems.add(at, message);
+            }
+        }
     }
 
     /// Reports each group that has an identity of another one or of a listed phone.

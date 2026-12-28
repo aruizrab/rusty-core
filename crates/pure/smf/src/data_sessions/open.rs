@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     Event, NotSent, Smf, Timer,
-    policy::{self, DataNetwork, Refusal, Terms, Wish},
+    policy::{self, Anchor, Refusal, Terms, Wish},
     rules::{self, PlaneChange},
 };
 
@@ -60,6 +60,7 @@ impl Smf {
             slice,
             dnn,
             nas,
+            gnb,
             recovery_time,
         } = request.operation;
         match self.amfs.heard(amf, recovery_time) {
@@ -104,6 +105,7 @@ impl Smf {
             slice,
             dnn: dnn.clone(),
             plmn: guami.plmn,
+            gnb,
             transaction,
             stage: Stage::Checking { create, wish },
             timer: Some(ctx.set_timer(UDM_TIMEOUT, Timer::DataSession(id))),
@@ -239,13 +241,20 @@ impl Smf {
     ) -> Result<Stage, Refusal> {
         let failure = Refusal::new(nsmf::Error::SystemFailure, SmCause::NetworkFailure);
         let session = self.data_sessions.contexts.get(&id).ok_or(failure)?;
-        let (slice, dnn) = (session.slice, session.dnn.clone());
+        let (slice, dnn, gnb) = (session.slice, session.dnn.clone(), session.gnb);
         let network = self.config.networks.get(&slice);
         let network = network.and_then(|networks| networks.get(&dnn));
-        let &DataNetwork { upf, addresses, .. } = network.ok_or(failure)?;
+        let no_upf = Refusal::new(
+            nsmf::Error::PeerNotResponding,
+            SmCause::InsufficientResources,
+        );
+        let network = network.ok_or(failure)?;
+        let anchor = network.anchor_for(gnb, |upf| self.is_associated(upf));
+        let &Anchor { upf, addresses, .. } = anchor.ok_or(no_upf)?;
 
         let pools = self.data_sessions.pools.entry(slice).or_default();
-        let pool = pools.entry(dnn.clone()).or_default();
+        let pools = pools.entry(dnn.clone()).or_default();
+        let pool = pools.entry(upf).or_default();
         let address = pool.take(addresses).ok_or(Refusal::new(
             nsmf::Error::InsufficientResources,
             SmCause::InsufficientSliceAndDnnResources,
@@ -259,10 +268,7 @@ impl Smf {
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
-                    NotSent::NotAssociated => Refusal::new(
-                        nsmf::Error::PeerNotResponding,
-                        SmCause::InsufficientResources,
-                    ),
+                    NotSent::NotAssociated => no_upf,
                     NotSent::UnknownSession | NotSent::Busy | NotSent::Invalid(_) => failure,
                 })?;
             Ok((seid, accept))

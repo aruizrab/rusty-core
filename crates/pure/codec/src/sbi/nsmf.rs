@@ -11,7 +11,7 @@
 //! ([`NotifySmContextStatus`]).
 
 use rusty_core_node::HideKeys;
-use rusty_core_types::{Dnn, Guami, PduSessionId, Snssai, Supi};
+use rusty_core_types::{Dnn, GnbId, Guami, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use super::{Operation, RecoveryTime, Request, Response, ResponseTo};
@@ -53,6 +53,7 @@ impl HideKeys for Message {
                         slice: _,
                         dnn: _,
                         nas: _,
+                        gnb: _,
                         recovery_time: _,
                     },
             })
@@ -142,6 +143,10 @@ pub struct CreateSmContext {
     pub dnn: Dnn,
     /// The message of the phone.
     pub nas: NasContainer,
+    /// The gNB that the phone uses, `globalGnbId` in `ueLocation` (TS 29.571
+    /// §5.4.4.9). Absent if the SMF does not need it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gnb: Option<GnbId>,
     /// When the AMF started. Without it, the SMF would keep the sessions that the AMF forgot
     /// (TS 23.527 §6.4.2).
     pub recovery_time: RecoveryTime,

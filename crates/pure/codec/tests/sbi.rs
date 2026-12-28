@@ -182,6 +182,7 @@ fn session_operations_are_saved_and_have_no_keys() {
             slice: "1".parse().unwrap(),
             dnn: "internet".parse().unwrap(),
             nas: request(),
+            gnb: Some("000001/24".parse().unwrap()),
             recovery_time: RecoveryTime::ZERO,
         },
     };

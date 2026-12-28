@@ -64,10 +64,11 @@ session again. A scenario cannot change what the core uses:
 
 | What | Value |
 |---|---|
-| Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice |
-| gNBs, towards the UPF | From 10.128.0.1 on |
-| SMF and UPF | 172.16.0.1 and 172.16.0.2 |
-| Host that answers pings and traffic | 198.51.100.1 |
+| Phones | 10.0.0.1 to 10.127.255.254, [a part of it](#upfs-and-servers) for each slice and UPF |
+| gNBs, towards the UPFs | From 10.128.0.1 on |
+| SMF | 172.16.0.1 |
+| UPFs | From 172.16.0.2 on, in the order of their names |
+| Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
 | Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
@@ -122,7 +123,7 @@ that support JSON Schema use it for completion when the file starts with:
 |---|---|
 | `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
-| `network` | Identity of the network, its slices and how it protects signaling |
+| `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), and how it protects signaling |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
@@ -139,8 +140,9 @@ Every section but `radio` and `groups` is required, and unknown keys are errors,
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone and a group cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or
-`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`.
+phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
@@ -159,6 +161,55 @@ a gNB that exists, and no step may come after the end of the run. After each
 happen, so that they can collide. A phone can open a data session only while it is
 registered. After each `open_session`, the phone and the network can each close the session
 once. The schema cannot express these rules, so use `validate` to be sure.
+
+## UPFs and servers
+
+User plane functions (UPFs) forward the packets of phones between gNBs and the data network. A network has one called
+`upf`, unless the section `network` lists others. It can also have servers besides `internet`, for example one near some
+gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml).
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  upfs:
+    central: {servers: [internet]}
+    edge: {gnbs: [west], servers: [cache, internet], upfs: [central]}
+  servers:
+    cache: {}
+```
+
+| Key of a UPF | Says | If absent |
+|---|---|---|
+| `gnbs` | The gNBs that it reaches (N3) | All |
+| `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
+| `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
+
+A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
+
+- **The core chooses the UPF when a data session opens.** It takes the nearest one, which is the one that reaches the
+  fewest gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first
+  name wins. It takes a UPF that the SMF cannot use, for example because it does not answer, only if there is no other.
+  The core does not know which server a phone is going to use, so give a UPF near the phones all that they need.
+- **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
+  `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
+  if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
+  packets with the reason `NoRoute`.
+- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
+  and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
+  gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
+  connection when it gets there
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. If the slices times the UPFs are at
+  most 16, that is 524,286 in each slice, and half as many each time that this product doubles. With 256 UPFs, it is
+  32,766 with one slice and 2,046 with 16. More data sessions are refused.
+- **The core does not send packets from one UPF to another yet**
+  ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
+  a gNB that would need it to get to a server.
+
+Phones at different UPFs have addresses from different ranges. [Steps](#steps), captures, tables and
+[measurements](datasets.md#measurements) have the name or the address of each UPF. A UPF that loses its state only takes the
+data sessions of its own phones along.
 
 ## Slices
 
@@ -302,7 +353,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
@@ -323,7 +374,7 @@ What `do` can say depends on `who`:
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
-| `ping` | sends one ping to a host in the data network |
+| `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -333,6 +384,7 @@ A step about a data session has more keys, all optional:
 | `session` | Number of the data session, from 1 to 15 | 1 |
 | `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
 | `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
+| `server` | The [server](#upfs-and-servers) that has to answer. Only for `ping` | `internet` |
 
 ```yaml
 timeline:
@@ -497,6 +549,7 @@ timeline:
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `server` | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
@@ -623,7 +676,7 @@ for each phone and measurement, so choose a longer `measure_every` for many phon
 ### Traffic
 
 A phone with `traffic` sends bursts of UDP packets to a host in the data network, through the
-gNB and the UPF. For each burst, the host can send one back. Try
+gNB and its UPF. The key `server` of the group says to [which one](#upfs-and-servers). For each burst, the host can send one back. Try
 [`traffic.yaml`](../scenarios/traffic.yaml).
 
 ```yaml
@@ -692,13 +745,13 @@ The output shows the name of the step with everything that it does. This can go 
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB, and for `disconnect` a gNB. If the
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, a UPF or a gNB, and for `disconnect` a gNB. If the
 AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
 | `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
-| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
+| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function, such as a UPF, or a server, such as `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 
 These four also have more keys of their own:
