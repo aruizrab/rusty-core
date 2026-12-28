@@ -438,6 +438,7 @@ impl Phone {
         let arrive = Uplink::Arrive {
             identity: command.identity,
             code,
+            stays: false,
         };
         ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });

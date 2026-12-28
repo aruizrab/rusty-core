@@ -438,7 +438,7 @@ impl Gnb {
                 packet,
             } => self.receive_from_phone(phone, session, flow, &packet, ctx),
             Uplink::HearsBetter(gnb) => self.hears_better(phone, gnb, ctx),
-            Uplink::Arrive { identity, code } => self.arrive(phone, identity, code, ctx),
+            Uplink::Arrive { identity, code, .. } => self.arrive(phone, identity, code, ctx),
             Uplink::UsesSecond { identity } => self.uses_second(phone, identity, ctx),
             Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),

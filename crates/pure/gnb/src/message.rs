@@ -163,6 +163,9 @@ pub enum Uplink {
         /// Shows that it has the key for this gNB, see
         /// [`arrival_code`](rusty_core_codec::rrc::arrival_code).
         code: [u8; 4],
+        /// Whether it keeps its first gNB, for which this one is the second. Only the radio needs to know,
+        /// because the gNB finds that by the identity.
+        stays: bool,
     },
     /// The phone uses the second gNB that it was told about. It stands for the
     /// `RRCReconfigurationComplete` for that one (TS 38.331 §5.3.5.3).
