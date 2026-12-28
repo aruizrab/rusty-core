@@ -1212,7 +1212,7 @@ fn steps_at_the_same_moment_go_in_the_order_of_their_names() {
     let mut simulation = simulation(&yaml);
     let log = run(&mut simulation.sim);
     let said = log.reports.iter().filter_map(|report| match report {
-        Event::Step(StepEvent::Began(step)) => Some(format!("{} begins", step.step)),
+        Event::Step(StepEvent::Began { step, .. }) => Some(format!("{} begins", step.step)),
         Event::Step(StepEvent::Undone(step)) => Some(format!("{} is undone", step.step)),
         _ => None,
     });
