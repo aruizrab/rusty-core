@@ -45,7 +45,7 @@ risks we accept for that reason.
 | Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
-| Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. A program that runs an agent can block tools |
+| Person or AI agent on the control API | Reads state, plays, changes, saves and forks runs | With the token, completely. A program that runs an agent can block tools |
 | Provider of a language model (planned) | Answers the agent in the console, and gets everything that the agent reads | Only as far as the user who chose it trusts it. Its answers can be wrong or deceived |
 | Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, makes official releases | Yes |
@@ -64,12 +64,12 @@ risks we accept for that reason.
 | Command line | `sim`, `play`, `restore`, `fork`, `validate`, `schema`; text and an exit code | [scenarios.md](scenarios.md#run), [playing.md](playing.md) |
 | Scenario file | One YAML file, read whole and checked before anything runs | [scenarios.md](scenarios.md#format) |
 | Run directory | New files with the rights that the user's system gives by default. Nothing is overwritten | [datasets.md](datasets.md) |
-| Saved runs | One JSON file, from `play` or the control API, which holds a scenario and a place in its run, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
+| Saved runs | One JSON file, from `play` or the control API, which holds a scenario, what was added to its run and a place in it, but no state of nodes. It can come from anybody, and can do no more than a scenario. All test keys follow from the seed in it, so it is as secret as its scenario | [playing.md](playing.md#save-and-restore) |
 | N1, N2, N3, N4, N6 and Xn of `sim`, also the tunnels between gNBs | Real messages, but only between simulated nodes in one process. No socket is opened | [architecture.md](architecture.md#rules) |
 | N2 (SCTP 38412) and N3 (UDP 2152) | Only `run` opens them, on Linux. Whoever reaches the ports can send to them, or only the gNBs on a list. Without a configured address, that is only the same machine | [run.md](run.md) |
 | Configuration and keys of `run` | Two YAML files, read whole and checked before a socket opens. It warns if others can read the keys | [run.md](run.md#configuration) |
 | N6 to real networks | Only in `run`, and only if the configuration opens it. Pings, UDP and TCP of phones, from ordinary sockets of the program, or all their IPv4 packets through a TUN device that somebody made for it | [run.md](run.md#real-networks) |
-| Control API: gRPC and REST on one TCP port, 5117 by default | Only while `serve` runs. Calls to create, play, save, restore and read simulated runs. Whoever reaches the port can send to it, but only holders of the token get an answer to a call. Without a configuration, only the same machine reaches it, and elsewhere it needs TLS | [control-api.md](control-api.md) |
+| Control API: gRPC and REST on one TCP port, 5117 by default | Only while `serve` runs. Calls to create, play, change, save, restore and read simulated runs. Whoever reaches the port can send to it, but only holders of the token get an answer to a call. Without a configuration, only the same machine reaches it, and elsewhere it needs TLS | [control-api.md](control-api.md) |
 | Configuration, token and TLS key of `serve` | Files, read before a socket opens. It warns if others can read the token or the key | [control-api.md](control-api.md#configuration) |
 | Measurements for Prometheus (TCP 9464) | Only in `run`, and only if the configuration opens it. Whoever reaches the port can read them, by default only the same machine. `run` warns if others can | [run.md](run.md#prometheus) |
 | Recordings opened in the [console](console.md) | Files that the user chose, read in the page. Whoever made the recording can write anything into them | [console.md](console.md) |

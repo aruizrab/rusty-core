@@ -52,6 +52,8 @@ nothing is recorded and there is no directory.
 - **It can come from a stranger.** It can do no more than a scenario can, which includes to run for long or
   to need much memory. A damaged one, or one that somebody edited, is refused. But the checksum does not say who made it:
   whoever knows how can change the scenario or the named parent, and make a checksum that fits.
+- **It cannot hold changes.** The [control API](control-api.md) can add phones and faults to a run. What it saves then can
+  only be restored there, because `restore` could not record such a run as a dataset.
 
 ## Fork
 
@@ -64,8 +66,8 @@ rusty-core fork run.json runs/other
 as its [`parent`](datasets.md#repeat-a-run). Several can run at the same time, each on its own. You can save a fork and fork it
 again.
 
-For now, nothing can be changed in a paused run, so a fork goes the same way as its parent. Injecting faults and adding
-phones come with [#182](https://github.com/aruizrab/rusty-core/issues/182).
+Nothing can be changed in a run of `play`, so a fork goes the same way as its parent. The [control API](control-api.md) can
+add phones and faults to a fork.
 
 `run` cannot be paused or saved, because the radios outside would go on
 ([Architecture](architecture.md#modes)).
