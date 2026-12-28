@@ -5,21 +5,24 @@ import {
   addGnb,
   addGroup,
   addPhone,
+  begin,
+  changed,
   connect,
   disconnect,
   EMPTY,
-  elementAt,
-  elementsOf,
-  History,
-  hasRadio,
   move,
   Refusal,
+  read,
+  redone,
   remove,
   rename,
+  resize,
+  textOf,
+  undone,
 } from "./scenario.ts";
 
 const SCENARIOS = new URL("../../../scenarios/", import.meta.url);
-const read = (name: string) => readFileSync(new URL(name, SCENARIOS), "utf8");
+const example = (name: string) => readFileSync(new URL(name, SCENARIOS), "utf8");
 
 const SMALL = `format: 2
 network:
@@ -62,20 +65,20 @@ function changes(before: string, after: string): string[] {
 
 describe("a scenario that people build", () => {
   it("lists what is in it", () => {
-    assert.deepEqual(elementsOf(SMALL), [
+    assert.deepEqual(read(SMALL).pieces, [
       { kind: "gnbs", name: "west", gnbs: [], count: 1 },
       { kind: "gnbs", name: "east", gnbs: [], count: 1 },
       { kind: "phones", name: "anna", gnbs: ["west"], count: 1 },
       { kind: "groups", name: "bus", gnbs: ["west", "east"], count: 3 },
     ]);
-    const moving = read("moving-phones.yaml");
-    assert.deepEqual(elementsOf(moving)[1]?.position, { x: 500, y: 0 });
-    assert.deepEqual([hasRadio(moving), hasRadio(SMALL)], [true, false]);
+    const moving = example("moving-phones.yaml");
+    assert.deepEqual(read(moving).pieces[1]?.position, { x: 500, y: 0 });
+    assert.deepEqual([read(moving).hasRadio, read(SMALL).hasRadio], [true, false]);
   });
 
   it("changes no other line of the files that come with the core", () => {
     for (const name of readdirSync(SCENARIOS).filter((one) => one.endsWith(".yaml"))) {
-      const text = read(name);
+      const text = example(name);
       const { text: more, name: gnb } = addGnb(text);
       assert.ok(
         changes(text, more).every((line) => line.startsWith("+")),
@@ -102,14 +105,16 @@ describe("a scenario that people build", () => {
       "+  phone-1:",
       "+    supi: imsi-999700000000001",
       "+    gnb: gnb-1",
-      "+timeline:",
-      "+  phone-1-registers: {at: 1s, who: phone-1, do: register}",
-      "+  group-1-registers: {at: 1s, who: group-1, do: register, over: 5s}",
       "+groups:",
       "+  group-1:",
       "+    count: 20",
       "+    first_supi: imsi-999700000000002",
       "+    gnbs: [gnb-1]",
+      "+timeline:",
+      "+  phone-1-registers: {at: 1s, who: phone-1, do: register}",
+      "+  group-1-registers: {at: 1s, who: group-1, do: register, over: 5s}",
+      // Before "groups:".
+      "+",
     ]);
     assert.equal(remove(remove(remove(three, group), phone), gnb), EMPTY);
   });
@@ -127,7 +132,7 @@ describe("a scenario that people build", () => {
     const many = rename(SMALL, "bus", "gnb").replace("count: 3", "count: 99999999999");
     assert.equal(addGnb(many).name, "gnb-100000000000");
     const full = SMALL.replace("imsi-999700000000007", "imsi-999709999999998");
-    assert.equal(elementsOf(addGroup(full, ["east"], 1).text).length, 5);
+    assert.equal(read(addGroup(full, ["east"], 1).text).pieces.length, 5);
     assert.throws(() => addGroup(full, ["east"], 2), /No identities are left/);
     assert.throws(() => addPhone(SMALL.replace("999-70", "none"), "east"), /PLMN/);
   });
@@ -161,7 +166,7 @@ describe("a scenario that people build", () => {
   });
 
   it("places gNBs where the file says where they are", () => {
-    const moving = read("moving-phones.yaml");
+    const moving = example("moving-phones.yaml");
     const moved = move(moving, "middle", { x: 480.4, y: -20 });
     assert.deepEqual(changes(moving, moved), ["-    position: {x: 500, y: 0}", "+    position: {x: 480, y: -20}"]);
     assert.match(addGnb(moving, { x: 7, y: 8 }).text, /gnb-1:\n.*\n.*\n {4}position: {x: 7, y: 8}\n/);
@@ -210,15 +215,16 @@ describe("a scenario that people build", () => {
   });
 
   it("finds what an error of the core is about", () => {
+    const { pieceAt } = read(SMALL);
     const lineOf = (text: string) => SMALL.split("\n").findIndex((line) => line.includes(text)) + 1;
-    assert.deepEqual(elementAt(SMALL, lineOf("west: {")), { kind: "gnbs", name: "west" });
-    assert.deepEqual(elementAt(SMALL, lineOf("id: 000001/24")), { kind: "gnbs", name: "east" });
-    assert.deepEqual(elementAt(SMALL, lineOf("gnb: west")), { kind: "phones", name: "anna" });
-    assert.deepEqual(elementAt(SMALL, lineOf("bus:")), { kind: "groups", name: "bus" });
-    assert.deepEqual(elementAt(SMALL, lineOf("start:")), { kind: "phones", name: "anna" });
-    assert.deepEqual(elementAt(SMALL, lineOf("third:")), { kind: "groups", name: "bus" });
+    assert.deepEqual(pieceAt(lineOf("west: {"))?.name, "west");
+    assert.deepEqual(pieceAt(lineOf("id: 000001/24"))?.name, "east");
+    assert.deepEqual(pieceAt(lineOf("gnb: west"))?.name, "anna");
+    assert.deepEqual(pieceAt(lineOf("bus:"))?.name, "bus");
+    assert.deepEqual(pieceAt(lineOf("start:"))?.name, "anna");
+    assert.deepEqual(pieceAt(lineOf("third:"))?.name, "bus");
     for (const other of ["plmn", "gnbs:", "# The one", "phones:", "groups:", "timeline:", "other:"]) {
-      assert.equal(elementAt(SMALL, lineOf(other)), undefined, other);
+      assert.equal(pieceAt(lineOf(other)), undefined, other);
     }
   });
 
@@ -227,31 +233,43 @@ describe("a scenario that people build", () => {
       assert.throws(() => addGnb(text), Refusal, text);
     }
     // The core refuses these, but people can still go on from here.
-    assert.deepEqual(elementsOf("gnbs: 3\nphones:\n  anna:\ngroups: [a]\n"), [
+    assert.deepEqual(read("gnbs: 3\nphones:\n  anna:\ngroups: [a]\n").pieces, [
       { kind: "phones", name: "anna", gnbs: [], count: 1 },
     ]);
     assert.match(addGnb("gnbs:\n").text, /gnb-1:/);
   });
 
+  it("changes how many phones a group has", () => {
+    assert.deepEqual(changes(SMALL, resize(SMALL, "bus", 7)), ["-    count: 3", "+    count: 7"]);
+    // The phone behind the third one has the identity of the fourth.
+    const close = SMALL.replace("imsi-999700000000007", "imsi-999700000000103");
+    assert.deepEqual(changes(close, resize(close, "bus", 2)), ["-    count: 3", "+    count: 2"]);
+    assert.match(resize(close, "bus", 4), /count: 4\n {4}first_supi: imsi-999700000000104\n/);
+    assert.throws(() => resize(SMALL, "bus", 0), Refusal);
+    assert.throws(() => resize(SMALL, "bus", 1.5), Refusal);
+    assert.throws(() => resize(SMALL, "anna", 2), Refusal);
+    const near = rename(SMALL, "anna", "bus-4");
+    assert.equal(read(resize(near, "bus", 2)).pieces.length, 4);
+    assert.throws(() => resize(near, "bus", 4), Refusal);
+    assert.match(rename(SMALL, "bus", "bus-1"), /who: bus-1-3/);
+  });
+
+  it("knows the functions of the core", () => {
+    assert.deepEqual(read(SMALL).core, ["ausf", "udm", "amf", "smf", "upf", "internet"]);
+    assert.ok(read(example("slice-outages.yaml")).core.includes("nssf"));
+    assert.ok(read(example("policy-changes.yaml")).core.includes("pcf"));
+  });
+
   it("goes back and forth between its texts", () => {
-    const history = new History("a");
-    history.undo();
-    history.redo();
-    history.change("b");
-    history.change("b");
-    history.change("c");
-    history.undo();
-    assert.deepEqual([history.text, history.canUndo, history.canRedo], ["b", true, true]);
-    history.redo();
-    assert.equal(history.text, "c");
-    history.undo();
-    history.undo();
-    assert.deepEqual([history.text, history.canUndo], ["a", false]);
-    history.change("d");
-    assert.deepEqual([history.text, history.canRedo], ["d", false]);
-    for (let number = 0; number < 200; number++) history.change(String(number));
-    let steps = 0;
-    for (; history.canUndo; steps++) history.undo();
-    assert.deepEqual([steps, history.text], [99, "100"]);
+    const start = begin("a");
+    assert.deepEqual([undone(start), redone(start)], [start, start]);
+    const all = changed(changed(changed(start, "b"), "b"), "c");
+    assert.deepEqual(all.texts, ["a", "b", "c"]);
+    const back = undone(all);
+    assert.deepEqual([textOf(back), textOf(redone(back)), textOf(undone(back))], ["b", "c", "a"]);
+    assert.deepEqual(changed(back, "d"), { texts: ["a", "b", "d"], at: 2 });
+    let many = start;
+    for (let number = 0; number < 200; number++) many = changed(many, String(number));
+    assert.deepEqual([many.texts.length, many.at, many.texts[0]], [100, 99, "100"]);
   });
 });
