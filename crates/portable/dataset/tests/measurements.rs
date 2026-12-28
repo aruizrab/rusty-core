@@ -50,7 +50,7 @@ fn run(yaml: &str) -> Run {
     let (names, addresses) = (&simulation.names, &simulation.addresses);
     let create = |_: &str| Ok(Vec::new());
     let mut asking = Asking {
-        recorder: Recorder::new(&scenario, yaml, names, addresses, create).unwrap(),
+        recorder: Recorder::new(&scenario, yaml, names.clone(), addresses.clone(), create).unwrap(),
         current: CurrentMetrics::default(),
     };
     let end = Time::ZERO.after(scenario.stop.at);
@@ -183,7 +183,8 @@ fn the_end_of_the_event_table_counts_too() {
     let simulation = Simulation::new(&scenario).unwrap();
     let (names, addresses) = (&simulation.names, &simulation.addresses);
     let create = |_: &str| Ok(Vec::new());
-    let mut recorder = Recorder::new(&scenario, yaml, names, addresses, create).unwrap();
+    let mut recorder =
+        Recorder::new(&scenario, yaml, names.clone(), addresses.clone(), create).unwrap();
     let mut next = EventId::default();
     for _ in 0..200_000 {
         let id = next.take_next();

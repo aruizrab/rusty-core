@@ -347,6 +347,7 @@ const fn description(terms: &Terms) -> FlowDescription {
     FlowDescription {
         flow: FLOW,
         five_qi: terms.qos.five_qi,
+        rates: None,
     }
 }
 
@@ -364,6 +365,7 @@ const fn flow(terms: &Terms) -> QosFlow {
     QosFlow {
         id: FLOW,
         five_qi: terms.qos.five_qi,
+        rates: None,
         arp: terms.qos.arp,
     }
 }
