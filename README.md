@@ -82,7 +82,8 @@ it as a table and adds a fault.
 
 You can also run Rusty Core without building it. Each
 [release](https://github.com/aruizrab/rusty-core/releases) has a static binary for Linux on x86-64
-and ARM64, packed with the example scenarios.
+and ARM64, packed with the example scenarios. Releases after v0.3.0 also
+have a [skill for AI agents](docs/ai-agents.md).
 
 Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
@@ -114,6 +115,7 @@ The [documentation](docs/README.md) is in this repository, so each release has t
 | Try it | [Quick start](docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
+| Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |
 | Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
 | See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |

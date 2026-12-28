@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { PROCEDURES } from "./derive.ts";
 import type { Dataset } from "./files.ts";
+import { openJsonl } from "./jsonl.ts";
 import { load, open, type Part } from "./load.ts";
 import type { Run } from "./run.ts";
 import { effectsOf, lostBefore, neverArrived, show } from "./view.ts";
@@ -299,6 +300,12 @@ test("a report that no phone led to says the phone by its number", async () => {
 
 describe("a damaged recording", () => {
   const start = { id: 1, time_ns: 0, node: "amf", kind: "started" };
+
+  test("names the event of which the octets are not hexadecimal", async () => {
+    const source = await openJsonl(text(start, { ...start, id: 7, octets: "0g" }));
+    const second = JSON.stringify(start).length + 1;
+    await assert.rejects(source.octets([0, second]), /octets of event 7 are not hexadecimal/);
+  });
 
   test("opens as far as it was written", async () => {
     const cut = new File([(await jsonl.text()).slice(0, -10)], "events.jsonl");
