@@ -1,0 +1,75 @@
+# Format 2, planned in docs/adr/0020-one-timeline.md. No version reads this file yet.
+#
+# A crowd comes to a concert, streams at the same moment and trickles out, while two of the gNBs at the stadium fail
+# and come back one after the other. Around it, residents come and go by an average, which rises in the evening.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  town:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+
+gnb_groups:
+  stadium: # stadium-1 to stadium-4, in a square.
+    count: 4
+    first_id: 000101/24
+    tracking_area: "000001"
+    grid: {from: {x: 800, y: 0}, spacing: 200, columns: 2}
+
+phones: {}
+
+groups:
+  fans:
+    count: 5000
+    first_supi: imsi-999700000100001
+    gnbs: [stadium, town]
+    open_session_after: 1s
+    device: smartphone
+    real_packets: "1%"
+    mobility: {model: still, area: {from: {x: 750, y: -50}, to: {x: 1050, y: 250}}}
+  residents:
+    count: 2000
+    first_supi: imsi-999700000200001
+    gnbs: [town, stadium]
+    open_session_after: 1s
+    device: smartphone
+    real_packets: "1%"
+    mobility:
+      model: random_waypoint
+      area: {from: {x: -500, y: -500}, to: {x: 1000, y: 500}}
+      speed: 5km/h
+      pause: 5m
+
+timeline:
+  # The town
+  afternoon: {at: 0s, who: residents, do: keep_online, average: "40%", stay: 30m, abrupt: "5%"}
+  evening:   {at: {from: 60m, to: 90m}, who: residents, do: keep_online, average: "70%", stay: 1h, abrupt: "5%", ramp: 30m}
+
+  # The concert
+  doors: {at: 10m, who: fans, do: register, over: 40m}
+  show:  {after: doors, wait: 10m, who: {of: fans, share: "80%"}, do: change_traffic, device: camera, over: 10s}
+  calm:  {after: show, wait: 5m, who: {step: show}, do: change_traffic, device: smartphone, over: 5m}
+  home:  {after: calm, wait: 45m, who: fans, do: deregister, over: 30m}
+
+  # What goes wrong
+  masts-die:  {after: show, wait: {from: 1m, to: 4m}, who: {of: stadium, count: 2}, do: fail}
+  masts-back: {after: masts-die, wait: 3m, who: {step: masts-die}, do: switch_on, gap: 30s}
+
+expect:
+  streams-survive: {after: masts-back, wait: 1m, who: {step: show}, is: in_session, at_least: "95%"}
+  masts-return:    {who: stadium, is: running}
+
+capture:
+  interfaces: [n1, n2, xn]
+
+stop:
+  at: 3h
