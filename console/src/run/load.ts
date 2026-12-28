@@ -6,6 +6,7 @@ import { openJsonl } from "./jsonl.ts";
 import { type Manifest, readManifest, SCHEMA } from "./manifest.ts";
 import { only } from "./only.ts";
 import { openParquet } from "./parquet.ts";
+import { type Numbers, radioOf, type Site, siteOf } from "./radio.ts";
 import { kindNumber, LIMIT, type Run, SEARCHED, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
 
@@ -82,6 +83,24 @@ export async function load(
   limit = LIMIT,
   searched = SEARCHED,
 ): Promise<Loaded> {
+  const { numbers, sites, ...loaded } = await loadRows(source, part, progress, limit, searched);
+  loaded.run.radio = await radioOf(loaded.run, source, numbers, sites);
+  return loaded;
+}
+
+/** With what only the first event of each node says, wherever it is. */
+interface Rows extends Loaded {
+  numbers: Numbers;
+  sites: Site[];
+}
+
+async function loadRows(
+  source: Source,
+  part: Part,
+  progress: (share: number) => void,
+  limit: number,
+  searched: number,
+): Promise<Rows> {
   const { span, phones } = part;
   const tooMany = `Phones can be looked up in up to ${searched.toLocaleString("en")} events, and this run has more. Open a span of time instead.`;
   if (phones && source.isExact && source.events > searched) throw new Error(tooMany);
@@ -95,7 +114,7 @@ export async function load(
       const names = missing.join(", ");
       if (found.size === 0) throw new Error(`There is no phone ${names} in this run.`);
       const notes = missing.length > 0 ? [`There is no phone ${names} in it.`] : [];
-      return { ...only(whole.run, { phones: found }, limit), notes: [...whole.notes, ...notes] };
+      return { ...whole, ...only(whole.run, { phones: found }, limit), notes: [...whole.notes, ...notes] };
     }
   }
   if (!span) throw new Error(tooMany);
@@ -108,11 +127,11 @@ export async function load(
   return loaded;
 }
 
-function within({ run, notes }: Loaded, span: Span, end: number, limit: number): Loaded {
-  const part = only(run, { span }, limit);
+function within(whole: Rows, span: Span, end: number, limit: number): Rows {
+  const part = only(whole.run, { span }, limit);
   if (part.run.count === 0) throw new Error(NOTHING);
   part.run.goesOn ||= span.to < end;
-  return { ...part, notes };
+  return { ...whole, ...part };
 }
 
 const NOTHING = "There is no event in this part of the run.";
@@ -122,7 +141,7 @@ async function read(
   span: Span | undefined,
   limit: number,
   progress: (share: number) => void,
-): Promise<Loaded> {
+): Promise<Rows> {
   const table = new TableBuilder();
   const earlier = new Glimpses();
   let isCut = false;
@@ -144,8 +163,9 @@ async function read(
   if (table.count === 0) throw new Error(NOTHING);
   const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
   const run = derive(table.finish(), earlier, isCut || (span !== undefined && span.to < source.end));
-  await nameByNumber(run, source, earlier);
-  return { run, isCut, notes };
+  const { numbers, sites } = await startsOf(run, source, earlier);
+  await nameByNumber(run, source, numbers);
+  return { run, isCut, notes, numbers, sites };
 }
 
 /** Finds phones by their names in any spelling, because the user typed them. */
@@ -159,30 +179,39 @@ function find(run: Run, typed: string[]): { found: Set<number>; missing: string[
   return { found, missing };
 }
 
-/** Finds the phone of reports that only say it by its number, which its first event has. */
-async function nameByNumber(run: Run, source: Source, earlier: Glimpses): Promise<void> {
-  const reports = unclearReports(run);
-  if (reports.length === 0) return;
+/** What the first event of each phone and gNB says: its number, and for a gNB also its place. */
+async function startsOf(run: Run, source: Source, earlier: Glimpses): Promise<Pick<Rows, "numbers" | "sites">> {
+  const isOnRadio = run.roles.map((role) => role === "phone" || role === "gnb");
   const starts = new Map<number, number>();
-  for (const { node } of run.phones) {
-    const place = earlier.starts.get(run.nodes[node] as string);
+  for (const [node, name] of run.nodes.entries()) {
+    const place = isOnRadio[node] ? earlier.starts.get(name) : undefined;
     if (place !== undefined) starts.set(place, node);
   }
   for (let row = 0; row < run.count; row++) {
     const node = run.node[row] as number;
-    if (run.kind[row] === kindNumber.started && run.roles[node] === "phone") starts.set(run.place[row] as number, node);
+    if (run.kind[row] === kindNumber.started && isOnRadio[node]) starts.set(run.place[row] as number, node);
   }
   const places = [...starts.keys()].sort((a, b) => a - b);
-  const phones = new Map<string, number>();
+  // As text, because the numbers need more digits than JavaScript has.
+  const numbers = new Map<string, number>();
+  const sites = new Map<number, Site>();
   for (const [at, data] of (await source.data(places)).entries()) {
-    // As text, because the numbers need more digits than JavaScript has.
+    const node = starts.get(places[at] as number) as number;
     const number = data && members(data).get("number");
-    if (number) phones.set(number, starts.get(places[at] as number) as number);
+    if (number) numbers.set(number, node);
+    const site = data && run.roles[node] === "gnb" && siteOf(node, data);
+    if (site) sites.set(node, site);
   }
+  return { numbers, sites: [...sites.values()] };
+}
+
+/** Finds the phone of reports that only say it by its number. */
+async function nameByNumber(run: Run, source: Source, numbers: Numbers): Promise<void> {
+  const reports = unclearReports(run);
   const found = await source.data(reports.map((row) => run.place[row] as number));
   for (const [at, data] of found.entries()) {
     const number = data && members(data).get("phone");
-    const phone = number && phones.get(number);
+    const phone = number && numbers.get(number);
     if (phone !== undefined && phone !== "") run.phone[reports[at] as number] = phone;
   }
 }

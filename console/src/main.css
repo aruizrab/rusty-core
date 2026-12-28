@@ -763,6 +763,15 @@ dialog::backdrop {
   .detail.empty {
     display: none;
   }
+
+  /* The card of a phone takes half of the canvas, and the network stays readable in the other. */
+  .middle.both .canvas:has(.card:not(.list)) {
+    min-height: 206px;
+  }
+
+  .run:has(.middle.both .card:not(.list)) .detail {
+    max-height: 28dvh;
+  }
 }
 
 /* On a phone, one thing is under the other, and each line says in words what the arrow would show. */

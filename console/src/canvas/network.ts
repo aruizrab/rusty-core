@@ -1,6 +1,7 @@
 // What of a run is on the canvas, and where: the marks of nodes and groups of them, and the lines between them.
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { type Group, groupOf } from "../run/view.ts";
+import { MOST_SITES, type Plot, plotOf, Where } from "./where.ts";
 
 /** At most this many elements are drawn one by one, because more are neither quick nor readable (#58). */
 export const MOST = 300;
@@ -18,6 +19,10 @@ export interface Mark {
   /** The nodes that it stands for. */
   nodes: number[];
   isGroup: boolean;
+  /** If the run says where it is, so that nobody can move it. */
+  isPlaced: boolean;
+  /** Where it really is, if others are too close to draw it there. */
+  site?: Place;
   x: number;
   y: number;
 }
@@ -36,6 +41,9 @@ export interface Network {
   markOf: Int32Array;
   /** The lines that are always there. Those of phones depend on where they are. */
   links: Link[];
+  /** If the run says where the gNBs are. Then phones that say it too are not at the mark of their group. */
+  plot: Plot | undefined;
+  where: Where;
 }
 
 interface Bundle {
@@ -49,6 +57,8 @@ interface Bundle {
 export interface Plan {
   bundles: Bundle[];
   pairs: { node: number; peer: number; on: Group[] }[];
+  plot: Plot | undefined;
+  where: Where;
 }
 
 export function plan(run: Run): Plan {
@@ -63,10 +73,13 @@ export function plan(run: Run): Plan {
   };
   const { compare } = new Intl.Collator("en", { numeric: true });
   const gnbs = of("gnb").sort((a, b) => compare(run.nodes[a] as string, run.nodes[b] as string));
+  const plot = plotOf(run);
   return {
+    plot,
+    where: new Where(run),
     bundles: [
       ...phoneBundles(run, single),
-      ...all(gnbs, MOST_GNBS, "gNBs"),
+      ...all(gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
       ...all(of("function"), MOST_FUNCTIONS, "core"),
     ],
     pairs: pairsOf(run),
@@ -122,14 +135,20 @@ function pairsOf(run: Run): Plan["pairs"] {
 }
 
 /** The nodes in `apart`, such as the phone that is followed, get a mark of their own next to their group. */
-export function network(run: Run, { bundles, pairs }: Plan, apart: ReadonlySet<number>): Network {
+export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: ReadonlySet<number>): Network {
   const marks: Mark[] = [];
   const markOf = new Int32Array(run.nodes.length).fill(NONE);
   const add = (bundle: Bundle, isGroup: boolean, [x, y]: Place) => {
     for (const node of bundle.nodes) markOf[node] = marks.length;
-    marks.push({ ...bundle, isGroup, x, y });
+    const [first] = bundle.nodes;
+    const isPhone = bundle.role === "phone" && !isGroup && first !== undefined;
+    const isPlaced = plot !== undefined && (bundle.role === "gnb" || (isPhone && where.has(first)));
+    const site = isPlaced && bundle.role === "gnb" && first !== undefined ? sites.get(first) : undefined;
+    const isAway = site !== undefined && (site[0] !== x || site[1] !== y);
+    marks.push({ ...bundle, isGroup, isPlaced, x, y, ...(isAway ? { site } : {}) });
   };
-  const places = placesOf(bundles);
+  const sites = new Map(plot?.sites.map((site) => [site.node, plot.at(site)]));
+  const places = placesOf(bundles, plot);
   const ownColumn =
     Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
   for (const [at, bundle] of bundles.entries()) {
@@ -145,13 +164,14 @@ export function network(run: Run, { bundles, pairs }: Plan, apart: ReadonlySet<n
     for (const [nth, node] of own.entries()) {
       const name = run.nodes[node] as string;
       add({ key: `node ${name}`, role: bundle.role, name, nodes: [node] }, false, [
-        bundle.role === "gnb" ? place[0] + 92 : ownColumn,
+        // On a map, one without a place stays with its group.
+        bundle.role === "gnb" ? place[0] + 92 : plot ? place[0] + 85 : ownColumn,
         // Between the rows of the others, so that their names have room.
         place[1] - 88 - nth * 74,
       ]);
     }
   }
-  return { marks, markOf, links: linksOf(marks, markOf, pairs) };
+  return { marks, markOf, links: linksOf(marks, markOf, pairs), plot, where };
 }
 
 function linksOf(marks: Mark[], markOf: Int32Array, pairs: Plan["pairs"]): Link[] {
@@ -175,7 +195,7 @@ export function linkKey(a: number, b: number): string {
   return a < b ? `${a} ${b}` : `${b} ${a}`;
 }
 
-type Place = [x: number, y: number];
+export type Place = [x: number, y: number];
 
 const MIDDLE = 215;
 const GNBS = 260;
@@ -191,18 +211,35 @@ const HOME = new Map<string, Place>([
   ["internet", [670, 365]],
 ]);
 
-function placesOf(bundles: Bundle[]): Place[] {
+/** Next to a map, the lines of gNBs come from all heights, so the AMF and the UPF have room above and below the others. */
+const HOME_BY_MAP = new Map<string, Place>([
+  ["ausf", [620, -30]],
+  ["udm", [830, -30]],
+  ["amf", [480, 90]],
+  ["nssf", [860, 110]],
+  ["smf", [670, MIDDLE]],
+  ["pcf", [860, 250]],
+  ["upf", [480, 340]],
+  ["internet", [670, 340]],
+]);
+
+function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
   const ofGnbs = columns(gnbs.length, GNBS, 110);
-  const left = Math.min(GNBS, ...ofGnbs.map(([x]) => x));
-  const ofPhones = columns(phones.length, left - 265, 150);
+  const sites = plot && apart(plot);
+  const left = plot
+    ? Math.min(plot.left, ...Array.from(sites?.values() ?? [], ([x]) => x)) - 210
+    : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
+  const ofPhones = columns(phones.length, left, 150);
   const taken = new Set<string>();
   let extra = 0;
-  return bundles.map(({ role, name }) => {
+  return bundles.map(({ role, name, nodes }) => {
+    const site = role === "gnb" ? sites?.get(nodes[0] as number) : undefined;
+    if (site) return site;
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
-    const home = HOME.get(name);
+    const home = (plot ? HOME_BY_MAP : HOME).get(name);
     if (home && !taken.has(name)) {
       taken.add(name);
       return home;
@@ -210,6 +247,62 @@ function placesOf(bundles: Bundle[]): Place[] {
     extra += 1;
     return [1050 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];
   });
+}
+
+/** Marks of gNBs do not touch at this distance. */
+const TOUCH = 54;
+/** So much room do a mark and its name need. */
+const ROOM: Place = [100, 92];
+
+/** Where each gNB is drawn: at its place, or at the nearest free one if its mark would touch another. */
+function apart(plot: Plot): Map<number, Place> {
+  const shown = new Map<number, Place>();
+  const crowded: Plot["sites"] = [];
+  for (const site of plot.sites) {
+    const [x, y] = plot.at(site);
+    if ([...shown.values()].some(([otherX, otherY]) => Math.hypot(otherX - x, otherY - y) < TOUCH)) crowded.push(site);
+    else shown.set(site.node, [x, y]);
+  }
+  if (crowded.length === 0) return shown;
+  const steps = Array.from({ length: 21 }, (_, at) => at - 10);
+  const offsets = steps
+    .flatMap((across) => steps.map((down): Place => [across * ROOM[0], down * ROOM[1]]))
+    .sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+  for (const site of crowded) {
+    const [x, y] = plot.at(site);
+    const taken = [...shown.values()];
+    const isFree = ([right, down]: Place) =>
+      // The core functions are to the right of the map.
+      x + right < plot.right + ROOM[0] / 2 &&
+      taken.every(
+        ([otherX, otherY]) =>
+          Math.abs(otherX - x - right) > ROOM[0] * 0.95 || Math.abs(otherY - y - down) > ROOM[1] * 0.95,
+      );
+    const [right, down] = offsets.find(isFree) ?? [0, 0];
+    shown.set(site.node, [x + right, y + down]);
+  }
+  return shown;
+}
+
+export interface Box {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** Around the phones and groups without a place, which stand next to the map. `words` is the size of the text in it. */
+export function besideOf(marks: Mark[], words: number): Box | undefined {
+  const all = marks.filter(({ role, isPlaced }) => role === "phone" && !isPlaced);
+  if (all.length === 0) return undefined;
+  const half = Math.max(62, words * 4.2);
+  const [across, down] = [all.map(({ x }) => x), all.map(({ y }) => y)];
+  return {
+    left: Math.min(...across) - half,
+    right: Math.max(...across) + half,
+    top: Math.min(...down) - 50 - words * 1.4,
+    bottom: Math.max(...down) + Math.max(78, 40 + words * 1.4),
+  };
 }
 
 /** Up to five below each other around the middle, and more in columns to the left. */
