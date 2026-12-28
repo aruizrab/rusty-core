@@ -109,7 +109,8 @@ release and checksums.
   for gRPC, REST and MCP. The [browser build](browser.md) exposes the same calls over messages to a Web Worker.
   [ADR 18](adr/0018-control-api.md) says how it is answered, and [control-api.md](control-api.md) how to use it.
 - Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
-- A first call returns the mode and capabilities, so clients hide what a core cannot do.
+- A first call returns the mode and capabilities, so clients hide what a core cannot do. It still has a role, which
+  goes with [#799](https://github.com/aruizrab/rusty-core/issues/799).
 - Streams are filtered on the server, resume from a cursor and report what they dropped.
 - Whoever has the token can do everything. There are no roles: limiting an agent is up to the program that runs it. Every
   action is an event that names who asked for it.

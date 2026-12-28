@@ -29,6 +29,7 @@ risks we accept for that reason.
 | Subscriber keys (K, OPc) and the private key of the home network | The UDM and the simulated SIMs, `keys.json` if a scenario asks for it, and the [key file](run.md#keys) of a core in real time | Today they are test keys that anyone with the scenario can compute. Configured keys would let someone be that subscriber or read their identity |
 | Keys and right answers that follow from them, from CK and IK to K_gNB | UDM, AUSF, AMF, phone, gNB, messages under way, also between gNBs, and saved state | Someone can read and forge the messages of a phone |
 | Identities, places and traffic of subscribers | AMF, SMF, UDM, UPF and every recording, most openly the event tables and `n1-decrypted.pcapng` | Harmless for simulated phones, personal data for real ones, which `run` [leaves out in part](run.md#what-a-recording-says-about-people) |
+| The user's key for a provider of language models (planned) | The console, while the page is open, or longer if the user wants it | Someone else uses it, and the user pays |
 | The truth of a recording | The run directory | Research and models rest on false data |
 | The computer or cluster that runs the core | | Someone else controls it or makes it useless |
 | The source, the releases and the maintainer's GitHub account | GitHub | Every user runs the attacker's code |
@@ -45,6 +46,7 @@ risks we accept for that reason.
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
 | Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. A program that runs an agent can block tools |
+| Provider of a language model (planned) | Answers the agent in the console, and gets everything that the agent reads | Only as far as the user who chose it trusts it. Its answers can be wrong or deceived |
 | Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, makes official releases | Yes |
 | AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
@@ -150,9 +152,10 @@ missing.
 | Someone on the network, or another user of the computer, reads identities and traffic or operates the core | High | **High** | [Every call needs a token](control-api.md#who-can-use-it), compared in constant time. By default it has 256 random bits, and is only in the output of the program. A test goes through all calls of the definition without it. Other machines reach the core only with TLS 1.3. Whoever sees the terminal or the memory of the user has the token | |
 | A website drives the core on the user's computer | Medium | **High** | It does not have the token. Even with it, requests from pages of other origins are refused, and those for a name that is not configured, which is how a website pretends that the core is a part of it | **[#61](https://github.com/aruizrab/rusty-core/issues/61)** for the console |
 | Someone uses up the core through the API | Medium | Medium | Without the token: 512 connections, each for 10 seconds. Whoever opens new ones all the time keeps clients out, but does not stop the runs. With it: limits of runs, phones, streams, the memory for events, and of what all requests and answers together hold, with some room left for connections that have one call, and long work is cut into short pieces or has threads of its own. [All runs together](control-api.md#who-can-use-it) can still need about 4 GB | [#300](https://github.com/aruizrab/rusty-core/issues/300) |
-| Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet. An agent has the whole API, unless the program that runs it blocks tools | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#792](https://github.com/aruizrab/rusty-core/issues/792)** |
+| Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet. An agent has the whole API, unless the program that runs it blocks tools | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#793](https://github.com/aruizrab/rusty-core/issues/793)** |
+| The agent in the console sends identities, places or traffic of real subscribers to the provider of its language model | Medium | **High** | Not built yet. The console will say what goes there before the first message, and only the user can start the agent | **[#792](https://github.com/aruizrab/rusty-core/issues/792)** |
 | The key of a language model provider leaks from the console | Medium | Medium | Not built yet | **[#792](https://github.com/aruizrab/rusty-core/issues/792)** |
-| Someone hides what they did | Low | Low | Actions are rows of the dataset, but whoever has its files can change them. We accept that | |
+| Someone hides what they did | Low | Low | Not built yet. Actions become events of the dataset, but a caller says itself who it is, and whoever has the files can change them. We accept that | [#182](https://github.com/aruizrab/rusty-core/issues/182), [#184](https://github.com/aruizrab/rusty-core/issues/184) |
 | A snapshot from a stranger crashes the core | Low | Medium | It is replayed from its scenario, and refused if another build made it or if it does not lead to the state whose hash it has | [#51](https://github.com/aruizrab/rusty-core/issues/51) |
 
 ### Keys and personal data
