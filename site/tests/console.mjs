@@ -102,12 +102,12 @@ async function visit() {
     if (address() !== "?run=one-ping") failures.push(`the address does not name the open scenario: ${address()}`);
     // The file of this scenario comes only when another one is open.
     button("Open another").click();
-    await until("the start page is not there", () => button("Write your own"));
+    await until("the start page is not there", () => button("Start with nothing"));
     if (address() !== "") failures.push(`the address still names a scenario after it was closed: ${address()}`);
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
     await until("it does not say that it starts", () => button("Cancel"));
     button("Cancel").click();
-    await until("the start page did not come back", () => button("Write your own"));
+    await until("the start page did not come back", () => button("Start with nothing"));
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("One phone")).click();
     await until("the other scenario did not start", () => button("Play"));
     await fetch("/release", { method: "POST" });
