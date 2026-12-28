@@ -2,7 +2,7 @@ name: Release
 
 # Builds, signs and publishes what a version tag names. docs/releasing.md says who decides
 # that. A pull request that changes what is in a release tries the build, without signing
-# or publishing.
+# or publishing, once it is ready for review.
 #
 # Releases are made only on main, and the readme tells users to check that. A run for a tag
 # would use the workflow of the tagged commit, which anyone who can push could have changed.
@@ -15,6 +15,7 @@ on:
         required: true
         type: string
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/release/**
       - .github/workflows/release.yml
@@ -70,7 +71,7 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     needs: check
-    if: ${{ !cancelled() && (needs.check.result == 'success' || github.event_name == 'pull_request') }}
+    if: ${{ !cancelled() && (needs.check.result == 'success' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
