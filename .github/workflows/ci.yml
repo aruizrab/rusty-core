@@ -22,7 +22,7 @@ env:
   # are built, such as a profile or a feature, it restores builds that Cargo cannot use, in
   # every run until something else changes its key. So set RUST_CACHE_GENERATION: 1 here in
   # the same pull request, or raise it: names that start with RUST are part of the key.
-  RUST_CACHE_GENERATION: 1
+  RUST_CACHE_GENERATION: 2
 
 # A draft cannot be merged. So it gets only the quick jobs, and all of them once it is ready for
 # review, because all branches together share 20 machines.
@@ -81,7 +81,7 @@ jobs:
             .
             fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+      - run: scripts/apt-get.sh install tshark
       - run: scripts/check-wireshark.sh
       - run: scripts/check-capture.sh
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
@@ -119,13 +119,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            busybox-static cpio gcc-multilib qemu-system-x86 zstd
-      # Lengths have 32 bits in a browser. An overflow shows only there.
-      - run: rustup target add i686-unknown-linux-gnu
-      - run: cargo test --locked --target i686-unknown-linux-gnu -p rusty-core-sctp
+      - run: scripts/apt-get.sh install busybox-static cpio qemu-system-x86 zstd
+      # Lengths have 32 bits in a browser. An overflow shows only there. This target brings what it
+      # links with, while one with glibc needs 130 MB of packages.
+      - run: rustup target add i686-unknown-linux-musl
+      - run: cargo test --locked --target i686-unknown-linux-musl -p rusty-core-sctp
       - run: sudo chmod a+rw /dev/kvm # Without it the virtual machines are slow.
       - run: scripts/check-sctp.sh
 
@@ -230,7 +228,7 @@ jobs:
             gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" >history.zip
             unzip -o -q history.zip scale.jsonl -d history
           fi
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends valgrind
+      - run: scripts/apt-get.sh install valgrind
       - run: scripts/measure-scale.sh >>history/scale.jsonl
       - name: Show the results
         if: ${{ !cancelled() }}
@@ -330,7 +328,7 @@ jobs:
       - run: scripts/release-tests.sh
       - run: scripts/install-tests.sh dash "busybox sh" bash
       - run: |
-          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          scripts/apt-get.sh install bubblewrap
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # Ubuntu would refuse it to all but root.
       - run: rustup toolchain install # Reads rust-toolchain.toml.
       - run: scripts/isolated-tests.sh

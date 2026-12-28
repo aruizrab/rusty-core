@@ -9,6 +9,7 @@ use rusty_core_codec::ngap::{
     UeContextReleaseCommand, UeNgapIds, UplinkNasTransport,
 };
 use rusty_core_node::{Ctx, NodeId};
+use rusty_core_types::Snssai;
 
 use crate::{
     Amf, Event, Failure, Message, Timer,
@@ -312,6 +313,18 @@ impl Amf {
 
     /// Hands a NAS message to the gNB of a phone. Returns whether it could be sent.
     pub(crate) fn send_nas(&self, id: AmfUeNgapId, nas: NasPdu, ctx: &mut Ctx<'_, Self>) -> bool {
+        self.send_nas_with_slices(id, nas, None, ctx)
+    }
+
+    /// The same, and tells the gNB which slices the phone may use from now on, if there are any
+    /// (TS 38.413 §9.2.5.2).
+    pub(crate) fn send_nas_with_slices(
+        &self,
+        id: AmfUeNgapId,
+        nas: NasPdu,
+        allowed_slices: Option<&[Snssai]>,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> bool {
         let Some(connection) = self.phones.connection(id) else {
             return false;
         };
@@ -319,7 +332,10 @@ impl Amf {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,
             nas,
-            allowed_slices: None,
+            // The list cannot be empty (§9.3.1.31).
+            allowed_slices: allowed_slices
+                .filter(|it| !it.is_empty())
+                .map(<[_]>::to_vec),
         };
         send_ngap(connection.gnb, &message.into(), ctx)
     }

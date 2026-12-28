@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 /// Octets that are hashed together, which is faster than each piece alone.
 const WAITING: usize = 1 << 13;
 
-/// What comes before each value, so that no two states look the same. The fields of a struct have
-/// no names, because the program that compares two states is the one that saved the first.
+/// What comes before each value, so that no two states look the same. The fields of a struct and the
+/// variants of an enum have only their places, not their names. Two different builds that have the
+/// same version (ADR 17) could differ in a name and not notice, which changes nothing in a run.
 #[derive(Clone, Copy)]
 enum Tag {
     None,
@@ -440,9 +441,9 @@ mod tests {
     #[derive(Serialize)]
     struct Pair(u8, u8);
 
-    struct Octets(&'static [u8]);
+    struct Octets<'a>(&'a [u8]);
 
-    impl Serialize for Octets {
+    impl Serialize for Octets<'_> {
         fn serialize<S: ser::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
             to.serialize_bytes(self.0)
         }
@@ -531,6 +532,31 @@ mod tests {
             }),
         ];
         assert_eq!(BTreeSet::from(hashes).len(), hashes.len());
+    }
+
+    /// Each pair would be the same octets if one of the things that separate values were missing.
+    #[test]
+    fn values_do_not_run_into_each_other() {
+        type Lists = Vec<Vec<u8>>;
+
+        // Without the length, a tag inside a text could begin the next one.
+        let tag = char::from(Tag::Text as u8);
+        let (long, short) = (format!("a{tag}b"), format!("b{tag}c"));
+        assert_ne!(hash((long, "c")), hash(("a", short)));
+        let tag = Tag::Octets as u8;
+        let (long, short) = ([b'a', tag, b'b'], [b'b', tag, b'c']);
+        let one = hash((Octets(&long), Octets(b"c")));
+        assert_ne!(one, hash((Octets(b"a"), Octets(&short))));
+
+        // Without the end of a list.
+        let one: (Lists, Lists) = (vec![vec![1], vec![], vec![2]], vec![]);
+        let other: (Lists, Lists) = (vec![vec![1]], vec![vec![2], vec![]]);
+        assert_ne!(hash(one), hash(other));
+
+        // Without its beginning.
+        let one: (Lists, Lists) = (vec![vec![]], vec![]);
+        let other: (Lists, Lists) = (vec![], vec![vec![]]);
+        assert_ne!(hash(one), hash(other));
     }
 
     #[test]

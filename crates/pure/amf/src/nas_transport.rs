@@ -5,6 +5,7 @@ use rusty_core_codec::{
     ngap::{AmfUeNgapId, Cause, CauseNas, NasPdu},
 };
 use rusty_core_node::Ctx;
+use rusty_core_types::Snssai;
 
 use crate::{Amf, Event};
 
@@ -48,6 +49,19 @@ impl Amf {
     ) {
         if let Some(nas) = self.protect(id, message, ctx) {
             self.send_nas(id, nas, ctx);
+        }
+    }
+
+    /// Sends a message that says which slices the phone may use. The gNB learns them too.
+    pub(crate) fn send_with_slices(
+        &mut self,
+        id: AmfUeNgapId,
+        message: impl Into<nas::Message>,
+        allowed_slices: &[Snssai],
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(nas) = self.protect(id, message, ctx) {
+            self.send_nas_with_slices(id, nas, Some(allowed_slices), ctx);
         }
     }
 
