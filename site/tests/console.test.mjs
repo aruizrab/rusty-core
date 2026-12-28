@@ -170,6 +170,51 @@ describe("the console", { concurrency: 3 }, () => {
     assert.deepEqual(page.problems, []);
   });
 
+  test("goes to the phone of a fault that comes late, but only if nobody chose one", async () => {
+    // So late that the page opens before the core has got there.
+    const scenario = `
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs: {gnb-1: {id: 000001/24, tracking_area: "000001"}}
+phones:
+  phone-1: {supi: imsi-999700000000001, gnb: gnb-1}
+  phone-2: {supi: imsi-999700000000002, gnb: gnb-1}
+capture: {interfaces: [n2]}
+timeline:
+  first: {at: 1s, who: phone-1, do: register}
+  second: {at: 2s, who: phone-2, do: register}
+  session: {at: 60s, who: phone-2, do: open_session}
+  lost: {at: 60s, for: 1s, who: {interface: radio, from: phone-2}, do: drop, count: 1}
+stop: {at: 200s}
+`;
+    const press = (page, text) => page.until(`a button ${text}`, (text) => {
+      const button = [...document.querySelectorAll("button")].find((one) => one.innerText.startsWith(text));
+      button?.click();
+      return button !== undefined;
+    }, text);
+    const followed = (page) => page.do(() => document.querySelector(".phones [aria-current=true]").innerText);
+    for (const isChosen of [false, true]) {
+      const page = await browser.open("/console/", LAPTOP);
+      await press(page, "Write your own");
+      await page.until("a place for the scenario", (scenario) => {
+        const text = document.querySelector("textarea");
+        if (!text) return false;
+        text.value = scenario;
+        return text.dispatchEvent(new Event("input", { bubbles: true }));
+      }, scenario);
+      await press(page, "Run it");
+      await page.until("the scenario runs", () => document.querySelector(".phones [aria-current=true]"));
+      assert.match(await followed(page), /^phone-1/, "the fault comes too early for this test");
+      if (isChosen) await press(page, "phone-1");
+      await press(page, "Run until");
+      const end = isChosen ? /Nothing like that comes/ : /60\.000 s/;
+      await page.until("the search ends", (end) => new RegExp(end).test(document.querySelector(".now").innerText), end.source);
+      assert.match(await followed(page), isChosen ? /^phone-1/ : /^phone-2/);
+      assert.deepEqual(page.problems, []);
+    }
+  });
+
   test("goes from message to message with the keys", async () => {
     const page = await openExample(LAPTOP);
     await page.click(await middle(page, ".messages .line", 2));
