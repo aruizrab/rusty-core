@@ -130,7 +130,7 @@ impl Amf {
         for SessionItem { session, transfer } in request.failed.into_iter().flatten() {
             if !sessions.contains(&session) {
                 left.retain(|other| *other != session);
-                self.report_switch(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
+                self.report_from_gnb(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
             }
         }
         for session in left {
@@ -146,7 +146,7 @@ impl Amf {
         };
         let mut unknown = Vec::new();
         for SessionItem { session, transfer } in request.sessions {
-            match self.report_switch(supi, session, FromGnb::PathSwitch(transfer), ctx) {
+            match self.report_from_gnb(supi, session, FromGnb::PathSwitch(transfer), ctx) {
                 Some(question) => switch.questions.push((question, session)),
                 None => unknown.push(session),
             }

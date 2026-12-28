@@ -4,14 +4,16 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
+use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     ngap::{
-        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics,
+        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics, PduSessionResourceNotify,
         PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
         PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
-        ReleaseResponseTransfer, SessionItem, SessionToSetUp, SetupFailureTransfer,
-        SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel, TunnelAddress,
+        ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
+        SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
+        TunnelAddress,
     },
     session::{Ambr, SessionType},
 };
@@ -19,7 +21,7 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Downlink, Event, Gnb, Message, forwarding::Forwards};
+use crate::{Ctx, Downlink, Event, Gnb, Message, connections::Connection, forwarding::Forwards};
 
 /// What a gNB knows about a data session of a connected phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +76,25 @@ impl DataSessions {
     /// The phone and the session that packets in this tunnel are for.
     pub(crate) fn of_tunnel(&self, tunnel: Teid) -> Option<(RanUeNgapId, PduSessionId)> {
         self.tunnels.get(&tunnel).copied()
+    }
+
+    /// The phone and the session whose packets go to this tunnel of a UPF. It looks through all,
+    /// because that is rare: only a UPF that lost a session asks for it.
+    pub(crate) fn of_uplink(
+        &self,
+        address: Ipv4Addr,
+        tunnel: Teid,
+    ) -> Option<(RanUeNgapId, PduSessionId)> {
+        let is_it = |uplink: &Tunnel| {
+            uplink.teid == tunnel
+                && matches!(uplink.address, TunnelAddress::V4(there) | TunnelAddress::Both(there, _) if there == address)
+        };
+        self.by_phone.iter().find_map(|(phone, sessions)| {
+            let (id, _) = sessions
+                .iter()
+                .find(|(_, session)| is_it(&session.uplink))?;
+            Some((*phone, *id))
+        })
     }
 
     pub(crate) fn get(&self, phone: RanUeNgapId, id: PduSessionId) -> Option<&DataSession> {
@@ -366,6 +387,37 @@ impl Gnb {
         };
         self.sessions.insert(ran_ue_id, session, data);
         Ok(admitted)
+    }
+
+    /// Lets a session go that is of no use any more, and tells the phone and the core (§8.2.4.2).
+    pub(crate) fn let_go(
+        &mut self,
+        connection: Connection,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        // Otherwise the phone is gone or not there yet.
+        let (Some(phone), Some(amf_ue_id)) = (connection.phone, connection.amf_id) else {
+            return;
+        };
+        self.sessions_change(connection, ctx);
+        self.remove_session(connection.ran_id, session, ctx);
+        ctx.emit(|| Event::SessionReleased { phone, session });
+        let released = Downlink::SessionReleased { session };
+        ctx.send(phone, Message::Downlink(released));
+        let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
+        match (ReleaseCommandTransfer { cause }).encode() {
+            Ok(transfer) => {
+                let notify = PduSessionResourceNotify {
+                    amf_ue_id,
+                    ran_ue_id: connection.ran_id,
+                    released: listed([SessionItem { session, transfer }].into()),
+                    location: Some(self.config.location()),
+                };
+                self.send_n2(notify, ctx);
+            }
+            Err(error) => ctx.emit(|| Event::Unsendable(error)),
+        }
     }
 
     /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
