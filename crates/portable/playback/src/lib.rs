@@ -12,7 +12,7 @@
 //! stranger can do no more than a scenario from a stranger, and whoever watches from the start can
 //! record a restored run completely. `docs/adr/0017-snapshots.md` has the reasons.
 //!
-//! A [`Playback`] can also be cloned, which copies the state at once.
+//! A [`Playback`] can also be cloned, which copies the state at once and takes as much memory again.
 //!
 //! A snapshot has the seed of its scenario, from which all test keys follow. Treat it as you
 //! would treat the scenario.
@@ -23,4 +23,4 @@ mod snapshot;
 
 pub use pace::{Pace, Speed};
 pub use playback::{Place, Playback, Progress, StartError, Until};
-pub use snapshot::{RestoreError, Restored, Restoring, SaveError, Snapshot};
+pub use snapshot::{RestoreError, Restoring, SaveError, Snapshot};

@@ -21,6 +21,18 @@ const SLICE: Duration = Duration::from_millis(10);
 const INPUTS: u32 = 100;
 /// How many calls are answered before the runs go on.
 const CALLS: usize = 64;
+/// The calls that never take long. Of the others, one is answered in each turn, after these. With
+/// thousands of phones, saving or copying a run takes some tenths of a second, so many of them at
+/// once would hold up everybody.
+const QUICK: [&str; 7] = [
+    "Hello",
+    "GetRun",
+    "ListRuns",
+    "DeleteRun",
+    "Play",
+    "Pause",
+    "Step",
+];
 /// How many streams there can be. A client that needs more can share one with a wider filter.
 const STREAMS: usize = 256;
 
@@ -38,6 +50,12 @@ enum Command {
     Subscribe(String, Request, Answer<Result<Subscription, Error>>),
     Next(Waiting),
     Stop,
+}
+
+impl Command {
+    fn is_slow(&self) -> bool {
+        matches!(self, Self::Call(method, ..) if !QUICK.contains(&&**method))
+    }
 }
 
 /// Somebody who waits for the next answer of a stream.
@@ -164,6 +182,7 @@ pub(crate) fn run(control: Control, commands: Commands) {
 fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, streams: Duration) {
     let start = Instant::now();
     let mut waiting: VecDeque<Waiting> = VecDeque::new();
+    let mut slow = VecDeque::new();
     loop {
         let begin = start.elapsed();
         let mut pause = control.advance(begin, INPUTS);
@@ -181,7 +200,7 @@ fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, 
             let (answered, is_left) = Waiting::check_all(&mut waiting, &control, is_up);
             expected += answered;
             let left = end.saturating_sub(start.elapsed());
-            let first = match pause_for_calls(pause, is_left, expected, left) {
+            let first = match pause_for_calls(pause, is_left || !slow.is_empty(), expected, left) {
                 Some(Duration::ZERO) => commands.try_recv().ok(),
                 Some(wait) => match commands.recv_timeout(wait) {
                     Ok(command) => Some(command),
@@ -193,11 +212,22 @@ fn run_with(mut control: Control, Commands(commands): Commands, runs: Duration, 
                     Err(_) => return,
                 },
             };
+            // It may have come after a long wait.
+            if first.is_some() {
+                control.keep_up(start.elapsed(), INPUTS);
+            }
             let before = waiting.len();
             for command in first.into_iter().chain(commands.try_iter()).take(CALLS) {
                 if matches!(command, Command::Stop) {
                     return;
                 }
+                if command.is_slow() {
+                    slow.push_back(command);
+                } else {
+                    handle(command, &mut control, &mut waiting);
+                }
+            }
+            if let Some(command) = slow.pop_front() {
                 handle(command, &mut control, &mut waiting);
             }
             let asked = waiting.len() - before;
@@ -444,6 +474,48 @@ mod tests {
         v1alpha1::Run::decode(&*run.await.unwrap()).unwrap()
     }
 
+    /// Nothing happens in the run for a second, so only the calls themselves can move its time.
+    #[tokio::test]
+    async fn a_call_finds_a_run_with_a_speed_at_the_time_of_the_moment() {
+        let mut control = Control::new(Limits::default());
+        let scenario = include_str!("../../../../scenarios/one-ping.yaml").to_owned();
+        let create = v1alpha1::CreateRunRequest { scenario };
+        call(&mut control, "CreateRun", &request(&create)).unwrap();
+        let (core, commands) = connect();
+        let thread = std::thread::spawn(move || super::run(control, commands));
+        let run = || "run-1".to_owned();
+        let play = |speed| {
+            let play = v1alpha1::PlayRequest {
+                run: run(),
+                speed: Some(speed),
+                until_ns: None,
+            };
+            core.call("Play", request(&play))
+        };
+        let wait = Duration::from_millis(200);
+
+        let begin = Instant::now();
+        play(1.0).await.unwrap();
+        std::thread::sleep(wait);
+        let first = state(&core).await.time_ns;
+        std::thread::sleep(wait);
+        play(2.0).await.unwrap();
+        std::thread::sleep(wait);
+        let pause = v1alpha1::PauseRequest { run: run() };
+        let paused = core.call("Pause", request(&pause)).await.unwrap();
+        let most = 2 * begin.elapsed().as_nanos();
+        let paused = v1alpha1::Run::decode(&*paused).unwrap();
+
+        // It starts a moment after the answer, and machines can be slow.
+        let least = Duration::from_millis(150).as_nanos();
+        assert!(u128::from(first) >= least, "{first}");
+        let times = 4 * least..=most;
+        assert!(times.contains(&paused.time_ns.into()), "{paused:?}");
+        assert_eq!(state(&core).await, paused);
+        core.stop();
+        thread.join().unwrap();
+    }
+
     #[tokio::test]
     async fn calls_and_runs_take_turns() {
         let control = playing();
@@ -592,6 +664,46 @@ mod tests {
         let ends = tokio::time::timeout(LONG, ends).await;
         ends.expect("the run goes on");
         drop(events);
+        core.stop();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn quick_calls_are_calls_of_the_definition() {
+        let mut control = Control::new(Limits::default());
+        for method in QUICK {
+            let answer = call(&mut control, method, &request(&()));
+            let code = answer.err().map(|error| error.code());
+            assert_ne!(code, Some(tonic::Code::Unimplemented), "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn quick_calls_do_not_wait_for_all_slow_ones() {
+        let (core, commands) = connect();
+        let ask = |method: &str, request| {
+            let (answer, answered) = oneshot::channel();
+            let call = Command::Call(method.to_owned(), request, answer);
+            core.commands.send(call).unwrap();
+            answered
+        };
+        let held = || request(&()).held;
+        let created = [(); 2].map(|()| ask("CreateRun", create(held())));
+        // The last does not fit in the first turn, which answers one slow call at its end.
+        let lists = [(); CALLS - 1].map(|()| ask("ListRuns", request(&())));
+        let thread = std::thread::spawn(move || run(Control::new(Limits::default()), commands));
+        let mut runs = Vec::new();
+        for answered in lists {
+            let runs_then = answered.await.unwrap().unwrap();
+            let runs_then = v1alpha1::ListRunsResponse::decode(&*runs_then).unwrap();
+            runs.push(runs_then.runs.len());
+        }
+        let last = runs.pop();
+        assert_eq!((runs, last), (vec![0; CALLS - 2], Some(1)));
+        for answered in created {
+            let answered = tokio::time::timeout(Duration::from_secs(20), answered).await;
+            answered.expect("it has its turn").unwrap().unwrap();
+        }
         core.stop();
         thread.join().unwrap();
     }
