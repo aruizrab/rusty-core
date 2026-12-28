@@ -5,8 +5,9 @@
     reason = "a test fails if anything goes wrong, also in its helpers"
 )]
 
-use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::ops::ControlFlow;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use rusty_core_control::v1alpha1::{
     StreamEventsRequest, StreamEventsResponse,
 };
 use rusty_core_control::{Control, DEFINITION, Limits};
+use rusty_core_server::client::{Client, Failure, calls};
 use rusty_core_server::{Server, Settings, Tls, TlsError, Token};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -674,4 +676,148 @@ fn it_ends_although_clients_wait_and_tells_them() {
         // The last piece of an answer that is complete.
         assert!(rest.ends_with("0\r\n\r\n"), "{rest}");
     }
+}
+
+#[test]
+fn the_client_trusts_only_the_certificates_that_it_got() {
+    let certified = rcgen::generate_simple_self_signed(["core.example.org".to_owned()]).unwrap();
+    let (certificate, key) = (certified.cert.pem(), certified.signing_key.serialize_pem());
+    let tls = Tls::new(certificate.as_bytes(), key.as_bytes()).unwrap();
+    let encrypted = Running::start(Some(tls));
+    let open = Running::start(None);
+    let ask = |address: String, trusted: Option<&str>| {
+        let token = Token::new(TOKEN.to_owned()).unwrap();
+        let client = Client::new(&address, token, trusted.map(str::as_bytes))?;
+        let calls = calls();
+        let hello = calls.iter().find(|call| call.name() == "Hello").unwrap();
+        let mut answer = Value::Null;
+        client.call(
+            hello,
+            &[],
+            || false,
+            |it| {
+                answer = it;
+                ControlFlow::Continue(())
+            },
+        )?;
+        assert_eq!(answer["mode"], "MODE_SIM");
+        Ok::<_, Failure>(())
+    };
+    let port = encrypted.address.port();
+    // The certificate is not for this address.
+    let wrong = ask(format!("https://127.0.0.1:{port}"), Some(&certificate)).unwrap_err();
+    assert!(matches!(wrong, Failure::Connection(_)), "{wrong}");
+    let certified = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+    let (certificate, key) = (certified.cert.pem(), certified.signing_key.serialize_pem());
+    let tls = Tls::new(certificate.as_bytes(), key.as_bytes()).unwrap();
+    let encrypted = Running::start(Some(tls));
+    let address = format!("https://{}", encrypted.address);
+    ask(address.clone(), Some(&certificate)).unwrap();
+    let other = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
+    let wrong = ask(address.clone(), Some(&other.cert.pem())).unwrap_err();
+    assert!(matches!(wrong, Failure::Connection(_)), "{wrong}");
+    for (address, trusted) in [
+        (address.clone(), None),
+        (format!("http://{}", open.address), Some(&*certificate)),
+        (format!("http://{}/v1", open.address), None),
+        (open.address.to_string(), None),
+    ] {
+        let wrong = ask(address, trusted).unwrap_err();
+        assert!(matches!(wrong, Failure::Address(_)), "{wrong}");
+    }
+    let wrong = ask(address, Some("no certificate")).unwrap_err();
+    assert!(matches!(wrong, Failure::Certificates), "{wrong}");
+    ask(format!("http://{}/", open.address), None).unwrap();
+}
+
+/// Something else than a core, which answers one call with `text`, again and again if it is
+/// `endless`. Returns its address.
+fn pretend(text: &'static str, endless: bool) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        let mut head = BufReader::new(connection.try_clone().unwrap()).lines();
+        while !head.next().unwrap().unwrap().is_empty() {}
+        write!(connection, "HTTP/1.1 200 OK\r\n").unwrap();
+        if endless {
+            write!(connection, "\r\n").unwrap();
+            // Until the client has enough.
+            while connection.write_all(text.as_bytes()).is_ok() {}
+        } else {
+            let length = text.len();
+            write!(connection, "Content-Length: {length}\r\n\r\n{text}").unwrap();
+        }
+    });
+    (address, server)
+}
+
+#[test]
+fn only_a_stream_ends_early() {
+    for (name, expected) in [("GetRun", 1), ("StreamEvents", 0)] {
+        let (address, server) = pretend("{\"result\": {}}\n", false);
+        let token = Token::new(TOKEN.to_owned()).unwrap();
+        let client = Client::new(&address, token, None).unwrap();
+        let calls = calls();
+        let call = calls.iter().find(|call| call.name() == name).unwrap();
+        let run = ("run".to_owned(), "run-1".to_owned());
+        let mut answers = 0;
+        let each = |_| {
+            answers += 1;
+            ControlFlow::Continue(())
+        };
+        client.call(call, &[run], || true, each).unwrap();
+        assert_eq!(answers, expected, "{name}");
+        // It waits forever if nobody asks for the stream.
+        drop(server);
+    }
+}
+
+#[test]
+fn the_client_does_not_read_without_end() {
+    const SPACES: &str = match std::str::from_utf8(&[b' '; 1 << 20]) {
+        Ok(spaces) => spaces,
+        Err(_) => panic!(),
+    };
+    for name in ["ListRuns", "StreamEvents"] {
+        let (address, server) = pretend(SPACES, true);
+        let token = Token::new(TOKEN.to_owned()).unwrap();
+        let client = Client::new(&address, token, None).unwrap();
+        let calls = calls();
+        let call = calls.iter().find(|call| call.name() == name).unwrap();
+        let run = ("run".to_owned(), "run-1".to_owned());
+        let fields = if call.is_stream() { vec![run] } else { vec![] };
+        let failure = client.call(call, &fields, || false, |_| ControlFlow::Continue(()));
+        drop(client);
+        server.join().unwrap();
+        let failure = failure.unwrap_err().to_string();
+        assert!(failure.ends_with("it is too long"), "{name}: {failure}");
+    }
+}
+
+#[test]
+fn the_client_notices_a_stream_that_ends_in_the_middle_of_a_line() {
+    let body = "{\"result\": {\"cursor\": \"1\"}}\n{\"result";
+    let (address, server) = pretend(body, false);
+    let token = Token::new(TOKEN.to_owned()).unwrap();
+    let client = Client::new(&address, token, None).unwrap();
+    let calls = calls();
+    let stream = calls.iter().find(|call| call.name() == "StreamEvents");
+    let mut answers = Vec::new();
+    let failure = client.call(
+        stream.unwrap(),
+        &[("run".to_owned(), "run-1".to_owned())],
+        || false,
+        |answer| {
+            answers.push(answer);
+            ControlFlow::Continue(())
+        },
+    );
+    server.join().unwrap();
+    let failure = failure.unwrap_err();
+    assert_eq!(answers, [json!({ "cursor": "1" })], "{failure}");
+    assert!(
+        matches!(&failure, Failure::Answer(it) if it.contains("middle")),
+        "{failure}"
+    );
 }
