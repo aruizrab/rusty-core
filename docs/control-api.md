@@ -133,12 +133,14 @@ rusty-core call save-run run=run-1 --to run.json                # The same file 
 ```
 
 - `--core https://core.example.org:5117 --certificates ca.pem` reaches a core on another machine. The file has the certificate of
-  the core, or that of the authority behind it. A core without TLS works on this machine only, because others could read the
+  the authority behind that of the core. If the core has a self-signed one, the file has that, and it must not be one of an
+  authority itself (`CA:FALSE`). A core without TLS works on this machine only, because others could read the
   token on its way. `RUSTY_CORE_ADDRESS` and `RUSTY_CORE_CERTIFICATES` are for those who use the same core all the time.
 - **There is no option for the token itself**, because everybody on a machine can see the options of a program.
 - Without `--json`, an answer has one field on each line, without the empty ones, and a stream one event. With it, answers are those of REST,
   one on each line.
-- If a call fails, the reason is on standard error, and the exit code is 1, or 2 if there is no such call or field.
+- If a call fails, the reason is on standard error, and the exit code is 1. It is 2 if the options name no such call or field, or
+  if a field is missing.
 
 Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream. From a file or another program, it
 stops at the first call that fails:

@@ -299,8 +299,9 @@ impl Session<'_> {
                 }
                 Command::Event(number) => {
                     self.step(To::Event(number))?;
-                    // It goes on to the end only if nothing has the number.
-                    if self.core.playback().has_ended() {
+                    let playback = self.core.playback();
+                    // The last events come only with the end.
+                    if playback.has_ended() && playback.moment().next_event.as_u64() <= number {
                         tell(&format!("the run ended before event {number}"));
                     }
                 }

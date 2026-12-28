@@ -85,7 +85,12 @@ pub(crate) fn call(args: &[OsString]) -> Result<(), End> {
     let words = args.iter().map(|arg| arg.to_str().map(str::to_owned));
     let words: Option<Vec<_>> = words.collect();
     let words = words.ok_or_else(|| End::Usage("the arguments are not UTF-8".to_owned()))?;
-    let entered = Entered::parse(words, Some(&mut options)).map_err(End::Usage)?;
+    let mut entered = Entered::parse(words, Some(&mut options)).map_err(End::Usage)?;
+    // As at the prompt.
+    if entered.words.first().is_some_and(|word| word == "help") {
+        entered.words.remove(0);
+        entered.is_help = true;
+    }
     let calls = calls();
     if entered.is_help {
         let help = help(&calls, entered.words.first()).map_err(End::Usage)?;
@@ -125,7 +130,12 @@ impl Options {
         let text = read(token)?.trim_ascii().to_owned();
         let text = Token::new(text).map_err(|error| format!("{}: {error}", token.display()))?;
         warn_if_others_can_read(token, "the token");
-        let certificates = or_from(&self.certificates, "RUSTY_CORE_CERTIFICATES");
+        // Those in the environment are for the cores that have some.
+        let certificates = if core.starts_with("https:") {
+            or_from(&self.certificates, "RUSTY_CORE_CERTIFICATES")
+        } else {
+            self.certificates.clone()
+        };
         let certificates = certificates
             .map(|file| read(Path::new(&file)))
             .transpose()?;
@@ -182,7 +192,16 @@ impl Entered {
             }
             Ok((name.to_owned(), value.to_owned()))
         });
-        Ok((call, fields.collect::<Result<_, _>>()?))
+        let fields: Fields = fields.collect::<Result<_, _>>()?;
+        let is_given = |name: &str| fields.iter().any(|(given, _)| given == name);
+        let missing = known.iter().filter(|field| field.is_needed);
+        if let Some(missing) = missing
+            .map(|field| &field.name)
+            .find(|name| !is_given(name))
+        {
+            return Err(format!("`{missing}` has to be there"));
+        }
+        Ok((call, fields))
     }
 }
 
@@ -315,7 +334,7 @@ impl Session {
                     file.write_all(text.as_bytes())
                         .map_err(|error| format!("cannot write the answer: {error}"))
                 }
-                None => print(format_args!("{}", self.format(call, &answer))),
+                None => self.print(call, &answer),
             };
             match written {
                 Ok(()) => ControlFlow::Continue(()),
@@ -334,6 +353,15 @@ impl Session {
         }
         done.map_err(|error| error.to_string())?;
         problem.map_or(Ok(()), Err)
+    }
+
+    fn print(&self, call: &Call, answer: &Value) -> Result<(), String> {
+        let text = self.format(call, answer);
+        // A script needs no words for that.
+        if text.is_empty() && io::stdout().is_terminal() {
+            return say("done, and the answer is empty");
+        }
+        print(format_args!("{text}"))
     }
 
     fn format(&self, call: &Call, answer: &Value) -> String {
@@ -367,8 +395,15 @@ impl Session {
             let Some(line) = next.take().or_else(|| lines.recv().ok()) else {
                 return Ok(());
             };
-            let line = line.map_err(|error| format!("cannot read standard input: {error}"))?;
-            let entered = split(&line).and_then(|words| Entered::parse(words, None));
+            let line = match line {
+                // A mistake like any other.
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    Err("this is not UTF-8".to_owned())
+                }
+                line => Ok(line.map_err(|error| format!("cannot read standard input: {error}"))?),
+            };
+            let words = line.and_then(|line| split(&line));
+            let entered = words.and_then(|words| Entered::parse(words, None));
             let done = match entered {
                 Ok(entered) => match entered.words.first().map(|word| &**word) {
                     None if !entered.is_help => Ok(()),
@@ -434,7 +469,8 @@ fn lines() -> Receiver<Line> {
     let (sender, receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {
         for line in io::stdin().lines() {
-            let is_last = line.is_err();
+            // After a line that is not UTF-8, there can be more.
+            let is_last = (line.as_ref()).is_err_and(|it| it.kind() != io::ErrorKind::InvalidData);
             if sender.send(line).is_err() || is_last {
                 break;
             }

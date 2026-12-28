@@ -37,6 +37,10 @@ use crate::rest::{Route, add, definition};
 /// How long it can take until there is a connection.
 const CONNECT: Duration = Duration::from_secs(10);
 
+/// How long a core can take to answer, except for what a stream has to say. It never waits for
+/// time in a run to pass, so then something is wrong.
+const ANSWER: Duration = Duration::from_secs(60);
+
 /// How often a stream looks whether somebody wants it to end.
 const LOOK: Duration = Duration::from_millis(50);
 
@@ -385,11 +389,19 @@ impl Client {
         &self,
         request: Request<Full<Bytes>>,
     ) -> Result<http::Response<Incoming>, Failure> {
-        let late = || io::Error::new(io::ErrorKind::TimedOut, "it does not answer");
         let stream = timeout(CONNECT, self.connect()).await;
         let stream = stream.unwrap_or_else(|_| Err(late()));
         let mut sender = stream.map_err(Failure::Connection)?;
-        sender.send_request(request).await.map_err(broken)
+        let answer = timeout(ANSWER, sender.send_request(request)).await;
+        let answer = answer.map_err(|_| Failure::Connection(late()))?;
+        answer.map_err(|error| {
+            if error.is_parse() && self.tls.is_none() {
+                // A server with TLS answers with an alert.
+                let problem = "it is not HTTP, so maybe the core needs https";
+                return Failure::Answer(problem.to_owned());
+            }
+            broken(error)
+        })
     }
 
     async fn connect(&self) -> io::Result<http1::SendRequest<Full<Bytes>>> {
@@ -469,7 +481,9 @@ struct Answer {
 
 impl Answer {
     async fn whole(&mut self) -> Result<Value, Failure> {
-        let whole = (&mut self.body).collect().await.map_err(broken)?;
+        let whole = timeout(ANSWER, (&mut self.body).collect()).await;
+        let whole = whole.map_err(|_| Failure::Connection(late()))?;
+        let whole = whole.map_err(broken)?;
         parse(&whole.to_bytes())
     }
 
@@ -499,6 +513,10 @@ impl Answer {
 
 fn parse(json: &[u8]) -> Result<Value, Failure> {
     serde_json::from_slice(json).map_err(|error| Failure::Answer(error.to_string()))
+}
+
+fn late() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "it does not answer")
 }
 
 fn broken(error: hyper::Error) -> Failure {

@@ -160,6 +160,17 @@ fn calls_follow_one_another_until_one_fails() {
 }
 
 #[test]
+fn an_answer_with_nothing_in_it_prints_nothing_for_scripts() {
+    let core = Core::with_ping("call-empty");
+    for call in ["delete-run run=run-1", "list-runs"] {
+        let (status, printed, errors) = core.enter(&[], call);
+        assert_eq!((status, &*printed), (0, ""), "{call}");
+        assert_eq!(errors, "", "{call}");
+    }
+    assert_eq!(core.call(&["--json", "list-runs"]).lines().count(), 1);
+}
+
+#[test]
 fn mistakes_are_explained() {
     let core = Core::with_ping("call-mistakes");
     for (args, expected) in [
@@ -179,6 +190,8 @@ fn mistakes_are_explained() {
         (&["hello", "--fly"], "there is no option `--fly` here\n"),
         (&["hello", "--to"], "`--to` needs a value after it\n"),
         (&["--to", "file"], "`--to` needs a call\n"),
+        (&["get-run"], "`run` has to be there\n"),
+        (&["help", "fly"], "there is no call `fly`"),
     ] {
         let error = core.fail(args, 2);
         assert!(error.starts_with(expected), "{error}");
@@ -188,8 +201,7 @@ fn mistakes_are_explained() {
         );
     }
     for (args, expected) in [
-        (&["get-run"][..], "`run` has to be there"),
-        (&["get-run", "run="], "`run` has to be there"),
+        (&["get-run", "run="][..], "`run` has to be there"),
         (&["get-run", "run=a", "run=b"], "`run` is there twice"),
         (
             &["step", "run=run-1", "next_message=yes"],
@@ -238,6 +250,8 @@ fn every_call_has_help() {
     };
     let all = help(&["--help"]);
     assert!(all.lines().all(|line| line.len() <= 80), "{all}");
+    assert_eq!(help(&["help"]), all);
+    assert_eq!(help(&["help", "step"]), help(&["step", "--help"]));
     let (_, calls) = all.split_once("--help`:\n").unwrap();
     let calls: Vec<_> = calls.lines().collect();
     let calls: Vec<_> = calls
@@ -302,7 +316,7 @@ fn a_prompt_goes_on_after_mistakes_and_ends_streams_with_the_next_line() {
         .spawn();
     let mut call = call.unwrap();
     let mut terminal = File::from(ours);
-    let mut enter = |line: &str| terminal.write_all(line.as_bytes()).unwrap();
+    let mut enter = |line: &[u8]| terminal.write_all(line).unwrap();
     let (sender, answers) = mpsc::channel();
     let stdout = BufReader::new(call.stdout.take().unwrap());
     std::thread::spawn(move || {
@@ -321,17 +335,18 @@ fn a_prompt_goes_on_after_mistakes_and_ends_streams_with_the_next_line() {
     };
 
     core.call(&["step", "run=run-1"]);
-    enter("fly\nstream-events run=run-1\n");
+    enter(b"\xff\nfly\nstream-events run=run-1\n");
     until("\"started\"");
     // It still runs, so it shows what others do.
     core.call(&["step", "run=run-1", "steps=19"]);
     until("\"RegistrationRequest\"");
     // This ends it, and is a call of its own.
-    enter("get-run run=run-1\n");
+    enter(b"get-run run=run-1\n");
     until("\"steps\":\"20\"");
-    enter("quit\n");
+    enter(b"quit\n");
     let output = call.wait_with_output().unwrap();
     assert!(output.status.success());
     let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains("this is not UTF-8"), "{errors}");
     assert!(errors.contains("there is no call `fly`"), "{errors}");
 }

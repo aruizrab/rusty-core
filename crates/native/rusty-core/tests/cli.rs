@@ -1061,6 +1061,16 @@ fn an_interrupted_restore_leaves_nothing() {
     assert!(!std::path::Path::new(&recording).exists());
 }
 
+/// The last measurements come with the end.
+#[test]
+fn an_event_can_come_with_the_end() {
+    let (_, _, answers) = enter("event 303\n", &["play", PING]);
+    assert!(answers.contains("ended at 5"), "{answers}");
+    assert!(!answers.contains("before event"), "{answers}");
+    let (_, _, answers) = enter("event 304\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 304"));
+}
+
 #[test]
 fn nothing_else_is_saved_in_a_recording() {
     let path = directory("in-recording");
