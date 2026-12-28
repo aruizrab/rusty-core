@@ -7,7 +7,7 @@ mod labels;
 pub(crate) mod parquet;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -115,18 +115,18 @@ pub struct Rows {
     /// when they arrive takes longer than all the rest of that row.
     under_way: BTreeMap<EventId, Called>,
     /// How long messages waited at limits, in nanoseconds, and which part of a burst it was, by the event
-    /// that causes their arrival. Parts are in the order in which they arrive.
-    limited: BTreeMap<EventId, BTreeMap<Limit, VecDeque<Turn>>>,
+    /// that causes their arrival. The parts of each limit are in the order in which they arrive.
+    limited: BTreeMap<EventId, Vec<Turn>>,
 }
 
-/// How long something waited at a limit, in nanoseconds, and what it is if it is a part.
-type Turn = (u64, Option<Example>);
+/// Where something waited and for how long, in nanoseconds, and what it is if it is a part.
+type Turn = (Limit, u64, Option<Example>);
 
 /// What limits did to a message that arrives.
 #[derive(Default)]
 struct Limited {
     /// How long it waited, in nanoseconds.
-    waited: BTreeMap<Limit, u64>,
+    waited: Map<String, Value>,
     /// What arrives, if it is only a part.
     part: Option<Example>,
 }
@@ -180,15 +180,16 @@ impl Rows {
         })) = event.kind
             && let Some(cause) = event.cause
         {
-            let limits = self.limited.entry(cause).or_default();
-            limits.entry(*limit).or_default().push_back((*nanos, *part));
+            let turns = self.limited.entry(cause).or_default();
+            turns.push((*limit, *nanos, *part));
             return Ok(None);
         }
         let known = self.called(event);
         let mut row = Row::new(event, sent, known, names, self)?;
         if let Some(Limited { waited, part }) = self.limited(event) {
             let waited = (!waited.is_empty()).then_some(waited);
-            row.content.data = present([("waited", json!(waited)), ("stands_for", json!(part))])?;
+            let waited = waited.map_or(Value::Null, Value::Object);
+            row.content.data = present([("waited", waited), ("stands_for", json!(part))])?;
         }
         row.label = self
             .labels
@@ -216,9 +217,9 @@ impl Rows {
             } => {
                 // What still waited at a limit has no such entry, but parts before it can have some.
                 let part = stands_for(message.with_keys());
-                let limits = self.limited.get(request)?;
-                let mut next = limits.values().filter_map(|parts| parts.front()?.1);
-                if next.all(|next| Some(next) == part) {
+                let turns = self.limited.get(request)?;
+                let mut next = (0..turns.len()).filter(|&at| is_next(turns, at));
+                if next.all(|at| turns[at].2.is_none_or(|next| Some(next) == part)) {
                     self.limited_by(*request);
                 }
                 None
@@ -229,21 +230,20 @@ impl Rows {
 
     /// Takes what limits did to the next message with this cause.
     fn limited_by(&mut self, cause: EventId) -> Option<Limited> {
-        let Entry::Occupied(mut limits) = self.limited.entry(cause) else {
-            return None;
-        };
+        let mut turns = self.limited.remove(&cause)?;
         let mut limited = Limited::default();
-        for (&limit, parts) in limits.get_mut() {
-            if let Some((nanos, part)) = parts.pop_front() {
-                limited.part = part.or(limited.part);
+        for at in (0..turns.len()).rev() {
+            if is_next(&turns, at) {
+                let (limit, nanos, part) = turns.remove(at);
+                limited.part = limited.part.or(part);
                 // The first part of a burst does not wait.
                 if nanos > 0 {
-                    limited.waited.insert(limit, nanos);
+                    limited.waited.insert(format!("{limit:?}"), nanos.into());
                 }
             }
         }
-        if limits.get().values().all(VecDeque::is_empty) {
-            limits.remove();
+        if !turns.is_empty() {
+            self.limited.insert(cause, turns);
         }
         Some(limited)
     }
@@ -273,6 +273,11 @@ impl Rows {
         };
         self.under_way.remove(&sent)
     }
+}
+
+/// Whether nothing waited at the same limit before.
+fn is_next(turns: &[Turn], at: usize) -> bool {
+    turns[..at].iter().all(|turn| turn.0 != turns[at].0)
 }
 
 /// Knows which messages a [`Recorder`](crate::Recorder) reads, for somebody who copies events to give

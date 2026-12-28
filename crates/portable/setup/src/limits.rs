@@ -359,9 +359,10 @@ impl Limits {
             .wakes
             .iter()
             .filter(|&&(_, gnb, _)| has_left(gnb, carried.to) && (!is_old || gnb == carried.to));
-        let mut left: Vec<_> = left.map(|&(_, gnb, direction)| (gnb, direction)).collect();
-        left.sort_unstable();
-        for (gnb, direction) in left {
+        // In the order of the cells. This type of set exists already, so it adds little to the program.
+        let mut in_order = BTreeSet::new();
+        in_order.extend(left.map(|&(_, gnb, direction)| (now, gnb, direction)));
+        for (_, gnb, direction) in in_order {
             self.take_back(now, (gnb, phone, direction), reports);
         }
     }

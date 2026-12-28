@@ -67,7 +67,8 @@ pub struct Cell<P: Ord, T> {
     rate: NonZeroU64,
     /// Until when the turn and the progress of the first level are counted.
     counted_until: Time,
-    levels: BTreeMap<u8, Level<P, T>>,
+    /// By their numbers. There are few, and none is empty.
+    levels: Vec<(u8, Level<P, T>)>,
     /// The number of the next item. At the same time, the older one goes first.
     next_number: u64,
 }
@@ -114,8 +115,9 @@ struct Level<P: Ord, T> {
     /// Who would still have something if all sent at once. That can be somebody whose turns are over, or not be
     /// somebody whose next turn is late.
     ideal: BTreeMap<P, Ideal>,
-    /// The same by where they have nothing any more.
-    ideal_by_end: BTreeSet<(u128, P)>,
+    /// The same by where they have nothing any more. The number is always 0: with it, all three sets have one type,
+    /// which keeps the program small.
+    ideal_by_end: BTreeSet<(u128, u64, P)>,
 }
 
 /// Something of a phone if all sent at once.
@@ -171,7 +173,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         Self {
             rate,
             counted_until: Time::ZERO,
-            levels: BTreeMap::new(),
+            levels: Vec::new(),
             next_number: 0,
         }
     }
@@ -199,8 +201,8 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     #[must_use]
     pub fn has(&self, phone: P) -> bool {
         self.levels
-            .values()
-            .any(|level| level.phones.contains_key(&phone))
+            .iter()
+            .any(|(_, level)| level.phones.contains_key(&phone))
     }
 
     /// How many octets of this phone would not be sent yet, in all levels, if all phones sent at once. A part of an
@@ -208,7 +210,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     #[must_use]
     pub fn octets_of(&mut self, now: Time, phone: P) -> u64 {
         self.count(now);
-        let octets = self.levels.values().filter_map(|level| {
+        let octets = self.levels.iter().filter_map(|(_, level)| {
             let Ideal { end, share } = level.ideal.get(&phone)?;
             let [with_this, with_best] = [share.0, share.1].map(u128::from);
             let octet = OCTET * with_best;
@@ -240,7 +242,11 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             pause: 0,
             content: item,
         };
-        let level = self.levels.entry(level).or_default();
+        let place = self.levels.partition_point(|&(it, _)| it < level);
+        if self.levels.get(place).is_none_or(|&(it, _)| it != level) {
+            self.levels.insert(place, (level, Level::default()));
+        }
+        let level = &mut self.levels[place].1;
         if let Some(queue) = level.phones.get_mut(&phone) {
             let start = queue.all_end.max(level.progress);
             item.pause = start - queue.all_end;
@@ -273,7 +279,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     /// When the next item is through, or `None` if nothing is in it.
     #[must_use]
     pub fn next_time(&self) -> Option<Time> {
-        let turn = self.levels.values().next()?.turn.as_ref()?;
+        let turn = self.levels.first()?.1.turn.as_ref()?;
         let nanos = turn.rest.div_ceil(u128::from(self.rate.get()));
         let nanos = u64::try_from(nanos).unwrap_or(u64::MAX);
         Some(Time::from_nanos(
@@ -289,8 +295,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             return None;
         }
         self.count(done);
-        let mut entry = self.levels.first_entry()?;
-        let level = entry.get_mut();
+        let (_, level) = self.levels.first_mut()?;
         let Turn { phone, octets, .. } = level.turn.take()?;
         let mut queue = level.phones.remove(&phone)?;
         let start = queue.start + needs(octets, queue.share);
@@ -317,7 +322,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
             queue.first.content
         };
         if level.phones.is_empty() {
-            entry.remove();
+            self.levels.remove(0);
         } else {
             level.begin_turn(self.rate, signal_of);
         }
@@ -342,7 +347,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
         self.count(now);
         let rate = self.rate;
         let mut items = Vec::new();
-        self.levels.retain(|_, level| {
+        self.levels.retain_mut(|(_, level)| {
             if let Some(queue) = level.phones.remove(&phone) {
                 let number = queue.first.number;
                 level.by_start.remove(&(queue.start, number, phone));
@@ -362,8 +367,8 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     /// Takes out all that waits for anybody, in the order in which it came.
     pub fn remove_all(&mut self, now: Time) -> Vec<Removed<T>> {
         self.count(now);
-        let levels = core::mem::take(&mut self.levels).into_values();
-        let queues = levels.flat_map(|level| level.phones.into_values());
+        let levels = core::mem::take(&mut self.levels).into_iter();
+        let queues = levels.flat_map(|(_, level)| level.phones.into_values());
         let items = queues.flat_map(|queue| iter::once(queue.first).chain(queue.behind));
         in_order(items.collect())
     }
@@ -371,7 +376,7 @@ impl<P: Ord + Copy, T: Clone> Cell<P, T> {
     /// Counts what was carried until now.
     fn count(&mut self, now: Time) {
         let carried = self.carried(now);
-        if let Some(level) = self.levels.values_mut().next() {
+        if let Some((_, level)) = self.levels.first_mut() {
             if let Some(turn) = &mut level.turn {
                 turn.rest = turn.rest.saturating_sub(carried);
             }
@@ -452,20 +457,20 @@ impl<P: Ord + Copy, T> Level<P, T> {
     fn set_ideal(&mut self, phone: P, ideal: Ideal) {
         self.forget_ideal(phone);
         if ideal.end > self.progress {
-            self.ideal_by_end.insert((ideal.end, phone));
+            self.ideal_by_end.insert((ideal.end, 0, phone));
             self.ideal.insert(phone, ideal);
         }
     }
 
     fn forget_ideal(&mut self, phone: P) {
         if let Some(Ideal { end, .. }) = self.ideal.remove(&phone) {
-            self.ideal_by_end.remove(&(end, phone));
+            self.ideal_by_end.remove(&(end, 0, phone));
         }
     }
 
     /// Goes on with this much, as if all sent at once.
     fn go_on(&mut self, mut carried: u128) {
-        while let Some(&(end, phone)) = self.ideal_by_end.first() {
+        while let Some(&(end, _, phone)) = self.ideal_by_end.first() {
             let sharing = self.ideal.len() as u128;
             let until_next = (end - self.progress) * sharing;
             if until_next > carried {
