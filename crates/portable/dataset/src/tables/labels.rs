@@ -15,6 +15,8 @@ use rusty_core_ue as ue;
 /// causes, and never from what an event looks like.
 #[derive(Clone, Default)]
 pub(super) struct Labels {
+    /// The names of the steps that do something that says so itself.
+    show_themselves: BTreeSet<String>,
     /// The input that a node handles now, and the label of what the node does next.
     current: Option<(u64, Option<u64>)>,
     /// The labels of events that can still cause others. Those without a label are left out, so
@@ -40,15 +42,11 @@ struct Pending {
 }
 
 impl Labels {
-    pub(super) const fn new() -> Self {
-        Self {
-            current: None,
-            pending: BTreeMap::new(),
-            ending: Vec::new(),
-            steps: BTreeSet::new(),
-            harmless: BTreeSet::new(),
-            is_harmless: false,
-        }
+    /// Learns the steps of a run, before anything happens because of them.
+    pub(super) fn learn(&mut self, steps: &[NamedStep]) {
+        let shown = steps.iter().filter(|step| step.shows_itself);
+        self.show_themselves
+            .extend(shown.map(|step| step.name.clone()));
     }
 
     /// The label of the next event. Has to see every event of a run, in their order.
@@ -91,7 +89,7 @@ impl Labels {
             EventKind::Reported(Event::Phone(ue::Event::Misbehaves(_))) if !self.is_harmless => {
                 self.current = cause.map(|cause| (cause, Some(id)));
             }
-            EventKind::Reported(Event::Step(said)) => self.said(id, said, steps),
+            EventKind::Reported(Event::Step(said)) => self.said(id, said),
             EventKind::Reported(_) => {}
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
@@ -121,12 +119,9 @@ impl Labels {
     }
 
     /// The timeline says something about a step.
-    fn said(&mut self, id: u64, said: &StepEvent, steps: &[NamedStep]) {
+    fn said(&mut self, id: u64, said: &StepEvent) {
         let name = said.step();
-        // They are in the order of their names.
-        let step = steps.binary_search_by(|step| step.name.cmp(&name.step));
-        let step = step.ok().and_then(|place| steps.get(place));
-        let shows_itself = step.is_some_and(|step| step.shows_itself);
+        let shows_itself = self.show_themselves.contains(&name.step);
         match (said, name.fault) {
             (StepEvent::Undone(_), true) => _ = self.steps.insert(id),
             (StepEvent::Undone(_), false) => {}
@@ -256,6 +251,7 @@ mod tests {
             steps: scenario.named_steps(),
             ..Open::default()
         };
+        open.labels.learn(&open.steps);
         let end = Time::ZERO.after(scenario.stop.at);
         simulation.sim.run_until(end, &mut open);
         assert!(open.most > 10, "{}", open.most);

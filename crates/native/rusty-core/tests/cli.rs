@@ -692,16 +692,208 @@ fn each_run_of_a_batch_is_the_same_as_alone() {
         lines[6]
     );
 
-    // Recording again overwrites nothing, and the run that is new is done.
-    let args = ["--seeds", "3-4", "--record", &batch];
-    let output = run(&[&["batch", RUNNABLE][..], &args].concat());
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8(output.stdout).unwrap();
+    // Nothing is left of the places where they were made.
+    assert!(!std::path::Path::new(&batch).join(".unfinished").exists());
+}
+
+/// Each file of the datasets in a directory and of their records, without `host.json`, which
+/// always differs.
+fn recorded(batch: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(batch).unwrap() {
+        let path = entry.unwrap().path();
+        let paths = if path.is_dir() {
+            let entries = std::fs::read_dir(&path).unwrap();
+            entries.map(|entry| entry.unwrap().path()).collect()
+        } else {
+            vec![path]
+        };
+        for path in paths.iter().filter(|path| !path.ends_with("host.json")) {
+            let name = path.strip_prefix(batch).unwrap().to_str().unwrap();
+            files.insert(name.to_owned(), std::fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn the_parts_of_a_batch_are_the_batch() {
+    let place = directory("batch-parts");
+    let (whole, parts) = (place("whole"), place("parts"));
+    let batch = |directory: &str, others: &[&str]| {
+        // Each part gets the files in another order, as `*.yaml` can give them.
+        let mut files = [RUNNABLE, PING];
+        if others.last().is_some_and(|part| part.starts_with('1')) {
+            files.reverse();
+        }
+        let args = ["batch", "--seeds", "1-4", "--record", directory];
+        let output = run(&[&args[..], &files, others].concat());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{text}");
+        text
+    };
+    batch(&whole, &[]);
+
+    // Two processes do the same part at the same time, as can happen on a cluster.
+    let first = std::thread::scope(|scope| {
+        let twice = [(); 2].map(|()| scope.spawn(|| batch(&parts, &["--part", "0/3"])));
+        twice.map(|thread| thread.join().unwrap())
+    });
+    for text in &first {
+        assert!(text.contains("\npart 0/3: 3 of 3 runs succeeded"), "{text}");
+    }
+    let second = batch(&parts, &["--part", "1/3"]);
+    let names: Vec<_> = second.lines().map(|line| line.split(':').next()).collect();
+    let expected = [
+        "one-gnb-seed-2",
+        "one-ping-seed-1",
+        "one-ping-seed-4",
+        "part 1/3",
+    ];
+    assert_eq!(names, expected.map(Some));
+    batch(&parts, &["--part", "2/3"]);
+
+    let expected = recorded(&whole);
+    assert_eq!(
+        expected
+            .keys()
+            .filter(|name| !name.contains('/') && !name.starts_with('.'))
+            .count(),
+        8
+    );
+    assert!(recorded(&parts) == expected, "the files differ");
+
+    // One without runs is no mistake.
+    let text = batch(&parts, &["--part", "8/9"]);
+    assert!(text.starts_with("part 8/9: 0 of 0 runs"), "{text}");
+}
+
+#[test]
+fn a_batch_goes_on_where_it_was() {
+    let place = directory("batch-again");
+    let runs = place("runs");
+    let batch = |seeds| {
+        let output = run(&["batch", PING, "--seeds", seeds, "--record", &runs]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.success(), text)
+    };
+    let (_, first) = batch("1-3");
+    let file = |name: &str| std::path::Path::new(&runs).join(name);
+    let before = recorded(&runs);
+
+    // The first was sent away. The second was killed right before it wrote down that it is done.
+    std::fs::remove_dir_all(file("one-ping-seed-1")).unwrap();
+    std::fs::remove_file(file("one-ping-seed-2.json")).unwrap();
+    let host = std::fs::read(file("one-ping-seed-2/host.json")).unwrap();
+    let (succeeded, text) = batch("1-4");
+    assert!(succeeded, "{text}");
+    let lines: Vec<_> = text.lines().zip(first.lines()).collect();
+    assert_eq!(lines[0].0, format!("{}, finished before", lines[0].1));
+    assert_eq!(lines[1].0, lines[1].1);
+    assert_eq!(lines[2].0, format!("{}, finished before", lines[2].1));
+    assert!(text.contains("\n4 of 4 runs succeeded, 2 finished before, "));
+    assert!(!file("one-ping-seed-1").exists());
+    let after = recorded(&runs);
+    for (name, content) in &before {
+        assert!(name.starts_with("one-ping-seed-1/") || after[name] == *content);
+    }
+    let kept = std::fs::read(file("one-ping-seed-2/host.json")).unwrap();
+    assert_eq!(kept, host, "the dataset that was there stays");
+
+    // What is not the same run is never overwritten, and never taken for it.
+    std::fs::create_dir(file("one-ping-seed-5")).unwrap();
+    std::fs::write(file("one-ping-seed-5/mine"), "").unwrap();
+    std::fs::write(file("one-ping-seed-6.json"), "mine").unwrap();
+    let edit = |name: &str, key: &str| {
+        let text = std::fs::read_to_string(file("one-ping-seed-4.json")).unwrap();
+        let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        record[key] = "other".into();
+        std::fs::write(file(name), record.to_string()).unwrap();
+    };
+    edit("one-ping-seed-7.json", "scenario");
+    edit("one-ping-seed-8.json", "version");
+    let (succeeded, text) = batch("4-9");
+    assert!(!succeeded);
+    for (line, expected) in text.lines().zip([
+        ", finished before",
+        "one-ping-seed-5 holds something else, so record in another directory",
+        "one-ping-seed-6.json does not say how a run ended: expected value at line 1 column 1",
+        "is of a run of another scenario, so record in another directory",
+        "is of a run of version other, so record in another directory",
+        "",
+        "",
+    ]) {
+        assert!(line.ends_with(expected), "{line}");
+    }
     assert!(
-        text.starts_with("one-gnb-seed-3: failed: cannot record in "),
+        text.contains("\n2 of 6 runs succeeded, 1 finished before"),
         "{text}"
     );
-    assert!(text.contains("\none-gnb-seed-4: 1 of 1 gNBs"), "{text}");
+    assert!(!file("one-ping-seed-7").exists());
+}
+
+/// The hash of a scenario leaves out the seed.
+#[test]
+fn another_seed_in_the_file_is_another_run() {
+    let place = directory("batch-seed");
+    let (file, runs) = (place("a.yaml"), place("runs"));
+    let example = std::fs::read_to_string(PING).unwrap();
+    assert!(example.contains("\nseed: 1\n"), "{example}");
+    for (seed, code) in [("1", 0), ("2", 1)] {
+        let yaml = example.replace("\nseed: 1\n", &format!("\nseed: {seed}\n"));
+        std::fs::write(&file, yaml).unwrap();
+        let output = run(&["batch", &file, "--record", &runs]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert_eq!(text.contains("is of a run of seed 1"), code == 1, "{text}");
+    }
+}
+
+/// A run that did not end as it should is not better when it is made again.
+#[test]
+fn a_batch_remembers_what_failed() {
+    let place = directory("batch-remembers");
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let open = "do: register\n  \
+                open: {at: 1500ms, who: phone-1, do: open_session, session_type: ipv6}";
+    let wrong = place("wrong.yaml");
+    std::fs::write(&wrong, example.replace("do: register", open)).unwrap();
+    for end in ["", ", finished before"] {
+        let output = run(&["batch", &wrong, "--record", &place("runs")]);
+        assert_eq!(output.status.code(), Some(1));
+        let text = String::from_utf8(output.stdout).unwrap();
+        let line = text.lines().next().unwrap();
+        assert!(line.starts_with("wrong: failed: phone-1"), "{line}");
+        assert_eq!(line.ends_with(", finished before"), !end.is_empty());
+    }
+}
+
+#[test]
+fn what_a_killed_batch_left_is_deleted_but_not_what_a_running_one_makes() {
+    let runs = directory("batch-killed")("runs");
+    let unfinished = std::path::Path::new(&runs).join(".unfinished");
+    let mut long = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .args(["batch", THOUSAND_PHONES, "--seeds", "1-1000", "--record"])
+        .arg(&runs)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let count = || std::fs::read_dir(&unfinished).map_or(0, Iterator::count);
+    // Its lock, and its directory once it is locked.
+    while count() < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let short = |seed| run(&["batch", PING, "--seeds", seed, "--record", &runs]);
+
+    let output = short("1");
+    let while_it_runs = count();
+    long.kill().unwrap();
+    long.wait().unwrap();
+    assert!(output.status.success());
+    assert_eq!(while_it_runs, 2);
+
+    assert!(short("2").status.success());
+    assert!(!unfinished.exists());
 }
 
 #[test]
@@ -753,6 +945,35 @@ fn a_run_with_faults_only_has_to_end() {
     assert!(text.contains(end), "{text}");
 }
 
+/// The time must not grow with the square of the length of a file.
+#[test]
+fn many_steps_that_name_each_other_are_read_quickly() {
+    const STEPS: usize = 20_000;
+    let example = std::fs::read_to_string(REGISTRATION).unwrap();
+    let place = directory("many-steps");
+    for (name, key) in [
+        ("chosen", "at: 1s, who: {step: "),
+        ("each", "each_after: "),
+        ("after", "who: phone-1, after: "),
+    ] {
+        let end = if name == "chosen" { "}" } else { "" };
+        let steps = (1..STEPS).map(|number| {
+            let before = number - 1;
+            format!("  s{number:05}: {{{key}s{before:05}{end}, do: ping}}\n")
+        });
+        let first = "timeline:\n  s00000: {at: 1s, who: phone-1, do: ping}\n";
+        let steps = first.to_owned() + &steps.collect::<String>();
+        let path = place(name);
+        std::fs::write(&path, example.replace("timeline:\n", &steps)).unwrap();
+        let start = std::time::Instant::now();
+        let output = run(&["validate", &path]);
+        let time = start.elapsed();
+        assert!(output.status.success(), "{name}: {output:?}");
+        // It takes about two seconds without optimization, and minutes if it grows like that.
+        assert!(time.as_secs() < 40, "{name} took {time:?}");
+    }
+}
+
 /// Also with faults, because it is certain that the steps should begin.
 #[test]
 fn a_run_fails_if_a_step_never_begins() {
@@ -797,6 +1018,12 @@ fn a_batch_needs_a_name_for_each_run() {
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("would both be called one-ping"), "{text}");
+    for name in ["one-ping.json", ".unfinished", ".lock"] {
+        let args = ["batch", &format!("{name}.yaml"), "--record", "never-made"];
+        let text = String::from_utf8(run(&args).stderr).unwrap();
+        let expected = format!("cannot be called {name}, because");
+        assert!(text.contains(&expected), "{text}");
+    }
 }
 
 /// Runs a command that reads `input`, and returns what it printed and what it answered.
@@ -945,12 +1172,26 @@ fn refuses_what_is_not_a_snapshot() {
     assert_eq!((code, printed.as_str()), (Some(1), ""));
     assert!(answers.contains("one-ping.yaml: this is not a whole snapshot"));
 
-    // Only its replay shows that this one was edited. Then there is no recording either.
     let path = directory("edited");
     let saved = path("saved.json");
     enter(&format!("to 1.5\nsave {saved}\n"), &["play", PING]);
     let snapshot = std::fs::read_to_string(&saved).unwrap();
     let edited = path("edited.json");
+
+    // The control API saves such a run, which this could not record as it was.
+    let place = r#"{"steps": 0, "time": 0, "settled": false}"#;
+    let action = format!(r#""actions": [{{"place": {place}, "added": ""}}]"#);
+    let other = snapshot.replace(r#""actions": []"#, &action);
+    assert_ne!(other, snapshot);
+    std::fs::write(&edited, other).unwrap();
+    for command in ["restore", "fork"] {
+        let (code, _, answers) = enter("end\n", &[command, &edited, &path("recorded")]);
+        assert_eq!(code, Some(1));
+        assert!(answers.contains("only `serve` can restore"), "{answers}");
+        assert!(!std::path::Path::new(&path("recorded")).exists());
+    }
+
+    // Only its replay shows that this one was edited. Then there is no recording either.
     let other = snapshot.replace("export_keys: true", "export_keys: false");
     assert_ne!(other, snapshot);
     std::fs::write(&edited, other).unwrap();
@@ -1075,4 +1316,20 @@ fn output_that_cannot_be_written_does_not_lose_the_recording() {
         .status();
     assert_eq!(status.unwrap().code(), Some(1));
     assert!(std::path::Path::new(&path("recorded/manifest.json")).exists());
+}
+
+/// The skill for AI agents carries this page, so they rely on it.
+#[test]
+#[cfg(target_os = "linux")] // Elsewhere the program lacks `run`.
+fn the_documentation_has_the_help() {
+    let page = include_str!("../../../../docs/command-line.md");
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        page.contains(&format!("```text\n{help}```\n")),
+        "docs/command-line.md needs this:\n{help}"
+    );
 }

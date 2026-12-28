@@ -22,7 +22,7 @@ use super::{
     error::{Flaw, Header},
     ies::{self, Presence, Sending},
 };
-use crate::session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType};
+use crate::session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType};
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
 pub(crate) const MAX_SESSIONS: usize = 256;
@@ -336,22 +336,25 @@ impl Aper for Tunnel {
     }
 }
 
-/// A flow without a guaranteed rate that the gNB has to set up
-/// (TS 38.413 §9.3.4.1).
+/// A flow that the gNB has to set up (TS 38.413 §9.3.4.1).
 ///
-/// A flow with a guaranteed rate, or one whose treatment is described instead of
-/// numbered, is not implemented and counts as not understood. These are dropped,
-/// because the gNB may do without them: values that replace those of the 5QI,
-/// hints for the gNB about the traffic, and the number of a 4G bearer.
-///
-/// A 5QI that needs a guaranteed rate ([`FiveQi::has_guaranteed_rate`]) is not refused
-/// here. A gNB that gets one reports that it could not set up the flow (§8.2.1.4).
+/// One whose treatment is described instead of numbered is not implemented and counts as not
+/// understood. These are dropped, because the gNB may do without them: values that replace those
+/// of the 5QI, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
+/// a guaranteed rate, these are dropped as well: the wish to hear when the gNB cannot keep the
+/// promise, how many packets may get lost, and other rates to fall back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosFlow {
     /// The flow.
     pub id: Qfi,
     /// How its traffic is treated.
     pub five_qi: FiveQi,
+    /// What it may send, if it has a guaranteed rate. A 5QI that needs one
+    /// ([`FiveQi::has_guaranteed_rate`]) can come without it. The gNB then reports that it could not
+    /// set up the flow (§8.2.1.4). For a 5QI that has none ([`FiveQi::has_no_guaranteed_rate`]), the
+    /// receiver ignores this (§9.3.1.12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rates: Option<FlowRates>,
     /// Whether it goes first when there are not enough resources.
     pub arp: Arp,
 }
@@ -375,20 +378,52 @@ fn read_five_qi(from: &mut Decoder<'_>) -> Read<FiveQi> {
     })
 }
 
-/// Reads `QosFlowLevelQosParameters`.
-fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<(FiveQi, Arp)> {
+/// `GBR-QosInformation` (§9.3.1.10), which is the same in `XnAP` (TS 38.423 §9.2.3.6).
+impl Aper for FlowRates {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, [wants_notice, downlink_loss, uplink_loss]| {
+            let rates = Self {
+                maximum_downlink: Aper::read(from)?,
+                maximum_uplink: Aper::read(from)?,
+                guaranteed_downlink: Aper::read(from)?,
+                guaranteed_uplink: Aper::read(from)?,
+            };
+            if wants_notice {
+                from.enumerated(1, 0)?;
+            }
+            for present in [downlink_loss, uplink_loss] {
+                if present {
+                    from.reader.unsigned(0, 1000, true)?;
+                }
+            }
+            Ok(rates)
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, [false; 3]);
+        self.maximum_downlink.write(to)?;
+        self.maximum_uplink.write(to)?;
+        self.guaranteed_downlink.write(to)?;
+        self.guaranteed_uplink.write(to)
+    }
+}
+
+/// `QosFlowLevelQosParameters`.
+type Treatment = (FiveQi, Arp, Option<FlowRates>);
+
+fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Treatment> {
     from.sequence(|from, [has_rates, reflective, more_likely]| {
         let five_qi = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
-        if has_rates {
-            return Err(Unreadable::NotUnderstood);
-        }
+        let rates = has_rates.then(|| Aper::read(from)).transpose()?;
         for present in [reflective, more_likely] {
             if present {
                 from.enumerated(1, 0)?;
             }
         }
-        Ok((five_qi, arp))
+        let rates = rates.filter(|_| !five_qi.has_no_guaranteed_rate());
+        Ok((five_qi, arp, rates))
     })
 }
 
@@ -396,11 +431,16 @@ impl QosFlow {
     pub(crate) fn read_with(from: &mut Decoder<'_>, priorities: PriorityRange) -> Read<Self> {
         from.sequence(|from, [has_bearer]| {
             let id = Aper::read(from)?;
-            let (five_qi, arp) = read_treatment(from, priorities)?;
+            let (five_qi, arp, rates) = read_treatment(from, priorities)?;
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            Ok(Self { id, five_qi, arp })
+            Ok(Self {
+                id,
+                five_qi,
+                rates,
+                arp,
+            })
         })
     }
 
@@ -411,11 +451,12 @@ impl QosFlow {
 
     fn write_fields(self, priorities: PriorityRange, to: &mut Writer<'_>) -> Write {
         self.id.write(to)?;
-        begin_sequence(to, [false; 3]);
+        begin_sequence(to, [self.rates.is_some(), false, false]);
         to.index(0, 3, false);
         begin_sequence(to, [false; 3]);
         to.unsigned(self.five_qi.get().into(), 0, 255, true)?;
-        write_arp(self.arp, priorities, to)
+        write_arp(self.arp, priorities, to)?;
+        self.rates.map_or(Ok(()), |rates| rates.write(to))
     }
 }
 
@@ -432,8 +473,13 @@ impl Aper for FlowToModify {
             if has_bearer {
                 from.reader.unsigned(0, 15, true)?;
             }
-            let (five_qi, arp) = treatment.ok_or(Unreadable::NotUnderstood)?;
-            Ok(Self(QosFlow { id, five_qi, arp }))
+            let (five_qi, arp, rates) = treatment.ok_or(Unreadable::NotUnderstood)?;
+            Ok(Self(QosFlow {
+                id,
+                five_qi,
+                rates,
+                arp,
+            }))
         })
     }
 

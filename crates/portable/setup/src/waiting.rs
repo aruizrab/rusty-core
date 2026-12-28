@@ -1,7 +1,6 @@
 //! When the steps of a scenario begin.
 
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_node::{EventId, EventKind, Input, NodeId, Observed, RunEvent, Time};
 use rusty_core_scenario::{
@@ -19,6 +18,9 @@ use crate::{Event, Message, SetupError, Timer, timeline::Row};
 pub(crate) struct Waiting {
     /// Each step at the place of its number.
     steps: Vec<Waiter>,
+    /// The steps that name each one, in the order of their numbers. A file can have a chain of many
+    /// thousands of them, so nothing looks through all steps to find these.
+    behind: BTreeMap<u32, Vec<u32>>,
     /// The numbers of those that wait for an event now. Usually there are none, and then an event
     /// costs nothing.
     watching: Vec<u32>,
@@ -75,6 +77,7 @@ pub(crate) struct Never {
 #[derive(Clone, Serialize, Deserialize)]
 struct Waiter {
     name: Name,
+    /// Whether nobody minds if it does not happen, because it is optional, or one before it.
     optional: bool,
     /// The step that has to begin first.
     named: Option<u32>,
@@ -84,6 +87,8 @@ struct Waiter {
     watch: Option<Watch>,
     /// How much later it begins.
     wait: Duration,
+    /// When it began, and when it is over since then.
+    began: Option<(Time, Time)>,
     /// Whether that comes from a range.
     is_drawn: bool,
     state: State,
@@ -126,8 +131,23 @@ enum State {
     Never,
 }
 
-impl Waiting {
-    /// Prepares the steps. `nodes` says which nodes have a name.
+/// Steps that are not in a run yet.
+pub(crate) struct Waiters(Vec<Waiter>);
+
+/// What comes of new steps at once.
+#[derive(Default)]
+pub(crate) struct Added {
+    /// What comes at a moment that is known now.
+    pub(crate) due: Vec<Due>,
+    /// Those that never begin, because the step that they name never does.
+    pub(crate) never: Vec<Never>,
+    /// Those for the members of a step that has begun, with the number of that one.
+    pub(crate) each_after: Vec<(u32, u32)>,
+}
+
+impl Waiters {
+    /// Prepares the steps. `nodes` says which nodes have a name, and `number` which number a step
+    /// has.
     ///
     /// # Errors
     ///
@@ -135,29 +155,90 @@ impl Waiting {
     pub(crate) fn new(
         scenario: &Scenario,
         nodes: impl Fn(&Name) -> Result<Row, SetupError>,
+        number: impl Fn(&Name) -> Option<u32>,
     ) -> Result<Self, SetupError> {
-        let numbers: BTreeMap<_, _> = scenario.timeline.keys().zip(0..).collect();
         let steps = scenario.timeline.iter().map(|(name, step)| {
-            let named = step.start.from.step().map(|named| {
-                let number = numbers.get(named).copied();
-                number.ok_or(SetupError::UnknownName)
-            });
+            let named = step.start.from.step();
+            let named = named.map(|named| number(named).ok_or(SetupError::UnknownName));
             Waiter::new(name, step, named.transpose()?, scenario.seed, &nodes)
         });
-        Ok(Self {
-            steps: steps.collect::<Result<_, _>>()?,
-            watching: Vec::new(),
-        })
+        steps.collect::<Result<_, _>>().map(Self)
+    }
+}
+
+impl Waiting {
+    /// Adds steps, whose numbers follow those that are here already.
+    pub(crate) fn add(&mut self, new: Waiters, now: Time) -> Added {
+        let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
+        let numbers = (first..).zip(&new.0).map(|(number, _)| number);
+        let numbers: Vec<_> = numbers.collect();
+        self.steps.extend(new.0);
+        self.link(&numbers);
+        let mut added = Added::default();
+        for number in numbers {
+            let Some(step) = self.step(number) else {
+                continue;
+            };
+            if step.state == State::Never {
+                // It is behind another new one.
+                continue;
+            }
+            let (named, from, at) = (step.named, step.from, step.at);
+            let Some(named) = named else {
+                added.due.extend(self.counts_from(number, at, now));
+                continue;
+            };
+            let Some(other) = self.step(named) else {
+                continue;
+            };
+            let missing = Missing::Step(other.name.clone());
+            match (other.state, other.began) {
+                (State::Never, _) => self.never(number, missing, &mut added.never),
+                (_, Some(_)) if from == From::EndOfEach => {
+                    if let Some(step) = self.step(number) {
+                        step.state = State::Comes(None);
+                    }
+                    added.each_after.push((named, number));
+                }
+                (_, Some((begins, ends))) => {
+                    let at = if from == From::End { ends } else { begins };
+                    added.due.extend(self.counts_from(number, at, now));
+                }
+                // It learns of that when the other one begins.
+                (_, None) => {}
+            }
+        }
+        added
     }
 
-    /// Starts the run. The answer is what comes at a moment that is known now.
-    pub(crate) fn start(&mut self) -> Vec<Due> {
-        let alone = self.numbers(|step| step.named.is_none());
-        let due = alone.into_iter().filter_map(|number| {
-            let at = self.step(number)?.at;
-            self.counts_from(number, at, Time::ZERO)
-        });
-        due.collect()
+    /// Learns what these new steps name.
+    fn link(&mut self, new: &[u32]) {
+        let first = new.first().copied();
+        let is_new = |number: &u32| first.is_some_and(|first| *number >= first);
+        let mut next = Vec::new();
+        for number in new {
+            let named = self.step(*number).and_then(|step| step.named);
+            if let Some(named) = named {
+                self.behind.entry(named).or_default().push(*number);
+            }
+            // Those behind another new one learn from it whether they are optional.
+            if named.is_none_or(|named| !is_new(&named)) {
+                next.push(*number);
+            }
+        }
+        while let Some(number) = next.pop() {
+            let named = self.step(number).and_then(|step| step.named);
+            let is_optional = named.is_some_and(|named| self.is_optional(named));
+            if let Some(step) = self.step(number) {
+                step.optional |= is_optional;
+            }
+            next.extend(self.behind(number));
+        }
+    }
+
+    /// The steps that name this one.
+    fn behind(&self, number: u32) -> Vec<u32> {
+        self.behind.get(&number).cloned().unwrap_or_default()
     }
 
     /// The moment from which this step counts is known. The answer is what comes next.
@@ -166,7 +247,8 @@ impl Waiting {
         if step.watch.is_none() {
             step.state = State::Comes(None);
             return Some(Due {
-                at: at.after(step.wait),
+                // What was added later can count from something that was long ago.
+                at: at.after(step.wait).max(now),
                 step: number,
                 next: Next::Begins,
             });
@@ -204,14 +286,13 @@ impl Waiting {
                 State::Comes(event) => State::Began(event),
                 _ => State::Began(None),
             };
+            step.began = Some((now, over));
         }
-        let behind =
-            self.numbers(|step| step.named == Some(number) && step.from != From::EndOfEach);
-        let due = behind.into_iter().filter_map(|behind| {
-            let at = if self.step(behind)?.from == From::End {
-                over
-            } else {
-                now
+        let due = self.behind(number).into_iter().filter_map(|behind| {
+            let at = match self.step(behind)?.from {
+                From::EndOfEach => return None,
+                From::End => over,
+                From::Moment | From::Beginning => now,
             };
             self.counts_from(behind, at, now)
         });
@@ -220,12 +301,12 @@ impl Waiting {
 
     /// The steps that each member of this one goes on with, and how much later. They come now.
     pub(crate) fn each_after(&mut self, number: u32) -> Vec<(u32, Duration)> {
-        let steps = (0..).zip(&mut self.steps);
-        let behind =
-            steps.filter(|(_, step)| step.named == Some(number) && step.from == From::EndOfEach);
-        let behind = behind.map(|(number, step)| {
-            step.state = State::Comes(None);
-            (number, step.wait)
+        let behind = self.behind(number).into_iter().filter_map(|number| {
+            let step = self.step(number)?;
+            (step.from == From::EndOfEach).then(|| {
+                step.state = State::Comes(None);
+                (number, step.wait)
+            })
         });
         behind.collect()
     }
@@ -237,6 +318,13 @@ impl Waiting {
             .all(|step| step.named.is_none() && step.watch.is_none())
     }
 
+    /// How much later this step begins than what it waits for.
+    pub(crate) fn wait(&self, number: u32) -> Duration {
+        let step = usize::try_from(number).ok();
+        let step = step.and_then(|number| self.steps.get(number));
+        step.map_or(Duration::ZERO, |step| step.wait)
+    }
+
     /// How long this step waited, if that was drawn from a range.
     pub(crate) fn drawn_wait(&self, number: u32) -> Option<Duration> {
         let step = self.steps.get(usize::try_from(number).ok()?)?;
@@ -245,15 +333,9 @@ impl Waiting {
 
     /// Whether nobody minds if the step does not happen, because it is optional, or one before it.
     pub(crate) fn is_optional(&self, number: u32) -> bool {
-        let mut next = Some(number);
-        while let Some(step) = next.and_then(|number| self.steps.get(usize::try_from(number).ok()?))
-        {
-            if step.optional {
-                return true;
-            }
-            next = step.named;
-        }
-        false
+        let step = usize::try_from(number).ok();
+        step.and_then(|number| self.steps.get(number))
+            .is_some_and(|step| step.optional)
     }
 
     /// The event for which the step waited, once it has happened.
@@ -309,7 +391,8 @@ impl Waiting {
             .is_some_and(|step| step.state == State::Watches)
         {
             self.watching.retain(|other| *other != number);
-            self.never(number, &mut never);
+            let missing = self.missing(number);
+            self.never(number, missing, &mut never);
         }
         never
     }
@@ -318,41 +401,45 @@ impl Waiting {
     pub(crate) fn end(&mut self) -> Vec<Never> {
         self.watching.clear();
         let mut never = Vec::new();
-        for number in self.numbers(|step| step.named.is_none()) {
-            self.unfinished(number, &mut never);
+        let steps = (0..).zip(&self.steps);
+        let first = steps.filter(|(_, step)| step.named.is_none());
+        let mut next: Vec<_> = first.map(|(number, _)| number).collect();
+        // The last one is taken first.
+        next.reverse();
+        while let Some(number) = next.pop() {
+            match self.step(number).map(|step| step.state) {
+                Some(State::Began(_)) => next.extend(self.behind(number).into_iter().rev()),
+                Some(State::Waits | State::Watches | State::Comes(_)) => {
+                    let missing = self.missing(number);
+                    self.never(number, missing, &mut never);
+                }
+                Some(State::Never) | None => {}
+            }
         }
         never
     }
 
-    /// Adds this step and those behind it, as far as they have not begun.
-    fn unfinished(&mut self, number: u32, never: &mut Vec<Never>) {
-        match self.step(number).map(|step| step.state) {
-            Some(State::Began(_)) => {
-                for behind in self.numbers(|step| step.named == Some(number)) {
-                    self.unfinished(behind, never);
-                }
-            }
-            Some(State::Waits | State::Watches | State::Comes(_)) => self.never(number, never),
-            Some(State::Never) | None => {}
-        }
-    }
-
-    /// The step never begins, and neither do those behind it.
-    fn never(&mut self, number: u32, never: &mut Vec<Never>) {
-        let Some(step) = self.step(number) else {
-            return;
-        };
-        let missing = match &step.watch {
-            Some(watch) if step.state == State::Watches => Missing::Event {
+    /// What this step still waits for.
+    fn missing(&mut self, number: u32) -> Missing {
+        match self.step(number) {
+            Some(Waiter {
+                watch: Some(watch),
+                state: State::Watches,
+                ..
+            }) => Missing::Event {
                 event: watch.event.clone(),
                 nth: watch.nth,
                 seen: watch.seen,
             },
             _ => Missing::Time,
-        };
+        }
+    }
+
+    /// The step never begins, and neither do those behind it.
+    fn never(&mut self, number: u32, missing: Missing, never: &mut Vec<Never>) {
         let mut found = vec![Never {
             step: number,
-            optional: step.optional,
+            optional: self.is_optional(number),
             missing,
         }];
         while let Some(next) = found.pop() {
@@ -362,25 +449,15 @@ impl Waiting {
             step.state = State::Never;
             let name = step.name.clone();
             // The last one is taken first.
-            for behind in self
-                .numbers(|step| step.named == Some(next.step))
-                .into_iter()
-                .rev()
-            {
-                let is_optional = self.step(behind).is_some_and(|step| step.optional);
+            for behind in self.behind(next.step).into_iter().rev() {
                 found.push(Never {
                     step: behind,
-                    optional: next.optional || is_optional,
+                    optional: self.is_optional(behind),
                     missing: Missing::Step(name.clone()),
                 });
             }
             never.push(next);
         }
-    }
-
-    fn numbers(&self, fits: impl Fn(&Waiter) -> bool) -> Vec<u32> {
-        let steps = (0..).zip(&self.steps).filter(|(_, step)| fits(step));
-        steps.map(|(number, _)| number).collect()
     }
 
     fn step(&mut self, number: u32) -> Option<&mut Waiter> {
@@ -414,6 +491,7 @@ impl Waiter {
             },
             watch: watch.map(|when| Watch::new(when, nodes)).transpose()?,
             wait: draw("wait", step.start.wait),
+            began: None,
             is_drawn: !step.start.wait.is_fixed(),
             state: State::Waits,
         })

@@ -13,7 +13,7 @@ use super::{File, Percent, Problems, Time, present, without_default};
 use crate::{Part, Repeat, Span, Spread, Stage};
 
 /// One of the parts in which a step happens. It has either `share` or `count`.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Stage")]
 pub(super) struct StageFile {

@@ -40,7 +40,7 @@
         },
         {
           "const": "ping",
-          "description": "The phone sends one ping to a host in the data network of a session.",
+          "description": "The phone sends one ping to a server in the data network of a session.",
           "type": "string"
         },
         {
@@ -61,6 +61,11 @@
         {
           "const": "wrong_keys",
           "description": "The phone misbehaves: it protects messages with keys that the core does not have.",
+          "type": "string"
+        },
+        {
+          "const": "take_over",
+          "description": "The phone misbehaves: it says that it comes from another gNB, to take over the connection of\na phone that does.",
           "type": "string"
         },
         {
@@ -100,7 +105,7 @@
         },
         {
           "const": "change_policy",
-          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`.",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
         }
       ]
@@ -379,17 +384,17 @@
         },
         {
           "const": "n3",
-          "description": "Between a gNB and the UPF.",
+          "description": "Between a gNB and a UPF.",
           "type": "string"
         },
         {
           "const": "n4",
-          "description": "Between the SMF and the UPF.",
+          "description": "Between the SMF and a UPF.",
           "type": "string"
         },
         {
           "const": "n6",
-          "description": "Between the UPF and the data network.",
+          "description": "Between a UPF and a data network.",
           "type": "string"
         },
         {
@@ -449,7 +454,7 @@
         },
         {
           "const": "n3",
-          "description": "Between a gNB and the UPF.",
+          "description": "Between a gNB and a UPF.",
           "type": "string"
         },
         {
@@ -459,12 +464,12 @@
         },
         {
           "const": "n4",
-          "description": "Between the SMF and the UPF.",
+          "description": "Between the SMF and a UPF.",
           "type": "string"
         },
         {
           "const": "n6",
-          "description": "Between the UPF and the data network.",
+          "description": "Between a UPF and a server in the data network.",
           "type": "string"
         },
         {
@@ -593,6 +598,11 @@
           "type": "array",
           "uniqueItems": true
         },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
         "slice": {
           "$ref": "#/$defs/SliceText",
           "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
@@ -657,12 +667,12 @@
         },
         {
           "const": "n3",
-          "description": "Between gNB and UPF.",
+          "description": "Between a gNB and a UPF.",
           "type": "string"
         },
         {
           "const": "n4",
-          "description": "Between SMF and UPF.",
+          "description": "Between the SMF and a UPF.",
           "type": "string"
         },
         {
@@ -678,7 +688,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,\n`nssf`, `pcf` or `internet`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf` or `pcf`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -750,7 +760,7 @@
       ]
     },
     "Name": {
-      "description": "Name of a gNB, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
+      "description": "Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
       "pattern": "^[a-z0-9-]{1,63}$",
       "type": "string"
     },
@@ -800,6 +810,17 @@
           },
           "description": "How signaling is protected."
         },
+        "servers": {
+          "additionalProperties": false,
+          "description": "Servers in the data network by name, such as one near some gNBs. There is always one called\n`internet` in the center. They answer all that phones send them.",
+          "maxProperties": 253,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Server"
+            }
+          },
+          "type": "object"
+        },
         "slices": {
           "description": "Slices that every gNB supports and every phone may use.",
           "items": {
@@ -809,6 +830,18 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "upfs": {
+          "additionalProperties": false,
+          "description": "The user plane functions (UPFs), which forward the packets of phones, by name. If absent, the\nnetwork has one called `upf`, which reaches every gNB and server.",
+          "maxProperties": 256,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z0-9-]{1,63}$": {
+              "$ref": "#/$defs/Upf"
+            }
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -869,6 +902,21 @@
         "supi",
         "gnb"
       ],
+      "type": "object"
+    },
+    "PhoneRate": {
+      "additionalProperties": false,
+      "description": "What a phone may use in both directions. At least one of them.",
+      "properties": {
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may receive. As before if absent."
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that it may send. As before if absent."
+        }
+      },
       "type": "object"
     },
     "Position": {
@@ -976,6 +1024,11 @@
           "type": "string"
         }
       ]
+    },
+    "Server": {
+      "additionalProperties": false,
+      "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
+      "type": "object"
     },
     "SessionType": {
       "description": "What a data session carries (TS 23.501 §5.6.10).",
@@ -1117,6 +1170,15 @@
         "over": {
           "$ref": "#/$defs/Time",
           "description": "Each one does it at a random time of its own before this much has passed."
+        },
+        "phone_rate": {
+          "$ref": "#/$defs/PhoneRate",
+          "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
+        },
+        "server": {
+          "$ref": "#/$defs/Name",
+          "default": "internet",
+          "description": "The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`."
         },
         "session": {
           "default": 1,
@@ -1325,6 +1387,37 @@
         "every",
         "uplink"
       ],
+      "type": "object"
+    },
+    "Upf": {
+      "additionalProperties": false,
+      "description": "A UPF, and what it reaches.",
+      "properties": {
+        "gnbs": {
+          "description": "The gNBs that it reaches over N3. All if absent, and `[]` for none.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "servers": {
+          "description": "The servers that it reaches over N6, by the names in `servers`, and `internet` for the one that\nis always there. All if absent, and `[]` for none.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "upfs": {
+          "description": "Other UPFs to which it is connected over N9. It is enough if one of the two says so. None if\nabsent. The core does not send packets this way yet.",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
       "type": "object"
     },
     "Who": {

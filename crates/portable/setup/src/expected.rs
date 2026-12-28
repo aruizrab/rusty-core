@@ -61,8 +61,8 @@ pub struct Expected {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Now {
     time: Time,
-    /// Whether nodes have done something since the first order of this moment, so that nobody can
-    /// say here whether they were done with that.
+    /// Whether nodes may have done something since the first order of this moment, so that nobody
+    /// can say here whether they were done with that.
     is_mixed: bool,
     /// Who was told something.
     told: BTreeMap<NodeId, Told>,
@@ -113,6 +113,17 @@ impl Expected {
         };
         expected.expect_outages(scenario);
         expected
+    }
+
+    /// Something is added to the run now. `all` has everything, and `refused` the new phones that
+    /// the core refuses.
+    pub(crate) fn change(&mut self, all: &Scenario, refused: ByPhone<()>, now: Time) {
+        self.refused.extend(refused);
+        self.expect_outages(all);
+        if self.now.time == now {
+            // Nobody knows how far the phones got with what they were told before.
+            self.now.is_mixed = true;
+        }
     }
 
     /// A phone, or the network about it, is told this. `is_reaction` says whether that is because

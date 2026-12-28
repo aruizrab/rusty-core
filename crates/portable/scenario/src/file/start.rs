@@ -15,7 +15,6 @@ use super::{File, Problems, Time, Word, present, without_default};
 use crate::{
     Anchor, EventInterface, EventPattern, Name, SeenKind, Span, Start, When,
     events::{ENCRYPTED, EXCHANGES, Exchange, Kind, REPORTS, TIMELINE},
-    faults::DATA_NETWORK,
     start::in_order,
 };
 
@@ -80,7 +79,7 @@ impl<'de> Deserialize<'de> for SpanFile {
 }
 
 /// An event, as a row of the event tables shows it. What is absent can be anything.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Event")]
 pub(super) struct WhenFile {
@@ -117,6 +116,17 @@ impl SpanFile {
                 from: from.0,
                 to: to.0,
             },
+        }
+    }
+
+    fn later(self, by: Duration) -> Self {
+        let later = |Time(time): Time| Time(time.saturating_add(by));
+        match self {
+            Self::Fixed(time) => Self::Fixed(later(time)),
+            Self::Range(RangeFile { from, to }) => Self::Range(RangeFile {
+                from: later(from),
+                to: later(to),
+            }),
         }
     }
 
@@ -194,6 +204,19 @@ impl StepFile {
     pub(super) fn named(&self) -> Option<&Spanned<Name>> {
         let names = [&self.after, &self.with, &self.each_after];
         names.into_iter().flatten().next()
+    }
+
+    /// Makes its times those of a run to which it is added now.
+    pub(super) fn move_to(&mut self, now: Duration) {
+        self.not_before = now;
+        if let Some(at) = &mut self.at {
+            at.value = at.value.later(now);
+        } else if self.named().is_none()
+            && let Some(when) = &self.when
+        {
+            let now = SpanFile::Fixed(Time(now));
+            self.at = Some(Spanned::new(now, when.referenced, when.defined));
+        }
     }
 
     /// The earliest moment at which it can begin, as far as this step alone says it.
@@ -313,11 +336,12 @@ impl File {
                 (_, None) => continue,
             };
             let wait = [wait.from, wait.longest()];
-            let first = first.saturating_add(wait[0]);
-            let last = last.saturating_add(wait[1]);
-            let over = over.map_or([first, last], |over| {
-                [0, 1].map(|end| over[end].saturating_add(wait[end]))
-            });
+            // What it counts from can be long over if it was added to a run.
+            let begins = |times: [Duration; 2]| {
+                [0, 1].map(|end| times[end].saturating_add(wait[end]).max(step.not_before))
+            };
+            let [first, last] = begins([first, last]);
+            let over = over.map_or([first, last], begins);
             let own = Self::length(step);
             let [shortest, longest] = own.unwrap_or_else(|| {
                 let of_one = step.length(Some(1)).unwrap_or_default();
@@ -372,15 +396,27 @@ impl File {
         named.collect()
     }
 
-    /// The numbers of the steps, in the order of those at the same moment.
-    pub(super) fn in_order(&self) -> Vec<usize> {
-        let steps: Vec<_> = self.timeline.values().collect();
-        let named = steps.iter().zip(self.named_steps()).map(|(step, named)| {
-            let named = named?;
-            let can_meet = step.start().can_meet(steps[named].is_together());
-            can_meet.then_some(named)
+    /// The numbers of the steps, in the order of those at the same moment. What a run has already
+    /// comes before what is added to it.
+    fn in_order(&self) -> Vec<usize> {
+        let steps: Vec<_> = self.timeline.iter().collect();
+        let mut by_age: Vec<_> = (0..steps.len()).collect();
+        by_age.sort_by_key(|number| {
+            let age = self.numbers.get(steps[*number].0).copied();
+            (age.unwrap_or(u32::MAX), *number)
         });
-        in_order(&named.collect::<Vec<_>>())
+        let mut ages = vec![0; steps.len()];
+        for (age, number) in by_age.iter().enumerate() {
+            ages[*number] = age;
+        }
+        let all_named = self.named_steps();
+        let named = by_age.iter().map(|number| {
+            let named = all_named[*number]?;
+            let can_meet = (steps[*number].1.start()).can_meet(steps[named].1.is_together());
+            can_meet.then(|| ages[named])
+        });
+        let order = in_order(&named.collect::<Vec<_>>());
+        order.into_iter().map(|age| by_age[age]).collect()
     }
 
     /// Reports steps that wait for something that never comes.
@@ -463,8 +499,9 @@ impl File {
             Kind::Gnb => !self.gnbs.is_empty(),
             Kind::Other(name) => {
                 let is_function = self.functions().any(|function| function == name);
-                is_function || [DATA_NETWORK, TIMELINE].contains(&name)
+                is_function || name == TIMELINE
             }
+            Kind::Upf | Kind::Server => true,
         }
     }
 

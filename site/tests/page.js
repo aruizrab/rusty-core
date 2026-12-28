@@ -160,6 +160,7 @@ await open("/site/", 1280, async (find, page) => {
 });
 
 await open("/site/", 360, async (find) => {
+  check(!find("console").hidden, "nothing leads to the console");
   press(find, "try");
   await until("the page does not go to the network and play it", () => isPlaying(find));
 });
@@ -186,6 +187,16 @@ await open("/site/", 320, async (find, page) => {
   check(covered.size === 0, [...covered].join(", "));
 }, undefined, 568);
 
+// The names of the network stay away until the first screen is gone, also without motion.
+await open("/without/motion/", 390, async (find, page) => {
+  await until("the core did not start", () => find("position").max > 0);
+  for (const [part, areOn] of [[0.85, false], [1, true]]) {
+    page.defaultView.scrollTo(0, find("top").offsetHeight * part);
+    await pause(300);
+    check((find("labels").className === "on") === areOn, `at ${part} of the way to the network, its names are ${areOn ? "not " : ""}there`);
+  }
+});
+
 await open("/site/", 800, async (find, page) => {
   const frame = page.defaultView.frameElement;
   await play(find);
@@ -201,13 +212,56 @@ await open("/site/", 800, async (find, page) => {
   await until("the names stay without their picture", () => find("labels").className !== "on");
   // A phone can be turned meanwhile.
   frame.width = 700;
-  await until("nothing can be chosen without the picture", () => page.documentElement.className.includes("flat"));
+  await until("nothing can be chosen without the picture", () => page.documentElement.classList.contains("lost"));
   choose(find, "amf");
   check(find("target").textContent.includes("AMF"), "a function cannot be chosen without the picture");
   losing.restoreContext();
-  await until("the page does not go back to its picture", () => !page.documentElement.className.includes("flat"));
+  await until("the page does not go back to its picture", () => !page.documentElement.classList.contains("lost"));
   await until("the names do not come back", () => find("labels").className === "on");
 });
+
+// The visitor keeps their place when the picture goes away and comes back.
+await open("/site/", 740, async (find, page) => {
+  const frame = page.defaultView.frameElement;
+  await play(find);
+  hold(find);
+  await until("the names do not appear", () => find("labels").className === "on");
+  const isLost = () => page.documentElement.classList.contains("lost");
+  const stays = async (when) => {
+    await pause(300);
+    const { top } = find("live").getBoundingClientRect();
+    check(Math.abs(top) < 2, `${when} the network is ${top} px away`);
+  };
+  const losing = find("scene").getContext("webgl2").getExtension("WEBGL_lose_context");
+  losing.loseContext();
+  await until("the page does not go on without its picture", isLost);
+  await stays("without the picture");
+  // Now the visitor turns the phone.
+  [frame.width, frame.height] = [360, 740];
+  await stays("after a turn");
+  losing.restoreContext();
+  await until("the page does not go back to its picture", () => !isLost());
+  await stays("with the picture again");
+  [frame.width, frame.height] = [740, 360];
+  await stays("after another turn");
+
+  // Nothing at all moves, wherever the visitor is.
+  const tops = () => [...page.querySelectorAll("#proof, #stage, .desk, main > section, footer")].map((node) => Math.round(node.getBoundingClientRect().top)).join();
+  const down = page.documentElement.scrollHeight - page.defaultView.innerHeight;
+  for (const from of [100, 300, find("top").offsetHeight + 200, down]) {
+    page.defaultView.scrollTo(0, from);
+    await pause(300);
+    const before = tops();
+    losing.loseContext();
+    await until("the page does not go on without its picture", isLost);
+    await pause(300);
+    check(tops() === before, `without the picture the page moves at ${from} px: ${before} to ${tops()}`);
+    losing.restoreContext();
+    await until("the page does not go back to its picture", () => !isLost());
+    await pause(300);
+    check(tops() === before, `with the picture again the page moves at ${from} px: ${before} to ${tops()}`);
+  }
+}, undefined, 360);
 
 for (const address of ["/site/", "/without/webgl/"]) {
   await open(address, 1280, async (find, page) => {
@@ -250,8 +304,12 @@ await Promise.all(["/later/", "/late-core/"].map((address) => {
     check(isRecording(find), `${address} says after the recording started: ${find("origin").textContent}`);
   }, async (find) => {
     await until(`${address} did not offer its recording`, () => !find("give-up").hidden);
+    // Only one of the two, because the focus leaves a frame when it goes to another.
+    const isFocused = address === "/later/";
+    if (isFocused) find("console").focus();
     press(find, "give-up");
     await play(find);
+    check(!isFocused || find("try").ownerDocument.activeElement === find("try"), "the keyboard focus is lost with the button to the console");
     check(isRecording(find), `${address} says: ${find("origin").textContent}`);
     await release();
   });
@@ -285,8 +343,93 @@ await open("/without/data/", 800, async (find) => {
 }, async (find) => {
   await pause(500);
   check(find("says").textContent.startsWith("Press play to start"), "the core starts by itself, although the browser asks to save data");
+  const lowest = Math.max(...[...find("lanes").children].map((name) => name.getBoundingClientRect().bottom));
+  check(lowest < find("row").getBoundingClientRect().top, "without a run, the names of the tape lie over what comes below");
   find("live").scrollIntoView();
   press(find, "play");
+});
+
+// A recording that waits for a file can be stopped, and tried again.
+await open("/held/", 800, async (find) => {
+  await until("no dataset was recorded after it was stopped", () => find("dataset").querySelector("a"));
+}, async (find) => {
+  press(find, "record");
+  await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  find("dataset").querySelector("button").focus();
+  find("dataset").querySelector("button").click();
+  await until("it does not say that it stopped", () => find("dataset").textContent.startsWith("Stopped"));
+  check(find("record").ownerDocument.activeElement === find("record"), "the keyboard focus is lost with the button for stopping");
+  press(find, "record");
+});
+
+// If the scenario comes only after the visitor stopped, the next try has it already.
+await open("/stopped/", 800, async (find) => {
+  press(find, "record");
+  await until("no dataset was recorded after the scenario came late", () => find("dataset").querySelector("a"));
+}, async (find) => {
+  press(find, "record");
+  await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  find("dataset").querySelector("button").click();
+  await until("it does not say that it stopped", () => find("dataset").textContent.startsWith("Stopped"));
+  await fetch("/stopped/", { method: "POST" });
+});
+
+// Who breaks something while a recording waits can record again.
+await open("/held-worker/", 800, async (find) => {
+  await play(find);
+  hold(find);
+  choose(find, "amf");
+  const isStopped = () => find("dataset").textContent.startsWith("The network has changed");
+  const isFree = () => find("record").getAttribute("aria-disabled") === "false";
+  press(find, "record");
+  press(find, "restart");
+  await until("a change does not stop a recording", () => isStopped() && isFree());
+  await changed(find, true);
+  hold(find);
+
+  press(find, "record");
+  await until("a recording that waits cannot be stopped", () => find("dataset").querySelector("button"));
+  press(find, "repair");
+  await until("a change does not stop a recording that waits", () => isStopped() && isFree());
+  await changed(find, false);
+
+  await fetch("/held-worker/", { method: "POST" });
+  press(find, "record");
+  await until("no dataset was recorded after a change", () => find("dataset").querySelector("a"));
+  await pause(9000);
+  check(find("dataset").querySelector("a"), "the dataset goes away after some seconds");
+});
+
+// A phone on its side shows all of the first text. Lower windows, as with strong zoom, can scroll to all of it.
+await open("/site/", 568, async (find, page) => {
+  await until("the core did not start", () => find("position").max > 0);
+  const frame = page.defaultView.frameElement;
+  for (const [width, height] of [[568, 320], [568, 230], [320, 256]]) {
+    [frame.width, frame.height] = [width, height];
+    await pause(300);
+    page.defaultView.scrollTo(0, 0);
+    const { top } = page.querySelector(".hook .line").getBoundingClientRect();
+    const { bottom } = page.querySelector(".hook .actions").getBoundingClientRect();
+    check(top >= 0, `at ${width}x${height} the first line is ${-top} px above the page`);
+    check(height < 320 || bottom <= height, `at ${width}x${height} the buttons end at ${bottom} px`);
+  }
+}, undefined, 320);
+
+// Whoever reads stays there, also if only the height of the window changes.
+await open("/site/", 1280, async (find, page) => {
+  await until("the core did not start", () => find("position").max > 0);
+  const frame = page.defaultView.frameElement;
+  // Just below the end of the first screen is where the network fills the window.
+  for (const [part, from] of [[".files", 100], ["#top", -1]]) {
+    const placeOf = () => page.querySelector(part).getBoundingClientRect()[part === "#top" ? "bottom" : "top"];
+    for (const height of [600, 900, 800]) {
+      page.defaultView.scrollBy(0, placeOf() - from);
+      await pause(300);
+      frame.height = height;
+      await pause(300);
+      check(Math.abs(placeOf() - from) < 3, `in a window ${height} px high, ${part} goes from ${from} to ${placeOf()} px`);
+    }
+  }
 });
 
 for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"]) {
@@ -294,6 +437,7 @@ for (const address of ["/site/?recorded", "/without/wasm/", "/without/script/"])
     await play(find);
     check(find("origin").textContent.startsWith("This is a recording"), `it says: ${find("origin").textContent}`);
     check(find("break").hidden && find("take").hidden, "a recording can be changed");
+    check(find("console").hidden && find("try").offsetHeight > 0, "the main button leads to a console that cannot run here");
     hold(find);
     check(ends(find).includes("4 of 4 packets"), "the recording is another run");
   });

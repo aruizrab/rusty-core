@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Name,
-    faults::{DATA_NETWORK, NSSF, PCF},
+    faults::{NSSF, PCF},
 };
 
 /// An event, in the words of the event tables. What is absent can be anything.
@@ -52,11 +52,11 @@ pub enum EventInterface {
     Radio,
     /// Between a gNB and the AMF.
     N2,
-    /// Between a gNB and the UPF.
+    /// Between a gNB and a UPF.
     N3,
-    /// Between the SMF and the UPF.
+    /// Between the SMF and a UPF.
     N4,
-    /// Between the UPF and the data network.
+    /// Between a UPF and a data network.
     N6,
     /// Between two gNBs.
     Xn,
@@ -112,6 +112,10 @@ pub enum Kind {
     Phone,
     /// A gNB.
     Gnb,
+    /// A UPF.
+    Upf,
+    /// A server in a data network.
+    Server,
     /// The only one with this name.
     Other(&'static str),
 }
@@ -142,10 +146,8 @@ const AMF: Kind = Kind::Other("amf");
 const AUSF: Kind = Kind::Other("ausf");
 const UDM: Kind = Kind::Other("udm");
 const SMF: Kind = Kind::Other("smf");
-const UPF: Kind = Kind::Other("upf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
-const INTERNET: Kind = Kind::Other(DATA_NETWORK);
 
 /// What the recording calls the one who tells the others what to do.
 pub(crate) const TIMELINE: &str = "timeline";
@@ -244,6 +246,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "Arrived",
             "Data",
             "HandOver",
+            "NewKey",
             "NoConnection",
             "Page",
             "Reject",
@@ -273,6 +276,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "PduSessionResourceModifyResponse",
             "PduSessionResourceReleaseResponse",
             "PduSessionResourceSetupResponse",
+            "UeContextModificationFailure",
+            "UeContextModificationResponse",
             "UeContextReleaseComplete",
             "UeContextReleaseRequest",
             "UplinkNasTransport",
@@ -303,6 +308,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "PduSessionResourceModifyRequest",
             "PduSessionResourceReleaseCommand",
             "PduSessionResourceSetupRequest",
+            "UeContextModificationRequest",
             "UeContextReleaseCommand",
         ],
     ),
@@ -327,12 +333,12 @@ pub const EXCHANGES: &[Exchange] = &[
             "XnSetupResponse",
         ],
     ),
-    exchange(EventInterface::N3, Kind::Gnb, UPF, IN_TUNNELS),
-    exchange(EventInterface::N3, UPF, Kind::Gnb, IN_TUNNELS),
+    exchange(EventInterface::N3, Kind::Gnb, Kind::Upf, IN_TUNNELS),
+    exchange(EventInterface::N3, Kind::Upf, Kind::Gnb, IN_TUNNELS),
     exchange(
         EventInterface::N4,
         SMF,
-        UPF,
+        Kind::Upf,
         &[
             "AssociationReleaseRequest",
             "AssociationReleaseResponse",
@@ -352,7 +358,7 @@ pub const EXCHANGES: &[Exchange] = &[
     ),
     exchange(
         EventInterface::N4,
-        UPF,
+        Kind::Upf,
         SMF,
         &[
             "AssociationReleaseRequest",
@@ -371,8 +377,8 @@ pub const EXCHANGES: &[Exchange] = &[
             "VersionNotSupportedResponse",
         ],
     ),
-    exchange(EventInterface::N6, UPF, INTERNET, &[]),
-    exchange(EventInterface::N6, INTERNET, UPF, &[]),
+    exchange(EventInterface::N6, Kind::Upf, Kind::Server, &[]),
+    exchange(EventInterface::N6, Kind::Server, Kind::Upf, &[]),
     exchange(EventInterface::Namf, SMF, AMF, &["N1N2MessageTransfer"]),
     exchange(
         EventInterface::Namf,
@@ -439,6 +445,25 @@ pub const EXCHANGES: &[Exchange] = &[
         SMF,
         THE_PCF,
         &["UpdateNotifyResponse"],
+    ),
+    exchange(
+        EventInterface::Npcf,
+        AMF,
+        THE_PCF,
+        &["CreateAmPolicy", "DeleteAmPolicy"],
+    ),
+    exchange(
+        EventInterface::Npcf,
+        THE_PCF,
+        AMF,
+        &["CreateAmPolicyResponse", "DeleteAmPolicyResponse"],
+    ),
+    exchange(EventInterface::Npcf, THE_PCF, AMF, &["UpdateAmPolicy"]),
+    exchange(
+        EventInterface::Npcf,
+        AMF,
+        THE_PCF,
+        &["UpdateAmPolicyResponse"],
     ),
     exchange(
         EventInterface::Nsmf,
@@ -539,7 +564,13 @@ pub const EXCHANGES: &[Exchange] = &[
         EventInterface::Command,
         THE_TIMELINE,
         THE_PCF,
-        &["Change", "Revert"],
+        &["Change", "EndLimit", "LimitPhones", "Revert"],
+    ),
+    exchange(
+        EventInterface::Command,
+        THE_TIMELINE,
+        Kind::Gnb,
+        &["AddNeighbor"],
     ),
 ];
 
@@ -560,7 +591,10 @@ pub const REPORTS: &[Reports] = &[
             "HandoverStarted",
             "HandoverUnderWay",
             "Ignored",
+            "LimitChanged",
+            "LimitNotChanged",
             "NasNotSent",
+            "NoPolicy",
             "NotForwarded",
             "NotReached",
             "NotRegistered",
@@ -651,7 +685,7 @@ pub const REPORTS: &[Reports] = &[
         ],
     },
     Reports {
-        node: UPF,
+        node: Kind::Upf,
         names: &[
             "Associated",
             "AssociationEnded",
@@ -682,15 +716,19 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: THE_PCF,
         names: &[
+            "AmfRefused",
             "ChangeRefused",
             "Ignored",
+            "LimitEnded",
+            "LimitRefused",
+            "PhonesLimited",
             "PolicyChanged",
             "PolicyReverted",
             "Refused",
         ],
     },
     Reports {
-        node: INTERNET,
+        node: Kind::Server,
         names: &[
             "Dropped",
             "PingAnswered",
@@ -703,6 +741,7 @@ pub const REPORTS: &[Reports] = &[
         node: Kind::Gnb,
         names: &[
             "AmfLost",
+            "ArrivalRefused",
             "HandoverFailed",
             "HandoverRequested",
             "PacketDropped",
@@ -711,6 +750,7 @@ pub const REPORTS: &[Reports] = &[
             "PhoneConnected",
             "PhoneContextSetUp",
             "PhoneExpected",
+            "PhoneLimited",
             "PhoneNotArrived",
             "PhoneNotTaken",
             "PhonePaged",

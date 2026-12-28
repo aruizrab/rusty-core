@@ -60,6 +60,9 @@ pub enum What {
     /// The data sessions of a slice may do something else. No two steps are about the same slice
     /// at the same time.
     ChangePolicy(PolicyChange),
+    /// All phones may use something else in all their data sessions together. No two steps do that
+    /// at the same time.
+    ChangePhoneRate(PhoneRate),
 }
 
 /// Who does a step. They are chosen when it begins, and have to fit to everything here.
@@ -158,6 +161,18 @@ pub struct PolicyChange {
     pub five_qi: Option<FiveQi>,
 }
 
+/// What all data sessions of a phone may use together instead. What is absent stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PhoneRate {
+    /// The most that they may send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<BitRate>,
+    /// The most that they may receive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downlink: Option<BitRate>,
+}
+
 /// How the recording of a run calls a step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -178,7 +193,10 @@ impl Step {
     pub const fn interferes(&self) -> bool {
         match self.what {
             What::Messages(_) | What::Restart(_) | What::Disconnect(_) => true,
-            What::Phones { .. } | What::WithdrawSlice(_) | What::ChangePolicy(_) => false,
+            What::Phones { .. }
+            | What::WithdrawSlice(_)
+            | What::ChangePolicy(_)
+            | What::ChangePhoneRate(_) => false,
         }
     }
 }

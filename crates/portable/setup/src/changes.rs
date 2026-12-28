@@ -18,6 +18,7 @@ pub(crate) struct Changes {
     /// The oldest first, with the numbers of their steps.
     withdrawals: Vec<(u32, Snssai, Option<BTreeSet<Tac>>)>,
     policies: Vec<(u32, Snssai, pcf::Change)>,
+    phone_rates: Vec<(u32, pcf::Limit)>,
 }
 
 /// What a step sets.
@@ -26,6 +27,8 @@ pub(crate) enum Setting {
     /// The slice is away in these areas, or everywhere.
     Away(Snssai, Option<BTreeSet<Tac>>),
     Policy(Snssai, pcf::Change),
+    /// What all data sessions of a phone may use together.
+    PhoneRate(pcf::Limit),
 }
 
 impl Changes {
@@ -44,6 +47,11 @@ impl Changes {
                 let (slice, change) = (*slice, self.policy(*slice));
                 pcf::Command::Change { slice, change }.into()
             }
+            Setting::PhoneRate(limit) => {
+                self.phone_rates.retain(|(other, _)| *other != step);
+                self.phone_rates.push((step, *limit));
+                pcf::Command::LimitPhones(self.phone_rate()).into()
+            }
         }
     }
 
@@ -54,6 +62,18 @@ impl Changes {
             let (_, slice, areas) = self.withdrawals.remove(place);
             let command = self.restore(slice, areas)?;
             return Some(command.into());
+        }
+        let mut phone_rates = self.phone_rates.iter();
+        if let Some(place) = phone_rates.position(|(other, _)| *other == step) {
+            let before = self.phone_rate();
+            self.phone_rates.remove(place);
+            let limit = self.phone_rate();
+            let command = if limit == pcf::Limit::default() {
+                pcf::Command::EndLimit
+            } else {
+                pcf::Command::LimitPhones(limit)
+            };
+            return (limit != before).then(|| command.into());
         }
         let mut policies = self.policies.iter();
         let place = policies.position(|(other, ..)| *other == step)?;
@@ -101,6 +121,15 @@ impl Changes {
             uplink: new.uplink.or(before.uplink),
             downlink: new.downlink.or(before.downlink),
             five_qi: new.five_qi.or(before.five_qi),
+        })
+    }
+
+    /// What phones may use now.
+    fn phone_rate(&self) -> pcf::Limit {
+        let limits = self.phone_rates.iter();
+        limits.fold(pcf::Limit::default(), |before, (_, new)| pcf::Limit {
+            uplink: new.uplink.or(before.uplink),
+            downlink: new.downlink.or(before.downlink),
         })
     }
 }
@@ -205,6 +234,27 @@ mod tests {
         // The older one ends first, and the newer one says everything that it did.
         changes.begin(1, &b);
         changes.begin(0, &a);
+        assert_eq!(changes.end(1), None);
+    }
+
+    #[test]
+    fn the_newest_rate_of_phones_counts() {
+        let rate = |uplink: Option<u64>, downlink: Option<u64>| pcf::Limit {
+            uplink: uplink.and_then(|kilobits| BitRate::new(kilobits * 1000)),
+            downlink: downlink.and_then(|kilobits| BitRate::new(kilobits * 1000)),
+        };
+        let limit =
+            |uplink, downlink| Message::from(pcf::Command::LimitPhones(rate(uplink, downlink)));
+        let a = Setting::PhoneRate(rate(Some(1), Some(1)));
+        let b = Setting::PhoneRate(rate(Some(2), None));
+
+        let mut changes = Changes::default();
+        assert_eq!(changes.begin(0, &a), limit(Some(1), Some(1)));
+        assert_eq!(changes.begin(1, &b), limit(Some(2), Some(1)));
+        let mut without_b = changes.clone();
+        assert_eq!(without_b.end(1), Some(limit(Some(1), Some(1))));
+        assert_eq!(changes.end(0), Some(limit(Some(2), None)));
+        assert_eq!(changes.end(1), Some(pcf::Command::EndLimit.into()));
         assert_eq!(changes.end(1), None);
     }
 }

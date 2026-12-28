@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use rusty_core_codec::session::{BitRate, FiveQi};
-use rusty_core_scenario::{Anchor, PolicyChange, Problem, Scenario, Span, What, Who};
+use rusty_core_scenario::{Anchor, PhoneRate, PolicyChange, Problem, Scenario, Span, What, Who};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/policy-changes.yaml");
 
@@ -75,6 +75,68 @@ fn reads_changes() {
 }
 
 #[test]
+fn reads_rates_of_phones() {
+    let steps = [
+        "at: 3s, phone_rate: {downlink: 2Mbps}",
+        "at: 1s, for: 2s, phone_rate: {uplink: 1Mbps}",
+    ];
+    let scenario = Scenario::parse(&with(&steps)).unwrap();
+    let rate = |name: &str| match &scenario.timeline[name].what {
+        What::ChangePhoneRate(PhoneRate {
+            uplink, downlink, ..
+        }) => (*uplink, *downlink),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(rate("s1"), (None, BitRate::new(2_000_000)));
+    assert_eq!(rate("s2"), (BitRate::new(1_000_000), None));
+    let step = &scenario.timeline["s2"];
+    assert_eq!(step.lasts, Some(Span::fixed(Duration::from_secs(2))));
+    assert!(!step.fault && !step.interferes());
+}
+
+#[test]
+fn rejects_rates_of_phones_that_make_no_sense() {
+    let alone = "`phone_rate` is about all data sessions of a phone, so it needs a step without \
+                 `slice`, `uplink`, `downlink` and `five_qi`";
+    for (steps, word, message) in [
+        (
+            &["at: 1s, phone_rate: {}"][..],
+            "{}",
+            "this changes nothing, so add `uplink` or `downlink`",
+        ),
+        (
+            &["at: 1s, slice: 2, phone_rate: {uplink: 1Mbps}"],
+            "{uplink",
+            alone,
+        ),
+        (
+            &["at: 1s, uplink: 1Mbps, phone_rate: {uplink: 1Mbps}"],
+            "{uplink",
+            alone,
+        ),
+        (
+            &["at: 1s, downlink: 1Mbps, phone_rate: {uplink: 1Mbps}"],
+            "{uplink",
+            alone,
+        ),
+        (
+            &["at: 1s, five_qi: 5, phone_rate: {uplink: 1Mbps}"],
+            "{uplink",
+            alone,
+        ),
+    ] {
+        rejects(&with(steps), word, message);
+    }
+    let steps = "\ntimeline:\n  x: {at: 3s, do: restart, who: pcf, phone_rate: {uplink: 1Mbps}}";
+    let yaml = with(&[]).replacen("\ntimeline:", steps, 1);
+    rejects(
+        &yaml,
+        "{uplink",
+        "`phone_rate` only belongs to `change_policy`",
+    );
+}
+
+#[test]
 fn reads_rates() {
     for (text, rate) in [
         ("1kbps", 1_000),
@@ -126,7 +188,7 @@ fn rejects_changes_that_make_no_sense() {
         (
             &["at: 1s, five_qi: 5"],
             "change_policy",
-            "this step needs the key `slice`",
+            "this step needs the key `slice`, or `phone_rate` for whole phones",
         ),
         (&["slice: 2, at: 1s"], "change_policy", nothing),
         (&["slice: 2, at: 1s, five_qi: 1"], "1}", &guaranteed(1)),
@@ -170,6 +232,16 @@ fn a_policy_can_change_several_times() {
             "slice: 2, at: 1s, five_qi: 5",
             "slice: 1, at: 1s, five_qi: 6",
         ],
+        // The newer one counts then.
+        &[
+            "at: 1s, phone_rate: {uplink: 1Mbps}",
+            "at: 2s, phone_rate: {downlink: 1Mbps}",
+        ],
+        &[
+            "at: 1s, for: 2s, phone_rate: {uplink: 1Mbps}",
+            "at: 3s, phone_rate: {uplink: 2Mbps}",
+            "slice: 1, at: 1s, uplink: 1Mbps",
+        ],
     ] {
         assert!(Scenario::parse(&with(steps)).is_ok(), "{steps:?}");
     }
@@ -199,6 +271,9 @@ fn the_hash_covers_the_pcf() {
         with(&["slice: 2, at: 1s, for: 1s, five_qi: 5"]),
         with(&["slice: 2, at: 1s, uplink: 1Mbps"]),
         with(&["slice: 2, at: 1s, downlink: 1Mbps"]),
+        with(&["at: 1s, phone_rate: {uplink: 1Mbps}"]),
+        with(&["at: 1s, phone_rate: {downlink: 1Mbps}"]),
+        with(&["at: 1s, for: 1s, phone_rate: {uplink: 1Mbps}"]),
     ];
     let mut hashes: Vec<_> = texts.iter().map(|yaml| hash(yaml)).collect();
     hashes.sort();

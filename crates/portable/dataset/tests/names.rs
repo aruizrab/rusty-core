@@ -72,6 +72,12 @@ fn compare(yaml: &str) -> BTreeSet<&'static str> {
         if scenario.gnbs.keys().any(|gnb| gnb.as_str() == name) {
             return Kind::Gnb;
         }
+        if name == "upf" {
+            return Kind::Upf;
+        }
+        if name == "internet" {
+            return Kind::Server;
+        }
         let exchanges = EXCHANGES.iter();
         let mut kinds = exchanges.flat_map(|exchange| [exchange.from, exchange.to]);
         let kind = kinds.find(|kind| matches!(kind, Kind::Other(other) if *other == name));

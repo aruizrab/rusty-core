@@ -6,7 +6,7 @@ use std::time::Duration;
 use rusty_core_types::PduSessionId;
 use serde_saphyr::Location;
 
-use super::start::{Window, Windows};
+use super::start::Window;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{DEFAULT_SESSION, File, Problems};
 use crate::{Name, Spread};
@@ -43,6 +43,8 @@ struct Planned<'a> {
     last: Duration,
     is_sure: bool,
     is_named: bool,
+    /// Whether it is for some of those whom the file names, and this may be somebody else.
+    is_for_some: bool,
 }
 
 impl<'a> Planned<'a> {
@@ -79,6 +81,7 @@ impl<'a> Planned<'a> {
             },
             is_sure,
             is_named: part.is_named,
+            is_for_some: part.is_named && !part.is_sure,
         };
         let rounds = step.rounds(window.first, end);
         // Those who may do it or not change nothing for sure, so one entry is enough for them.
@@ -109,8 +112,10 @@ struct Possible {
 type Steps<'a> = Vec<((&'a StepFile, Window), Part)>;
 
 /// Reports what a phone cannot do because of its steps before that, such as to leave a network in
-/// which it is not.
-pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems) {
+/// which it is not. A step for some of many is wrong only if none of them could do it, because the
+/// others may be those who are left out.
+pub(super) fn check(file: &File, problems: &mut Problems) {
+    let windows = file.windows();
     let end = file.stop.at.0;
     let mut by_who = BTreeMap::<&Name, Steps<'_>>::new();
     // Steps for whoever is at a gNB.
@@ -154,6 +159,8 @@ pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems)
     // their own.
     let mut found = BTreeMap::new();
     let mut left = MOST_IN_ALL;
+    let mut possible_for_some = BTreeSet::new();
+    let mut is_complete = true;
     for (&who, own) in &by_who {
         let group = file.group_of(who);
         let is_alone = file.phones.contains_key(who);
@@ -182,29 +189,43 @@ pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems)
         // One more than there may be shows that there are too many.
         let steps: Vec<_> = steps.take(left.saturating_add(1)).collect();
         let Some(others) = left.checked_sub(steps.len()) else {
+            // Somebody who has not been looked at could do the steps for some of many.
+            is_complete = false;
             break;
         };
         left = others;
-        for (at, message) in check_steps(who, steps, opens_by_itself) {
-            let place = (at.line(), at.column());
-            found.entry(place).or_insert((at, message));
+        let checked = check_steps(who, steps, opens_by_itself);
+        for (at, message, is_for_some) in checked.found {
+            found.entry(place(at)).or_insert((at, message, is_for_some));
+        }
+        possible_for_some.extend(checked.possible_for_some.into_iter().map(place));
+    }
+    for (place, (at, message, is_for_some)) in found {
+        if !possible_for_some.contains(&place) && (is_complete || !is_for_some) {
+            problems.add(at, message);
         }
     }
-    for (at, message) in found.into_values() {
-        problems.add(at, message);
-    }
+}
+
+fn place(at: Location) -> (u64, u64) {
+    (at.line(), at.column())
+}
+
+/// What there is to say about the steps of one phone or group.
+#[derive(Default)]
+struct Checked {
+    /// The steps that it cannot do, why, and whether they are for some of many.
+    found: Vec<(Location, String, bool)>,
+    /// The steps for some of many that it could do.
+    possible_for_some: Vec<Location>,
 }
 
 /// Finds steps that `who` cannot do because of what comes before them. If the order of two steps
 /// depends on chance, or differs between phones, anything goes for these two.
-fn check_steps(
-    who: &Name,
-    mut steps: Vec<Planned<'_>>,
-    opens_by_itself: bool,
-) -> Vec<(Location, String)> {
+fn check_steps(who: &Name, mut steps: Vec<Planned<'_>>, opens_by_itself: bool) -> Checked {
     steps.sort_by_key(|step| (step.first, step.rank));
     let mut possible = Possible::default();
-    let mut found = Vec::new();
+    let mut checked = Checked::default();
     // Until when an earlier step that takes some time can still happen.
     let mut busy_until = None;
     for (position, step) in steps.iter().enumerate() {
@@ -216,15 +237,19 @@ fn check_steps(
             busy_until = busy_until.max(Some(step.last));
         }
         let problem = possible.after(who, step, is_certain, opens_by_itself);
+        let at = step.step.action.referenced;
         let Some(mut problem) = problem.filter(|_| is_certain && step.is_named) else {
+            if step.is_for_some {
+                checked.possible_for_some.push(at);
+            }
             continue;
         };
         if next.is_some_and(|next| next.first == step.first) {
             problem.push_str(". Steps at the same moment happen in the order of their names");
         }
-        found.push((step.step.action.referenced, problem));
+        checked.found.push((at, problem, step.is_for_some));
     }
-    found
+    checked
 }
 
 impl Possible {

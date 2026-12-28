@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
@@ -13,10 +13,10 @@ use serde_saphyr::{Location, Spanned};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, events::Kind, faults::DATA_NETWORK, start::in_order};
+use crate::{FaultInterface, Name, Part, Who, events::Kind, start::in_order};
 
 /// Who does a step.
-#[derive(JsonSchema)]
+#[derive(Clone, JsonSchema)]
 #[schemars(untagged, rename = "Who")]
 pub(super) enum WhoFile {
     /// These.
@@ -28,7 +28,7 @@ pub(super) enum WhoFile {
 }
 
 /// A name, or several.
-#[derive(JsonSchema)]
+#[derive(Clone, JsonSchema)]
 #[schemars(untagged)]
 pub(super) enum Names {
     /// One phone, group of phones, gNB or core function.
@@ -41,7 +41,7 @@ pub(super) enum Names {
 }
 
 /// Some of many. They are chosen when the step begins, and stay the same if it repeats.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Choice")]
 pub(super) struct ChoiceFile {
@@ -73,14 +73,14 @@ pub(super) struct ChoiceFile {
 }
 
 /// Messages on one interface.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Link {
     /// The interface that they are on.
     #[schemars(with = "FaultInterface")]
     pub(super) interface: Spanned<Word<FaultInterface>>,
-    /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,
-    /// `nssf`, `pcf` or `internet`. Any if absent.
+    /// Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,
+    /// `smf`, `nssf` or `pcf`. Any if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     pub(super) from: Option<Spanned<Name>>,
@@ -187,7 +187,7 @@ impl<'de> Visitor<'de> for ReadNames {
 /// Who a step may concern, as far as the file says it.
 #[derive(Clone)]
 pub(super) struct Members {
-    pub(super) of: Rc<Known>,
+    pub(super) of: Arc<Known>,
     /// Whether all of them do it for sure.
     pub(super) is_sure: bool,
     /// Whether what happens in the run decides who does it.
@@ -204,16 +204,12 @@ pub(super) struct Known {
     sorted: BTreeSet<Name>,
     /// How many these are.
     pub(super) total: u32,
-    /// How many things all of them do by themselves after they register.
-    pub(super) habits: u64,
-    /// The most that one of them does.
-    pub(super) most_habits: u64,
 }
 
 impl Default for Members {
     fn default() -> Self {
         Self {
-            of: Rc::default(),
+            of: Arc::default(),
             is_sure: true,
             depends: false,
             is_named: true,
@@ -298,14 +294,30 @@ impl StepFile {
         !self.members.depends && !is_by_chance && self.reaches_all(self.members.of.total)
     }
 
+    /// The names of those whom it may concern, if it says them itself. Otherwise, they are those of
+    /// its [`source`](Self::source), or can be any phone.
+    pub(super) fn whom(&self) -> Option<Vec<&Name>> {
+        match self.who.as_ref().map(|who| &who.value)? {
+            WhoFile::Named(names) => Some(names.all()),
+            WhoFile::Link(_) => Some(Vec::new()),
+            WhoFile::Choice(choice) => choice.of.as_ref().map(|of| of.value.all()),
+        }
+    }
+
     /// The step whose members this one chooses from, if it does not say it itself, or to which its
     /// own have to belong.
-    fn source(&self) -> Option<&Name> {
+    pub(super) fn source(&self) -> Option<&Name> {
         let step = self.each_after.as_ref().or_else(|| {
             let choice = self.choice().filter(|choice| choice.of.is_none());
             choice.and_then(|choice| choice.step.as_ref())
         });
         step.map(|step| &step.value)
+    }
+
+    /// The gNBs at which it looks for phones, if it does.
+    pub(super) fn chosen_gnbs(&self) -> Vec<&Name> {
+        let gnbs = self.choice().and_then(|choice| choice.at_gnb.as_ref());
+        gnbs.map_or_default(|gnbs| gnbs.value.all())
     }
 }
 
@@ -326,25 +338,33 @@ impl File {
             || others.any(|step| step.word() == ActionWord::Register)
     }
 
-    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>) -> Rc<Known> {
-        let names: Vec<_> = names.into_iter().cloned().collect();
-        let mut known = Known {
-            sorted: names.iter().cloned().collect(),
-            ..Known::default()
+    /// Whether all whom this step names have registered after it, if it is a registration. It can
+    /// leave out those who did another one, but nobody else.
+    pub(super) fn registers_all(&self, step: &StepFile) -> bool {
+        let leaves_out = match step.choice() {
+            Some(ChoiceFile {
+                of: Some(_),
+                at_gnb: None,
+                step: None,
+                except: Some(other),
+                share: None,
+                count: None,
+            }) if step.each_after.is_none() => self.timeline.get(&other.value),
+            _ => None,
         };
-        for name in &names {
-            let group = self.group_of(name);
-            let group = self.groups.get(group.as_ref().unwrap_or(name));
-            let opens = group.filter(|group| group.open_session_after.is_some());
-            let habits = opens.map_or(0, |group| 1 + u64::from(group.sends()));
-            let count = self.count_of(name);
-            known.total = known.total.saturating_add(count);
-            let all = habits.saturating_mul(count.into());
-            known.habits = known.habits.saturating_add(all);
-            known.most_habits = known.most_habits.max(habits);
-        }
-        known.names = names;
-        Rc::new(known)
+        let is_for_all = step.members.is_sure
+            || leaves_out.is_some_and(|other| other.word() == ActionWord::Register);
+        is_for_all && step.reaches_all(step.members.of.total)
+    }
+
+    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>) -> Arc<Known> {
+        let names: Vec<_> = names.into_iter().cloned().collect();
+        let counts = names.iter().map(|name| self.count_of(name));
+        Arc::new(Known {
+            total: counts.fold(0, u32::saturating_add),
+            sorted: names.iter().cloned().collect(),
+            names,
+        })
     }
 
     /// Finds out who may do each step.
@@ -507,7 +527,7 @@ impl File {
             return;
         };
         let mut names = step.members.of.names.iter();
-        if names.any(|name| self.exists(name) && self.why_not(name, is_for).is_some()) {
+        if names.any(|name| self.exists(name) && self.why_not(name, is_for, false).is_some()) {
             let message = format!("not everybody who does {} can do this step", before.value);
             problems.add(before.referenced, message);
         }
@@ -524,7 +544,7 @@ impl File {
             .filter(|name| self.groups.contains_key(*name))
             .collect();
         for &(at, name) in &places {
-            if let Some(message) = self.why_not(name, is_for) {
+            if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
                 problems.add(at, message);
             }
             let group = self.group_of(name);
@@ -533,20 +553,17 @@ impl File {
                 problems.add(at, message);
             }
         }
-        problems.repeats(places, |name, line| {
-            format!("{name} is already on line {line}")
-        });
+        problems.repeats(places, |name, place| format!("{name} is already {place}"));
     }
 
     /// Why nobody with this name can do a step of this kind.
-    fn why_not(&self, name: &Name, is_for: For) -> Option<String> {
+    fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
         let is_group = self.groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
-            (For::Phones, Some(Kind::Phone)) | (For::Nodes | For::Gnbs, Some(Kind::Gnb)) => {
-                return None;
-            }
-            (For::Nodes, Some(Kind::Other(other))) if other != DATA_NETWORK => return None,
+            (For::Phones, Some(Kind::Phone))
+            | (For::Gnbs, Some(Kind::Gnb))
+            | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
             }
@@ -556,6 +573,9 @@ impl File {
             (For::Gnbs, _) => no_gnb(name),
             (For::Function(function), _) if function != name.as_str() => {
                 format!("only `{function}` can do this")
+            }
+            (For::Function(_) | For::Links, _) if is_in_run => {
+                format!("the network of the run has no {name}, and that cannot change")
             }
             (For::Function(_) | For::Links, _) => {
                 format!("the network has no {name}, so add `{name}: {{}}` to `network`")
@@ -586,6 +606,12 @@ impl File {
             }
         } else if choice.of.is_none() && choice.at_gnb.is_none() && choice.step.is_none() {
             let message = "this does not say whom to choose from, so add `of`, `at_gnb` or `step`";
+            let at = step.who.as_ref().map(|who| who.referenced);
+            problems.add(at.unwrap_or(step.action.referenced), message.to_owned());
+        }
+        if choice.of.is_none() && choice.step.is_some() && is_for != For::Phones {
+            let message = "only phones can be chosen without `of`, so say there which gNBs or core \
+                           functions to choose from";
             let at = step.who.as_ref().map(|who| who.referenced);
             problems.add(at.unwrap_or(step.action.referenced), message.to_owned());
         }

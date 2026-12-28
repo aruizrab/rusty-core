@@ -288,6 +288,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         slice: "1".parse().unwrap(),
         dnn: "internet".parse().unwrap(),
         nas: container(0xC1),
+        gnb: Some("000001/24".parse().unwrap()),
     };
     assert_eq!(request.operation, expected);
     answer_creation(&mut network, SMF, request, Ok(FIRST)).assert_silent();
@@ -359,8 +360,11 @@ fn chooses_the_smf_by_slice() {
         let CreateSmContext {
             slice: sent_slice,
             dnn: sent_dnn,
+            gnb,
             ..
         } = &creation(asked).operation;
+        // Only an SMF that chooses between UPFs learns the gNB.
+        assert_eq!(gnb.is_some(), smf == SMF);
         assert_eq!(*sent_slice, slice.parse().unwrap());
         assert_eq!(*sent_dnn, dnn.parse().unwrap());
     }

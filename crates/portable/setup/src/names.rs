@@ -36,6 +36,7 @@ impl Message {
             Message::Nsmf(_) => EventInterface::Nsmf,
             Message::Nudm(_) => EventInterface::Nudm,
             Message::Command(_)
+            | Message::GnbCommand(_)
             | Message::AmfCommand(_)
             | Message::SmfCommand(_)
             | Message::NssfCommand(_)
@@ -70,6 +71,7 @@ impl Message {
             Message::Nsmf(message) => of_variant(message),
             Message::Nudm(message) => of_variant(message),
             Message::Command(command) => of_variant(command),
+            Message::GnbCommand(command) => of_variant(command),
             Message::AmfCommand(command) => of_variant(command),
             Message::SmfCommand(command) => of_variant(command),
             Message::NssfCommand(command) => of_variant(command),
@@ -106,7 +108,7 @@ impl Event {
             Event::Gnb(event) => of_variant(event),
             Event::Phone(event) => of_variant(event),
             Event::Misdirected { .. } => of_variant(self),
-            Event::Step(_) | Event::Measured(_) => None,
+            Event::Step(_) | Event::Changed(_) | Event::Measured(_) => None,
         }
     }
 }
@@ -268,24 +270,27 @@ mod tests {
             ("ausf", include_str!("../../../pure/ausf/src/interface.rs")),
             ("udm", include_str!("../../../pure/udm/src/lib.rs")),
             ("smf", include_str!("../../../pure/smf/src/interface.rs")),
-            ("upf", include_str!("../../../pure/upf/src/interface.rs")),
             ("nssf", include_str!("../../../pure/nssf/src/lib.rs")),
             ("pcf", include_str!("../../../pure/pcf/src/lib.rs")),
-            (
-                "internet",
-                include_str!("../../../pure/data-network/src/lib.rs"),
-            ),
         ];
         let others = sources.map(|(name, source)| (Kind::Other(name), source));
-        let radio = [
+        let kinds = [
+            (
+                Kind::Upf,
+                include_str!("../../../pure/upf/src/interface.rs"),
+            ),
+            (
+                Kind::Server,
+                include_str!("../../../pure/data-network/src/lib.rs"),
+            ),
             (Kind::Gnb, include_str!("../../../pure/gnb/src/message.rs")),
             (
                 Kind::Phone,
                 include_str!("../../../pure/ue/src/interface.rs"),
             ),
         ];
-        assert_eq!(REPORTS.len(), others.len() + radio.len());
-        for (kind, source) in others.into_iter().chain(radio) {
+        assert_eq!(REPORTS.len(), others.len() + kinds.len());
+        for (kind, source) in others.into_iter().chain(kinds) {
             let reports = REPORTS.iter().find(|reports| reports.node == kind);
             assert_eq!(
                 reports.unwrap().names,
@@ -341,6 +346,7 @@ mod tests {
             include_str!("../../../pure/smf/src/interface.rs"),
             include_str!("../../../pure/nssf/src/lib.rs"),
             include_str!("../../../pure/pcf/src/lib.rs"),
+            include_str!("../../../pure/gnb/src/message.rs"),
         ]
         .map(|source| variants(source, "Command"))
         .concat();

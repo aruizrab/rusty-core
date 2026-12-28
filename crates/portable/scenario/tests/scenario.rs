@@ -293,6 +293,7 @@ fn reads_misbehavior_at_any_time() {
         "flood",
         "malformed, every: 1ms, times: 9",
         "wrong_keys, every: 1s",
+        "take_over, every: 100ms, times: 3",
     ]);
     let found: Vec<_> = steps
         .iter()
@@ -307,6 +308,7 @@ fn reads_misbehavior_at_any_time() {
         (MisbehaviorKind::Malformed, Some(9), 1),
         // Until the run stops.
         (MisbehaviorKind::WrongKeys, None, 1000),
+        (MisbehaviorKind::TakeOver, Some(3), 100),
     ];
     assert_eq!(found, expected);
 }
@@ -947,10 +949,13 @@ fn hash_changes_with_the_meaning() {
 fn a_phone_can_ping_with_and_without_a_data_session() {
     let yaml = timeline(&["ping", "register", "open_session", "ping, session: 15"]);
     let scenario = Scenario::parse(&yaml).unwrap();
-    let ping = |number| Action::Ping(PduSessionId::new(number).unwrap());
     let steps = steps(&scenario);
-    assert_eq!(steps[0].2, ping(1));
-    assert_eq!(steps[3].2, ping(15));
+    let session = |step: usize| match &steps[step].2 {
+        Action::Ping(ping) => (ping.session.get(), ping.server.is_none()),
+        action => panic!("{action:?}"),
+    };
+    assert_eq!(session(0), (1, true));
+    assert_eq!(session(3), (15, true));
 }
 
 #[test]

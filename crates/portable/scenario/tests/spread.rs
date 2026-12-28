@@ -245,6 +245,13 @@ fn rejects_parts_that_cannot_be() {
     let only = "a: {at: 9s, do: withdraw_slice, slice: 1, who: {of: nssf}}";
     let message = "this step is for one function, so write its name here";
     rejects(&[only], &[("{of", message)]);
+    let first = "a: {at: 8s, do: restart, who: [gnb-1, amf]}";
+    let again = "b: {at: 9s, do: restart, who: {step: a}}";
+    let message = "only phones can be chosen without `of`, so say there which gNBs or \
+                   core functions to choose from";
+    rejects(&[first, again], &[("{step: a}", message)]);
+    let again = "b: {at: 9s, do: restart, who: {of: [gnb-1, amf], step: a}}";
+    assert!(Scenario::parse(&written(&[first, again])).is_ok());
     let gnbs = "a: {at: 9s, do: restart, who: {at_gnb: gnb-1}}";
     let message = "only phones are at a gNB, and this step is not for them";
     rejects(&[gnbs], &[("gnb-1", message)]);
@@ -547,6 +554,18 @@ fn a_queue_of_those_at_a_gnb_decides_what_comes_after_it() {
     );
 }
 
+/// Expects one problem that says this, or none.
+fn checks_order(steps: &[&str], message: Option<&str>) {
+    match (Scenario::parse(&written(steps)), message) {
+        (Ok(_), None) => {}
+        (Err(problems), Some(message)) => {
+            assert_eq!(problems.len(), 1, "{steps:?}: {problems:?}");
+            assert!(problems[0].message.contains(message), "{problems:?}");
+        }
+        (found, _) => panic!("{steps:?}: {:?}", found.map(|_| "accepted")),
+    }
+}
+
 /// Only what is wrong for sure is.
 #[test]
 fn checks_the_order_of_steps_that_repeat_or_are_for_some() {
@@ -626,14 +645,71 @@ fn checks_the_order_of_steps_that_repeat_or_are_for_some() {
             Some("sensors-9 has no registration"),
         ),
     ] {
-        match (Scenario::parse(&written(steps)), message) {
-            (Ok(_), None) => {}
-            (Err(problems), Some(message)) => {
-                assert_eq!(problems.len(), 1, "{steps:?}: {problems:?}");
-                assert!(problems[0].message.contains(message), "{problems:?}");
-            }
-            (found, _) => panic!("{steps:?}: {:?}", found.map(|_| "accepted")),
-        }
+        checks_order(steps, message);
+    }
+}
+
+/// Whoever cannot do a step may be left out of it.
+#[test]
+fn a_step_for_some_is_wrong_only_if_nobody_can_do_it() {
+    let left = "no registration left";
+    for (steps, message) in [
+        // The others can still do it, and only they may be the ones who are chosen.
+        (
+            &[
+                "a: {at: 9s, who: people-1, do: deregister}",
+                "b: {at: 9100ms, who: {of: people, except: a}, do: deregister}",
+            ][..],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people-1, do: deregister}",
+                "b: {at: 9100ms, who: {of: people, except: a}, do: open_session, session: 2}",
+            ],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people-1, do: deregister}",
+                "b: {at: 9100ms, who: {of: people, at_gnb: gnb-1}, do: switch_off}",
+            ],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people-1, do: deregister}",
+                "b: {at: 9100ms, who: {of: people, count: 3}, do: network_deregister}",
+                "c: {at: 9200ms, who: {of: people, share: \"5%\"}, do: deregister}",
+                "d: {at: 9300ms, who: people, do: deregister, stages: [{count: 3}]}",
+            ],
+            None,
+        ),
+        (
+            &[
+                "a: {at: 9s, who: people, do: open_session, session: 2}",
+                "b: {at: 9100ms, who: {of: [people, sensors], step: a}, do: close_session, session: 2}",
+            ],
+            None,
+        ),
+        // But not if they all have left.
+        (
+            &[
+                "a: {at: 9s, who: people, do: deregister}",
+                "b: {at: 9100ms, who: {of: people, count: 3}, do: deregister}",
+            ],
+            Some(left),
+        ),
+        // Nor if the step is for everybody.
+        (
+            &[
+                "a: {at: 9s, who: people-1, do: deregister}",
+                "b: {at: 9100ms, who: people, do: deregister}",
+            ],
+            Some("people-1 has no registration"),
+        ),
+    ] {
+        checks_order(steps, message);
     }
 }
 

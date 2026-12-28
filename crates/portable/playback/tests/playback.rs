@@ -70,7 +70,7 @@ fn record(playback: &Playback, play: impl FnOnce(&mut dyn Observer<AnyNode>)) ->
     let addresses = playback.simulation().addresses.clone();
     let create = |_: &str| Ok(Vec::new());
     let (scenario, yaml) = (playback.scenario(), playback.yaml());
-    let mut recorder = Recorder::new(scenario, yaml, &names, &addresses, create).unwrap();
+    let mut recorder = Recorder::new(scenario, yaml, names, addresses, create).unwrap();
     play(&mut recorder);
     recorder.finish().unwrap()
 }
@@ -395,11 +395,11 @@ fn refuses_files_that_are_not_a_snapshot() {
 #[test]
 fn refuses_another_format_or_version() {
     let mut other = file();
-    other["format"] = 2.into();
+    other["format"] = 1.into();
     // Its content can be anything.
     other["place"] = "elsewhere".into();
     let refused = error(other.to_string().as_bytes());
-    assert!(matches!(refused, RestoreError::Format(2)), "{refused}");
+    assert!(matches!(refused, RestoreError::Format(1)), "{refused}");
 
     let mut other = file();
     other["version"] = "0.0.1".into();

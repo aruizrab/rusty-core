@@ -9,7 +9,8 @@ use super::{
     AmfUeNgapId, Cause, CauseProtocol, Criticality, CriticalityDiagnostics, ErrorIndication,
     HandoverFailure, HandoverPreparationFailure, HandoverRequest, HandoverRequired, IeDiagnostics,
     InitialContextSetupFailure, InitialContextSetupRequest, Message, NgSetupFailure,
-    NgSetupRequest, RanUeNgapId, TriggeringMessage, UeNgapIds, ies::first,
+    NgSetupRequest, RanUeNgapId, TriggeringMessage, UeContextModificationFailure,
+    UeContextModificationRequest, UeNgapIds, ies::first,
 };
 
 /// Identifiers that every message uses alike (§9.4.7).
@@ -252,6 +253,14 @@ impl DecodeError {
             }),
             InitialContextSetupRequest::PROCEDURE_CODE => {
                 Message::from(InitialContextSetupFailure {
+                    amf_ue_id: amf?,
+                    ran_ue_id: ran?,
+                    cause,
+                    diagnostics,
+                })
+            }
+            UeContextModificationRequest::PROCEDURE_CODE => {
+                Message::from(UeContextModificationFailure {
                     amf_ue_id: amf?,
                     ran_ue_id: ran?,
                     cause,

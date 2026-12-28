@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::net::Ipv4Addr;
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Name, Part, chance};
 use rusty_core_sim::Nodes;
 use serde::{Deserialize, Serialize};
 
-use crate::{AnyNode, SetupError, simulation::Identity};
+use crate::{AnyNode, SetupError, simulation::Identity, user_plane::HOST};
 
 /// Something about each of many phones, such as all of a group, whose numbers follow each other.
 #[derive(Clone, Serialize, Deserialize)]
@@ -27,6 +28,8 @@ pub(crate) struct Directory {
     pub(crate) names: BTreeMap<Name, Row>,
     /// All phones, first the listed ones and then the groups, each in the order of their names.
     pub(crate) phones: Vec<Row>,
+    /// The addresses of the hosts in the data network.
+    pub(crate) hosts: BTreeMap<String, Ipv4Addr>,
 }
 
 /// Those who can do a step, and how to choose among them.
@@ -106,6 +109,10 @@ impl<T> ByPhone<T> {
         let position = node.as_u64() - first.as_u64();
         (position < u64::from(*count)).then_some(about)
     }
+
+    pub(crate) fn extend(&mut self, more: Self) {
+        self.0.extend(more.0);
+    }
 }
 
 impl Directory {
@@ -123,6 +130,12 @@ impl Directory {
     /// The one node with this name.
     pub(crate) fn node(&self, name: &Name) -> Result<NodeId, SetupError> {
         self.find(name).map(|row| row.first)
+    }
+
+    /// The address of the host with this name, or of the one that is always there.
+    pub(crate) fn host(&self, name: Option<&Name>) -> Result<Ipv4Addr, SetupError> {
+        let host = name.map_or(Some(&HOST), |name| self.hosts.get(name.as_str()));
+        host.copied().ok_or(SetupError::UnknownName)
     }
 }
 

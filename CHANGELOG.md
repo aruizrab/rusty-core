@@ -8,6 +8,10 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- `batch` has the new option [`--part`](docs/scenarios.md#several-machines), which splits the runs over several machines.
+  Next to each recording it writes [a line about the run](docs/scenarios.md#which-runs-there-are). Started again, it goes on
+  where it was, and no longer fails for each recording that is there.
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -19,11 +23,38 @@ says how a new section is made.
   moment, so a scenario can give another run than before.
 - A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
   the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
-- Several steps can change the policy of a slice or take it away at the same time. The newest one counts.
+- Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
+- A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
+  command line. It is in `skills/rusty-core`, and in the archive of each release.
 - **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
   undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
+- One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
+  the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
+  [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
+- A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
+  shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
+  another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
+  the radio is new. A gNB reports `ArrivalRefused` for a phone without the key.
+- Phones, groups and steps, such as faults, can be [added to a run](docs/control-api.md) of `serve` while it plays,
+  also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
+  run repeats it.
+- A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- The PCF can also limit how much all data sessions of a phone may use together, with
+  [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
+  `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
+  `NoPolicy` of the AMF are new.
+- The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
+  the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
+  said 4 Tbit/s.
+- On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
+  a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
+  `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
 
 ## [0.3.0] - 2026-12-28
 

@@ -45,16 +45,20 @@ macro_rules! usage_of_run {
     };
 }
 
+/// The stack of each thread that runs or records a simulation. The main thread usually has as much.
+const STACK: usize = 8 << 20;
+
 const USAGE: &str = concat!(
     "\
 Usage:
   rusty-core sim <file> [<directory>]  Run a scenario on virtual time, and record
                                        it in a new directory
   rusty-core batch [--seeds <first>-<last>] [--jobs <count>]
-                   [--record <directory>] <file>...
+                   [--part <index>/<count>] [--record <directory>] <file>...
                                        Run many scenarios side by side, each with
                                        every seed, and record each in a directory
-                                       of its own
+                                       of its own. With --part, do only one of
+                                       several parts, counted from 0
 ",
     usage_of_run!(),
     "  rusty-core play <file> [<directory>] Run a scenario step by step or in real time,
@@ -158,10 +162,10 @@ fn simulate(path: &Path, directory: Option<&Path>) -> Result<(), String> {
     };
 
     // A run that did not end as it should is worth keeping too.
-    let run = |simulation: &mut _, recording: &mut record::Recording<'_>| {
+    let run = |simulation: &mut _, recording: &mut record::Recording| {
         print_run(path, &scenario, simulation, recording.observer())
     };
-    let (result, checksum) = record::record(directory, &scenario, &yaml, &mut simulation, run)?;
+    let (result, checksum) = record::record(directory, &scenario, &yaml, 1, &mut simulation, run)?;
     let place = directory.display();
     let printed = print(format_args!("recorded in {place}, sha256:{checksum}\n"));
     result.and(printed)

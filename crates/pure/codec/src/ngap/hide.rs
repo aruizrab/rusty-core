@@ -12,9 +12,10 @@ use super::{
     PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
     PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
     PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, SecurityContext,
-    SourceContainer, Transfer, UeContextReleaseCommand, UeContextReleaseComplete,
-    UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer, ies::with_value,
-    modification::SessionToModify, session::SessionToSetUp,
+    SessionToSetUp, SourceContainer, Transfer, UeContextModificationFailure,
+    UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
+    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
+    ies::with_value, modification::SessionToModify,
 };
 use crate::nas;
 
@@ -292,6 +293,23 @@ fn parts(message: &Message) -> Parts<'_> {
             diagnostics: _,
         })
         | Message::InitialContextSetupFailure(InitialContextSetupFailure {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            cause: _,
+            diagnostics: _,
+        })
+        | Message::UeContextModificationRequest(UeContextModificationRequest {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            ue_ambr: _,
+        })
+        | Message::UeContextModificationResponse(UeContextModificationResponse {
+            amf_ue_id: _,
+            ran_ue_id: _,
+            location: _,
+            diagnostics: _,
+        })
+        | Message::UeContextModificationFailure(UeContextModificationFailure {
             amf_ue_id: _,
             ran_ue_id: _,
             cause: _,

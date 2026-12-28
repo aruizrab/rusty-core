@@ -1,12 +1,11 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PolicyChange, Repeat, Scenario,
+    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
     Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
@@ -22,7 +21,6 @@ use crate::{
     changes::Setting,
     core::{AMF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
-    user_plane::HOST,
 };
 
 /// The data session of the phones in a group.
@@ -44,8 +42,6 @@ pub(super) struct Planned {
     pub(super) repeat: Option<(Duration, Option<u32>)>,
     /// The shortest and the longest time after which each round is undone.
     lasts: Option<(Duration, Duration)>,
-    /// Whether other steps choose by who has begun this one.
-    pub(super) is_asked_about: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -96,6 +92,8 @@ pub(crate) enum Order {
 pub(super) struct Habit {
     /// After how long it opens its data session.
     pub(super) wait: Duration,
+    /// The host with which it exchanges traffic.
+    to: Ipv4Addr,
     /// What it sends then, and which share of the phones sends every packet.
     traffic: Option<(ue::Traffic, u8)>,
     /// Until when.
@@ -105,19 +103,15 @@ pub(super) struct Habit {
 impl Planned {
     pub(super) fn new(
         (name, step): (&Name, &Step),
-        scenario: &Scenario,
+        seed: u64,
         directory: &Directory,
+        number: impl Fn(&Name) -> Option<u32>,
     ) -> Result<Self, SetupError> {
-        let steps = || scenario.timeline.keys().zip(0..);
-        let number = |name: &Name| {
-            let mut steps = steps();
-            steps
-                .find(|(other, _)| *other == name)
-                .map(|(_, number)| number)
-        };
-        let choice = |who| Choice::new(who, directory, number);
+        let choice = |who| Choice::new(who, directory, &number);
         let (who, does) = match &step.what {
-            What::Phones { who, action } => (choice(who)?, Does::Tell(Order::new(action))),
+            What::Phones { who, action } => {
+                (choice(who)?, Does::Tell(Order::new(action, directory)?))
+            }
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
@@ -146,12 +140,15 @@ impl Planned {
                     Does::Set(Setting::Policy(*slice, change)),
                 )
             }
-        };
-        let asks = |other: &Step| match &other.what {
-            What::Phones { who, .. } | What::Restart(who) | What::Disconnect(who) => {
-                who.step.as_ref() == Some(name) || who.except.as_ref() == Some(name)
+            What::ChangePhoneRate(PhoneRate {
+                uplink, downlink, ..
+            }) => {
+                let limit = pcf::Limit {
+                    uplink: *uplink,
+                    downlink: *downlink,
+                };
+                (Choice::only(PCF), Does::Set(Setting::PhoneRate(limit)))
             }
-            What::Messages(_) | What::WithdrawSlice(_) | What::ChangePolicy(_) => false,
         };
         let stages = step
             .stages
@@ -159,7 +156,7 @@ impl Planned {
             .zip(1_u32..)
             .map(|(stage, number)| Stage {
                 until: stage.until,
-                wait: (stage.wait).draw(&format!("wait/{number}"), scenario.seed, name.as_str()),
+                wait: (stage.wait).draw(&format!("wait/{number}"), seed, name.as_str()),
                 is_drawn: !stage.wait.is_fixed(),
                 pace: stage.spread.into(),
             });
@@ -176,7 +173,6 @@ impl Planned {
                 .repeat
                 .map(|Repeat { every, times, .. }| (every, times)),
             lasts: step.lasts.map(|lasts| (lasts.from, lasts.to)),
-            is_asked_about: scenario.timeline.values().any(asks),
         })
     }
 
@@ -423,32 +419,35 @@ impl Pace {
 }
 
 impl Order {
-    fn new(action: &Action) -> Self {
-        Self::Phone(match action {
+    fn new(action: &Action, directory: &Directory) -> Result<Self, SetupError> {
+        Ok(Self::Phone(match action {
             Action::Register => Command::Register,
             Action::Deregister => Command::Deregister,
             Action::SwitchOff => Command::SwitchOff,
             Action::OpenSession(open) => open_session(open),
             Action::CloseSession(session) => Command::CloseSession(*session),
-            Action::Ping(session) => {
-                let (session, to) = (*session, HOST);
-                Command::Ping { session, to }
+            Action::Ping(ping) => Command::Ping {
+                session: ping.session,
+                to: directory.host(ping.server.as_ref())?,
+            },
+            Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
+            Action::NetworkCloseSession(session) => {
+                return Ok(Self::NetworkCloseSession(*session));
             }
-            Action::NetworkDeregister => return Self::NetworkDeregister,
-            Action::NetworkCloseSession(session) => return Self::NetworkCloseSession(*session),
             Action::Misbehave(misbehavior) => {
-                return Self::Misbehave {
+                return Ok(Self::Misbehave {
                     how: match misbehavior.how {
                         MisbehaviorKind::Replay => ue::Misbehavior::Replay,
                         MisbehaviorKind::Flood => ue::Misbehavior::Flood,
                         MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
                         MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+                        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
                     },
                     times: misbehavior.times,
                     every: misbehavior.every,
-                };
+                });
             }
-        })
+        }))
     }
 
     /// Whether a phone that is registering or registered begins anew or leaves with this.
@@ -496,7 +495,12 @@ fn rounds(left: Duration, every: Duration) -> u32 {
 }
 
 impl Habit {
-    pub(super) fn new(wait: Duration, traffic: Option<GroupTraffic>, until: Duration) -> Self {
+    pub(super) fn new(
+        wait: Duration,
+        traffic: Option<&GroupTraffic>,
+        to: Ipv4Addr,
+        until: Duration,
+    ) -> Self {
         let traffic = traffic.map(|traffic| {
             let of_phone = ue::Traffic {
                 every: traffic.every,
@@ -512,6 +516,7 @@ impl Habit {
         });
         Self {
             wait,
+            to,
             traffic,
             until: Time::ZERO.after(until),
         }
@@ -530,7 +535,7 @@ impl Habit {
             let bits = chance::bits("real packets", seed, &Identity(phone));
             Command::StartTraffic {
                 session: SESSION_OF_GROUP,
-                to: HOST,
+                to: self.to,
                 traffic: ue::Traffic {
                     real: chance::is_in_share(*real_percent, bits),
                     ..*traffic

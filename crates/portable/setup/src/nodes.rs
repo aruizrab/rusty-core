@@ -25,7 +25,10 @@ use rusty_core_ue::{self as ue, Command, Phone};
 use rusty_core_upf::{self as upf, Upf};
 use serde::{Deserialize, Serialize};
 
-use crate::{measurements::Measured, timeline::StepEvent};
+use crate::{
+    measurements::Measured,
+    timeline::{Change, StepEvent},
+};
 
 /// Any node of a run.
 ///
@@ -47,7 +50,7 @@ pub enum AnyNode {
     /// The user plane function.
     Upf(Box<Upf>),
     /// What the phones reach through the UPF.
-    DataNetwork(DataNetwork),
+    DataNetwork(Box<DataNetwork>),
     /// A simulated base station.
     Gnb(Box<Gnb>),
     /// A simulated phone.
@@ -73,7 +76,7 @@ pub enum Message {
     Nausf(nausf::Message),
     /// Between the AMF and the NSSF.
     Nnssf(nnssf::Message),
-    /// Between an SMF and the PCF.
+    /// Between the PCF and an SMF or the AMF.
     Npcf(npcf::Message),
     /// Between the AMF and an SMF, about its sessions.
     Nsmf(nsmf::Message),
@@ -103,6 +106,8 @@ pub enum Message {
     NssfCommand(nssf::Command),
     /// What the operator of the PCF makes it do.
     PcfCommand(pcf::Command),
+    /// What the operator of a gNB makes it do.
+    GnbCommand(gnb::Command),
 }
 
 impl HideKeys for Message {
@@ -158,8 +163,17 @@ impl HideKeys for Message {
                             five_qi: _,
                         },
                 }
-                | pcf::Command::Revert { slice: _ },
-            ) => self.clone(),
+                | pcf::Command::Revert { slice: _ }
+                | pcf::Command::LimitPhones(pcf::Limit {
+                    uplink: _,
+                    downlink: _,
+                })
+                | pcf::Command::EndLimit,
+            )
+            | Self::GnbCommand(gnb::Command::AddNeighbor {
+                gnb: _,
+                neighbor: _,
+            }) => self.clone(),
         }
     }
 }
@@ -188,6 +202,7 @@ impl std::fmt::Debug for Message {
             Self::SmfCommand(command) => command.fmt(f),
             Self::NssfCommand(command) => command.fmt(f),
             Self::PcfCommand(command) => command.fmt(f),
+            Self::GnbCommand(command) => command.fmt(f),
         }
     }
 }
@@ -239,6 +254,8 @@ pub enum Event {
     },
     /// What the timeline says about a step.
     Step(StepEvent),
+    /// Somebody added this to the run while it goes on. The timeline says so.
+    Changed(Change),
     /// What was measured of the node in an interval that ends now.
     Measured(Measured),
 }
@@ -345,6 +362,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Namf(message) => Some(amf::Message::Namf(message)),
         Message::Nausf(message) => Some(amf::Message::Nausf(message)),
         Message::Nnssf(message) => Some(amf::Message::Nnssf(message)),
+        Message::Npcf(message) => Some(amf::Message::Npcf(message)),
         Message::Nsmf(message) => Some(amf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(amf::Message::Nudm(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
@@ -358,8 +376,8 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::Command(_)
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -384,7 +402,8 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -409,7 +428,8 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -434,7 +454,8 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -459,7 +480,8 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
-        | Message::NssfCommand(_) => None,
+        | Message::NssfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -484,7 +506,8 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::Command(_)
         | Message::AmfCommand(_)
         | Message::NssfCommand(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -509,7 +532,8 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -534,7 +558,8 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -546,6 +571,7 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         Message::Xn(octets) => Some(gnb::Message::Xn(octets)),
         Message::XnU(datagram) => Some(gnb::Message::XnU(datagram)),
         Message::Uplink(uplink) => Some(gnb::Message::Uplink(uplink)),
+        Message::GnbCommand(command) => Some(gnb::Message::Command(command)),
         Message::Downlink(downlink) => Some(gnb::Message::Downlink(downlink)),
         Message::Namf(_)
         | Message::Nausf(_)
@@ -584,7 +610,8 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::Npcf(_)
-        | Message::PcfCommand(_) => None,
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => None,
     }
 }
 
@@ -640,13 +667,14 @@ fn downlink_to_phone(downlink: Downlink) -> ue::Downlink {
         Downlink::SessionReady { session } => ue::Downlink::SessionReady { session },
         Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         } => ue::Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         },
+        Downlink::NewKey(count) => ue::Downlink::NewKey(count),
         Downlink::Arrived => ue::Downlink::Arrived,
         Downlink::Page(identity) => ue::Downlink::Page(identity),
         Downlink::Release => ue::Downlink::Release,
@@ -662,13 +690,14 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
         ue::Downlink::SessionReady { session } => Downlink::SessionReady { session },
         ue::Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         } => Downlink::HandOver {
             to,
-            identity,
+            command,
             without,
         },
+        ue::Downlink::NewKey(count) => Downlink::NewKey(count),
         ue::Downlink::Arrived => Downlink::Arrived,
         ue::Downlink::Page(identity) => Downlink::Page(identity),
         ue::Downlink::Release => Downlink::Release,
@@ -685,6 +714,7 @@ impl From<amf::Message> for Message {
             amf::Message::Namf(message) => Self::Namf(message),
             amf::Message::Nausf(message) => Self::Nausf(message),
             amf::Message::Nnssf(message) => Self::Nnssf(message),
+            amf::Message::Npcf(message) => Self::Npcf(message),
             amf::Message::Nsmf(message) => Self::Nsmf(message),
             amf::Message::Nudm(message) => Self::Nudm(message),
         }
@@ -786,6 +816,7 @@ impl From<IpPacket> for Message {
 impl From<gnb::Message> for Message {
     fn from(message: gnb::Message) -> Self {
         match message {
+            gnb::Message::Command(command) => Self::GnbCommand(command),
             gnb::Message::N2(octets) => Self::N2(octets),
             gnb::Message::N2Lost => Self::N2Lost,
             gnb::Message::N3(datagram) => Self::N3(datagram),
@@ -816,7 +847,7 @@ impl From<ue::Message> for Message {
                     packet,
                 },
                 ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-                ue::Uplink::Arrive(identity) => Uplink::Arrive(identity),
+                ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
                 ue::Uplink::Listen(identity) => Uplink::Listen(identity),
                 ue::Uplink::StopListening(identity) => Uplink::StopListening(identity),
                 ue::Uplink::Release => Uplink::Release,
