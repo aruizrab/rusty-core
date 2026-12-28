@@ -19,6 +19,10 @@ says how a new section is made.
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
   So `arrival` of groups and `faults` are gone, and phones of a group can do what single phones can. The
   configuration of `run` and `serve` stays in format 1.
+- A [step](docs/scenarios.md#who-does-a-step) of a scenario can be for a list, for a share or number of a group, for the
+  phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
+  again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
+  moment, so a scenario can give another run than before.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
 - **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is

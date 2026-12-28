@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 const REGISTRATION: &str = include_str!("../../../../scenarios/one-registration.yaml");
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+const TWO_GROUPS: &str = include_str!("../../../../scenarios/two-groups.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const MISBEHAVIOR: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
@@ -863,6 +864,63 @@ fn the_tables_say_when_steps_begin_and_are_undone() {
             "{row}"
         );
     }
+}
+
+/// Whoever follows the causes also finds the round or the stage.
+#[test]
+fn the_tables_say_which_part_of_a_step_it_was() {
+    let yaml = TWO_GROUPS.replace(
+        "timeline:",
+        "timeline:
+  report: {at: 11s, who: {of: people, count: 3}, do: ping, every: 2s, times: 3}
+  leave: {at: 17s, who: people, do: deregister, fault: true,
+          stages: [{share: \"30%\"}, {share: \"100%\", wait: 1s}]}",
+    );
+    let yaml = yaml.replace("  at: 10s", "  at: 20s");
+    let rows = rows(&record(&yaml, ()));
+    let by_id: BTreeMap<_, _> = rows.iter().map(|row| (row["id"].as_u64(), row)).collect();
+    let mut told: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for sent in rows.iter().filter(|row| row["interface"] == "command") {
+        if sent["kind"] == "sent"
+            && let Some(part) = by_id.get(&sent["cause"].as_u64())
+        {
+            let peers = told.entry(part["id"].as_u64()).or_default();
+            peers.insert(sent["peer"].as_str().unwrap());
+            let label = (part["data"]["step"] == "leave").then_some(&part["id"]);
+            assert_eq!(sent.get("label"), label, "{sent}");
+        }
+    }
+    let mut parts = Vec::new();
+    let mut members = Vec::new();
+    for row in &rows {
+        let data = &row["data"];
+        if row["kind"] != "step" || !["report", "leave"].contains(&data["step"].as_str().unwrap()) {
+            continue;
+        }
+        assert!(row.get("cause").is_none(), "{row}");
+        let own = &told[&row["id"].as_u64()];
+        assert_eq!(data["members"], own.len(), "{row}");
+        members.push(own);
+        let number = data.get("round").or(data.get("stage"));
+        let number = number.map_or(1, |number| number.as_u64().unwrap());
+        parts.push((
+            data["step"].as_str().unwrap(),
+            row["name"].as_str().unwrap(),
+            number,
+        ));
+    }
+    let expected = [
+        ("report", "Began", 1),
+        ("report", "NextRound", 2),
+        ("report", "NextRound", 3),
+        ("leave", "Began", 1),
+        ("leave", "NextStage", 2),
+    ];
+    assert_eq!(parts, expected);
+    // Always the same phones do it again, and each one leaves once.
+    assert_eq!(members[0].len(), 3);
+    assert!(members[0] == members[1] && members[1] == members[2]);
+    assert!(members[3].is_disjoint(members[4]));
 }
 
 /// `fault: true` marks what follows from any step.

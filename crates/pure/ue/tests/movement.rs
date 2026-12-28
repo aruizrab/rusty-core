@@ -397,13 +397,14 @@ fn registers_with_the_gnb_that_it_hears_best() {
     assert_eq!(run(&mut sim, 1).measured, []);
 
     let log = tell(&mut sim, Command::Register);
-    assert_eq!(log.measured, [(1_000, 10, WEST)]);
+    // It only leaves now.
+    assert_eq!(log.measured, [(1_000, 0, WEST)]);
     assert_eq!(connected_to(&log), [WEST]);
 
     // It keeps the gNB of its connection, whatever it hears, until it gives up after 15 s.
     let log = run(&mut sim, 98);
     let places: Vec<_> = log.measured.iter().map(|(_, x, _)| *x).collect();
-    assert_eq!(places, [110, 210, 310, 410, 510, 610, 710, 810, 910]);
+    assert_eq!(places, [100, 200, 300, 400, 500, 600, 700, 800, 900]);
     assert_eq!(log.measured[0].2, WEST);
     assert_eq!(log.sent[0], (WEST, Uplink::Release));
     assert_eq!(connected_to(&log)[2..], [EAST]);
@@ -465,6 +466,9 @@ fn keeps_the_gnb_that_it_asks_for_a_service() {
 #[test]
 fn drops_the_connection_of_the_old_gnb_before_it_uses_another() {
     let mut sim = moving();
+    // It leaves with the first registration.
+    tell(&mut sim, Command::Register);
+    tell(&mut sim, Command::SwitchOff);
     run(&mut sim, 45);
     assert_eq!(connected_to(&tell(&mut sim, Command::Register)), [WEST]);
     run(&mut sim, 14);

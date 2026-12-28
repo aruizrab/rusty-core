@@ -11,7 +11,7 @@ use rusty_core_node::{
     Ctx, EventId, EventKind, FaultEffect, HideKeys, Input, Node, NodeId, Observer, RunEvent, Time,
 };
 use rusty_core_sim::{
-    Action, Hook, Incident, Interference, RandomStream, Report, Sending, Sim, Tampering,
+    Action, Hook, Incident, Interference, Nodes, RandomStream, Report, Sending, Sim, Tampering,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,7 +96,7 @@ impl Hook<Memory> for Script {
         self.restarts.iter().chain(&self.cuts).min().copied()
     }
 
-    fn act(&mut self, now: Time) -> Option<Action<Memory>> {
+    fn act(&mut self, now: Time, _: &dyn Nodes<Memory>) -> Option<Action<Memory>> {
         let is_due = |time: &mut Time| *time <= now;
         let (event, fault) = if self.restarts.pop_front_if(is_due).is_some() {
             (Incident::Restart(Memory::default()), 100)
@@ -395,7 +395,7 @@ impl Hook<Memory> for Director {
         self.moments.last().map(|(at, _)| *at)
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<Memory>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<Memory>) -> Option<Action<Memory>> {
         if let Some(cause) = self.said.take() {
             let (_, number) = self.moments.pop()?;
             return Some(Action::Send {
@@ -496,7 +496,7 @@ fn a_hook_can_let_everything_else_go_first() {
             self.gives_way && self.left == 2
         }
 
-        fn act(&mut self, _: Time) -> Option<Action<Memory>> {
+        fn act(&mut self, _: Time, _: &dyn Nodes<Memory>) -> Option<Action<Memory>> {
             self.left -= 1;
             Some(Action::Send {
                 cause: None,
