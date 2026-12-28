@@ -75,6 +75,8 @@ export function cut(canvas, events, part = 1) {
 
 const LANES = ["phone-1", "gnb-1", "gnb-2", "amf", "ausf", "udm", "smf", "upf", "internet"];
 const [WIDE, GAP, TOP] = [17, 29, 30];
+const BOTTOM = TOP + (LANES.length - 1) * GAP;
+const HEIGHT = BOTTOM + 46;
 
 function draw(name, attributes, text = "") {
   const node = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -103,6 +105,8 @@ export class Tape {
       name.style.top = `${TOP + i * GAP}px`;
       lanes.append(name);
     }
+    // Before there is a run, the names need their room too.
+    lanes.style.height = `${HEIGHT}px`;
     reel.addEventListener("click", ({ clientX }) => {
       if (!this.#run) return;
       const x = clientX - reel.firstChild.getBoundingClientRect().left;
@@ -122,7 +126,6 @@ export class Tape {
   show(run) {
     this.#run = run;
     this.#xs = [];
-    const bottom = TOP + (LANES.length - 1) * GAP;
     const laneOf = (node) => TOP + LANES.indexOf(node) * GAP;
     const parts = [];
     let x = 16;
@@ -133,7 +136,7 @@ export class Tape {
         if (time >= 0) x += 22;
         x = Math.max(x, free);
         const text = `${(step.time / 1e9).toFixed(1)} s`;
-        parts.push(draw("text", { x: x - 6, y: bottom + 32 }, text));
+        parts.push(draw("text", { x: x - 6, y: BOTTOM + 32 }, text));
         free = x + text.length * 8 + 10;
       }
       time = step.time;
@@ -154,8 +157,8 @@ export class Tape {
     }
     const wide = Math.max(x, free) + 20;
     const lanes = LANES.map((lane) => draw("line", { class: "lane", x1: 0, x2: wide, y1: laneOf(lane), y2: laneOf(lane) }));
-    this.#pick = draw("rect", { class: "pick", y: 8, width: WIDE, height: bottom + 4 });
-    const svg = draw("svg", { width: wide, height: bottom + 46, "aria-hidden": "true" });
+    this.#pick = draw("rect", { class: "pick", y: 8, width: WIDE, height: BOTTOM + 4 });
+    const svg = draw("svg", { width: wide, height: HEIGHT, "aria-hidden": "true" });
     svg.append(...lanes, this.#pick, ...parts);
     this.#reel.replaceChildren(svg);
     // What went wrong first is the most interesting.
