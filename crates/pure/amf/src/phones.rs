@@ -253,6 +253,8 @@ pub(crate) enum Step {
         k_gnb: KGnb,
         /// Those that it may use.
         subscribed: SubscribedSlices,
+        /// Whether the NSSF knew the area when it was asked.
+        is_known: bool,
     },
     /// The phone was accepted, and has to say that it got its temporary identity.
     Accepted {

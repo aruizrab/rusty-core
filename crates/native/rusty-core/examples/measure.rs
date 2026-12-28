@@ -225,7 +225,7 @@ fn record(
     let addresses = std::mem::take(&mut simulation.addresses);
     let mut recorder = Recorder::new(scenario, yaml, names, addresses, create)?;
     simulation.sim.run_until(end(), &mut recorder);
-    recorder.finish()?;
+    recorder.finish(Some(simulation))?;
     Ok(())
 }
 

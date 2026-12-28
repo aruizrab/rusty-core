@@ -338,6 +338,34 @@ impl Timeline {
         }
     }
 
+    /// What has not happened yet of the steps, as
+    /// [`Simulation::steps_to_come`](crate::Simulation::steps_to_come) says.
+    pub(crate) fn to_come(&self) -> impl Iterator<Item = (Time, u32, Option<NodeId>)> {
+        self.queue.iter().flat_map(|(place, happens)| {
+            let (step, whom) = match happens {
+                Happens::Begins(step)
+                | Happens::NextRound(_, step, _)
+                | Happens::NextStage(_, step, _) => (*step, vec![(place.at, None)]),
+                Happens::Next(line) => match self.lines.get(line) {
+                    Some(line) if !line.undoes => {
+                        // The end of the run may cut short a round of a step that repeats.
+                        let repeats = self.step(line.step).is_some_and(|it| it.repeat.is_some());
+                        let left = line.left.iter().rev();
+                        let left = left.filter(|(at, _)| !(repeats && *at > self.stop));
+                        (
+                            line.step,
+                            left.map(|&(at, node)| (at, Some(node))).collect(),
+                        )
+                    }
+                    _ => (0, Vec::new()),
+                },
+                // What phones do by themselves is no step, and what is undone was done.
+                Happens::Ends(_) | Happens::Opens(..) => (0, Vec::new()),
+            };
+            whom.into_iter().map(move |(at, node)| (at, step, node))
+        })
+    }
+
     /// Whether that comes after everything else at the same time. New nodes start before
     /// anybody uses them, or a gNB would turn phones away.
     pub(crate) fn gives_way(&self) -> bool {
