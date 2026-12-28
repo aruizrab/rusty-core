@@ -180,13 +180,10 @@ impl Planned {
         })
     }
 
-    /// Whether the AMF does it as soon as it begins.
-    pub(super) fn starts_with_amf(&self) -> bool {
-        match self.pace {
-            Pace::Together => self.who.can_have(AMF),
-            Pace::Gap(_) => self.who.first() == Some(AMF),
-            Pace::Over(_) => false,
-        }
+    /// The stage with this number, from 1.
+    pub(super) fn stage(&self, number: u32) -> Option<&Stage> {
+        let place = usize::try_from(number).ok()?.checked_sub(1)?;
+        self.stages.get(place)
     }
 
     /// When the step is over if it begins now with these, or in these parts if there are stages.
@@ -319,13 +316,6 @@ impl Members {
         match self {
             Self::Together(nodes) => nodes.len(),
             Self::Each(nodes) => nodes.len(),
-        }
-    }
-
-    pub(super) fn contains(&self, node: NodeId) -> bool {
-        match self {
-            Self::Together(nodes) => nodes.contains(&node),
-            Self::Each(nodes) => nodes.iter().any(|(_, other)| *other == node),
         }
     }
 
@@ -527,10 +517,16 @@ impl Habit {
         }
     }
 
-    /// What this phone does then.
-    pub(super) fn orders(&self, seed: u64, phone: NodeId) -> impl Iterator<Item = Order> {
+    /// What this phone does then. It sends nothing if the answers would come too late.
+    pub(super) fn orders(
+        &self,
+        seed: u64,
+        phone: NodeId,
+        now: Time,
+    ) -> impl Iterator<Item = Order> {
         let open = open_session(&scenario::OpenSession::new(SESSION_OF_GROUP));
-        let traffic = self.traffic.as_ref().map(|(traffic, real_percent)| {
+        let traffic = self.traffic.as_ref().filter(|_| now < self.until);
+        let traffic = traffic.map(|(traffic, real_percent)| {
             let bits = chance::bits("real packets", seed, &Identity(phone));
             Command::StartTraffic {
                 session: SESSION_OF_GROUP,

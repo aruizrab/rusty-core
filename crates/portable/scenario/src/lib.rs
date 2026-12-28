@@ -91,6 +91,10 @@ pub struct Network {
     /// The function that decides which slices a phone gets. If absent, the AMF does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nssf: Option<Nssf>,
+    /// How often a phone without a connection says that it is still there, if not as often as
+    /// usual.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub periodic_update: Option<Duration>,
     /// The function that decides what data sessions may do. If absent, they stay as they were
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -391,7 +395,7 @@ pub struct Size {
     pub gnbs: usize,
     /// The steps that strike messages, or that restart or disconnect a node.
     pub faults: usize,
-    /// What phones are told to do, one by one.
+    /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,
     /// All entries in the lists of gNBs that groups and gNBs have.
     pub listed_gnbs: usize,

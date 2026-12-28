@@ -211,3 +211,50 @@ fn traffic_needs_time() {
     assert!(Scenario::parse(&quick("6900001us")).is_ok());
     rejects(&quick("5900ms"), "meters-start:", "the run stops before");
 }
+
+/// Phones that come back shortly before the end do what there is still time for.
+#[test]
+fn a_later_registration_needs_no_time() {
+    for again in [
+        "zz-return: {at: 29s, who: cameras, do: register}",
+        "zz-return: {at: 29s, who: [cameras-1, people-2], do: register}",
+        "zz-return: {at: 29s, who: {of: cameras, share: \"50%\"}, do: register}",
+        "zz-return: {at: 29s, who: {at_gnb: gnb-1}, do: register}",
+    ] {
+        let yaml = edited("timeline:\n", &format!("timeline:\n  {again}\n"));
+        let found = Scenario::parse(&yaml);
+        assert!(found.is_ok(), "{again}: {found:?}");
+    }
+}
+
+/// Neither the only registration of a phone nor the first of its group is a later one.
+#[test]
+fn a_first_registration_needs_time() {
+    let yaml = edited(
+        "timeline:\n",
+        "timeline:\n  zz: {at: 29s, who: WHO, do: register}\n",
+    );
+    assert!(Scenario::parse(&yaml.replace("WHO", "cameras-2")).is_ok());
+    let start = "  cameras-start:";
+    let without = yaml.lines().filter(|line| !line.starts_with(start));
+    let without = without.collect::<Vec<_>>().join("\n");
+    for who in ["cameras", "cameras-2"] {
+        rejects(&without.replace("WHO", who), "zz:", "the run stops before");
+    }
+    // But not those who did a step in which they registered, or who are at a gNB.
+    let some = "aa: {at: 5s, who: {of: cameras, share: \"50%\"}, do: register}\n  zz:";
+    for who in ["{step: aa}", "{at_gnb: gnb-1}"] {
+        let yaml = without.replace("WHO", who).replacen("zz:", some, 1);
+        let found = Scenario::parse(&yaml);
+        assert!(found.is_ok(), "{who}: {found:?}");
+    }
+    // Some of them may not have registered before.
+    for step in [
+        "aa: {at: 5s, who: {of: cameras, share: \"50%\"}, do: register}",
+        "aa: {at: 5s, who: cameras, do: register, stages: [{share: \"50%\"}]}",
+    ] {
+        let yaml = without.replace("WHO", "cameras");
+        let yaml = yaml.replacen("  zz:", &format!("  {step}\n  zz:"), 1);
+        rejects(&yaml, "zz:", "the run stops before");
+    }
+}

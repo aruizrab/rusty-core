@@ -166,9 +166,13 @@ fn in_braces(keys: &[(&'static str, String)]) -> String {
     format!("{{{}}}", keys.collect::<Vec<_>>().join(", "))
 }
 
-/// Names that no two steps share.
+/// Names that no two steps share, and for each wanted one how often it was wanted. Without that,
+/// a file with many equal ones takes minutes.
 #[derive(Default)]
-struct Names(BTreeSet<String>);
+struct Names {
+    taken: BTreeSet<String>,
+    wanted: BTreeMap<String, usize>,
+}
 
 impl Names {
     fn take(&mut self, wanted: &str) -> String {
@@ -177,12 +181,17 @@ impl Names {
             .chars()
             .take(Name::MAX_LENGTH - 8)
             .collect();
-        let mut others = 2_usize..;
-        let mut name = wanted.clone();
-        while !self.0.insert(name.clone()) {
-            name = format!("{wanted}-{}", others.next().unwrap_or_default());
+        let times = self.wanted.entry(wanted.clone()).or_default();
+        loop {
+            *times += 1;
+            let name = match *times {
+                1 => wanted.clone(),
+                times => format!("{wanted}-{times}"),
+            };
+            if self.taken.insert(name.clone()) {
+                return name;
+            }
         }
-        name
     }
 }
 

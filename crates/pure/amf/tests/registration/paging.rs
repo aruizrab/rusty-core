@@ -29,7 +29,7 @@ use crate::{
 const T3513: Duration = Duration::from_secs(4);
 
 /// Packets wait in one of the first two sessions.
-fn packets_wait(network: &mut Network, number: u8) -> Log {
+pub(crate) fn packets_wait(network: &mut Network, number: u8) -> Log {
     let notify = if number == 5 { FIRST } else { SECOND };
     let operation = N1N2MessageTransfer {
         supi: supi(),

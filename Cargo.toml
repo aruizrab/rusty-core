@@ -4,7 +4,7 @@ members = ["crates/pure/*", "crates/portable/*", "crates/native/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -35,6 +35,38 @@ opt-level = 1
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# For pages, which have to download the core. What works on each message or phone is built for speed
+# as in `release`, and the rest for size. scripts/check-browser.sh measures both.
+[profile.browser]
+inherits = "release"
+opt-level = "s"
+
+[profile.browser.package]
+aes.opt-level = 3
+cmac.opt-level = 3
+ctr.opt-level = 3
+curve25519-dalek.opt-level = 3
+hmac.opt-level = 3
+itoa.opt-level = 3
+parquet.opt-level = 3
+rand_chacha.opt-level = 3
+rusty-core-amf.opt-level = 3
+rusty-core-codec.opt-level = 3
+rusty-core-crypto.opt-level = 3
+rusty-core-data-network.opt-level = 3
+rusty-core-dataset.opt-level = 3
+rusty-core-gnb.opt-level = 3
+rusty-core-node.opt-level = 3
+rusty-core-radio.opt-level = 3
+rusty-core-sim.opt-level = 3
+rusty-core-smf.opt-level = 3
+rusty-core-types.opt-level = 3
+rusty-core-ue.opt-level = 3
+rusty-core-upf.opt-level = 3
+serde_json.opt-level = 3
+sha2.opt-level = 3
+snap.opt-level = 3
 
 # docs/adr/0012-code-checks.md says why these and not others. CI turns warnings
 # into errors.

@@ -80,7 +80,8 @@ fn a_step_can_choose_some_of_many() {
     let there = who("{at_gnb: gnb-1}");
     assert_eq!((there.of.len(), there.at_gnb), (0, names(&["gnb-1"])));
     let there = who("{at_gnb: [gnb-2, gnb-1], of: people, share: \"5%\"}");
-    assert_eq!(there.at_gnb, names(&["gnb-2", "gnb-1"]));
+    // Their order means nothing.
+    assert_eq!(there.at_gnb, names(&["gnb-1", "gnb-2"]));
     assert_eq!(there.of, names(&["people"]));
 
     let begun = who("{step: sensors-start}");
@@ -159,6 +160,11 @@ fn rejects_names_that_do_not_fit() {
             "{}",
             "{}",
             "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+        ),
+        (
+            "{step: people-arrive, except: people-arrive}",
+            "people-arrive}",
+            "nobody has begun people-arrive and also has not",
         ),
         (
             "{step: nothing}",
@@ -667,7 +673,18 @@ fn counts_everything_that_phones_are_told() {
         // Each opens a session after that.
         ("at: 5s, do: register, who: {of: people, count: 3}", 6),
         ("at: 5s, do: flood, who: people, every: 1s", 20),
-        ("at: 5s, do: restart, who: gnb-1, every: 1s", 0),
+        (
+            "at: 5s, do: ping, who: {of: people, count: 1}, every: 1ns",
+            5_000_000_000,
+        ),
+        // Others count only if they repeat.
+        ("at: 5s, do: restart, who: gnb-1", 0),
+        ("at: 5s, do: restart, who: gnb-1, every: 1s", 5),
+        ("at: 5s, do: restart, who: [gnb-1, amf], every: 1s", 10),
+        (
+            "at: 5s, for: 1ns, do: drop, who: {interface: n2}, every: 2ns",
+            2_500_000_000,
+        ),
     ] {
         assert_eq!(size(keys), expected, "{keys}");
     }

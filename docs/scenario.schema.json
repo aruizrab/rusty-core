@@ -783,6 +783,10 @@
           "$ref": "#/$defs/Pcf",
           "description": "The policy control function (PCF), as `{}`. If absent, the network has none, and data\nsessions stay as they were opened."
         },
+        "periodic_update": {
+          "$ref": "#/$defs/Time",
+          "description": "How often a phone without a connection says that it is still there, which is every hour\nif absent. If it is silent for longer, the core gives it up."
+        },
         "plmn": {
           "description": "Mobile country code and network code, such as \"999-70\".",
           "pattern": "^[0-9]{3}-[0-9]{2,3}$",

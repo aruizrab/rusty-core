@@ -10,7 +10,7 @@ use crate::{Position, field::mix};
 const SHORTEST_LEG: Duration = Duration::from_millis(1);
 
 /// A rectangle on the ground, with its edges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Area {
     /// The corner in the south-west.
     pub from: Position,
@@ -43,6 +43,21 @@ pub enum Mobility {
 }
 
 impl Mobility {
+    /// The smallest area that the phone never leaves.
+    #[must_use]
+    pub fn area(&self) -> Area {
+        match self {
+            Self::Still(area) | Self::RandomWaypoint { area, .. } => *area,
+            Self::Path { places, .. } => {
+                let areas = places.iter().map(|place| Area {
+                    from: *place,
+                    to: *place,
+                });
+                areas.reduce(Area::union).unwrap_or_default()
+            }
+        }
+    }
+
     /// Roughly how often a phone turns in this time. For each turn that a phone made since it
     /// last looked where it is, [`Route::position`] has something to do.
     #[must_use]
@@ -191,6 +206,19 @@ impl Route {
 }
 
 impl Area {
+    /// The smallest area with both.
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        let position = |choose: fn(i32, i32) -> i32, one: Position, other: Position| Position {
+            x: choose(one.x, other.x),
+            y: choose(one.y, other.y),
+        };
+        Self {
+            from: position(Ord::min, self.from, other.from),
+            to: position(Ord::max, self.to, other.to),
+        }
+    }
+
     /// Any place in the area with the same chance.
     fn random(self, key: u64) -> Position {
         let between = |from: i32, to: i32, random: u64| {
@@ -210,6 +238,19 @@ impl Area {
 mod tests {
     use super::*;
     use std::vec;
+
+    #[test]
+    fn an_area_holds_all_places() {
+        let place = |x, y| Position { x, y };
+        let places = vec![place(5, -3), place(-2, 8), place(1, 1)];
+        let path = Mobility::Path { places, speed: 1 };
+        let expected = Area {
+            from: place(-2, -3),
+            to: place(5, 8),
+        };
+        assert_eq!(path.area(), expected);
+        assert_eq!(Mobility::Still(SQUARE).area(), SQUARE);
+    }
 
     /// Counts the turns of phones, and compares that with the estimate.
     #[test]

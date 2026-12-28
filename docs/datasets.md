@@ -10,8 +10,8 @@ The directory must not exist yet, so a run never overwrites another.
 
 [`first-dataset.yaml`](../scenarios/first-dataset.yaml) is a complete example: 1,000 phones with data
 sessions and traffic, six faults and four phones that misbehave. Record it with
-`cargo run --release`, which writes about 24 MB. Eleven phones never open
-a session: nine that faults keep from registering before the run ends, and two that misbehave and are not told to
+`cargo run --release`, which writes about 24 MB. Ten phones never open
+a session: eight that faults keep from registering before the run ends, and two that misbehave and are not told to
 open one.
 
 `scripts/check-dataset.sh` records this in CI and checks it only with programs of others. Among
@@ -148,7 +148,7 @@ same places, because nothing goes back then. For a step with
 
 | In `data` | Says |
 |---|---|
-| `members` | How many phones or nodes do this part of the step |
+| `members` | How many phones or nodes do this part of the step, also those whose turn comes only after the end of the run |
 | `event` | The `id` of the event for which it [waited](scenarios.md#waiting-for-something-to-happen) |
 | `wait_ns`, `for_ns` | The `wait` and `for` that the seed chose from a range |
 | `round`, `stage` | Which one this is, from 2 on |

@@ -3,12 +3,15 @@
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
 
+use rusty_core_codec::nas::{ConfigurationUpdateCommand, GmmCause, RegistrationAccept};
 use rusty_core_node::{NodeId, Time, TimerId};
 use rusty_core_radio::{A3Event, A3Monitor, Level, Position, RadioMap, Route};
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Downlink, Event, Message, Phone, State, Timer, Uplink};
+use crate::{
+    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, refusals::forbids_area,
+};
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
 const T304: Duration = Duration::from_secs(1);
@@ -21,23 +24,32 @@ pub struct Cells {
     /// The gNB of each cell, in the order of the map. A cell that the phone may not use has
     /// none, but still disturbs the others.
     pub gnbs: Vec<Option<NodeId>>,
+    /// The tracking area that each cell broadcasts, in the same order.
+    pub areas: Vec<Tai>,
 }
 
 impl Cells {
     /// How strong each cell is at a place, with its number.
     fn heard_at(&self, position: Position) -> Vec<(usize, Level)> {
-        (0..self.gnbs.len())
-            .filter_map(|number| Some((number, self.map.rsrp(number, position)?)))
-            .collect()
+        self.map.all_rsrp(position).enumerate().collect()
     }
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
         self.gnbs.get(number).copied().flatten()
     }
 
-    /// The strongest gNB that the phone may use, the first of them if there are several.
-    fn best(&self, heard: &[(usize, Level)]) -> Option<NodeId> {
-        let usable = heard.iter().rev();
+    fn area(&self, gnb: NodeId) -> Option<Tai> {
+        let number = self.gnbs.iter().position(|it| *it == Some(gnb))?;
+        self.areas.get(number).copied()
+    }
+
+    /// The strongest gNB that the phone may use, the first of them if there are several. `refused`
+    /// says which areas do not count.
+    fn best(&self, heard: &[(usize, Level)], refused: &[RefusedArea]) -> Option<NodeId> {
+        let usable = heard.iter().rev().filter(|(number, _)| {
+            let area = self.areas.get(*number);
+            area.is_none_or(|area| refused.iter().all(|it| it.area != *area))
+        });
         let usable = usable.filter_map(|(number, level)| Some((level, self.gnb(*number)?)));
         let best = usable.max_by_key(|(level, _)| **level);
         best.map(|(_, gnb)| gnb)
@@ -58,6 +70,18 @@ pub struct Movement {
     pub handover: A3Event,
 }
 
+/// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
+/// 24 hours.
+const AREAS_REFUSED_FOR: Duration = Duration::from_hours(12);
+
+/// A tracking area in which the network does not serve the phone (TS 24.501 §5.3.13).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct RefusedArea {
+    area: Tai,
+    /// Whether anyone could have said so. Then it counts only until T3247 expires.
+    is_doubted: bool,
+}
+
 /// The movement of a phone, and its next measurement once it has registered for the first
 /// time.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -71,6 +95,14 @@ pub(crate) struct Moving {
     better: A3Monitor,
     /// Runs until the gNB to which the phone was handed over says something.
     arrival: Option<TimerId>,
+    /// The tracking areas in which the network registered the phone. Empty if it did not name any.
+    registered_in: Vec<Tai>,
+    /// Where the network refused to serve the phone. There are only as many as cells.
+    refused_in: Vec<RefusedArea>,
+    /// When the phone forgets them.
+    refused_until: Time,
+    /// Where the phone last tried to connect or to update its registration.
+    tried_in: Option<Tai>,
 }
 
 impl Moving {
@@ -87,7 +119,38 @@ impl Moving {
             timer: None,
             better: A3Monitor::default(),
             arrival: None,
+            registered_in: Vec::new(),
+            refused_in: Vec::new(),
+            refused_until: Time::ZERO,
+            tried_in: None,
         }
+    }
+
+    /// The network serves the phone in these areas (TS 24.501 §5.3.13).
+    fn is_registered_in(&mut self, areas: Vec<Tai>) {
+        self.refused_in.retain(|it| !areas.contains(&it.area));
+        self.registered_in = areas;
+    }
+
+    /// The tracking area of a gNB, if the phone may use it.
+    fn usable_area(&self, gnb: NodeId) -> Option<Tai> {
+        let area = self.movement.cells.area(gnb)?;
+        let is_refused = self.refused_in.iter().any(|it| it.area == area);
+        (!is_refused).then_some(area)
+    }
+
+    /// A phone does not keep away from an area for ever, and then tries there again.
+    fn forget_old_refusals(&mut self, now: Time) {
+        if !self.refused_in.is_empty() && now >= self.refused_until {
+            self.refused_in.clear();
+            self.tried_in = None;
+        }
+    }
+
+    /// The gNB that the phone hears best where it may register. If it may nowhere, it stays where
+    /// it is.
+    fn best(&self, heard: &[(usize, Level)]) -> Option<NodeId> {
+        self.movement.cells.best(heard, &self.refused_in)
     }
 }
 
@@ -100,6 +163,13 @@ enum Radio {
     InService,
     /// It connects, registers or leaves.
     Busy,
+}
+
+impl Registered {
+    /// Whether the phone waits because it was refused where it is, or its attempts failed there.
+    fn is_put_off(&self) -> bool {
+        self.is_barred_here() || self.is_pausing()
+    }
 }
 
 impl Phone {
@@ -164,6 +234,139 @@ impl Phone {
             _ => Radio::Free,
         };
         self.measure(radio, ctx);
+        if radio == Radio::Free {
+            self.check_area(ctx);
+        }
+    }
+
+    /// The network accepted a registration, or an update of it.
+    pub(crate) fn area_accepted(&mut self, accept: &RegistrationAccept) {
+        if let Some(moving) = &mut self.moving {
+            moving.is_registered_in(accept.tracking_areas.clone().unwrap_or_default());
+        }
+    }
+
+    /// The network named other areas without an update (TS 24.501 §5.4.4.3).
+    pub(crate) fn area_changed(&mut self, command: &ConfigurationUpdateCommand) {
+        if let (Some(moving), Some(areas)) = (&mut self.moving, &command.tracking_areas) {
+            moving.is_registered_in(areas.clone());
+        }
+    }
+
+    /// Whether the cell of the phone is outside of the areas in which it is registered.
+    fn has_left_area(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let area = moving.usable_area(self.gnb);
+            !moving.registered_in.is_empty()
+                && area.is_some_and(|area| !moving.registered_in.contains(&area))
+        })
+    }
+
+    /// The phone asks its gNB for a connection, or updates its registration there.
+    pub(crate) fn tries_here(&mut self) {
+        if let Some(moving) = &mut self.moving {
+            moving.tried_in = moving.movement.cells.area(self.gnb);
+        }
+    }
+
+    /// The network refused the phone at its gNB, which can mean the whole tracking area
+    /// (TS 24.501 §5.3.13).
+    pub(crate) fn refused_here(&mut self, cause: GmmCause, is_doubted: bool, now: Time) {
+        let Some(moving) = self.moving.as_mut().filter(|_| forbids_area(cause)) else {
+            return;
+        };
+        if let Some(area) = moving.movement.cells.area(self.gnb) {
+            if moving.refused_in.is_empty() {
+                moving.refused_until = now.after(AREAS_REFUSED_FOR);
+            }
+            // The phone can be told to try there again, and then believe the network.
+            moving.refused_in.retain(|it| it.area != area);
+            moving.refused_in.push(RefusedArea { area, is_doubted });
+        }
+    }
+
+    /// T3247 expired, so refusals that anyone could have sent do not count any more
+    /// (TS 24.501 §5.3.20.2).
+    pub(crate) fn trust_doubted_areas(&mut self) {
+        if let Some(moving) = &mut self.moving {
+            moving.refused_in.retain(|it| !it.is_doubted);
+        }
+    }
+
+    pub(crate) fn forget_refused_areas(&mut self) {
+        if let Some(moving) = &mut self.moving {
+            moving.refused_in.clear();
+        }
+    }
+
+    /// Whether the phone has come to another area since the last attempt, and may try there.
+    fn is_elsewhere(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let area = moving.usable_area(self.gnb);
+            area.is_some() && area != moving.tried_in
+        })
+    }
+
+    /// Tells the network if the phone has come to a cell in another area (TS 24.501 §5.5.1.3.2 a).
+    /// If it was refused where it was, or its attempts failed there, it tries again at once
+    /// (§5.2.2.3.2, §5.2.2.3.3 d and §5.2.3.2.3 d).
+    pub(crate) fn check_area(&mut self, ctx: &mut Ctx<'_>) {
+        let is_news = match &self.state {
+            State::Registered(registered) => {
+                self.has_left_area() || registered.is_put_off() && self.is_elsewhere()
+            }
+            State::Deregistered(deregistered) => {
+                deregistered.tries_elsewhere() && self.is_elsewhere()
+            }
+            State::Registering(_) | State::Leaving(_) => false,
+        };
+        if !is_news {
+            return;
+        }
+        self.advance(ctx, |phone, state, ctx| match state {
+            State::Registered(mut registered) => {
+                phone.enters_area(&mut registered, ctx);
+                phone.stay(registered, ctx)
+            }
+            State::Deregistered(mut deregistered) => {
+                deregistered.stop_waiting(ctx);
+                phone.reset_attempts(ctx);
+                phone.slices.left();
+                State::Registering(phone.register(deregistered.known, ctx))
+            }
+            other => other,
+        });
+    }
+
+    /// A registered phone notes that it has to update its registration if it is in another area.
+    fn enters_area(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) {
+        let is_elsewhere = registered.is_put_off() && self.is_elsewhere();
+        if is_elsewhere {
+            registered.has_left_bar();
+            registered.end_pause(ctx);
+            self.reset_attempts(ctx);
+            self.slices.left();
+        }
+        if is_elsewhere || self.has_left_area() {
+            registered.is_outdated = true;
+            registered.needs_update();
+        }
+    }
+
+    /// The same for a phone that is about to connect. Its last measurement can be long ago.
+    /// Returns whether it has to update its registration before it asks for anything else, also if
+    /// it has to wait for the next attempt (TS 24.501 §5.2.3.2.3 a). If the network calls it, it
+    /// does not wait, and the update is the answer (TS 24.501 §5.2.3.2.3 g).
+    pub(crate) fn updates_first(&mut self, registered: &mut Registered, ctx: &mut Ctx<'_>) -> bool {
+        if registered.has_radio() {
+            return false;
+        }
+        self.choose_gnb(ctx.now());
+        self.enters_area(registered, ctx);
+        if registered.is_outdated && registered.answers_call() {
+            registered.end_pause(ctx);
+        }
+        registered.is_outdated
     }
 
     /// Whether the phone has a connection, or is about to.
@@ -208,6 +411,7 @@ impl Phone {
         let Some(moving) = &mut self.moving else {
             return;
         };
+        moving.forget_old_refusals(ctx.now());
         moving.timer = Some(ctx.set_timer(moving.movement.measure_every, Timer::Measurement));
 
         let position = moving.position(ctx.now());
@@ -215,7 +419,7 @@ impl Phone {
         let heard = movement.cells.heard_at(position);
         let cells = &movement.cells;
         if radio == Radio::Free
-            && let Some(best) = cells.best(&heard)
+            && let Some(best) = cells.best(&heard, &moving.refused_in)
         {
             self.gnb = best;
         }
@@ -225,41 +429,47 @@ impl Phone {
             return;
         };
         if radio == Radio::InService {
-            let others = heard.iter().filter(|(other, _)| *other != number);
-            let others = others.filter(|(other, _)| cells.gnb(*other).is_some());
+            let others = heard
+                .iter()
+                .filter(|(other, _)| *other != number && cells.gnb(*other).is_some());
             let others =
                 others.filter_map(|(other, level)| Some((u32::try_from(*other).ok()?, *level)));
-            let others: Vec<_> = others.collect();
             let event = &movement.handover;
-            moving.better.measured(event, ctx.now(), rsrp, &others);
+            moving.better.measured(event, ctx.now(), rsrp, others);
         } else {
             moving.better = A3Monitor::default();
         }
-        let triggered = heard.iter().copied().filter(|(other, _)| {
-            u32::try_from(*other).is_ok_and(|other| moving.better.is_triggered(other))
+        let triggered = moving.better.triggered().filter_map(|other| {
+            let other = usize::try_from(other).ok()?;
+            heard.get(other).copied()
         });
         let triggered: Vec<_> = triggered.collect();
-        if let Some(better) = cells.best(&triggered) {
+        // Nor does it want to go where it was refused. In a real network, the gNB knows that from the
+        // AMF (TS 23.501 §5.3.4.1.1).
+        if let Some(better) = cells.best(&triggered, &moving.refused_in) {
             ctx.send(gnb, Message::Uplink(Uplink::HearsBetter(better)));
         }
-        if let Some(sinr) = cells.map.sinr(number, &heard) {
-            ctx.emit(|| Event::Measured {
+        // Only if somebody listens, because this takes long with many cells.
+        ctx.emit(|| {
+            let sinr = cells.map.sinr(number, &heard);
+            Event::Measured {
                 position,
                 gnb,
                 rsrp,
-                sinr,
-            });
-        }
+                // It is there, because the phone hears its own cell.
+                sinr: sinr.unwrap_or_default(),
+            }
+        });
     }
 
     /// A phone that moves takes the gNB that it hears best now, because it is about to connect.
     /// Its last measurement can be long ago.
     pub(crate) fn choose_gnb(&mut self, now: Time) {
         if let Some(moving) = &mut self.moving {
+            moving.forget_old_refusals(now);
             let position = moving.position(now);
-            let cells = &moving.movement.cells;
-            let heard = cells.heard_at(position);
-            if let Some(best) = cells.best(&heard) {
+            let heard = moving.movement.cells.heard_at(position);
+            if let Some(best) = moving.best(&heard) {
                 self.gnb = best;
             }
         }

@@ -307,3 +307,14 @@ fn a_long_name_still_gives_valid_ones() {
     let last = format!("{}-5", &long[..55]);
     assert!(scenario.timeline.contains_key(&*last), "{steps}");
 }
+
+/// `serve` answers nobody meanwhile. This test takes many minutes if the time grows with the square
+/// of their number.
+#[test]
+fn a_file_with_many_equal_entries_is_refused_soon() {
+    let entries = "0,".repeat(100_000);
+    let yaml = format!("format: 1\nnetwork: {{nssf: {{outages: [{entries}]}}}}\n");
+    let found = problems(&yaml);
+    let last = &found.last().expect("a problem").message;
+    assert!(last.contains("`withdraw-slice-100000: {"), "{last}");
+}

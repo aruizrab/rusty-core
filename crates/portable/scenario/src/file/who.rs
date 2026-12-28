@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
 use super::start::Windows;
-use super::timeline::{For, StepFile};
+use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
 use crate::{FaultInterface, Name, Part, Who, events::Kind, faults::DATA_NETWORK, start::in_order};
 
@@ -259,9 +259,12 @@ impl ChoiceFile {
         let names = |of: Option<Spanned<Names>>| of.map_or_default(|of| of.value.into_names());
         let share = self.share.map(|share| Part::Share(share.value.0));
         let count = self.count.map(|count| Part::Count(count.value));
+        // Nobody queues by them, so their order means nothing.
+        let mut at_gnb = names(self.at_gnb);
+        at_gnb.sort();
         Who {
             of: names(self.of),
-            at_gnb: names(self.at_gnb),
+            at_gnb,
             step: self.step.map(|step| step.value),
             except: self.except.map(|step| step.value),
             part: share.or(count),
@@ -310,6 +313,17 @@ impl File {
     /// How many this name stands for.
     pub(super) fn count_of(&self, name: &Name) -> u32 {
         self.groups.get(name).map_or(1, |group| group.count.value)
+    }
+
+    /// Whether all who do this step have registered before: those at a gNB, or those who did a
+    /// step in which they registered.
+    pub(super) fn have_registered(&self, step: &StepFile) -> bool {
+        let choice = step.choice();
+        let other = choice.and_then(|choice| choice.step.as_ref());
+        let others = step.each_after.iter().chain(other);
+        let mut others = others.filter_map(|name| self.timeline.get(&name.value));
+        choice.is_some_and(|choice| choice.at_gnb.is_some())
+            || others.any(|step| step.word() == ActionWord::Register)
     }
 
     fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>) -> Rc<Known> {
@@ -593,6 +607,12 @@ impl File {
             {
                 problems.add(other.referenced, message);
             }
+        }
+        if let (Some(step), Some(except)) = (&choice.step, &choice.except)
+            && step.value == except.value
+        {
+            let message = format!("nobody has begun {} and also has not", step.value);
+            problems.add(except.referenced, message);
         }
         if let (Some(share), Some(_)) = (&choice.share, &choice.count) {
             let message = "`share` and `count` exclude each other".to_owned();

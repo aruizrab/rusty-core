@@ -40,7 +40,7 @@ pub struct Expected {
     /// in such a state, because of their slices, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
-    /// network or lost the data session while they had some.
+    /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
@@ -178,6 +178,9 @@ impl Expected {
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
             Order::Phone(Command::StartTraffic { session, .. }) => {
                 self.traffic.insert(node, *session);
+                if self.unpredictable.contains(&node) {
+                    self.uncounted_traffic.insert(node);
+                }
             }
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);

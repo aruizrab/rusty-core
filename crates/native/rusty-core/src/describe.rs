@@ -37,7 +37,8 @@ use rusty_core_upf as upf;
 
 use crate::sim::name;
 
-/// One line, or `None` if the event says nothing that another one does not.
+/// One line, or `None` if the event says nothing that another one does not. [`is_described`] has to
+/// know which these are.
 pub(crate) fn describe(
     kind: &EventKind<'_, Message, Timer, Event>,
     names: &BTreeMap<NodeId, String>,
@@ -84,6 +85,19 @@ pub(crate) fn describe(
             return None;
         }
     })
+}
+
+/// Whether [`describe`] has something to say about an event. It is much faster, and has to name the
+/// same events.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn is_described(kind: &EventKind<'_, Message, Timer, Event>) -> bool {
+    !matches!(
+        kind,
+        EventKind::Input(_)
+            | EventKind::TimerSet { .. }
+            | EventKind::TimerCancelled { .. }
+            | EventKind::Reported(Event::Measured(_) | Event::Phone(ue::Event::Measured { .. }))
+    )
 }
 
 /// Right after the message that it is about has been shown.
@@ -422,9 +436,8 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
 }
 
 fn step_event(event: &StepEvent) -> String {
-    // One is what everybody expects.
     let members = |members: Option<usize>| match members {
-        None | Some(1) => String::new(),
+        None => String::new(),
         Some(members) => format!(" for {members}"),
     };
     let StepName { step, .. } = event.step();
@@ -626,6 +639,7 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         amf::Event::Deregistered { departure, .. } => match departure {
             amf::Departure::Wanted => "let a phone leave".to_owned(),
             amf::Departure::SwitchedOff => "learned that a phone is switched off".to_owned(),
+            amf::Departure::Silent => "gave up a phone that was silent for too long".to_owned(),
             amf::Departure::Removed(cause) => {
                 format!("removed a phone from the network: {cause:?}")
             }
@@ -805,12 +819,13 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             session, reason, ..
         } => {
             let reason = match reason {
-                smf::NotForwarded::Busy => "could not be asked for a tunnel",
-                smf::NotForwarded::TooSlow => "was too slow to make a tunnel",
-                smf::NotForwarded::Refused => "refused to make a tunnel",
+                smf::NotForwarded::Busy => "the UPF could not be asked for a tunnel",
+                smf::NotForwarded::TooSlow => "the UPF was too slow to make a tunnel",
+                smf::NotForwarded::Refused => "the UPF refused to make a tunnel",
+                smf::NotForwarded::Unusable => "the address for them cannot be used",
             };
             format!(
-                "moves session {session} of a phone without the packets on their way, because the UPF {reason}"
+                "moves session {session} of a phone without the packets on their way, because {reason}"
             )
         }
         smf::Event::Associated(upf) => format!("can use {}", name(names, *upf)),
@@ -1268,10 +1283,40 @@ fn given(cause: Option<impl fmt::Debug>) -> String {
 #[cfg(test)]
 mod tests {
     use rusty_core_codec::{nas::sm::SmCause, session::FiveQi};
+    use rusty_core_node::{Observer, RunEvent, Time};
+    use rusty_core_scenario::Scenario;
+    use rusty_core_setup::{AnyNode, Simulation};
     use rusty_core_types::Qfi;
     use rusty_core_ue::{Event, SessionEnd, SessionFailure};
 
     use super::*;
+
+    /// How many events have a description, and how many do not.
+    #[derive(Default)]
+    struct Described([u32; 2]);
+
+    impl Observer<AnyNode> for Described {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, crate::describe::Event>) {
+            let text = describe(&event.kind, &BTreeMap::new(), &[]);
+            let is_described = is_described(&event.kind);
+            assert_eq!(is_described, text.is_some(), "{text:?}");
+            self.0[usize::from(is_described)] += 1;
+        }
+    }
+
+    #[test]
+    fn it_is_known_without_a_description_whether_there_is_one() {
+        let mut described = Described::default();
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scenarios");
+        for file in std::fs::read_dir(directory).unwrap() {
+            let yaml = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let scenario = Scenario::parse(&yaml).unwrap();
+            let mut simulation = Simulation::new(&scenario).unwrap();
+            let end = Time::from_nanos(20_000_000_000);
+            simulation.sim.run_until(end, &mut described);
+        }
+        assert!(described.0.iter().all(|&count| count > 100));
+    }
 
     /// No scenario leads to some of these.
     #[test]

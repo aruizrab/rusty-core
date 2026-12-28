@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
-use steps::{Does, Habit, Members, Planned};
+use steps::{Does, Habit, Members, Pace, Planned};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
@@ -380,7 +380,7 @@ impl Timeline {
                     return self.start_stage(stage, step, parts);
                 }
                 Happens::Ends(step) => return self.end(step, faults),
-                Happens::Next(line) => self.go_on(place, line, expected),
+                Happens::Next(line) => self.go_on(place, line, nodes, expected),
                 Happens::Opens(phone, cause) => {
                     // Unless something ended this registration.
                     let own = self.opening.get(&phone).map(|(number, _)| *number);
@@ -603,17 +603,27 @@ impl Timeline {
         faults: &mut Faults,
     ) -> Option<Action<AnyNode>> {
         let step = self.step(number)?;
-        let dice = step.dice(self.seed);
-        let members = step.who.choose(dice, None, &self.begun, nodes);
+        let members = self.members(step, nodes);
         if step.stages.is_empty() {
             let members = Members::Together(members);
             self.go_on_after(number, &members, &[], nodes);
             return self.start_round(1, number, members, faults);
         }
-        let until: Vec<_> = step.stages.iter().map(|stage| stage.until).collect();
-        let parts = people::divide(&members, &until, dice);
+        let parts = self.parts(step, &members);
         self.go_on_after(number, &Members::Together(members), &parts, nodes);
         self.start_stage(1, number, parts.into())
+    }
+
+    /// Those who do this step if it begins now.
+    fn members(&self, step: &Planned, nodes: &dyn Nodes<AnyNode>) -> Vec<NodeId> {
+        step.who
+            .choose(step.dice(self.seed), None, &self.begun, nodes)
+    }
+
+    /// Those of them who do each stage.
+    fn parts(&self, step: &Planned, members: &[NodeId]) -> Vec<Vec<NodeId>> {
+        let until: Vec<_> = step.stages.iter().map(|stage| stage.until).collect();
+        people::divide(members, &until, step.dice(self.seed))
     }
 
     /// The round with this number, from 1, begins now.
@@ -691,12 +701,12 @@ impl Timeline {
         let now = self.now;
         let nodes = parts.pop_front()?;
         let step = self.step(number)?;
-        let place = usize::try_from(stage).ok()?;
-        let own = step.stages.get(place.checked_sub(1)?)?;
+        let own = step.stage(stage)?;
         let times = own.pace.times(&nodes, now, 1, step.dice(self.seed));
         let name = step.name.clone();
         let wait_ns = own.is_drawn.then(|| nanoseconds(own.wait));
-        let next = step.stages.get(place).map(|next| now.after(next.wait));
+        let next = step.stage(stage.saturating_add(1));
+        let next = next.map(|next| now.after(next.wait));
         let is_cut = next.is_some_and(|next| next >= self.stop);
         let more: usize = parts.iter().map(Vec::len).sum();
         self.count_cut_short(number, &times, if is_cut { count(more) } else { 0 });
@@ -778,7 +788,13 @@ impl Timeline {
     }
 
     /// The next one in this line does something. That was at `place` in the queue.
-    fn go_on(&mut self, place: Place, number: u64, expected: &mut Expected) {
+    fn go_on(
+        &mut self,
+        place: Place,
+        number: u64,
+        nodes: &dyn Nodes<AnyNode>,
+        expected: &mut Expected,
+    ) {
         let Some(line) = self.lines.get_mut(&number) else {
             return;
         };
@@ -795,7 +811,7 @@ impl Timeline {
             (Some((_, to)), Some(message)) => {
                 self.due.push_back(Due::Told { cause, to, message });
             }
-            (Some((_, node)), None) if !undoes => self.apply(step, node, cause, expected),
+            (Some((_, node)), None) if !undoes => self.apply(step, node, cause, nodes, expected),
             _ => {}
         }
     }
@@ -806,6 +822,7 @@ impl Timeline {
         number: u32,
         node: NodeId,
         cause: Option<EventId>,
+        nodes: &dyn Nodes<AnyNode>,
         expected: &mut Expected,
     ) {
         let Some(step) = self.step(number) else {
@@ -837,7 +854,7 @@ impl Timeline {
                 self.due.push_back(Due::Restarted { step, cause, node });
             }
             Does::Disconnect => {
-                let tells_amf = !self.restarts_amf_now();
+                let tells_amf = !self.restarts_amf_now(nodes);
                 self.due.push_back(Due::Disconnected {
                     step,
                     cause,
@@ -883,7 +900,7 @@ impl Timeline {
     /// A phone opens its data session by itself, and sends what it always sends.
     fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
         let habit = self.habits.get(phone);
-        let orders = habit.map(|habit| habit.orders(self.seed, phone));
+        let orders = habit.map(|habit| habit.orders(self.seed, phone, self.now));
         let orders: Vec<_> = orders.into_iter().flatten().collect();
         for order in orders {
             self.tell(phone, &order, cause, expected);
@@ -913,30 +930,56 @@ impl Timeline {
     }
 
     /// Whether the AMF restarts at this moment, no matter whether that comes first.
-    fn restarts_amf_now(&self) -> bool {
+    fn restarts_amf_now(&self, nodes: &dyn Nodes<AnyNode>) -> bool {
         let restarts = |number: &u32| {
             let step = self.step(*number);
             step.filter(|step| matches!(step.does, Does::Restart))
         };
         self.amf_restarted == Some(self.now)
             || self.rest_of_now().any(|happens| match happens {
-                Happens::Begins(step) => restarts(step).is_some_and(Planned::starts_with_amf),
-                Happens::NextRound(_, step, nodes) => {
-                    restarts(step).is_some_and(Planned::starts_with_amf) && nodes.contains(AMF)
-                }
+                Happens::Begins(step) => restarts(step).is_some_and(|step| {
+                    let members = self.members(step, nodes);
+                    if step.stages.is_empty() {
+                        return self.has_amf_now(step, step.pace, 1, &Members::Together(members));
+                    }
+                    let parts = self.parts(step, &members);
+                    let first = step.stages.first().zip(parts.into_iter().next());
+                    first.is_some_and(|(stage, part)| {
+                        self.has_amf_now(step, stage.pace, 1, &Members::Together(part))
+                    })
+                }),
+                Happens::BeginsForEach(step, members) => restarts(step).is_some_and(|step| {
+                    self.has_amf_now(step, step.pace, 1, &Members::Each(members.clone()))
+                }),
+                Happens::NextRound(round, step, members) => restarts(step)
+                    .is_some_and(|step| self.has_amf_now(step, step.pace, *round, members)),
+                Happens::NextStage(stage, step, parts) => restarts(step).is_some_and(|step| {
+                    let own = step.stage(*stage).zip(parts.front());
+                    own.is_some_and(|(stage, part)| {
+                        self.has_amf_now(step, stage.pace, 1, &Members::Together(part.clone()))
+                    })
+                }),
                 Happens::Next(line) => self.lines.get(line).is_some_and(|line| {
-                    let now = line.left.iter().rev();
-                    let mut now = now.take_while(|(at, _)| *at <= self.now);
-                    restarts(&line.step).is_some() && now.any(|(_, node)| *node == AMF)
+                    restarts(&line.step).is_some() && self.is_amf_among(&line.left)
                 }),
                 Happens::Watches(_)
                 | Happens::GivesUp(_)
-                | Happens::BeginsForEach(..)
-                | Happens::NextStage(..)
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Stops => false,
             })
+    }
+
+    /// Whether the turn of the AMF is now if these members begin the step now.
+    fn has_amf_now(&self, step: &Planned, pace: Pace, round: u32, members: &Members) -> bool {
+        let times = members.times(pace, self.now, round, step.dice(self.seed));
+        self.is_amf_among(&times)
+    }
+
+    /// Whether one of these turns is that of the AMF, and now.
+    fn is_amf_among(&self, turns: &[(Time, NodeId)]) -> bool {
+        let mut turns = turns.iter();
+        turns.any(|(at, node)| *at <= self.now && *node == AMF)
     }
 }
 

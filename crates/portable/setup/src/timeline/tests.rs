@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_sim::{Action, Hook, Nodes};
+use rusty_core_sim::{Action, Hook, Incident, Nodes};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{Command, Traffic};
 
@@ -20,6 +20,8 @@ struct Run {
     said: Vec<(Duration, StepEvent)>,
     /// The steps that restart or disconnect a node, with its name.
     struck: Vec<(Duration, String)>,
+    /// The steps that disconnect a gNB, and whether the AMF is told.
+    cut: Vec<(Duration, String, bool)>,
 }
 
 /// Somebody is told something.
@@ -52,6 +54,7 @@ impl Run {
             told: Vec::new(),
             said: Vec::new(),
             struck: Vec::new(),
+            cut: Vec::new(),
         };
         let mut next_id = EventId::default();
         let mut steps = BTreeMap::new();
@@ -82,7 +85,13 @@ impl Run {
                         step: steps[&cause.expect("a step says so")].clone(),
                     });
                 }
-                Some(Action::Strike { node, .. }) => {
+                Some(Action::Strike {
+                    node, cause, event, ..
+                }) => {
+                    if let Incident::Disconnect { tells_other, .. } = event {
+                        let step = steps[&cause.expect("a step says so")].clone();
+                        run.cut.push((now.since(Time::ZERO), step, tells_other));
+                    }
                     let name = simulation.names[&node].clone();
                     run.struck.push((now.since(Time::ZERO), name));
                 }
@@ -146,6 +155,7 @@ impl Run {
                 Message::Command(Command::Deregister) => "deregister",
                 Message::Command(Command::SwitchOff) => "switch_off",
                 Message::Command(Command::OpenSession { .. }) => "open_session",
+                Message::Command(Command::StartTraffic { .. }) => "start_traffic",
                 Message::Command(Command::Misbehave { .. }) => "misbehave",
                 Message::AmfCommand(_) => "network_deregister",
                 _ => "other",
@@ -248,6 +258,75 @@ fn a_phone_opens_its_session_after_it_registers() {
     let without = Run::new(&without);
     assert_eq!(without.arrivals("sensors").len(), 30);
     assert_eq!(without.of_group("sensors").len(), 30);
+}
+
+/// An AMF that restarts at the same moment never had the association, no matter which of the two
+/// comes first. But that has to be the AMF, and not only a step that could be for it.
+#[test]
+fn the_amf_hears_of_a_lost_gnb_unless_it_restarts_then() {
+    let mut found = BTreeMap::<_, BTreeSet<_>>::new();
+    for zap in [
+        "at: 5s, who: amf",
+        "at: 5s, who: smf",
+        "at: 5s, who: {of: [amf, smf], share: \"50%\"}",
+        "at: 5s, who: {of: [smf, amf], count: 1}",
+        "at: 5s, who: {of: [smf, amf], count: 1}, gap: 1s",
+        "at: 5s, who: [amf, smf], gap: 1s",
+        "at: 5s, who: [smf, amf], gap: 1s",
+        "at: 4s, who: [smf, amf], gap: 1s",
+        "at: 5s, who: [amf, smf], over: 1s",
+        "at: 5s, who: [amf, smf], stages: [{count: 1}, {count: 2, wait: 2s}]",
+        "at: 3s, who: [amf, smf], stages: [{count: 1}, {count: 2, wait: 2s}]",
+        "at: 3s, who: [amf, smf], stages: [{count: 1}, {count: 2, wait: 2s, over: 1s}]",
+        "at: 3s, who: {of: [amf, smf], count: 1}, every: 2s",
+        "at: 3s, who: [smf, amf], gap: 1s, every: 2s",
+    ] {
+        for (name, seed) in ["a", "z"]
+            .iter()
+            .flat_map(|name| (1..9).map(move |seed| (name, seed)))
+        {
+            let steps = format!(
+                "timeline:\n  m: {{at: 5s, who: gnb-1, do: disconnect}}\n  \
+                 {name}: {{{zap}, do: restart}}\n"
+            );
+            let yaml = edited(TWO_GROUPS, "timeline:\n", &steps);
+            let run = Run::new(&edited(&yaml, "seed: 1", &format!("seed: {seed}")));
+            let at = Duration::from_secs(5);
+            let restarts = run.struck.contains(&(at, "amf".to_owned()));
+            let mut cut = run.cut.iter().filter(|(_, step, _)| step == "m");
+            assert_eq!(
+                cut.next(),
+                Some(&(at, "m".to_owned(), !restarts)),
+                "{name}: {zap}, {seed}"
+            );
+            found.entry(zap).or_default().insert(restarts);
+        }
+    }
+    // Chance decides, so both happen.
+    let both = found.values().filter(|found| found.len() == 2);
+    assert_eq!(both.count(), 6, "{found:?}");
+}
+
+/// Phones that come back shortly before the end do what there is still time for.
+#[test]
+fn a_late_registration_leads_to_less() {
+    let again = |at: &str| {
+        let steps = format!(
+            "timeline:\n  zz-leave: {{at: 20s, who: cameras, do: deregister}}\n  \
+             zz-return: {{at: {at}, who: cameras, do: register}}\n"
+        );
+        let told = Run::new(&edited(TRAFFIC, "timeline:\n", &steps)).of("cameras-1");
+        let late = told.into_iter().filter(|(at, _)| *at > 20_000);
+        late.map(|(_, word)| word).collect::<Vec<_>>()
+    };
+    // They open their sessions after one second.
+    assert_eq!(
+        again("27999ms"),
+        ["register", "open_session", "start_traffic"]
+    );
+    assert_eq!(again("28s"), ["register", "open_session"]);
+    assert_eq!(again("28999ms"), ["register", "open_session"]);
+    assert_eq!(again("29s"), ["register"]);
 }
 
 #[test]
