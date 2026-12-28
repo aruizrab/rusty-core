@@ -341,6 +341,9 @@ impl Wire {
                     since: now,
                 },
             );
+        } else {
+            // Nothing else may be there.
+            self.free(place, reports);
         }
     }
 
@@ -460,7 +463,17 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
         | Message::Npcf(_)
         | Message::Nsmf(_)
         | Message::Nudm(_) => LinkKind::Sbi,
-        _ => return None,
+        Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_)
+        | Message::N2Lost
+        | Message::Command(_)
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_)
+        | Message::NssfCommand(_)
+        | Message::PcfCommand(_)
+        | Message::GnbCommand(_) => return None,
     })
 }
 
@@ -699,6 +712,28 @@ mod tests {
             (1_004_600, "200 octets"),
         ];
         assert_eq!(others(log), said(expected));
+    }
+
+    /// Also if a packet comes that is longer than the queue.
+    #[test]
+    fn a_link_is_full_while_something_has_to_be_sent_again() {
+        let (mut sim, mut log) = (sim(), Log::default());
+        sim.send(GNB, OTHER, Message::Xn(vec![0; 900]), &mut log);
+        sim.send(GNB, OTHER, Message::Xn(vec![0; 200]), &mut log);
+        until(&mut sim, 500_000, &mut log);
+        let packet = TunnelDatagram::new(vec![0; 1400]);
+        sim.send(GNB, OTHER, Message::XnU(packet), &mut log);
+        until(&mut sim, 2_000_000, &mut log);
+        let expected = [
+            (0, "again at 1000000"),
+            (0, "full"),
+            (10_200, "900 octets"),
+            (500_000, "dropped 1"),
+            (1_001_600, "waited 1000000"),
+            (1_001_600, "free"),
+            (1_004_600, "200 octets"),
+        ];
+        assert_eq!(log.0, said(expected));
     }
 
     #[test]

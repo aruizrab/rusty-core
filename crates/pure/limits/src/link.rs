@@ -12,13 +12,15 @@ use crate::{
     size::{OCTET, part},
 };
 
-/// One direction of a link. Items of type `T` wait in it, and go through in the order in which they came.
+/// One direction of a link. Items of type `T` wait in it, and those that wait go through in the order in which they
+/// came.
 ///
 /// A [burst](Size::burst) goes through in parts, each of as many packets as the link sends in [`PART`], and at
 /// least one. A part says over what time its packets went, because the next limit has to know: the part
 /// arrives with its last packet, but the others came before. So a link also remembers when it did nothing
 /// in the last [`PART`]. Packets that came over some time use what was free after they came, and only the
-/// others wait. No moment is used twice.
+/// others wait. No moment is used twice. So a part can be through before something that came a little earlier
+/// and waits: its packets were there first.
 ///
 /// Whoever holds a link calls [`Link::pop`] at each [`Link::next_time`], before anything else that happens at a
 /// later time. No call may name an earlier time than the one before.

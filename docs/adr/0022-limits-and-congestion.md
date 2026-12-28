@@ -143,7 +143,9 @@ A cell is a gNB, and its two directions do not disturb each other.
     what is not about a single phone (TS 38.412 §7). Here, all signaling on the link waits, also an Overload Start.
   - SCTP gives up after 10 attempts in a row (§8.1 and §16), and the association is lost. Here it tries for as long as
     the queue is full. A `fail` in the timeline can end N2.
-- **Nothing overtakes on a link**, also when its delay becomes shorter. Only a fault can change the order, as today.
+- **Nothing overtakes on a link**, also when its delay becomes shorter. Only a fault can change the order, as today. One
+  exception looks like it: a part whose packets came while the link had nothing to do is through at once, also if a
+  message that came after most of them still waits.
   On Xn, this holds among signaling and among packets, each for itself, because packets do not wait for signaling that
   is sent again.
 - **`validate` refuses a queue that is too short for the longest packet**, on links and in cells.
@@ -215,7 +217,8 @@ This also holds for several limits in a row and with others around. What differs
   packets lose 24% and not 11%, the cameras 40% and not 41%. With packets of several sizes, the total can be higher
   too, most with a short queue. Parts of 1 ms do not solve this, and cost five times the messages. So **a study of
   which phones suffer at a full limit needs `real_packets`**, and
-  [#728](https://github.com/aruizrab/rusty-core/issues/728) says so in the description of the format.
+  [#849](https://github.com/aruizrab/rusty-core/issues/849), which lets scenarios set limits, says so in the description
+  of the format.
 
 10 ms and 100 ms are our choice. 100 ms is also what makes a limit [full](#in-the-dataset). Cutting adds at most about
 100 messages per second to a link or cell that is always busy, or ten for each phone if more than ten wait in a cell,
@@ -248,9 +251,13 @@ links are full, a single burst can end earlier or later than its real packets, b
 would have lost.
 
 All of these compare totals, with packets of one size. The prototype below knew no parts.
-[#728](https://github.com/aruizrab/rusty-core/issues/728) repeats the comparison in the core, with the same
-combinations. It also compares the longest wait of small packets, and the losses of each phone with two sizes of
-packets and unequal bursts. A study that needs each packet uses `real_packets`.
+[A test](../../crates/pure/limits/tests/like_packets.rs) repeats the 720 combinations with the cells and links of the
+core. Where real packets lose nothing, parts lose nothing. In 697, the losses differ by at most 1 percentage point, and
+in 14 by up to 3.7. In the other 9, cells send in lockstep, and real packets lose up to 39 points more. The longest wait
+of a small packet is at most 17 ms longer, through a cell and a link that are both busy. Which phones lose is as wrong as
+in the model: beside large packets, small ones lose 25% and not 11% with a queue of 20 ms, and 13% and not 5% with 100
+ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and not 9%. A study that needs each packet uses
+`real_packets`.
 
 ## In the dataset
 
