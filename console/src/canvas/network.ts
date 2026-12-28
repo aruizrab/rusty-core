@@ -1,7 +1,9 @@
 // What of a run is on the canvas, and where: the marks of nodes and groups of them, and the lines between them.
+
+import { MOST_SITES } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { GROUPS, type Group, groupOf } from "../run/view.ts";
-import { MOST_SITES, type Plot, plotOf, Where } from "./where.ts";
+import { type Plot, plotOf, Where } from "./where.ts";
 
 /** At most this many elements are drawn one by one, because more are neither quick nor readable (#58). */
 export const MOST = 300;
@@ -72,17 +74,14 @@ export function plan(run: Run): Plan {
     return [{ key: `all ${name}`, role: run.roles[nodes[0] as number] as Role, name, nodes }];
   };
   const plot = plotOf(run);
-  const most = plot ? MOST_SITES : MOST_GNBS;
-  const gnbs = of("gnb");
-  // In one mark they have no order, and to find that of a million long names would stop the page for a minute.
-  if (gnbs.length <= most) {
-    const { compare } = new Intl.Collator("en", { numeric: true });
-    gnbs.sort((a, b) => compare(run.nodes[a] as string, run.nodes[b] as string));
-  }
   return {
     plot,
     where: new Where(run),
-    bundles: [...phoneBundles(run, single), ...all(gnbs, most, "gNBs"), ...all(of("function"), MOST_FUNCTIONS, "core")],
+    bundles: [
+      ...phoneBundles(run, single),
+      ...all(run.gnbs, plot ? MOST_SITES : MOST_GNBS, "gNBs"),
+      ...all(of("function"), MOST_FUNCTIONS, "core"),
+    ],
     pairs: pairsOf(run),
   };
 }

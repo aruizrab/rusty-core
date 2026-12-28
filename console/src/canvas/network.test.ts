@@ -52,21 +52,23 @@ describe("the network", () => {
     assert.equal(lines.at(-1), "east west Xn");
   });
 
-  test("does not look for the order of very many gNBs, which nobody sees", () => {
+  test("has the gNBs in the order in which people count, also in one mark, without sorting them here", () => {
+    const names = named("gnb", 30);
+    // In the table, gnb-10 can be before gnb-2.
     const table = new TableBuilder();
-    const name = (at: number) => `${"1".repeat(990)}${100_000 + ((at * 48_271) % 99_991)}`;
-    for (let id = 0; id < 10_000; id++) {
-      const ends = { node: name(2 * id), peer: name(2 * id + 1) };
-      table.add({ id, time: id, ...ends, kind: "sent", interface: "xn", name: "XnSetupRequest", place: id });
+    for (const [id, node] of [...names].sort().entries()) {
+      table.add({ id, time: 0, node, peer: "amf", kind: "sent", interface: "n2", name: "NgSetupRequest", place: id });
     }
     const many = derive(table.finish());
     const compare = mock.method(Intl, "Collator");
-    assert.deepEqual(
-      plan(many).bundles.map(({ nodes }) => nodes.length),
-      [20_000],
-    );
+    const [gnbs] = plan(many).bundles.filter(({ role }) => role === "gnb");
+    // A million long names would stop the page for a minute.
     assert.equal(compare.mock.callCount(), 0);
     compare.mock.restore();
+    assert.deepEqual(
+      gnbs?.nodes.map((node) => many.nodes[node]),
+      names,
+    );
   });
 
   test("makes one mark of phones with the same name, and puts the followed one next to it", () => {

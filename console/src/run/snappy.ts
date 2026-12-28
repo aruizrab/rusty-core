@@ -40,8 +40,8 @@ export function decompress(input: Uint8Array, length: number): Uint8Array {
     }
     const size = kind === 1 ? ((tag >> 2) & 7) + 4 : (tag >> 2) + 1;
     const back = kind === 1 ? ((tag >> 5) << 8) + number(1) : number(kind === 2 ? 2 : 4);
-    if (back === 0 || back > to || to + size > length) throw damaged();
-    // What it copies can be what it has just written, so it goes one by one.
+    if (back === 0 || back > to) throw damaged();
+    // Nothing is written behind the end, and the length is wrong then. What it copies can be what it has just written, so it goes one by one.
     if (back >= size) output.copyWithin(to, to - back, to - back + size);
     else for (let at = 0; at < size; at++) output[to + at] = output[to + at - back] as number;
     to += size;

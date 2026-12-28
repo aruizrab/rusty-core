@@ -66,6 +66,10 @@ export function derive(table: Table, earlier = new Glimpses(), goesOn = false): 
     idle: idleOf(table, message),
     procedure: proceduresOf(table, roles, phone),
     phones: listPhones(table, roles, phone),
+    gnbs: byName(
+      table,
+      roles.flatMap((role, node) => (role === "gnb" ? [node] : [])),
+    ),
     goesOn,
   };
 }
@@ -307,10 +311,14 @@ export function listPhones(
     if (kind[row] === kinds.sent) messages[phone] = (messages[phone] as number) + 1;
     if (kind[row] === kinds.fault) faults[phone] = (faults[phone] as number) + 1;
   }
+  return byName(
+    { nodes },
+    roles.flatMap((role, node) => (role === "phone" ? [node] : [])),
+  ).map((node) => ({ node, messages: messages[node] as number, faults: faults[node] as number }));
+}
+
+/** Sorts nodes as people count: `gnb-2` comes before `gnb-10`. */
+function byName({ nodes }: Pick<Table, "nodes">, some: number[]): number[] {
   const { compare } = new Intl.Collator("en", { numeric: true });
-  return roles
-    .flatMap((role, node) =>
-      role === "phone" ? [{ node, messages: messages[node] as number, faults: faults[node] as number }] : [],
-    )
-    .sort((a, b) => compare(nodes[a.node] as string, nodes[b.node] as string));
+  return some.sort((a, b) => compare(nodes[a] as string, nodes[b] as string));
 }

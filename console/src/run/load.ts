@@ -6,7 +6,7 @@ import { openJsonl } from "./jsonl.ts";
 import { type Manifest, readManifest, SCHEMA } from "./manifest.ts";
 import { only } from "./only.ts";
 import { openParquet } from "./parquet.ts";
-import { type Numbers, radioOf, type Site, siteOf } from "./radio.ts";
+import { MOST_SITES, type Numbers, radioOf, type Site, siteOf } from "./radio.ts";
 import { kindNumber, LIMIT, type Run, SEARCHED, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
 
@@ -212,7 +212,8 @@ async function startsOf(run: Run, source: Source, earlier: Glimpses): Promise<Pi
     const site = data && run.roles[node] === "gnb" && siteOf(node, data);
     if (site) sites.set(node, site);
   }
-  return { numbers, sites: [...sites.values()] };
+  // There is no map of more, and a million of them would stop the page that gets them.
+  return { numbers, sites: sites.size > MOST_SITES ? [] : [...sites.values()] };
 }
 
 /** Finds the phone of reports that only say it by its number. */

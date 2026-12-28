@@ -9,7 +9,7 @@ export const SEARCHED = 16_000_000;
 
 /** No name that Rusty Core writes has more characters than this. Longer ones would only stop the page that shows them. */
 const LONGEST_NAME = 1000;
-/** All different names of a run together, which are in the memory of the page. A million phones need 14 million. */
+/** The different names of all nodes together, and those of everything else that has one. All are in the memory of the page. A million phones need 14 million. */
 const MOST_NAMES = 100_000_000;
 /** The page looks at each of them more than once. The largest runs have 500,000 phones. */
 const MOST_NODES = 1_000_000;
@@ -81,6 +81,8 @@ export interface Run extends Table {
   outside: boolean[];
   /** The phones, sorted by name. */
   phones: Phone[];
+  /** The nodes that are gNBs, sorted by name. The worker does this, because very many long names take a minute. */
+  gnbs: number[];
   /** The node of the phone that an event is about, also inside of the core. */
   phone: Int32Array;
   /** A number into `PROCEDURES`. */

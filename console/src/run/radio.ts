@@ -10,6 +10,9 @@ export interface Position {
   y: number;
 }
 
+/** With more gNBs than this, their marks would cover each other on the map. */
+export const MOST_SITES = 40;
+
 /** A gNB with its place. */
 export interface Site extends Position {
   node: number;
