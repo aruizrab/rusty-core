@@ -3842,6 +3842,32 @@ fn a_session_that_the_former_smf_asked_for_is_deleted() {
     core.assert_nothing_is_left();
 }
 
+/// The same while the new SMF still waits for the answer that sets up its association.
+#[test]
+fn a_session_of_the_former_smf_is_deleted_before_the_new_one_is_associated() {
+    let mut core = Core::new();
+    core.network.fate = Box::new(|_, octets| {
+        let delay = match octets[1] {
+            common::ESTABLISHMENT => Duration::from_millis(1500),
+            // The answer to the setup of the association.
+            6 => SECONDS * 2,
+            _ => Duration::ZERO,
+        };
+        vec![delay]
+    });
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.sent();
+    core.network.restart_smf(config(), SECONDS);
+    core.network.run(SECONDS);
+    let deleted = |event: &upf::Event| matches!(event, upf::Event::SessionDeleted(_));
+    let (_, events) = core.network.settle();
+    assert_eq!(events.iter().filter(|event| deleted(event)).count(), 1);
+    core.network.run(SECONDS * 5);
+    core.network.fate = Box::new(deliver);
+    core.assert_nothing_is_left();
+}
+
 /// The session is ending already, so the failure of the gNB counts as its release.
 #[test]
 fn a_gnb_can_fail_to_set_up_a_session_that_ends() {

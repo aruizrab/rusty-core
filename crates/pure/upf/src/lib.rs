@@ -233,10 +233,12 @@ impl Upf {
     }
 
     fn start(&mut self, ctx: &mut Ctx<'_, Self>) {
-        self.started = self.config.epoch.after(ctx.now().since(Time::ZERO));
+        let since = ctx.now().since(Time::ZERO);
+        self.started = self.config.epoch.after(since);
         // Identifiers from before a restart must not name new sessions, or a late
-        // request would change the wrong one.
-        self.next_session = u64::from(self.started.0) << 32 | 1;
+        // message would change the wrong one. The fraction of the second tells two restarts
+        // apart that follow each other quickly.
+        self.next_session = (u64::from(self.started.0) << 32) + u64::from(since.subsec_nanos()) + 1;
         self.silent_until = ctx.now().after(self.config.silence_after_start);
         self.delivery.start(ctx);
     }

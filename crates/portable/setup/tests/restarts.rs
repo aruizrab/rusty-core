@@ -405,3 +405,18 @@ fn late_messages_for_a_phone_do_not_touch_its_new_session() {
         assert_eq!(run.all_agree(&faults), [run.supi("phone")]);
     }
 }
+
+/// An answer of the former UPF names a session that it lost. The SMF has that one deleted, which must
+/// not be the new session of the phone, however soon the UPF restarted after its start.
+#[test]
+fn a_late_answer_of_a_upf_does_not_end_a_new_session() {
+    let first = [(100, "register"), (200, "open_session")];
+    let again = [(10_000, "open_session"), (13_000, "ping"), (20_000, "ping")];
+    let timeline = in_order(steps("phone", &[&first[..], &again].concat()));
+    let faults = "  slow: {at: 190ms, for: 20ms, who: {interface: n4, from: upf, to: smf}, do: delay, by: 15s}
+  crash: {at: 500ms, who: upf, do: restart}\n";
+    let mut run = Run::new(&["phone"], &timeline, faults, 30);
+    run.until(30_000);
+    assert_eq!(run.pings()["phone"], 2);
+    assert_eq!(run.all_agree(faults), [run.supi("phone")]);
+}

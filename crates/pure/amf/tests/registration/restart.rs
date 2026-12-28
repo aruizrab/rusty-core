@@ -214,7 +214,7 @@ fn a_restart_answers_all_open_questions() {
 }
 
 /// The new gNB has these sessions although they ended during the handover, and so has the old one if
-/// the phone stays.
+/// the phone stays, also because it wants something else.
 #[test]
 fn a_gnb_releases_what_was_lost_during_a_handover() {
     let released_at = |log: &Log, id: AmfUeNgapId| -> Vec<PduSessionId> {
@@ -233,22 +233,24 @@ fn a_gnb_releases_what_was_lost_during_a_handover() {
         assert_eq!(released_at(&log, network.id), []);
         assert_eq!(known(network), []);
     };
-    for arrives in [true, false] {
+    for end in ["arrives", "cancelled", "asks for a service"] {
         let (mut network, mut phone) = crate::handover::with_sessions();
         let asked = say(&mut network, &mut phone, later(5, 0xD1));
         let id = commanded(&mut network);
         lose(&mut network, update(&asked.smf));
-        let (log, id) = if arrives {
-            (network.n2_from(OTHER_GNB, arrived(id)), id)
-        } else {
-            let cancel = HandoverCancel {
-                amf_ue_id: network.id,
-                ran_ue_id: network.ran_id(),
-                cause: Some(Cause::Nas(CauseNas::Unspecified)),
-            };
-            (network.n2(cancel), network.id)
+        let (log, id) = match end {
+            "arrives" => (network.n2_from(OTHER_GNB, arrived(id)), id),
+            "cancelled" => {
+                let cancel = HandoverCancel {
+                    amf_ue_id: network.id,
+                    ran_ue_id: network.ran_id(),
+                    cause: Some(Cause::Nas(CauseNas::Unspecified)),
+                };
+                (network.n2(cancel), network.id)
+            }
+            _ => (wants(&mut network, &mut phone, 6), network.id),
         };
-        assert_eq!(released_at(&log, id), [5, 6].map(session), "{arrives}");
+        assert_eq!(released_at(&log, id), [5, 6].map(session), "{end}");
     }
 }
 
