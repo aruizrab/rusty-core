@@ -1,6 +1,6 @@
 ---
 name: verify
-description: "Check a change to Rusty Core by running the program and trying to break it: sim, validate, scenarios and recorded datasets. Use for any change to what the program does, prints or records, but not for docs, tests or CI alone. For the command run use verify-run, for pages in a browser verify-web."
+description: "Check a change to Rusty Core by running the program and trying to break it: sim, validate, scenarios and recorded datasets. Use for any change to what the program does, prints or records, but not for docs, tests or CI alone. For the command run use verify-run, for the command serve verify-serve, for pages in a browser verify-web."
 ---
 
 Tests show that the code does what its author thought of. This is about the rest: use the program as a stranger would.

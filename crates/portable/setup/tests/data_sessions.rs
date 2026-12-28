@@ -145,6 +145,7 @@ impl Network {
             address: original.addresses[&SMF],
             upfs: [UPF].into(),
             udm,
+            pcf: None,
             networks: BTreeMap::from([(
                 slice,
                 BTreeMap::from([

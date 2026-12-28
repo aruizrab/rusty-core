@@ -22,7 +22,12 @@ async function readBrowser(chrome) {
   let octets = 0;
   for (const name of await readdir(directory, { recursive: true })) {
     const path = join(directory, name);
-    if (statSync(path, { throwIfNoEntry: false })?.isFile()) octets += (await readFile(path)).length;
+    try {
+      if (statSync(path, { throwIfNoEntry: false })?.isFile()) octets += (await readFile(path)).length;
+    } catch (error) {
+      // The browser may start all the same.
+      console.log(`did not read ${path}: ${error.message}`);
+    }
   }
   console.log(`read ${Math.round(octets / 1e6)} MB of the browser in ${Math.round(performance.now() - started)} ms`);
 }
@@ -34,8 +39,9 @@ async function readBrowser(chrome) {
  * @param {(path: string) => Promise<Buffer | string> | string} options.file The content of a path. If it fails, the browser gets a 404.
  * @param {(path: string, content: Buffer) => Promise<void>} options.keep Gets everything else that the page posts.
  * @param {string} options.profile A directory for the browser.
+ * @param {string[]} [options.flags] More options for the browser.
  */
-export async function openPage({ file, keep, profile }) {
+export async function openPage({ file, keep, profile, flags = [] }) {
   const chrome = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/opt/pw-browsers/chromium"].find(existsSync);
   if (!chrome) throw new Error("found no browser, so say in CHROME where it is");
   await readBrowser(chrome);
@@ -62,7 +68,7 @@ export async function openPage({ file, keep, profile }) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
   const browser = spawn(chrome, [
-    "--headless", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`,
+    "--headless", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`, ...flags,
     `http://127.0.0.1:${server.address().port}/`,
   ], { stdio: ["ignore", "ignore", "pipe"] });
   let complaints = "";

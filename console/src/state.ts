@@ -145,6 +145,18 @@ export function follow(node: number | undefined): void {
   procedure.value = undefined;
 }
 
+/** Goes to an event of a phone and shows only what belongs to the same procedure. */
+export function showProcedure(row: number): void {
+  const player = play.peek();
+  if (!player) return;
+  const { phone: about, procedure: kind } = player.run;
+  batch(() => {
+    follow(about[row]);
+    procedure.value = kind[row];
+    choose(row);
+  });
+}
+
 /** Opens an event and goes there, also if it is the one that was open before a playback went on. */
 export function choose(row: number): void {
   batch(() => {

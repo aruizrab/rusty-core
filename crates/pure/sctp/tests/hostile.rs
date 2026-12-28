@@ -514,7 +514,7 @@ fn a_peer_can_take_back_what_it_acknowledged_far_behind() {
     assert!(!numbers.contains(&2));
 }
 
-/// Fails only where a `usize` has 32 bits.
+/// Fails only where a `usize` has 32 bits, so CI runs these tests for such a target too.
 #[test]
 fn the_window_of_a_peer_can_have_32_bits() {
     let mut script = Script::open(Config::default());
