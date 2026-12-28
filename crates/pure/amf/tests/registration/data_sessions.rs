@@ -1586,6 +1586,23 @@ fn a_gnb_can_let_a_session_go_that_it_has_to_release() {
     assert_eq!(update(&log.smf).operation, expected);
     // Nothing of it is left.
     assert_eq!(network.n2(let_go(&network, &[5])).smf, []);
+
+    // The same if the session comes back after the release.
+    let set_up = |network: &mut Network| transfer(network, SMF, 6, ToGnb::SetUp(Transfer(vec![6])));
+    assert_eq!(set_up(&mut network).n2, [own_release(&network, 6)]);
+    let log = network.n2(let_go(&network, &[6]));
+    assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+    let log = gnb_released(&mut network, &[6]);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+
+    // One that is set up again counts again when the connection ends.
+    gnb_set_up(&mut network, &[6], &[]);
+    network.n2(let_go(&network, &[6]));
+    set_up(&mut network);
+    assert_eq!(suspended(&network.disconnect().smf), [SECOND]);
 }
 
 #[test]

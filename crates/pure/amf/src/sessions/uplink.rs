@@ -184,8 +184,14 @@ impl Amf {
         let Some(supi) = self.phones.supi(id) else {
             return;
         };
-        // What was prepared at the other gNB would have the session.
-        self.stop_moving(id, ctx);
+        let is_news = self
+            .phones
+            .radio(id)
+            .is_some_and(|radio| (released.iter()).any(|item| radio.can_let_go(item.session)));
+        if is_news {
+            // What was prepared at the other gNB would have the session.
+            self.stop_moving(id, ctx);
+        }
         for SessionItem { session, transfer } in released {
             let is_news = self
                 .phones

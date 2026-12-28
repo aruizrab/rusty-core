@@ -137,10 +137,12 @@ impl RadioSessions {
     }
 
     /// Forgets the sessions, because the connection ends. Returns them, also those that the
-    /// gNB has not answered for.
+    /// gNB has not answered for, and those that wait to be set up again.
     pub(crate) fn take(&mut self) -> Vec<PduSessionId> {
         let all = core::mem::take(&mut self.0);
-        let known = all.iter().filter(|(_, radio)| radio.is_known());
+        let known = all
+            .iter()
+            .filter(|(_, radio)| radio.is_known() || !radio.was_let_go);
         known.map(|(session, _)| *session).collect()
     }
 
@@ -149,20 +151,25 @@ impl RadioSessions {
         self.0.remove(&session);
     }
 
-    /// The gNB let a session go without being told to. Returns whether that is news: if it was
-    /// told to release the session as well, that goes on as if nothing had happened.
+    /// Whether it is news if the gNB lets a session go without being told to. If it was told to
+    /// release the session as well, that goes on as if nothing had happened.
+    pub(crate) fn can_let_go(&self, session: PduSessionId) -> bool {
+        let radio = self.0.get(&session);
+        radio.is_some_and(|radio| {
+            let is_release = |told: &Pending| told.task == Task::Release;
+            radio.is_set_up() && !radio.pending.iter().any(is_release)
+        })
+    }
+
+    /// The gNB let a session go without being told to. Returns whether that is news.
     pub(crate) fn let_go(&mut self, session: PduSessionId) -> bool {
-        let is_set_up = self.is_set_up(session);
-        let Some(radio) = self.0.get_mut(&session) else {
-            return false;
-        };
-        radio.is_there = false;
-        if (radio.pending.iter()).any(|told| told.task == Task::Release) {
-            return false;
+        let is_news = self.can_let_go(session);
+        if is_news && let Some(radio) = self.0.get_mut(&session) {
+            radio.is_there = false;
+            radio.was_let_go = true;
+            radio.pending.clear();
         }
-        radio.was_let_go = true;
-        radio.pending.clear();
-        is_set_up
+        is_news
     }
 
     /// The sessions that the gNB has, or will have.

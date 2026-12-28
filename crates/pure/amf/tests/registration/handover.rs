@@ -19,7 +19,7 @@ use rusty_core_codec::{
         namf::Transferred,
         nsmf::{
             self, Error, FromGnb, HandoverState, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
-            Updated,
+            Updated, UserPlaneState,
         },
     },
 };
@@ -933,6 +933,17 @@ fn a_handover_copes_with_changes() {
     assert_refused(&log, &network, FAILED);
 }
 
+/// The gNB of the phone let sessions go by itself.
+fn let_go(network: &Network, released: Option<Vec<SessionItem>>) -> ngap::Message {
+    let notify = ngap::PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        released,
+        location: None,
+    };
+    notify.into()
+}
+
 /// A gNB should cancel the handover first, but need not.
 #[test]
 fn a_session_that_the_old_gnb_let_go_does_not_move() {
@@ -946,13 +957,7 @@ fn a_session_that_the_old_gnb_let_go_does_not_move() {
             for_gnb(ToGnb::SetUp(Transfer(vec![2]))),
         ],
     );
-    let notify = ngap::PduSessionResourceNotify {
-        amf_ue_id: network.id,
-        ran_ue_id: network.ran_id(),
-        released: items(&[5]),
-        location: None,
-    };
-    let log = network.n2(notify);
+    let log = network.n2(let_go(&network, items(&[5])));
     let states: Vec<_> = (log.smf.iter())
         .map(|sent| {
             let told = &update(std::slice::from_ref(sent)).operation;
@@ -971,4 +976,46 @@ fn a_session_that_the_old_gnb_let_go_does_not_move() {
         log.n2[..],
         [ngap::Message::HandoverPreparationFailure(_)]
     ));
+}
+
+/// The gNBs may send such a notice about something else, or twice.
+#[test]
+fn a_notice_that_changes_nothing_stops_no_handover() {
+    let (mut network, _) = with_sessions();
+    let id = commanded(&mut network);
+    for (released, ignored) in [(None, 0), (items(&[7, 8]), 2)] {
+        let log = network.n2(let_go(&network, released));
+        assert_eq!((&log.n2[..], &log.smf[..]), (&[][..], &[][..]));
+        assert_eq!(log.reported, vec![Event::Ignored; ignored]);
+    }
+    let log = network.n2_from(OTHER_GNB, arrived(id));
+    assert!(matches!(log.reported[..], [Event::HandedOver { .. }]));
+}
+
+/// The gNB has let the session go to get it anew, and the SMF does not know that it had it.
+#[test]
+fn an_smf_learns_that_a_session_that_waits_for_a_handover_is_not_set_up() {
+    for has_late_notice in [false, true] {
+        let (mut network, _) = with_sessions();
+        gnb_set_up(&mut network, &[6], &[]);
+        transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+        network.n2(required(&network));
+        let released = ngap::PduSessionResourceReleaseResponse {
+            amf_ue_id: network.id,
+            ran_ue_id: network.ran_id(),
+            released: items(&[5]),
+            location: None,
+            diagnostics: None,
+        };
+        network.n2(released).assert_silent();
+        if has_late_notice {
+            let log = network.n2(let_go(&network, items(&[5])));
+            assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+        }
+        let log = network.disconnect();
+        let told = updates(&log.smf).into_iter().map(|sent| sent.operation);
+        let suspended = told.filter(|told| told.user_plane == Some(UserPlaneState::Deactivated));
+        let contexts: Vec<_> = suspended.map(|told| told.context).collect();
+        assert_eq!(contexts, [FIRST, SECOND], "{has_late_notice}");
+    }
 }
