@@ -23,7 +23,7 @@ use rusty_core_codec::ngap::{
 use rusty_core_crypto::key;
 use rusty_core_gnb::{Command, Config, DataSession, Downlink, Event, Gnb, Message, Timer, Uplink};
 use rusty_core_node::{Ctx, EventKind, Input, Node, NodeId, Observer, RunEvent, Time};
-use rusty_core_sim::{Action, Hook, Interference, RandomStream, Sending, Sim, Tampering};
+use rusty_core_sim::{Action, Hook, Interference, Nodes, RandomStream, Sending, Sim, Tampering};
 use rusty_core_types::{GnbId, PduSessionId, Teid};
 use serde::{Deserialize, Serialize};
 
@@ -173,7 +173,7 @@ impl Hook<Any> for Way {
         None
     }
 
-    fn act(&mut self, _: Time) -> Option<Action<Any>> {
+    fn act(&mut self, _: Time, _: &dyn Nodes<Any>) -> Option<Action<Any>> {
         None
     }
 }

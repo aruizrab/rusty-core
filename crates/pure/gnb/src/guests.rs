@@ -11,7 +11,7 @@ use alloc::{
 use core::time::Duration;
 
 use rusty_core_codec::{
-    ngap::{self, CriticalityDiagnostics, QosFlow, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
+    ngap::{self, CriticalityDiagnostics, QosFlow, RanUeNgapId, Transfer, Tunnel},
     rrc::{self, SecondGnbCommand},
     xnap::{
         AddedSession, AdmittedSession, Cause, CauseMisc, CauseRadioNetwork, Changed, NotAdded,
@@ -444,12 +444,13 @@ impl Gnb {
     /// Changes a session as the core wants. Returns whether the guest has it, with these flows.
     fn change_session(&mut self, id: RanUeNgapId, change: &SessionToChange) -> bool {
         // An address that this gNB cannot use is as good as no session.
-        let is_usable = |uplink: &Tunnel| !matches!(uplink.address, TunnelAddress::V6(_));
+        let is_usable = |uplink: &Tunnel| self.upf_at(uplink.address).is_some();
+        let is_usable = change.uplink.iter().all(is_usable);
         let Some(data) = self.sessions.get_mut(id, change.session) else {
             return false;
         };
         let has_flow = |new: &QosFlow| data.flows.iter().any(|flow| flow.id == new.id);
-        if !change.uplink.iter().all(is_usable) || !change.flows.iter().all(has_flow) {
+        if !is_usable || !change.flows.iter().all(has_flow) {
             return false;
         }
         data.ambr = change.ambr.or(data.ambr);

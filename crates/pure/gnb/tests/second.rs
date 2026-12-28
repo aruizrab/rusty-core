@@ -162,6 +162,14 @@ fn added_session(number: u8) -> AddedSession {
     }
 }
 
+/// The second gNB has the session, but cannot serve one of its flows.
+fn without_flow(number: u8) -> AddedSession {
+    AddedSession {
+        failed_flows: vec![(common::flow(1, 9).id, None)],
+        ..added_session(number)
+    }
+}
+
 fn command() -> Transfer {
     let command = SecondGnbCommand { identity: IDENTITY };
     Transfer(command.encode().to_vec())
@@ -421,6 +429,10 @@ fn an_answer_that_makes_no_sense_ends_the_attempt() {
         }])),
         ..accept(1, &[5])
     };
+    let without_flow = SNodeAdditionRequestAcknowledge {
+        added: Some(vec![without_flow(5)]),
+        ..accept(1, &[])
+    };
     let unreadable = SNodeAdditionRequestAcknowledge {
         container: Transfer(vec![0xFF]),
         ..accept(1, &[5])
@@ -430,7 +442,7 @@ fn an_answer_that_makes_no_sense_ends_the_attempt() {
     let mut without = encoded(accept(1, &[5]));
     let at = without.windows(3).position(|it| it == [0, 34, 0x40]);
     without[at.unwrap()] = 0x7F;
-    let answers = [accept(1, &[5, 6]), twice, both, unreadable].map(encoded);
+    let answers = [accept(1, &[5, 6]), twice, both, without_flow, unreadable].map(encoded);
     for answer in answers.into_iter().chain([without]) {
         let mut bench = with_sessions();
         add(&mut bench, OTHER_GNB, &[5]);
@@ -832,8 +844,22 @@ fn a_second_gnb_that_cannot_follow_the_core_has_to_stop() {
     bench.amf(release(&[6]));
     let done = xn(&mut bench, OTHER_GNB, is_changed(&[], &[], &[5]));
     let unspecified = CauseRadioNetwork::Unspecified;
-    let expected = to_gnb(OTHER_GNB, release_request(1, true, unspecified));
-    assert_eq!(on_xn(done), [expected]);
+    let expected = || to_gnb(OTHER_GNB, release_request(1, true, unspecified));
+    assert_eq!(on_xn(done), [expected()]);
+    assert_eq!(second(&bench), None);
+
+    // It takes a session, but not all of its flows.
+    let mut bench = shared(&[5]);
+    move_sessions(&mut bench, &[6], &[]);
+    let answer = SNodeModificationRequestAcknowledge {
+        changed: Some(Changed {
+            added: vec![without_flow(6)],
+            changed: vec![],
+            released: vec![],
+        }),
+        ..is_changed(&[], &[], &[])
+    };
+    assert_eq!(on_xn(xn(&mut bench, OTHER_GNB, answer)), [expected()]);
     assert_eq!(second(&bench), None);
 }
 

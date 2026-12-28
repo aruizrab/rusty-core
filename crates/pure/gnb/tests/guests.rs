@@ -583,19 +583,25 @@ fn a_change_that_does_not_work_at_all_is_refused() {
     }
     assert_serves(&bench, &[5, 6]);
     // This gNB cannot reach a UPF at such an address.
-    let uplink = Some(Tunnel {
-        address: TunnelAddress::V6([0; 16].into()),
-        teid: Teid(1),
-    });
-    let there = PhoneChange {
-        to_change: vec![SessionToChange {
-            uplink,
-            ..to_change(5)
-        }],
-        ..PhoneChange::default()
-    };
-    let done = xn(&mut bench, OTHER_GNB, change(there));
-    assert_eq!(done, [no_change(UNKNOWN)]);
+    let no_upf = [
+        TunnelAddress::V6([0; 16].into()),
+        TunnelAddress::V4([203, 0, 113, 9].into()),
+    ];
+    for address in no_upf {
+        let uplink = Some(Tunnel {
+            address,
+            teid: Teid(1),
+        });
+        let there = PhoneChange {
+            to_change: vec![SessionToChange {
+                uplink,
+                ..to_change(5)
+            }],
+            ..PhoneChange::default()
+        };
+        let done = xn(&mut bench, OTHER_GNB, change(there));
+        assert_eq!(done, [no_change(UNKNOWN)]);
+    }
     // It is no refusal if one part of it works.
     let parts = [
         PhoneChange {

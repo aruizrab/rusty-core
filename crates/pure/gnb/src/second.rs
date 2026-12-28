@@ -19,8 +19,8 @@ use rusty_core_codec::{
     rrc::{self, SecondGnbCommand},
     session::{Ambr, BitRate},
     xnap::{
-        Algorithms, Bearers, Cause, CauseProtocol, CauseRadioNetwork, Outcome, PhoneChange,
-        RefusedSession, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        AddedSession, Algorithms, Bearers, Cause, CauseProtocol, CauseRadioNetwork, Outcome,
+        PhoneChange, RefusedSession, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
         SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
         SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
         SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
@@ -148,6 +148,11 @@ impl Change {
 fn added_by(answer: &SNodeModificationRequestAcknowledge) -> impl Iterator<Item = PduSessionId> {
     let added = answer.changed.iter().flat_map(|it| &it.added);
     added.map(|added| added.session)
+}
+
+/// Whether the second gNB took the sessions as they are.
+fn has_all_flows(added: &[AddedSession]) -> bool {
+    added.iter().all(|added| added.failed_flows.is_empty())
 }
 
 impl Seconds {
@@ -392,9 +397,11 @@ impl Gnb {
         let sessions: Sessions = added.iter().map(|added| added.session).collect();
         // One that it takes twice or does not take either is not clear. Only its setup would have
         // failed (§8.3.1.4). Our choice is to do without this gNB, because the two would not agree.
+        // The same goes for one without some of its flows.
         let refused = answer.not_added.iter().flat_map(|it| &it.0);
         let is_clear = sessions.len() == added.len()
             && sessions.is_subset(&next.sessions)
+            && has_all_flows(added)
             && refused
                 .into_iter()
                 .all(|it| !sessions.contains(&it.session));
@@ -703,10 +710,11 @@ impl Gnb {
             ctx.emit(|| Event::SecondGnbNotChanged { phone, gnb, cause });
         }
         let refused = answer.not_changed.iter().flat_map(|it| &it.0);
-        if refused.into_iter().all(|it| change.to_add.contains(it)) {
+        let has_all = answer.changed.iter().all(|it| has_all_flows(&it.added));
+        if has_all && refused.into_iter().all(|it| change.to_add.contains(it)) {
             self.go_on(id, ctx);
         } else {
-            // The core wanted it, so the second gNB cannot go on.
+            // The core wants it otherwise, so the second gNB cannot go on.
             self.end_second(id, CauseRadioNetwork::Unspecified, ctx);
         }
     }
