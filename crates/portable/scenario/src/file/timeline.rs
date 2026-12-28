@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Location, Spanned};
 
 use super::order::{self, Planned};
+use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, TacText};
 use super::{
     DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, no_gnb, present,
@@ -19,7 +20,7 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
+    OpenSession, Ping, PolicyChange, SessionType, Spread, Step, What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
@@ -73,6 +74,10 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
+    /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
+    server: Option<Spanned<Name>>,
     /// What the session of `open_session` should carry. `ipv4` if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
@@ -145,8 +150,8 @@ struct Link {
     /// The interface that they are on.
     #[schemars(with = "FaultInterface")]
     interface: Spanned<Word<FaultInterface>>,
-    /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,
-    /// `nssf`, `pcf` or `internet`. Any if absent.
+    /// Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,
+    /// `smf`, `nssf` or `pcf`. Any if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     from: Option<Spanned<Name>>,
@@ -203,7 +208,7 @@ pub(super) enum ActionWord {
     CloseSession,
     /// The network releases a data session (TS 24.501 §6.3.3).
     NetworkCloseSession,
-    /// The phone sends one ping to a host in the data network of a session.
+    /// The phone sends one ping to a server in the data network of a session.
     Ping,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
@@ -292,20 +297,22 @@ impl ActionWord {
 pub(super) enum Kind {
     Phone,
     Gnb,
+    Upf,
+    Server,
     /// By its name.
     Other(&'static str),
 }
 
 /// Between which nodes an interface is. On the SBI, everyone talks to everyone.
 fn ends(interface: FaultInterface) -> &'static [Kind] {
-    use Kind::{Gnb, Other, Phone};
+    use Kind::{Gnb, Other, Phone, Server, Upf};
     match interface {
         FaultInterface::Radio => &[Phone, Gnb],
         FaultInterface::N2 => &[Gnb, Other("amf")],
-        FaultInterface::N3 => &[Gnb, Other("upf")],
+        FaultInterface::N3 => &[Gnb, Upf],
         FaultInterface::Xn => &[Gnb],
-        FaultInterface::N4 => &[Other("smf"), Other("upf")],
-        FaultInterface::N6 => &[Other("upf"), Other(DATA_NETWORK)],
+        FaultInterface::N4 => &[Other("smf"), Upf],
+        FaultInterface::N6 => &[Upf, Server],
         FaultInterface::Sbi => &[
             Other("amf"),
             Other("ausf"),
@@ -416,6 +423,12 @@ impl StepFile {
                 place(self.session.as_ref()),
                 opens || uses,
                 of_sessions,
+            ),
+            (
+                "server",
+                place(self.server.as_ref()),
+                word == ActionWord::Ping,
+                "`ping`, and to groups",
             ),
             (
                 "session_type",
@@ -588,7 +601,10 @@ impl StepFile {
             }
             ActionWord::CloseSession => Action::CloseSession(self.session()),
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
-            ActionWord::Ping => Action::Ping(self.session()),
+            ActionWord::Ping => Action::Ping(Ping {
+                session: self.session(),
+                server: chosen_server(self.server.clone()),
+            }),
             word => word.misbehavior().map_or(Action::Register, misbehave),
         }
     }
@@ -673,6 +689,7 @@ impl File {
             }
             self.check_areas(step, problems);
             if let Some(who) = step.phones() {
+                self.check_ping(step, who, problems);
                 let count = self.groups.get(who).map_or(1, |group| group.count.value);
                 step.check_spread(count, self.stop.at.0, problems);
                 self.check_waits(step, who, count, problems);
@@ -680,6 +697,31 @@ impl File {
         }
         self.check_slices_taken_twice(problems);
         self.check_order(problems);
+    }
+
+    /// Reports a ping to a server to which there is no way.
+    fn check_ping(&self, step: &StepFile, who: &Name, problems: &mut Problems) {
+        if step.word() != ActionWord::Ping {
+            return;
+        }
+        let gnbs = if let Some(phone) = self.phones.get(who) {
+            Gnbs::Each(vec![&phone.gnb.value])
+        } else if let Some(group) = self.groups.get(who) {
+            group.used_gnbs(None)
+        } else if let Some((group, number)) = who.as_phone_of_group()
+            && let Some(group) = self.groups.get(&group)
+        {
+            group.used_gnbs(Some(number))
+        } else {
+            // This is reported elsewhere.
+            return;
+        };
+        self.check_server(
+            step.server.as_ref(),
+            step.action.referenced,
+            &gnbs,
+            problems,
+        );
     }
 
     /// Reports phones that would open their data session or send traffic too late.
@@ -725,8 +767,8 @@ impl File {
                 match (is_for, kind) {
                     (For::Phones, _) if is_group => return,
                     (For::Phones, Some(Kind::Phone))
-                    | (For::Nodes | For::Gnbs, Some(Kind::Gnb)) => return,
-                    (For::Nodes, Some(Kind::Other(other))) if other != DATA_NETWORK => return,
+                    | (For::Gnbs, Some(Kind::Gnb))
+                    | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return,
                     (For::Function(function), Some(Kind::Other(other))) if other == function => {
                         return;
                     }
@@ -784,9 +826,25 @@ impl File {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);
         }
+        // Which gNBs and servers a UPF reaches is up to the file.
+        if let (Some(from), Some(to)) = (&link.from, &link.to)
+            && let [(_, one), (at, other)] = found[..]
+            && matches!(interface, FaultInterface::N3 | FaultInterface::N6)
+            && one != other
+        {
+            let (upf, end) = if one == Kind::Upf {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            if !self.is_connected(&upf.value, &end.value) {
+                let message = format!("{} does not reach {}", upf.value, end.value);
+                problems.add(at, message);
+            }
+        }
     }
 
-    /// The names of the functions in this run.
+    /// The names of the functions in this run, without the UPFs.
     pub(super) fn functions(&self) -> impl Iterator<Item = &'static str> {
         let nssf = self.network.nssf.as_ref().map(|_| NSSF);
         let pcf = self.network.pcf.as_ref().map(|_| PCF);
@@ -800,8 +858,13 @@ impl File {
         if self.phones.contains_key(name) || self.group_of(name).is_some() {
             return Some(Kind::Phone);
         }
-        let mut others = self.functions().chain([DATA_NETWORK]);
-        others
+        if self.is_upf(name.as_str()) {
+            return Some(Kind::Upf);
+        }
+        if self.is_server(name.as_str()) {
+            return Some(Kind::Server);
+        }
+        self.functions()
             .find(|other| *other == name.as_str())
             .map(Kind::Other)
     }

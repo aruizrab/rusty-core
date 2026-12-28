@@ -178,6 +178,17 @@ fn refuses_a_session_that_it_cannot_serve() {
             },
             Cause::Transport(CauseTransport::TransportResourceUnavailable),
         ),
+        // The gNB does not know the UPF there.
+        (
+            SetupRequestTransfer {
+                uplink: Tunnel {
+                    address: TunnelAddress::V4([192, 0, 2, 101].into()),
+                    ..wanted().uplink
+                },
+                ..wanted()
+            },
+            Cause::Transport(CauseTransport::TransportResourceUnavailable),
+        ),
         (
             SetupRequestTransfer {
                 flows: vec![flow(1, 9), flow(1, 8)],

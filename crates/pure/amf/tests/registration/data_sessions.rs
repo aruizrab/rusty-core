@@ -288,6 +288,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         slice: "1".parse().unwrap(),
         dnn: "internet".parse().unwrap(),
         nas: container(0xC1),
+        gnb: Some("000001/24".parse().unwrap()),
     };
     assert_eq!(request.operation, expected);
     answer_creation(&mut network, SMF, request, Ok(FIRST)).assert_silent();

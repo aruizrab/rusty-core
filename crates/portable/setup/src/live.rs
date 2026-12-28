@@ -18,7 +18,7 @@ use crate::{
     core::{Core, INTERNET, SMF},
     measurements::Measurements,
     subscribers::method,
-    user_plane::{data_networks, n4_address_of_smf},
+    user_plane::{Server, UpfPlace, data_networks, n4_address_of_smf},
 };
 
 /// The connections of gNBs outside to the AMF. A gNB that connects again is another node.
@@ -68,6 +68,13 @@ impl<R: Randomness> LiveCore<R> {
         });
         let allowed = configuration.gnbs.as_ref();
         let limits = &configuration.n2.limits;
+        let gnbs = allowed.map_or(Gnbs::Anywhere { group: N3_GROUP }, |gnbs| {
+            let addresses = gnbs.values().flatten().filter_map(|address| match address {
+                IpAddr::V4(address) => Some((*address, Self::n3_peer(*address))),
+                IpAddr::V6(_) => None,
+            });
+            Gnbs::Listed(addresses.collect())
+        });
         let core = Core {
             plmn: configuration.plmn,
             slices: &configuration.slices,
@@ -82,20 +89,16 @@ impl<R: Randomness> LiveCore<R> {
                 new_phones: limits.new_phones,
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
-            gnbs: allowed.map_or(Gnbs::Anywhere { group: N3_GROUP }, |gnbs| {
-                let addresses = gnbs.values().flatten().filter_map(|address| match address {
-                    IpAddr::V4(address) => Some((*address, Self::n3_peer(*address))),
-                    IpAddr::V6(_) => None,
-                });
-                Gnbs::Listed(addresses.collect())
-            }),
             checks_senders: true,
-            upf_address: configuration.n3_address,
+            upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
+            servers: vec![Server::internet()],
+            smf_address: n4_address_of_smf(configuration.n3_address),
             epoch: Timestamp::from_unix(started_at),
         };
         let between = Between {
             measurements: Measurements::new(
                 &configuration.slices,
+                [UPF].into_iter(),
                 configuration.capture.measure_every,
                 None,
             ),
@@ -113,7 +116,7 @@ impl<R: Randomness> LiveCore<R> {
             if id != INTERNET || !is_real {
                 sim.insert(id, node, Time::ZERO)?;
             }
-            names.insert(id, name.to_owned());
+            names.insert(id, name);
         }
         Ok(Self {
             sim,

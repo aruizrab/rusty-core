@@ -14,7 +14,8 @@ use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
-    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat, faults::DATA_NETWORK,
+    Problem, Scenario, Security, Size, Stop, Subscription, TableFormat,
+    faults::{DATA_NETWORK, UPF},
     groups::LAST_ANSWERS,
 };
 
@@ -23,11 +24,13 @@ mod old;
 mod order;
 mod radio;
 mod timeline;
+mod user_plane;
 mod values;
 
 use groups::GroupFile;
 use radio::{PositionFile, RadioFile};
 use timeline::{ActionWord, StepFile};
+use user_plane::{MAX_SERVERS, MAX_UPFS, ServerFile, ServerFiles, UpfFile, UpfFiles};
 
 pub(crate) const FORMAT: u32 = 2;
 /// The most slices that the subscription of one phone can have. This is our
@@ -102,6 +105,20 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PcfFile", transform = without_default)]
     pcf: Option<PcfFile>,
+    /// The user plane functions (UPFs), which forward the packets of phones, by name. If absent, the
+    /// network has one called `upf`, which reaches every gNB and server.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(
+        with = "BTreeMap<Name, UpfFile>",
+        extend("minProperties" = 1, "maxProperties" = MAX_UPFS),
+        transform = without_default
+    )]
+    upfs: Option<UpfFiles>,
+    /// Servers in the data network by name, such as one near some gNBs. There is always one called
+    /// `internet` in the center. They answer all that phones send them.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<Name, ServerFile>", extend("maxProperties" = MAX_SERVERS))]
+    servers: ServerFiles,
     /// How signaling is protected.
     #[serde(default)]
     security: Security,
@@ -405,7 +422,7 @@ pub(crate) fn size(yaml: &str) -> Result<Size, Vec<Problem>> {
         gnbs: file.gnbs.len(),
         faults: steps.clone().filter(|step| step.interferes()).count(),
         phone_steps: steps.map(|step| file.phone_steps(step)).sum(),
-        listed_gnbs: in_gnbs.chain(of_groups).sum(),
+        listed_gnbs: in_gnbs.chain(of_groups).sum::<usize>() + file.listed_by_upfs(),
         points: points.max().unwrap_or(0),
         turns: turns.max().unwrap_or(0),
     })
@@ -650,6 +667,7 @@ impl File {
             }
         }
         self.check_xn(&mut problems);
+        self.check_user_plane(&mut problems);
         let phones = self.phones.values();
         problems.repeats(
             phones
@@ -715,18 +733,27 @@ impl File {
         let phones = phones.map(|(name, phone)| ("phone", name, phone.supi.referenced));
         let groups = self.groups.iter();
         let groups = groups.map(|(name, group)| ("group", name, group.count.referenced));
-        for (kind, name, at) in gnbs.chain(phones).chain(groups) {
+        let upfs = self.upfs().into_iter().flatten();
+        let upfs = upfs.map(|(name, upf)| ("UPF", name, upf.referenced));
+        let servers = self.network.servers.iter();
+        let servers = servers.map(|(name, server)| ("server", name, server.referenced));
+        let kinds = gnbs.chain(phones).chain(groups).chain(upfs).chain(servers);
+        for (kind, name, at) in kinds {
             let taken = |name: &str| {
                 self.functions()
                     .chain([DATA_NETWORK, TIMELINE])
+                    .chain((kind != "UPF").then_some(UPF))
                     .any(|other| other == name)
             };
+            let in_core = matches!(kind, "UPF" | "server");
             let other = if taken(name.as_str()) {
                 format!(
                     "`{name}` is the name of a part of every run, so give this {kind} another one"
                 )
             } else if kind != "phone" && self.phones.contains_key(name)
-                || kind == "group" && self.gnbs.contains_key(name)
+                || (kind == "group" || in_core) && self.gnbs.contains_key(name)
+                || in_core && self.groups.contains_key(name)
+                || kind == "server" && self.is_upf(name.as_str())
             {
                 format!("this {kind} and something else are both called {name}")
             } else if let Some(group) = self.group_of(name).filter(|_| kind != "phone") {
@@ -745,6 +772,7 @@ impl File {
 
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
+        let upfs = self.all_upfs();
         let mut slices: Vec<_> = self
             .network
             .slices
@@ -795,6 +823,8 @@ impl File {
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
+                upfs,
+                servers: self.network.servers.into_keys().collect(),
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),

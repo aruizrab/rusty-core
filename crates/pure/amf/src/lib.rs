@@ -303,6 +303,8 @@ pub struct SmfChoice {
     pub smf: NodeId,
     /// The data network of a session for which the phone names none.
     pub default_dnn: Dnn,
+    /// Whether it is told which gNB a phone uses, which it needs to choose among several UPFs.
+    pub needs_gnb: bool,
 }
 
 /// A gNB that completed NG Setup.

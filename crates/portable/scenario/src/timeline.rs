@@ -336,9 +336,10 @@ impl Scenario {
                     dnn: None,
                 }),
             );
-            if let Some(traffic) = group.traffic {
+            if let Some(traffic) = &group.traffic {
                 let traffic = Traffic {
                     session: DEFAULT_SESSION,
+                    server: traffic.server.clone(),
                     every: traffic.every,
                     timing: traffic.timing,
                     uplink: traffic.uplink,

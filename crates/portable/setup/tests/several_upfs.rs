@@ -1,0 +1,211 @@
+//! Networks with several UPFs and servers, through the whole core, against
+//! `scenarios/several-upfs.yaml`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+
+use rusty_core_codec::nas::sm::PduAddress;
+use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_ue as ue;
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/several-upfs.yaml");
+
+/// The example without the fault, and with these changes.
+fn edited(changes: &[(&str, &str)]) -> String {
+    let mut yaml = EXAMPLE.to_owned();
+    let fault = yaml.lines().find(|line| line.starts_with("  cut-off:"));
+    let fault = fault.expect("a fault").to_owned();
+    for (from, to) in [(fault.as_str(), "")].iter().chain(changes) {
+        assert!(yaml.contains(from), "the example does not contain {from:?}");
+        yaml = yaml.replace(from, to);
+    }
+    yaml
+}
+
+/// What happened, with names instead of nodes.
+#[derive(Default)]
+struct Run {
+    /// Between whom tunnel packets, IP packets and messages of N4 went, from the sender to the
+    /// receiver.
+    n3: BTreeSet<(String, String)>,
+    n6: BTreeSet<(String, String)>,
+    n4: BTreeSet<(String, String)>,
+    /// The addresses that phones got, in order.
+    addresses: BTreeMap<String, Vec<Ipv4Addr>>,
+    /// The hosts that answered pings of phones, in order.
+    answers: Vec<(String, Ipv4Addr)>,
+    /// The phones that have an open session in the end.
+    open: BTreeSet<String>,
+}
+
+struct Watch<'a>(&'a BTreeMap<NodeId, String>, Run);
+
+impl Observer<AnyNode> for Watch<'_> {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let Self(names, run) = self;
+        let node = names[&event.node].clone();
+        match event.kind {
+            EventKind::Sent { to, message, .. } => {
+                let between = (node, names[&to].clone());
+                match message.without_keys() {
+                    Message::N3(_) => run.n3.insert(between),
+                    Message::N4(_) => run.n4.insert(between),
+                    Message::N6(_) => run.n6.insert(between),
+                    _ => false,
+                };
+            }
+            EventKind::Reported(Event::Phone(report)) => match report {
+                ue::Event::SessionOpened { address, .. } => {
+                    let Some(PduAddress::V4(address)) = address else {
+                        panic!("{node}: {address:?}")
+                    };
+                    run.addresses.entry(node).or_default().push(*address);
+                }
+                ue::Event::PingAnswered { by, .. } => run.answers.push((node, *by)),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn run(yaml: &str) -> Run {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let mut sim = simulation.sim.clone();
+    let mut watch = Watch(&simulation.names, Run::default());
+    sim.run_until(Time::ZERO.after(scenario.stop.at), &mut watch);
+    let mut run = watch.1;
+    for (id, node) in sim.nodes() {
+        if let AnyNode::Phone(phone) = node
+            && phone.data_sessions().next().is_some()
+        {
+            run.open.insert(simulation.names[&id].clone());
+        }
+    }
+    run
+}
+
+fn both_ways(pairs: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    let there = pairs.iter().map(|(a, b)| (a.to_string(), b.to_string()));
+    let back = pairs.iter().map(|(a, b)| (b.to_string(), a.to_string()));
+    there.chain(back).collect()
+}
+
+const INTERNET: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+const CACHE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 2);
+
+#[test]
+fn phones_use_the_upf_of_their_gnb() {
+    let run = run(&edited(&[]));
+    assert_eq!(run.n3, both_ways(&[("west", "edge"), ("east", "central")]));
+    let expected = both_ways(&[
+        ("edge", "cache"),
+        ("edge", "internet"),
+        ("central", "internet"),
+    ]);
+    assert_eq!(run.n6, expected);
+    assert_eq!(run.n4, both_ways(&[("smf", "edge"), ("smf", "central")]));
+    assert_eq!(run.open.len(), 15);
+
+    // Each UPF has addresses of its own, so that answers find the way back.
+    let mut different = BTreeSet::new();
+    for (phone, addresses) in &run.addresses {
+        let [address] = addresses[..] else {
+            panic!("{phone}: {addresses:?}")
+        };
+        let number: u32 = phone.rsplit('-').next().unwrap().parse().unwrap();
+        let is_west = phone.starts_with("viewers") || number % 2 == 1;
+        let second = if is_west { 8 } else { 0 };
+        assert_eq!(address.octets()[..2], [10, second], "{phone}: {address}");
+        assert!(different.insert(address));
+    }
+
+    let answers = |phone: &str| {
+        let own = run.answers.iter().filter(|(name, _)| name == phone);
+        own.map(|(_, from)| *from).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(answers("sensors-1"), [INTERNET, CACHE].into());
+    assert_eq!(answers("sensors-2"), [INTERNET].into());
+}
+
+/// Its packets reach the server, whose answers find no phone. So no other UPF gets them either.
+#[test]
+fn a_restart_only_affects_the_phones_of_one_upf() {
+    let steps = "timeline:
+  crash: {at: 8s, who: edge, do: restart}
+  after-1: {at: 10s, who: sensors-3, do: ping}
+  after-2: {at: 10s, who: sensors-4, do: ping}";
+    let run = run(&edited(&[("timeline:", steps)]));
+    let answered = |phone: &str| run.answers.iter().any(|(name, _)| name == phone);
+    assert!(!answered("sensors-3"));
+    assert!(answered("sensors-4"));
+}
+
+/// The SMF learns of the restart when the phone comes back for the first time, and associates with
+/// the UPF anew.
+#[test]
+fn a_upf_that_restarted_takes_new_sessions() {
+    let steps = "timeline:
+  crash: {at: 8s, who: edge, do: restart}
+  notice: {at: 10s, who: sensors-3, do: register}
+  again: {at: 20s, who: sensors-3, do: register}
+  after: {at: 23s, who: sensors-3, do: ping, server: cache}";
+    let run = run(&edited(&[("timeline:", steps)]));
+    assert_eq!(run.addresses["sensors-3"].len(), 2);
+    assert!(run.answers.contains(&("sensors-3".to_owned(), CACHE)));
+}
+
+/// The one that reaches fewer gNBs is nearer.
+#[test]
+fn the_nearest_upf_is_taken() {
+    let run = run(&edited(&[(
+        "    central:\n",
+        "    all: {}\n    central:\n      gnbs: [east]\n",
+    )]));
+    assert_eq!(run.n3, both_ways(&[("west", "edge"), ("east", "central")]));
+}
+
+/// It is only connected to the others, for later.
+#[test]
+fn a_upf_without_servers_gets_no_sessions() {
+    let run = run(&edited(&[(
+        "    central:\n",
+        "    between:\n      gnbs: [east]\n      servers: []\n      upfs: [edge]\n    central:\n",
+    )]));
+    assert_eq!(run.n3, both_ways(&[("west", "edge"), ("east", "central")]));
+    assert!(run.n4.contains(&("between".to_owned(), "smf".to_owned())));
+}
+
+/// Phones cannot take a session along to a gNB that its UPF does not reach. Those with a connection
+/// stay where they are.
+#[test]
+fn a_moving_phone_does_not_leave_the_gnbs_of_its_upf() {
+    let example = include_str!("../../../../scenarios/moving-phones.yaml");
+    let upfs = "slices: [\"1\"]
+  upfs:
+    central: {gnbs: [middle, east]}
+    edge: {gnbs: [west, middle]}";
+    let pings = "timeline:
+  first: {at: 5s, who: bus, do: ping}
+  later: {at: 95s, who: bus, do: ping}";
+    let yaml = example
+        .replace("slices: [\"1\"]", upfs)
+        .replace("timeline:", pings)
+        .replace("at: 30s", "at: 100s");
+    // The bus is in the east then, without a UPF in the middle of its way.
+    let without_middle = yaml.replace("edge: {gnbs: [west, middle]}", "edge: {gnbs: [west]}");
+    for (yaml, last) in [(&yaml, "middle"), (&without_middle, "west")] {
+        let run = run(yaml);
+        assert_eq!(run.open.len(), 25);
+        let of_bus = run
+            .answers
+            .iter()
+            .filter(|(phone, _)| phone.starts_with("bus"));
+        assert_eq!(of_bus.count(), 10);
+        assert!(run.n3.contains(&(last.to_owned(), "edge".to_owned())));
+        assert!(!run.n3.contains(&("east".to_owned(), "edge".to_owned())));
+    }
+}
