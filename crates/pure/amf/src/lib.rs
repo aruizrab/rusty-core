@@ -108,6 +108,9 @@
 //! last (TS 23.502 §4.2.3.3, TS 24.501 §5.6.2). If the phone does not answer three calls, the AMF
 //! tells the SMF.
 //!
+//! A phone without a connection says from time to time that it is still there. If it does not, the
+//! AMF first stops to call it, and then ends its registration (TS 24.501 §5.3.7).
+//!
 //! # When a phone moves to another gNB
 //!
 //! The gNB of a phone can ask for this while the phone is connected (TS 23.502 §4.9.1.3).
@@ -191,8 +194,6 @@
 //! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
 //!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
 //! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
-//! - There are no periodic registrations, so the AMF does not notice that a phone is gone
-//!   unless the gNB says so (issue #120).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
@@ -231,6 +232,7 @@ mod ng_setup;
 mod paging;
 mod path_switch;
 mod phones;
+mod reachability;
 mod refusal;
 mod registration;
 mod reset;
@@ -245,6 +247,8 @@ use alloc::{
     vec::Vec,
 };
 
+use core::time::Duration;
+
 use rusty_core_codec::ngap::{self, EncodeError, NodeName};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
@@ -256,6 +260,8 @@ pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
 pub use phones::Registration;
+pub use reachability::PERIODIC_UPDATE;
+use reachability::Silent;
 use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
@@ -271,6 +277,9 @@ pub struct Config {
     pub gnbs: Option<BTreeSet<GnbId>>,
     /// How NAS messages are encrypted. A phone that does not support this is refused.
     pub ciphering: NasAlgorithm,
+    /// T3512: how often a phone without a connection has to say that it is still there. If it is
+    /// silent for longer, the AMF gives it up. Usually [`PERIODIC_UPDATE`].
+    pub periodic_update: Duration,
     /// The AUSF to ask.
     pub ausf: NodeId,
     /// The UDM to ask.
@@ -325,6 +334,8 @@ pub struct Amf {
     phones: Phones,
     sessions: Sessions,
     pages: Pages,
+    /// The phones without a connection.
+    silent: Silent,
     availability: Availability,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
@@ -336,15 +347,17 @@ impl Amf {
     /// # Errors
     ///
     /// If no gNB could be told about the configuration, because it has no slices
-    /// or too many.
+    /// or too many, or if no phone could be told how often to update its registration.
     pub fn new(config: Config) -> Result<Self, EncodeError> {
         ngap::Message::from(ng_setup::response(&config, None)).encode()?;
+        reachability::check(config.periodic_update)?;
         Ok(Self {
             config,
             gnbs: BTreeMap::new(),
             phones: Phones::default(),
             sessions: Sessions::default(),
             pages: Pages::default(),
+            silent: Silent::default(),
             availability: Availability::default(),
             known_to_udm: BTreeSet::new(),
         })
@@ -360,6 +373,12 @@ impl Amf {
     #[must_use]
     pub fn registration(&self, supi: Supi) -> Option<&Registration> {
         self.phones.registration(supi)
+    }
+
+    /// Whether a phone is registered, connected or not.
+    #[must_use]
+    pub fn is_registered(&self, supi: Supi) -> bool {
+        self.phones.is_registered(supi)
     }
 
     /// How many phones are registered, whether they are connected or not.

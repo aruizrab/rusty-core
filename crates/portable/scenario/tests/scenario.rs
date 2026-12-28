@@ -784,6 +784,26 @@ fn a_gnb_can_let_quiet_phones_go() {
     );
 }
 
+/// Phones can be told only some times (TS 24.008 §10.5.7.4a).
+#[test]
+fn a_network_says_how_often_phones_say_that_they_are_there() {
+    let with = |time: &str| edited("network:", &format!("network:\n  periodic_update: {time}"));
+    let default = Scenario::parse(EXAMPLE).unwrap();
+    assert_eq!(default.network.periodic_update, None);
+    let spelled_out = Scenario::parse(&with("60min")).unwrap();
+    assert_eq!(spelled_out.hash(), default.hash());
+    for (time, seconds) in [("2s", 2), ("90s", 90), ("9920h", 35_712_000)] {
+        let scenario = Scenario::parse(&with(time)).unwrap();
+        let expected = Some(Duration::from_secs(seconds));
+        assert_eq!(scenario.network.periodic_update, expected);
+        assert_ne!(scenario.hash(), default.hash());
+    }
+    for time in ["0s", "3s", "2500ms", "54min", "9921h"] {
+        let expected = ("periodic_update:", "phones cannot be told this time");
+        rejects(&with(time), &[expected]);
+    }
+}
+
 #[test]
 fn a_decrypted_copy_is_not_made_by_default() {
     let default = Scenario::parse(EXAMPLE).unwrap();
