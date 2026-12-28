@@ -69,6 +69,9 @@ answered, so both are costly to change.
   and how often a phone turns. They are counted before the rest of the scenario is checked. What grows only while a run plays has a
   limit too: a run in which too many messages and timers wait fails.
 - The compiler does not check that every call in the definition is answered. A test has to.
+- Every way to a core offers the calls of the definition and has no action of its own: gRPC, REST, the commands `call` and
+  `play`, and the pages. `crates/native/rusty-core/tests/ways.rs` lists the ways, and what each leaves out with the reason.
+  It fails if one lacks a call without a reason, has another, or if a file that uses the API is in no way.
 - What a core cannot do is missing in the capabilities of its first answer. The calls for it come into the definition
   together with the code that answers them.
 
