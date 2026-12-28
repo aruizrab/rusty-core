@@ -119,7 +119,7 @@ async function visit() {
 
     // Whoever opens this one wants to see something go wrong, and does not know yet where to look.
     button("Open another").click();
-    await until("the start page is not there", () => button("Write your own"));
+    await until("the start page is not there", () => button("Choose files"));
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
     await until("the scenario with faults did not start", () => button("Run until"));
     button("Run until").click();
