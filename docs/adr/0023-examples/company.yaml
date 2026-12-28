@@ -23,13 +23,13 @@ profiles:
     requested_slices: ["2"]
     open_session_after: 1s
     behaviors:
-      rest: {lasts: 30m}
-      call: {lasts: 4m, traffic: {voice: {every: 20ms, uplink: {packets: 1, octets: 72}, downlink: {packets: 1, octets: 72}}}}
+      rest: {lasts: 30min}
+      call: {lasts: 4min, traffic: {voice: {every: 20ms, uplink: {packets: 1, octets: 72}, downlink: {packets: 1, octets: 72}}}}
     habits:
       always: {spend: {rest: "90%", call: "10%"}}
   resident:
     open_session_after: 1s
-    traffic: {pages: {every: {each_time: {average: 1m}}, uplink: {size: 2kB}, downlink: {size: 2MB}}}
+    traffic: {pages: {every: {each_time: {average: 1min}}, uplink: {size: 2kB}, downlink: {size: 2MB}}}
 
 contracts:
   staff:
@@ -72,9 +72,9 @@ groups:
     contract: {basic: "75%", prepaid: "25%"}
 
 timeline:
-  start:   {at: 1s, who: [staff, people], do: register, over: 1m}
-  mistake: {at: 20m, for: 10m, who: pcf, do: change_policy, phones: {of: people, share: "10%"}, session_rate: {downlink: 64kbps}, fault: true}
-  outage:  {at: 40m, for: 5m, who: chf, do: fail}
+  start:   {at: 1s, who: [staff, people], do: register, over: 1min}
+  mistake: {at: 20min, for: 10min, who: pcf, do: change_policy, phones: {of: people, share: "10%"}, session_rate: {downlink: 64kbps}, fault: true}
+  outage:  {at: 40min, for: 5min, who: chf, do: fail}
 
 expect:
   staff-talks: {who: staff, is: in_session}
@@ -83,4 +83,4 @@ capture:
   interfaces: [n2, n4]
 
 stop:
-  at: 90m
+  at: 90min

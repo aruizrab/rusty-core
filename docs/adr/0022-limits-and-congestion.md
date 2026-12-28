@@ -55,7 +55,7 @@ gnbs:
 
 timeline:
   # Half of what the file says, for ten minutes.
-  digger: {at: 5m, for: 10m, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%"}
+  digger: {at: 5min, for: 10min, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%"}
 ```
 
 - **Each number can be there alone.** What is absent has no limit and takes no time. So `links: {n2: {delay: 5ms}}` is

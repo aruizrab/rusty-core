@@ -47,11 +47,25 @@ fn reads_the_example() {
     assert_eq!(phone.supi.to_string(), "imsi-999700000000001");
     assert_eq!(phone.gnb.as_str(), "gnb-1");
     assert_eq!(phone.subscription, Subscription::Valid);
-    let steps = scenario.timeline.iter();
+    let names: Vec<_> = scenario.timeline.keys().map(Name::as_str).collect();
+    assert_eq!(names, ["join", "leave"]);
+    let steps = scenario.every_step().into_iter();
     let steps: Vec<_> = steps
-        .map(|step| (step.at.as_secs(), step.action.clone()))
+        .map(|step| {
+            (
+                step.at.as_secs(),
+                step.step,
+                step.phone.to_string(),
+                step.action,
+            )
+        })
         .collect();
-    assert_eq!(steps, [(1, Action::Register), (6, Action::Deregister)]);
+    let phone = || "phone-1".to_owned();
+    let expected = [
+        (1, 0, phone(), Action::Register),
+        (6, 1, phone(), Action::Deregister),
+    ];
+    assert_eq!(steps, expected);
     assert_eq!(scenario.capture.interfaces, [Interface::N1, Interface::N2]);
     assert!(scenario.capture.export_keys);
     assert_eq!(scenario.stop.at.as_secs(), 10);
@@ -109,16 +123,16 @@ fn rejects_what_it_does_not_understand() {
         (
             "at: 1s",
             "at: 1",
-            "- at:",
+            "at:",
             "expected a whole number and a unit",
         ),
         (
             "at: 1s",
             "at: 1.5s",
-            "- at:",
+            "at:",
             "expected a whole number and a unit",
         ),
-        ("at: 1s", "at: 99999999999h", "- at:", "too long"),
+        ("at: 1s", "at: 99999999999h", "at:", "too long"),
         ("  gnb-1:", "  gNB_1:", "gNB_1:", "invalid name"),
         ("plmn: 999-70", "plmn: 99-70", "plmn:", ""),
         (
@@ -131,7 +145,7 @@ fn rejects_what_it_does_not_understand() {
         ("[\"1\"]", "[256]", "slices:", "S-NSSAI"),
         ("000001/24", "000001", "id:", "gNB"),
         ("[\"1\"]", "[1-12]", "slices:", "S-NSSAI"),
-        ("    do: register\n", "", "- at: 1s", "missing field `do`"),
+        ("    do: register\n", "", "at: 1s", "missing field `do`"),
         (
             "  at: 10s",
             "  at: 10s\n---\nseed: 1",
@@ -154,7 +168,7 @@ fn rejects_a_missing_section() {
 fn rejects_contradictions() {
     let cases = [
         ("\"000001\"", "fffffe", "tracking_area:", "reserved"),
-        ("format: 1", "format: 2", "format:", "not supported"),
+        ("format: 2", "format: 3", "format:", "not supported"),
         (
             "gnb: gnb-1",
             "gnb: gnb-2",
@@ -162,10 +176,10 @@ fn rejects_contradictions() {
             "no gNB named gnb-2",
         ),
         (
-            "6s\n    phone: phone-1",
-            "6s\n    phone: phone-2",
-            "phone: phone-2",
-            "no phone named phone-2",
+            "6s\n    who: phone-1",
+            "6s\n    who: phone-2",
+            "who: phone-2",
+            "no phone or group named phone-2",
         ),
         (
             "supi: imsi-99970",
@@ -173,12 +187,12 @@ fn rejects_contradictions() {
             "supi:",
             "does not belong to network 999-70",
         ),
-        ("at: 6s", "at: 10s", "- at: 10s", "never happens"),
+        ("at: 6s", "at: 10s", "at: 10s", "never happens"),
         (
             "at: 6s",
             "at: 999ms",
-            "- at: 999ms",
-            "earlier than a step before it",
+            "do: deregister",
+            "no registration left",
         ),
         (
             "[\"1\"]",
@@ -218,10 +232,11 @@ fn timeline(actions: &[&str]) -> String {
     let (_, after) = rest.split_once("capture:").expect("a capture section");
     let steps = actions.iter().enumerate();
     let steps: Vec<_> = steps
-        .map(|(at, action)| format!("  - {{at: {at}s, phone: phone-1, do: {action}}}"))
+        .map(|(at, action)| format!("  s{at}: {{at: {at}s, who: phone-1, do: {action}}}"))
         .collect();
     let steps = steps.join("\n");
-    format!("{before}timeline:\n{steps}\ncapture:{after}")
+    let empty = if actions.is_empty() { " {}" } else { "" };
+    format!("{before}timeline:{empty}\n{steps}\ncapture:{after}")
 }
 
 #[test]
@@ -240,7 +255,7 @@ fn rejects_ending_a_registration_that_does_not_exist() {
         (&[on, power, network, off], 3),
         (&[on, off, on, off, off], 4),
     ] {
-        let line = format!("- {{at: {wrong}s");
+        let line = format!("s{wrong}: ");
         rejects(&timeline(actions), &[(&line, "no registration left")]);
     }
     // Registering again, and both sides ending a registration at once.
@@ -258,35 +273,33 @@ fn rejects_ending_a_registration_that_does_not_exist() {
 /// The steps of a timeline with these actions.
 fn actions(actions: &[&str]) -> Vec<Action> {
     let scenario = Scenario::parse(&timeline(actions)).expect("a valid scenario");
-    scenario
-        .timeline
-        .into_iter()
-        .map(|step| step.action)
-        .collect()
+    let steps = scenario.every_step().into_iter();
+    steps.map(|step| step.action).collect()
 }
 
 /// An attacker need not be registered.
 #[test]
 fn reads_misbehavior_at_any_time() {
     let steps = actions(&[
-        "replay, count: 7, every: 20ms",
+        "replay, times: 7, every: 20ms",
         "register",
         "flood",
-        "malformed, count: 9",
+        "malformed, every: 1ms, times: 9",
         "wrong_keys, every: 1s",
     ]);
     let found: Vec<_> = steps
         .iter()
         .filter_map(|step| match step {
-            Action::Misbehave(it) => Some((it.how, it.count, it.every.as_millis())),
+            Action::Misbehave(it) => Some((it.how, it.times, it.every.as_millis())),
             _ => None,
         })
         .collect();
     let expected = [
-        (MisbehaviorKind::Replay, 7, 20),
-        (MisbehaviorKind::Flood, 1, 100),
-        (MisbehaviorKind::Malformed, 9, 100),
-        (MisbehaviorKind::WrongKeys, 1, 1000),
+        (MisbehaviorKind::Replay, Some(7), 20),
+        (MisbehaviorKind::Flood, Some(1), 100),
+        (MisbehaviorKind::Malformed, Some(9), 1),
+        // At 4 s, 5 s and so on, until the run stops at 10 s.
+        (MisbehaviorKind::WrongKeys, Some(6), 1000),
     ];
     assert_eq!(found, expected);
 }
@@ -295,16 +308,21 @@ fn reads_misbehavior_at_any_time() {
 fn rejects_wrong_details_of_misbehavior() {
     let only = "only belongs to `replay`, `flood`, `malformed` and `wrong_keys`";
     for (step, message) in [
-        ("register, count: 2", format!("`count` {only}")),
+        ("register, times: 2", format!("`times` {only}")),
         ("register, every: 2s", format!("`every` {only}")),
-        ("flood, count: 0", "`count` has to be more than zero".into()),
+        (
+            "flood, every: 1s, times: 0",
+            "`times` has to be more than zero".into(),
+        ),
         (
             "flood, every: 0s",
             "`every` has to be more than zero".into(),
         ),
+        ("flood, times: 2", "`times` needs the key `every`".into()),
+        ("flood, count: 2", "`count` only belongs to `drop`".into()),
         ("flood, session: 1", "`session` only belongs to".into()),
     ] {
-        rejects(&timeline(&[step]), &[("- {at: 0s", &message)]);
+        rejects(&timeline(&[step]), &[("s0: ", &message)]);
     }
 }
 
@@ -312,7 +330,11 @@ fn rejects_wrong_details_of_misbehavior() {
 fn hash_covers_misbehavior() {
     let hash = |step| Scenario::parse(&timeline(&[step])).unwrap().hash();
     let flood = hash("flood");
-    for other in ["malformed", "flood, count: 2", "flood, every: 1s"] {
+    for other in [
+        "malformed",
+        "flood, every: 1s, times: 2",
+        "flood, every: 1s",
+    ] {
         assert_ne!(hash(other), flood, "{other}");
     }
 }
@@ -397,7 +419,7 @@ fn rejects_wrong_details_of_a_data_session() {
         ("ping, dnn: internet", "only belongs to"),
     ] {
         let yaml = timeline(&["register", "open_session", step]);
-        rejects(&yaml, &[("- {at: 2s", message)]);
+        rejects(&yaml, &[("s2: ", message)]);
     }
 }
 
@@ -425,7 +447,7 @@ fn rejects_data_sessions_that_cannot_be() {
         (&[on, open, off, release], 3, nothing),
         (&[on, open, on, release], 3, nothing),
     ] {
-        let line = format!("- {{at: {wrong}s");
+        let line = format!("s{wrong}: ");
         rejects(&timeline(actions), &[(&line, message)]);
     }
     for steps in [
@@ -447,10 +469,10 @@ fn rejects_data_sessions_that_cannot_be() {
     let yaml = timeline(&[on, open, close])
         .replacen("phone-1:", phone, 1)
         .replace(
-            "phone: phone-1, do: close_session",
-            "phone: phone-2, do: close_session",
+            "who: phone-1, do: close_session",
+            "who: phone-2, do: close_session",
         );
-    rejects(&yaml, &[("- {at: 2s", "phone-2 has no session 1")]);
+    rejects(&yaml, &[("s2: ", "phone-2 has no session 1")]);
 }
 
 #[test]
@@ -497,7 +519,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 17] = [
+const WORDS: [(&str, &str, &str, &str); 15] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -544,7 +566,7 @@ const WORDS: [(&str, &str, &str, &str); 17] = [
         "/$defs/GroupFile/properties/subscription",
         "timeline:",
         "groups:\n  a: {subscription: WORD, count: 1, first_supi: imsi-999700000000002, \
-             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
+             gnbs: [gnb-1]}\ntimeline:",
         "wrong_key",
     ),
     (
@@ -557,42 +579,28 @@ const WORDS: [(&str, &str, &str, &str); 17] = [
         "/$defs/GroupFile/properties/authentication",
         "timeline:",
         "groups:\n  a: {authentication: WORD, count: 1, first_supi: imsi-999700000000002, \
-             gnbs: [gnb-1], arrival: {start: 1s, pattern: together}}\ntimeline:",
+             gnbs: [gnb-1]}\ntimeline:",
         "5g_aka",
-    ),
-    (
-        "/$defs/ArrivalFile/properties/pattern",
-        "timeline:",
-        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1s, pattern: WORD}}\ntimeline:",
-        "together",
     ),
     (
         "/$defs/GroupFile/properties/device",
         "timeline:",
         "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
-             device: WORD}\ntimeline:",
+             open_session_after: 1ms, device: WORD}\ntimeline:",
         "camera",
     ),
     (
         "/$defs/TrafficFile/properties/timing",
         "timeline:",
         "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1ms, pattern: together}, open_session_after: 1ms, \
+             open_session_after: 1ms, \
              traffic: {every: 1s, timing: WORD, uplink: {packets: 1, octets: 100}}}\ntimeline:",
         "steady",
     ),
     (
-        "/$defs/FaultFile/properties/do",
+        "/$defs/Link/properties/interface",
         "timeline:",
-        "faults:\n  a: {at: 1s, do: WORD, interface: n2}\ntimeline:",
-        "drop",
-    ),
-    (
-        "/$defs/FaultFile/properties/interface",
-        "timeline:",
-        "faults:\n  a: {at: 1s, do: drop, interface: WORD}\ntimeline:",
+        "timeline:\n  a: {at: 1s, who: {interface: WORD}, do: drop}",
         "sbi",
     ),
     (
@@ -606,7 +614,7 @@ const WORDS: [(&str, &str, &str, &str); 17] = [
         "gnbs:\n  gnb-1:",
         "radio: {environment: rural_macro}\n\
              groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             arrival: {start: 1ms, pattern: together}, mobility: {model: WORD, \
+             mobility: {model: WORD, \
              area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}}\n\
              gnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
         "still",
@@ -669,9 +677,9 @@ fn names_the_column() {
     };
     // One error from the parser and one contradiction.
     assert_eq!(position(&edited("seed: 1", "seed: x")), (6, 7));
-    assert_eq!(position(&edited("[n1, n2]", "[n2, n2]")), (31, 20));
+    assert_eq!(position(&edited("[n1, n2]", "[n2, n2]")), (33, 20));
     // A word is read in two steps, which must not lose the place.
-    assert_eq!(position(&edited("do: register", "do: x")), (25, 9));
+    assert_eq!(position(&edited("do: register", "do: x")), (26, 9));
 }
 
 #[test]
@@ -685,32 +693,13 @@ fn reports_every_contradiction_in_order() {
     let yaml = edited("gnb: gnb-1", "gnb: gnb-2").replace("at: 6s", "at: 60s");
     rejects(
         &yaml,
-        &[("gnb: gnb-2", "no gNB"), ("- at: 60s", "never happens")],
+        &[("gnb: gnb-2", "no gNB"), ("at: 60s", "never happens")],
     );
     // The check finds these two in the opposite order.
     let yaml = edited("gnb: gnb-1", "gnb: gnb-2").replace("[n1, n2]", "[n1, n1]");
     rejects(
         &yaml,
         &[("gnb: gnb-2", "no gNB"), ("interfaces:", "already on line")],
-    );
-}
-
-#[test]
-fn compares_each_step_with_the_latest_one() {
-    let first = "  - at: 1s";
-    let step = |at| format!("  - {{at: {at}, phone: phone-1, do: register}}\n");
-    let yaml = edited(
-        first,
-        &format!("{}{}{}{first}", step("5s"), step("2s"), step("3s")),
-    );
-    let message = "earlier than a step before it";
-    rejects(
-        &yaml,
-        &[
-            ("- {at: 2s", message),
-            ("- {at: 3s", message),
-            ("- at: 1s", message),
-        ],
     );
 }
 
@@ -725,9 +714,7 @@ fn reads_every_unit_of_time() {
         ("7min", 420_000_000_000),
         ("7h", 25_200_000_000_000),
     ] {
-        let yaml = timeline(&[])
-            .replace("timeline:", "timeline: []")
-            .replace("at: 10s", &format!("at: {text}"));
+        let yaml = timeline(&[]).replace("at: 10s", &format!("at: {text}"));
         let stop = Scenario::parse(&yaml).unwrap().stop.at;
         assert_eq!(stop.as_nanos(), nanos, "{text}");
     }
@@ -739,7 +726,7 @@ fn reads_every_unit_of_time() {
 fn hash_is_stable() {
     assert_eq!(
         Scenario::parse(EXAMPLE).unwrap().hash(),
-        "440c3c6966319b9a772f675808a173b2f422aff57879fbae73dcf9a1e1a58c8a"
+        "f6be8c176109b8fb30efd3c4f239159094dc7b395f87cb7ae7169eccbb48bd8b"
     );
 }
 
@@ -834,16 +821,16 @@ fn a_scenario_can_get_another_seed() {
         let (yaml, _) = Scenario::parse_with_seed(&edited("seed: 1", written), 5).unwrap();
         assert_eq!(yaml, edited("seed: 1", expected));
     }
-    let flow = "{seed: 1, format: 1,";
-    let rest = "network: {plmn: 999-70, slices: [1]}, gnbs: {}, phones: {}, timeline: [], \
+    let flow = "{seed: 1, format: 2,";
+    let rest = "network: {plmn: 999-70, slices: [1]}, gnbs: {}, phones: {}, timeline: {}, \
                 capture: {interfaces: []}, stop: {at: 1s}}";
     let (yaml, _) = Scenario::parse_with_seed(&format!("{flow}{rest}"), 23).unwrap();
-    assert_eq!(yaml, format!("{{seed: 23, format: 1,{rest}"));
+    assert_eq!(yaml, format!("{{seed: 23, format: 2,{rest}"));
 
     let problems = |yaml: &str| Scenario::parse_with_seed(yaml, 5).unwrap_err();
     // Here another number would change more than the seed.
-    let shared = edited("seed: 1", "seed: &one 1").replace("format: 1", "format: *one");
-    let shared = shared.replacen("format: *one", "", 1) + "\nformat: *one\n";
+    let shared = edited("seed: 1", "seed: &two 2").replace("format: 2", "format: *two");
+    let shared = shared.replacen("format: *two", "", 1) + "\nformat: *two\n";
     let [problem] = &problems(&shared)[..] else {
         panic!("one problem");
     };
@@ -890,13 +877,13 @@ fn hash_ignores_how_the_file_is_written() {
     let rewritten = r#"
         {"stop": {"at": "10000ms"},
          "capture": {"export_keys": true, "interfaces": ["n2", "n1"]},
-         "timeline": [{"do": "register", "phone": "phone-1", "at": "1s"},
-                      {"do": "deregister", "phone": "phone-1", "at": "6000000us"}],
+         "timeline": {"leave": {"do": "deregister", "who": "phone-1", "at": "6000000us"},
+                      "join": {"do": "register", "who": "phone-1", "at": "1s", "fault": false}},
          "phones": {"phone-1": {"gnb": "gnb-1", "supi": "imsi-999700000000001", "subscription": "valid", "authentication": "5g_aka"},
                     "phone-2": {"gnb": "gnb-1", "supi": "imsi-999700000000002"}},
          "gnbs": {"gnb-1": {"tracking_area": "000001", "id": "000001/24"}}, # A comment.
          "network": {"security": {"ciphering": "nea2"}, "slices": ["1"], "plmn": "999-70"},
-         "seed": 7, "format": 1}"#;
+         "seed": 7, "format": 2}"#;
     assert_eq!(hash(&two_phones), hash(rewritten));
 }
 
@@ -929,6 +916,8 @@ fn hash_changes_with_the_meaning() {
         ),
         ("at: 1s", "at: 2s"),
         ("do: deregister", "do: switch_off"),
+        ("do: deregister", "do: deregister\n    fault: true"),
+        ("  leave:", "  exit:"),
         ("[n1, n2]", "[n2]"),
         ("export_keys: true", "export_keys: false"),
         ("capture:", "capture:\n  decrypted_n1: true"),
@@ -945,8 +934,9 @@ fn a_phone_can_ping_with_and_without_a_data_session() {
     let yaml = timeline(&["ping", "register", "open_session", "ping, session: 15"]);
     let scenario = Scenario::parse(&yaml).unwrap();
     let ping = |number| Action::Ping(PduSessionId::new(number).unwrap());
-    assert_eq!(scenario.timeline[0].action, ping(1));
-    assert_eq!(scenario.timeline[3].action, ping(15));
+    let steps = scenario.every_step();
+    assert_eq!(steps[0].action, ping(1));
+    assert_eq!(steps[3].action, ping(15));
 }
 
 #[test]
@@ -1036,10 +1026,10 @@ fn the_defaults_of_a_step_in_the_schema_are_real() {
     assert_eq!(default("session"), 1);
     assert_eq!(default("session_type"), "ipv4");
     assert_eq!(default("dnn"), &Value::Null);
-    assert_eq!(default("count"), 1);
-    assert_eq!(default("every"), "100ms");
-    let steps = actions(&["flood, count: 1, every: 100ms"]);
-    assert_eq!(steps, actions(&["flood"]));
+    assert_eq!(default("chance"), "100%");
+    for key in ["for", "every", "times", "count", "by", "fault"] {
+        assert_eq!(default(key), &Value::Null, "{key}");
+    }
     let steps = actions(&["register", "open_session, session: 1, session_type: ipv4"]);
     assert_eq!(steps, actions(&["register", "open_session"]));
 }
@@ -1049,4 +1039,67 @@ fn the_defaults_of_a_step_in_the_schema_are_real() {
 fn published_schema_is_current() {
     let published = include_str!("../../../../docs/scenario.schema.json");
     assert_eq!(json_schema(), published);
+}
+
+/// A step names only one of them.
+#[test]
+fn rejects_two_things_with_the_same_name() {
+    let group = |name: &str, count: u32| {
+        let group = format!(
+            "groups:\n  {name}: {{first_supi: imsi-999700000001001, gnbs: [gnb-1], \
+             count: {count}}}\ntimeline:"
+        );
+        edited("timeline:", &group)
+    };
+    let gnb = |name: &str| EXAMPLE.replace("gnb-1", name);
+    let part = "is the name of a part of every run";
+    let both = "something else are both called";
+    for (yaml, line, message) in [
+        (gnb("amf"), "id:", part),
+        (gnb("internet"), "id:", part),
+        (gnb("timeline"), "id:", part),
+        (gnb("phone-1"), "id:", both),
+        (EXAMPLE.replace("phone-1", "upf"), "supi:", part),
+        (group("smf", 1), "smf:", part),
+        (group("gnb-1", 1), "gnb-1:", both),
+        (group("phone-1", 1), "phone-1:", both),
+        (group("gnb", 1), "id:", "like a phone in the group gnb"),
+    ] {
+        // Others can follow from it, such as a step for the wrong one.
+        let problems = Scenario::parse(&yaml).expect_err(message);
+        let first = &problems[0];
+        assert!(first.message.contains(message), "{first}");
+        let at = yaml.lines().nth(usize::try_from(first.line).unwrap() - 1);
+        assert!(at.unwrap().trim().starts_with(line), "{first}");
+    }
+    let with_pcf = edited("  slices:", "  pcf: {}\n  slices:").replace("phone-1", "pcf");
+    rejects(&with_pcf, &[("supi:", part)]);
+    // Without a PCF, the name is free.
+    assert!(Scenario::parse(&EXAMPLE.replace("phone-1", "pcf")).is_ok());
+}
+
+#[test]
+fn knows_how_large_a_file_is_before_checking_it() {
+    let size = |yaml: &str| Scenario::size(yaml).expect("a file that can be read");
+    let one = size(EXAMPLE);
+    assert_eq!(
+        (one.phones, one.gnbs, one.faults, one.phone_steps),
+        (1, 1, 0, 2)
+    );
+
+    // Each of the 20 people registers, opens a session and starts its traffic. So do the 4
+    // cameras and the 30 meters.
+    let traffic = include_str!("../../../../scenarios/traffic.yaml");
+    assert_eq!(size(traffic).phone_steps, 54 * 3);
+    let more = "timeline:\n  a: {at: 9s, who: people, do: flood}\n  \
+                b: {at: 9s, who: people-3, do: register}\n  \
+                c: {at: 9s, who: amf, do: restart}\n  \
+                d: {at: 9s, who: {interface: n2}, do: drop}\n  \
+                e: {at: 9s, who: nobody, do: ping}";
+    let more = size(&traffic.replace("timeline:", more));
+    assert_eq!(more.phone_steps, 54 * 3 + 20 + 3 + 1);
+    assert_eq!(more.faults, 2);
+    // Only an answer about a file that makes no sense, but quickly.
+    let huge = traffic.replace("count: 20", "count: 4000000000");
+    assert_eq!(size(&huge).phone_steps, (4_000_000_000 + 34) * 3);
 }

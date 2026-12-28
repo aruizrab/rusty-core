@@ -40,7 +40,7 @@ groups:
 
 timeline:
   start: {at: 1s, who: viewers, do: register}
-  buy:   {at: 50m, who: {of: viewers, contract: until-more}, do: add_data, amount: 1GB}
+  buy:   {at: 50min, who: {of: viewers, contract: until-more}, do: add_data, amount: 1GB}
 
 expect:
   all-there: {who: viewers, is: in_session}
@@ -49,4 +49,4 @@ capture:
   interfaces: [n2, n4]
 
 stop:
-  at: 70m
+  at: 70min
