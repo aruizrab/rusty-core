@@ -6,7 +6,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_dataset::Rows;
@@ -556,23 +556,68 @@ fn a_function_that_restarts_later_knows_the_new_phones() {
     }
 }
 
-/// Also if all that belongs to this moment has happened already.
+/// Nobody follows in which state a phone is that was told something new.
 #[test]
 fn only_phones_that_get_new_steps_may_end_in_any_state() {
     let mut playback = start(PING);
     let mut lines = Lines::new(&playback);
     let expected = |playback: &Playback| {
         let simulation = playback.simulation();
-        let ids = simulation.registered_at_end.iter();
-        ids.map(|id| simulation.names[id].clone())
-            .collect::<Vec<_>>()
+        let names = |ids: &BTreeSet<NodeId>| {
+            let names = ids.iter().map(|id| simulation.names[id].clone());
+            names.collect::<Vec<_>>()
+        };
+        [
+            names(&simulation.registered_at_end),
+            names(&simulation.uncounted_pings),
+            names(&simulation.uncounted_traffic),
+        ]
     };
-    let phone = expected(&playback).pop().unwrap();
+    let at_first = expected(&playback);
+    let phone = "phone-1";
+    assert_eq!(at_first[0], [phone]);
     change(&mut playback, PHONE, &mut lines);
-    assert_eq!(expected(&playback), [&*phone, "late"]);
-    let leave = format!("timeline: {{go: {{at: 0s, who: {phone}, do: deregister}}}}");
-    change(&mut playback, &leave, &mut lines);
-    assert_eq!(expected(&playback), ["late"]);
+    let [registered, pings, traffic] = expected(&playback);
+    assert_eq!(registered, [phone, "late"]);
+    assert_eq!([&pings, &traffic], [&at_first[1], &at_first[2]]);
+    let again = format!("timeline: {{go: {{at: 0s, who: {phone}, do: register}}}}");
+    change(&mut playback, &again, &mut lines);
+    let [registered, pings, traffic] = expected(&playback);
+    assert_eq!(registered, ["late"]);
+    assert_eq!([pings, traffic], [[phone], [phone]]);
+}
+
+/// All phones use the slice, new ones too, and nobody knows when they lose it.
+#[test]
+fn no_phone_has_to_be_there_after_its_slice_went_away() {
+    let mut playback = start(&PING.replace("network:", "network:\n  nssf: {}"));
+    let mut lines = Lines::new(&playback);
+    assert_eq!(playback.simulation().registered_at_end.len(), 1);
+    let outage = "timeline: {away: {at: 4500ms, who: nssf, do: withdraw_slice, slice: \"1\"}}";
+    change(&mut playback, outage, &mut lines);
+    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+    change(&mut playback, PHONE, &mut lines);
+    assert_eq!(playback.simulation().registered_at_end, BTreeSet::new());
+}
+
+/// Only what happens at once has to wait for new phones.
+#[test]
+fn later_steps_begin_before_all_else_of_their_moment() {
+    let mut playback = start(PING);
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 1500, &mut lines);
+    // The first message of the ping arrives at the moment at which the second step begins.
+    let slow = "timeline: {slow: {at: 0s, who: {interface: n3}, do: delay, by: 5ms}}";
+    change(&mut playback, slow, &mut lines);
+    let step = "timeline: {odd: {at: 1505ms, who: udm, do: restart}}";
+    change(&mut playback, step, &mut lines);
+    play_to(&mut playback, 3100, &mut lines);
+    let moment: Vec<_> = lines
+        .json()
+        .filter(|row| row["time_ns"] == 3_005_000_000_u64)
+        .collect();
+    assert!(moment.len() > 3, "{moment:?}");
+    assert_eq!(moment[0]["data"]["step"], "odd");
 }
 
 #[test]
