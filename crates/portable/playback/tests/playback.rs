@@ -356,10 +356,10 @@ fn says_how_an_advance_ended() {
 
 #[test]
 fn names_what_is_wrong_with_a_scenario() {
-    let error = Playback::new("format: 1\n").err().unwrap();
-    assert!(matches!(error, StartError::Scenario(_)), "{error}");
-    let error = Playback::new(&PING.replace("gnb-1", "amf")).err().unwrap();
-    assert!(matches!(error, StartError::Setup(_)), "{error}");
+    for scenario in ["format: 2\n", &PING.replace("gnb-1", "amf")] {
+        let error = Playback::new(scenario).err().unwrap();
+        assert!(matches!(error, StartError::Scenario(_)), "{error}");
+    }
 }
 
 /// The snapshot of a run that has made some steps, as a file.
@@ -395,11 +395,11 @@ fn refuses_files_that_are_not_a_snapshot() {
 #[test]
 fn refuses_another_format_or_version() {
     let mut other = file();
-    other["format"] = 2.into();
+    other["format"] = 1.into();
     // Its content can be anything.
     other["place"] = "elsewhere".into();
     let refused = error(other.to_string().as_bytes());
-    assert!(matches!(refused, RestoreError::Format(2)), "{refused}");
+    assert!(matches!(refused, RestoreError::Format(1)), "{refused}");
 
     let mut other = file();
     other["version"] = "0.0.1".into();
@@ -449,7 +449,7 @@ fn refuses_a_changed_snapshot() {
     }
 
     let mut changed = original;
-    changed["scenario"] = "format: 1".into();
+    changed["scenario"] = "format: 2".into();
     let refused = error(changed.to_string().as_bytes());
     assert!(matches!(refused, RestoreError::Start(_)), "{refused}");
 }

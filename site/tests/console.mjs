@@ -36,7 +36,7 @@ async function visit() {
   try {
     await until("the run did not start", () => button("Play"));
     button("One step on").click();
-    await until("the first step did not happen", () => /sends Register to/.test(now()));
+    await until("the first step did not happen", () => /A step of the scenario begins/.test(now()));
     for (const line of page.querySelectorAll(".line")) {
       const [outer, inner] = [line, line.querySelector(".name")].map((part) => part.getBoundingClientRect());
       if (inner.top < outer.top || inner.bottom > outer.bottom) failures.push(`${line.title} is not on its line of the list`);
@@ -56,6 +56,47 @@ async function visit() {
     press("ArrowLeft");
     await until("the left arrow does nothing in Messages", () => now() !== last);
     button("Both").click();
+
+    // The messages of a line stay open next to another view, and inside of the canvas on every screen.
+    await until("the canvas did not come back", () => page.querySelector("[data-line]"));
+    page.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const opened = () => page.querySelector(".window");
+    await until("a line does not open its messages", () => opened()?.querySelector(".row"));
+    if (!opened().querySelector("footer input")?.checked && !/phone-1/.test(opened().ariaLabel)) {
+      failures.push("a window does not say that it only has the messages of one phone");
+    }
+    // Its list follows what happens now, but not while somebody reads above it.
+    const list = () => opened().querySelector(".rows");
+    await until("the messages of a line do not start at the newest", () => list().scrollTop > 0);
+    list().scrollTop = 0;
+    const seen = now();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    press("ArrowLeft");
+    await until("the left arrow does nothing next to a window", () => now() !== seen);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (list().scrollTop !== 0) failures.push("the messages of a line do not stay where somebody reads");
+    button("Messages").click();
+    await until("the canvas is still there", () => !page.querySelector(".canvas"));
+    button("Both").click();
+    await until("the messages of a line closed next to another view", () => opened()?.querySelector(".row"));
+    for (const key of ["ArrowRight", "ArrowDown"]) {
+      for (let presses = 0; presses < 30; presses++) {
+        opened().querySelector(".title").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    const [canvas, moved] = [page.querySelector(".canvas"), opened()].map((part) => part.getBoundingClientRect());
+    if (moved.right > canvas.right + 1 || moved.bottom > canvas.bottom + 1) failures.push("a window leaves the canvas");
+    if (moved.left < canvas.left + 50) failures.push("the arrow keys do not move a window");
+    // On a phone, the messages, the network and the list keep room next to the details of an event.
+    Object.assign(frame, { width: 412, height: 839 });
+    await until("the messages of a line do not fill the width of a phone", () => opened().getBoundingClientRect().width > 400);
+    for (const [part, least] of [[".window .rows", 150], [".canvas", 150], [".messages .scroll", 100]]) {
+      const height = page.querySelector(part).clientHeight;
+      if (height < least) failures.push(`${part} is only ${height} px high on a phone`);
+    }
+    Object.assign(frame, { width: 1280, height: 800 });
+    await until("the window did not come back", () => opened().getBoundingClientRect().width < 400);
 
     const address = () => frame.contentWindow.location.search;
     if (address() !== "?run=one-ping") failures.push(`the address does not name the open scenario: ${address()}`);

@@ -38,7 +38,7 @@ const FURTHEST: i32 = 100_000;
 const FASTEST: u64 = 138_888;
 
 /// How well phones hear the gNBs, by the model of TR 38.901.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RadioFile {
     /// The kind of place.
@@ -65,7 +65,7 @@ pub(super) struct RadioFile {
 /// A phone with a connection moves to another gNB once it hears that one better than its own by
 /// more than `offset` and `hysteresis` together, for the `time_to_trigger` (event A3 of
 /// TS 38.331 §5.5.4.4).
-#[derive(Default, Deserialize, JsonSchema)]
+#[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Handover")]
 struct HandoverFile {
@@ -128,7 +128,7 @@ impl PositionFile {
 }
 
 /// How the phones of a group move.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MobilityFile {
     /// How they choose where to go.

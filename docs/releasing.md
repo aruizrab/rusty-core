@@ -28,14 +28,19 @@ tap **Run workflow**, keep the branch `main`, and tap the green button. After ab
 It has the newest commit of `main`, whose CI must have passed. The workflow finds the
 version and the number. If the candidate has a bug, fix it on `main` and start the next one.
 
-The tag names a commit beside `main` that changes only the version and the changelog. So
+The tag names a commit beside `main` that changes only the version, the changelog and the
+[skill for AI agents](ai-agents.md), which is made from the documentation. So
 the program knows its version, and `main` keeps the changelog for the official release.
 
 ## Official release
 
 After each merge, once CI has passed on `main`, the workflow updates the
 [release pull request](https://github.com/aruizrab/rusty-core/pulls?q=is%3Aopen+head%3Aautomation%2Frelease).
-It holds the next version and its changelog.
+It holds the next version, its changelog and the [skill](ai-agents.md) for it. The readme, the
+quick start, [container.md](container.md) and the landing page get the version too, so that `main` always shows how to try
+the newest release and links to the quick start that fits it.
+From the merge until the release is published, the quick start names a file that is not there yet. The
+[install script](install.md) asks for the newest release, so it goes on installing the one before.
 
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
@@ -107,7 +112,7 @@ The maintainer sets these once under
 
 | File | What it is |
 |---|---|
-| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library, musl and mimalloc in it, the changelog and scenarios |
+| `rusty-core-<tag>-<target>.tar.gz` | The static Linux binary, our license, those of the crates, Rust's standard library, musl and mimalloc in it, the changelog, scenarios and the [skill for AI agents](ai-agents.md) |
 | `rusty-core-<tag>-<target>.cdx.json` | The SBOM of that binary, in CycloneDX |
 | `SHA256SUMS` | The checksums of these files |
 | `rusty-core-<tag>.sigstore.json` | The signed provenance of all of them, for tools that do not ask GitHub |

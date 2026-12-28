@@ -55,7 +55,7 @@ gnbs:
 
 timeline:
   # Half of what the file says, for ten minutes.
-  digger: {at: 5m, for: 10m, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%"}
+  digger: {at: 5min, for: 10min, who: {interface: n3, from: upf, to: village}, do: change_limits, rate: "50%"}
 ```
 
 - **Each number can be there alone.** What is absent has no limit and takes no time. So `links: {n2: {delay: 5ms}}` is
@@ -288,6 +288,7 @@ hold, it is the newest of them. What follows from them has it too, by its causes
 
 - **This is the one exception to labels that [come from causes alone](0020-one-timeline.md#what-the-recording-says).**
   The cause of such a row stays the message, because a row has one cause, and a message has many limits on its way.
+  The rows for the rates of [contracts](0023-contracts.md#who-enforces-a-rate) work in the same way.
 - **A message that only waits gets no label from this.** Its `received` row names the limit and the steps.
 - **A refusal gets none either.** It names the limit, and the row `Full` of the limit has the label.
 - **After `Undone`, new rows get no such label**, also if the queue is still full from before.

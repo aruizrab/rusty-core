@@ -57,8 +57,17 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
     let json = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let started = Snapshot::from_json(&json).and_then(Restoring::start);
-    let (playback, restoring) = started.map_err(|error| format!("{}: {error}", path.display()))?;
+    let explain = |error| format!("{}: {error}", path.display());
+    let snapshot = Snapshot::from_json(&json).map_err(explain)?;
+    // A recorder learns at the start which nodes there are, and a dataset has one scenario.
+    if !snapshot.actions().is_empty() {
+        return Err(format!(
+            "{}: something was added to this run while it was running, which only `serve` can \
+             restore",
+            path.display()
+        ));
+    }
+    let (playback, restoring) = Restoring::start(snapshot).map_err(explain)?;
     let origin = Origin::Snapshot {
         playback,
         restoring,
@@ -131,7 +140,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
         let simulation = playback.simulation();
         (simulation.names.clone(), simulation.addresses.clone())
     };
-    let faults = playback.simulation().faults.clone();
+    let steps = playback.simulation().steps.clone();
     let cannot_record = |error: io::Error| {
         let directory = directory.unwrap_or(path);
         format!("cannot record in {}: {error}", directory.display())
@@ -159,7 +168,7 @@ fn session(path: &Path, origin: Origin, directory: Option<&Path>) -> Result<(), 
     let out = BufWriter::new(io::stdout().lock());
     let mut session = Session {
         playback,
-        printer: Printer::new(&names, &faults, out),
+        printer: Printer::new(&names, &steps, out),
         recording,
         directory,
         input: lines(),

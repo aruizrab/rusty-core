@@ -30,7 +30,8 @@
     <p class="line">A 3GPP 5G core, built in Rust for R&amp;D and machine learning.</p>
     <p id="proof" role="status">It runs in this page too.</p>
     <p class="actions">
-      <a class="button main" id="try" href="#live">Try it in your browser</a>
+      <a class="button main" id="console" href="console/?run=moving-phones">Try it in your browser</a>
+      <a class="button" id="try" href="#live">Play it below</a>
       <a class="button" href="https://github.com/aruizrab/rusty-core">Source on GitHub</a>
     </p>
   </div>
@@ -153,13 +154,14 @@
         <li>Phones that move, with handovers over Xn and N2</li>
         <li>Slices and policies that change during a run</li>
         <li>Faults and phones that misbehave</li>
+        <li>A <a href="console/">web console</a> for recorded runs, and for a core in your browser</li>
         <li>Outside simulators, whose phones can reach real networks</li>
       </ul>
     </div>
     <div class="later">
       <h3>Planned, not there yet</h3>
       <ul>
-        <li>A web console for saved and live runs</li>
+        <li>The web console for a core on your machine or in a cluster</li>
         <li>AI agents that operate the core</li>
         <li>One container for each function, on Kubernetes</li>
       </ul>
@@ -174,13 +176,14 @@
 <section id="own" aria-labelledby="own-title">
   <div class="words">
     <h2 id="own-title">Light your own</h2>
-    <p>One command starts the core, the gNBs and the phones. You need Git, <a href="https://rustup.rs">rustup</a> and a C linker.</p>
-    <pre tabindex="0" aria-label="Commands"><code id="commands">git clone https://github.com/aruizrab/rusty-core.git
-cd rusty-core
-cargo run -- sim scenarios/one-ping.yaml runs/first</code></pre>
+    <p>One command starts the core, the gNBs and the phones. You need Linux on x86-64 or ARM64.</p>
+    <pre tabindex="0" aria-label="Commands"><code id="commands">curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh
+export PATH="$PATH:$HOME/.local/bin"
+cp -r ~/.local/share/rusty-core/current/scenarios .
+rusty-core sim scenarios/one-ping.yaml runs/first</code></pre>
     <p class="actions">
       <button id="copy" type="button">Copy the commands</button>
-      <a class="button" href="https://github.com/aruizrab/rusty-core/blob/main/docs/quick-start.md">Read the quick start</a>
+      <a class="button" href="https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md">Read the quick start</a>
     </p>
   </div>
   <div class="window"></div>

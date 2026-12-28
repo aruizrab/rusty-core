@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer};
 use serde_saphyr::Spanned;
 
 use crate::file::{
-    self, FORMAT, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update,
-    check_slices, check_tables, other_than_usual, present, table_formats, word,
+    self, MIN_MEASURE_EVERY, Problems, TablesFile, Time, Word, check_periodic_update, check_slices,
+    check_tables, other_than_usual, present, table_formats, word,
 };
 use crate::{Ciphering, Interface, MEASURE_EVERY, Problem, TableFormat};
 
@@ -265,7 +265,7 @@ impl Configuration {
             problems.repeats(
                 each.map(|address| (address.referenced, address.value.to_canonical()))
                     .collect(),
-                |address, line| format!("the address {address} is already on line {line}"),
+                |address, place| format!("the address {address} is already {place}"),
             );
         }
         if let Some(address) = &file.n3.address {
@@ -285,7 +285,7 @@ impl Configuration {
                 .clone()
                 .map(|interface| (interface.referenced, interface.value.0))
                 .collect(),
-            |_, line| format!("this interface is already on line {line}"),
+            |_, place| format!("this interface is already {place}"),
         );
         for interface in interfaces {
             if interface.value.0 == Interface::N1 {
@@ -315,6 +315,9 @@ impl Configuration {
         Ok(file.into_configuration())
     }
 }
+
+/// The version of the format of these files, which is not the one of scenarios.
+const FORMAT: u32 = 1;
 
 /// Reports a version of the file format that this program does not know.
 pub(crate) fn check_format(format: &Spanned<u32>, problems: &mut Problems) {
@@ -348,7 +351,7 @@ fn check_gnbs(gnbs: &Spanned<Vec<GnbFile>>, core: Ipv4Addr, problems: &mut Probl
     let ids = gnbs.value.iter();
     problems.repeats(
         ids.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
-        |id, line| format!("gNB {id} is already on line {line}"),
+        |id, place| format!("gNB {id} is already {place}"),
     );
     for gnb in &gnbs.value {
         for address in &gnb.addresses.value {

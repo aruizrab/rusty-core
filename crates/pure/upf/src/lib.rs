@@ -103,9 +103,9 @@ pub struct Config {
     /// its gNB waits up to a second, but only a few packets, so this is only for where strangers can
     /// be.
     pub checks_senders: bool,
-    /// The data networks that it is connected to, by the name that rules use. A rule
-    /// that names none means the only one, and sends nothing if there are several.
-    pub data_networks: BTreeMap<NodeId, NetworkInstance>,
+    /// What it reaches on N6. A rule that names no data network means the only one, and sends
+    /// nothing if there are several.
+    pub data_networks: BTreeMap<NodeId, DataNetwork>,
     /// How long after its start it does not tell gNBs that they use a tunnel that does
     /// not exist. This gives SMFs time to set up sessions again after a restart
     /// (TS 23.527 §4.3.2).
@@ -113,6 +113,23 @@ pub struct Config {
     /// The date at the start of the run. Peers notice a restart if it happens at least a
     /// second after the last start.
     pub epoch: Timestamp,
+}
+
+/// A data network that the UPF is connected to, or a part of it with hosts of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataNetwork {
+    /// The name that rules use. The parts of one network have the same.
+    pub name: NetworkInstance,
+    /// The hosts that are there. If absent, all that are in no other part.
+    pub hosts: Option<BTreeSet<Ipv4Addr>>,
+}
+
+impl DataNetwork {
+    /// All of the network with this name.
+    #[must_use]
+    pub const fn whole(name: NetworkInstance) -> Self {
+        Self { name, hosts: None }
+    }
 }
 
 /// How the UPF finds the gNB at an address on N3.

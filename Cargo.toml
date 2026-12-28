@@ -4,7 +4,7 @@ members = ["crates/pure/*", "crates/portable/*", "crates/native/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -36,8 +36,9 @@ opt-level = 1
 lto = "fat"
 codegen-units = 1
 
-# For pages, which have to download the core. What works on each message or phone is built for speed
-# as in `release`, and the rest for size. scripts/check-browser.sh measures both.
+# For pages, which have to download the core. What takes most of the time of a run is built for speed
+# as in `release`, and the rest for size. The codec libraries and the AUSF, UDM and PCF are not in the
+# list, because runs were no faster with them. scripts/check-browser.sh measures size and speed.
 [profile.browser]
 inherits = "release"
 opt-level = "s"

@@ -27,7 +27,7 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
-use rusty_core_types::{Dnn, PduSessionId, Plmn, SmallMap, Snssai, Supi};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, SmallMap, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -47,7 +47,8 @@ pub(crate) struct DataSessions {
     /// The latest context for each session of a phone. A phone without any has no entry.
     by_phone: BTreeMap<Supi, SmallMap<PduSessionId, SmContextRef>>,
     user_planes: BTreeMap<Seid, UserPlane>,
-    pools: BTreeMap<Snssai, BTreeMap<Dnn, Pool>>,
+    /// For each UPF, the addresses that its phones have.
+    pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
     /// Requests to AMFs to call phones for which packets wait.
@@ -67,6 +68,8 @@ struct DataSession {
     /// As the configuration writes it.
     dnn: Dnn,
     plmn: Plmn,
+    /// The gNB that the phone used when it asked, as far as the AMF said that.
+    gnb: Option<GnbId>,
     /// The request of the phone that all this answers.
     transaction: Transaction,
     stage: Stage,
@@ -280,8 +283,9 @@ impl DataSessions {
     }
 
     fn give_back(&mut self, slice: Snssai, dnn: &Dnn, address: Ipv4Addr) {
-        let pool = self.pools.get_mut(&slice).and_then(|of| of.get_mut(dnn));
-        if let Some(pool) = pool {
+        let pools = self.pools.get_mut(&slice).and_then(|of| of.get_mut(dnn));
+        // The UPFs have different addresses, so it is in use in one of the pools at most.
+        for pool in pools.into_iter().flat_map(BTreeMap::values_mut) {
             pool.give_back(address);
         }
     }

@@ -114,6 +114,7 @@ fn a_first_call_says_what_the_core_can_do() {
         Capability::Play,
         Capability::Fork,
         Capability::Save,
+        Capability::Change,
     ];
     assert_eq!(capabilities, expected);
     assert_eq!(hello.limits.unwrap().runs, Limits::default().runs);
@@ -387,9 +388,10 @@ fn what_cannot_run_is_refused_and_leaves_nothing_behind() {
         ..Limits::default()
     };
     let mut control = Control::new(limits);
-    let error = create(&mut control, "format: 1\nseed: x\n").unwrap_err();
+    let error = create(&mut control, "format: 2\nseed: x\n").unwrap_err();
     assert_eq!(error.code, Code::InvalidArgument);
     assert!(error.message.contains("\n2:7: "), "{error}");
+    assert!(!error.message.contains(" more"), "that is all: {error}");
     let taken = PING.replace("gnb-1", "amf");
     assert_eq!(
         code(create(&mut control, &taken)),
@@ -431,11 +433,11 @@ fn moving(gnbs: usize, mobility: &str, more: &str) -> String {
         )
     });
     format!(
-        "format: 1\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
-         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\ntimeline: []\n\
+        "format: 2\nseed: 1\nnetwork: {{plmn: 999-70, slices: ['1']}}\n\
+         radio: {{environment: urban_macro}}\ngnbs:\n{}phones: {{}}\n\
          capture: {{interfaces: []}}\nstop: {{at: 1h}}\ngroups:\n  walkers:\n    count: 100\n    \
          first_supi: imsi-999700000000001\n    gnbs: [{}]\n    \
-         arrival: {{start: 0s, pattern: together}}\n    mobility: {{{mobility}}}\n{more}",
+         mobility: {{{mobility}}}\ntimeline:\n  start: {{at: 0s, who: walkers, do: register}}\n{more}",
         lines.collect::<String>(),
         names.join(", ")
     )
@@ -461,8 +463,8 @@ fn nothing_in_a_scenario_is_without_a_limit() {
     };
     let faults = |count: usize| {
         let faults =
-            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, node: amf}}\n"));
-        format!("faults:\n{}", faults.collect::<String>())
+            (0..count).map(|number| format!("  f{number}: {{at: 1s, do: restart, who: amf}}\n"));
+        faults.collect::<String>()
     };
     let mut control = Control::new(limits);
     create(&mut control, &moving(3, &path(4), &faults(2))).unwrap();
@@ -479,7 +481,7 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         ),
         (
             moving(3, &path(4), "").replace("{x: 3, y: 0}", "{x: 3, y: 0}, xn: [g0, g1, g0]"),
-            "6 gNBs in lists, and the limit is 5",
+            "6 entries in the lists of gNBs, groups and UPFs, and the limit is 5",
         ),
         // It turns every few milliseconds.
         (
@@ -492,8 +494,29 @@ fn nothing_in_a_scenario_is_without_a_limit() {
         assert!(error.message.contains(problem), "{error}");
     }
 
+    // A step of a group counts once for each phone.
+    let phone_steps = 20;
+    let limits = Limits {
+        phone_steps,
+        ..Limits::default()
+    };
+    let group = |count: u32| {
+        let group = format!(
+            "groups:\n  a: {{count: {count}, first_supi: imsi-999700000000901, gnbs: [gnb-1]}}\n"
+        );
+        let steps = "timeline:\n  a: {at: 1s, who: a, do: register}\n";
+        PING.replace("timeline:\n", &format!("{group}{steps}"))
+    };
+    let mut other = Control::new(limits);
+    create(&mut other, &group(16)).unwrap();
+    let error = create(&mut other, &group(17)).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted, "{error}");
+    let problem = "21 steps of phones, and the limit is 20";
+    assert!(error.message.contains(problem), "{error}");
+
     // Also what is wrong in it does not get longer and longer.
-    let steps = "  - {at: 0s, phone: x, do: ping}\n".repeat(150);
+    let steps = (0..150).map(|number| format!("  s{number}: {{at: 0s, who: x, do: ping}}\n"));
+    let steps = steps.collect::<String>();
     let wrong = PING.replace("timeline:\n", &format!("timeline:\n{steps}"));
     let error = create(&mut control, &wrong).unwrap_err();
     assert_eq!(error.message.lines().count(), 52, "{error}");
@@ -523,9 +546,11 @@ fn errors_are_short_and_say_what_is_wrong() {
 /// Every message on N2 becomes several, and so do all that they lead to.
 fn flood() -> String {
     let faults = (0..5).map(|number| {
-        format!("  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, interface: n2}}\n")
+        format!(
+            "  f{number}: {{at: 0s, for: 1h, do: duplicate, by: 1us, who: {{interface: n2}}}}\n"
+        )
     });
-    format!("{PING}faults:\n{}", faults.collect::<String>())
+    format!("{PING}{}", faults.collect::<String>())
 }
 
 #[test]
@@ -625,6 +650,25 @@ fn as_much_as_the_limit_may_be_under_way() {
     assert!(limit > 1, "no limit was too low");
 }
 
+/// A file from elsewhere can lead there too.
+#[test]
+fn restoring_a_run_with_too_much_under_way_fails() {
+    let mut control = Control::default();
+    create(&mut control, PING).unwrap();
+    play(&mut control, "run-1", None, Some(SECOND)).unwrap();
+    advance(&mut control, 1000);
+    let snapshot = save(&mut control, "run-1").unwrap();
+    let mut control = Control::new(Limits {
+        waiting: 1,
+        ..Limits::default()
+    });
+    restore(&mut control, snapshot).unwrap();
+    advance(&mut control, 1000);
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!(run.state(), RunState::Failed);
+    assert!(run.problem.contains("the limit is 1"), "{}", run.problem);
+}
+
 /// One input can lead to thousands of packets, so the number of inputs alone says little.
 #[test]
 fn a_burst_of_packets_does_not_keep_anybody_waiting() {
@@ -632,9 +676,9 @@ fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
     let groups = format!(
         "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
-         arrival: {{start: 0s, pattern: together}}, open_session_after: 100ms, {traffic}}}\n"
+         open_session_after: 100ms, {traffic}}}\ntimeline:\n  a: {{at: 0s, who: a, do: register}}\n"
     );
-    create(&mut control, &format!("{PING}{groups}")).unwrap();
+    create(&mut control, &PING.replace("timeline:\n", &groups)).unwrap();
     play(&mut control, "run-1", None, Some(2 * SECOND)).unwrap();
     let (mut most, mut steps) = (0, 0);
     let mut before = get(&mut control, "run-1").unwrap();
@@ -953,7 +997,7 @@ fn nodes_show_their_state_page_by_page() {
     let all = list(&mut control, &request).unwrap();
     assert_eq!(all.next_page_token, "");
     let nodes: BTreeMap<_, _> = all.nodes.iter().map(|it| (&*it.name, it)).collect();
-    assert_eq!(nodes.len(), 9, "{nodes:?}");
+    assert_eq!(nodes.len(), 8, "{nodes:?}");
     let amf = AmfState {
         registered_phones: 1,
         connected_phones: 1,
@@ -1082,7 +1126,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 13);
+    assert_eq!(methods.len(), 14);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());
@@ -1227,6 +1271,7 @@ fn forks_and_restored_runs_have_the_same_events() {
         step(&mut control, run, None),
         fork(&mut control, run),
         save(&mut control, run).map(|_| Run::default()),
+        change(&mut control, run, CHANGE).map(|_| Run::default()),
         call(
             &mut control,
             "Pause",
@@ -1323,4 +1368,356 @@ fn a_snapshot_that_does_not_fit_is_refused_or_fails() {
         code(restore(&mut control, snapshot)),
         Code::ResourceExhausted
     );
+}
+
+fn change(control: &mut Control, run: &str, change: &str) -> Result<ChangeRunResponse, Error> {
+    let (run, change) = (run.to_owned(), change.to_owned());
+    call(control, "ChangeRun", &ChangeRunRequest { run, change })
+}
+
+const CHANGE: &str = "
+phones:
+  late: {supi: imsi-999700000000901, gnb: gnb-1}
+timeline:
+  begin: {at: 1ms, who: late, do: register}
+  slow: {at: 0s, do: delay, by: 1ms, who: {interface: n2}}
+";
+
+/// What was added is in the events, with its name, and happens again after the run was saved,
+/// although the run played while it was added.
+#[test]
+fn what_is_added_to_a_run_is_repeated_when_it_is_restored() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    play(&mut control, &run, None, None).unwrap();
+    control.advance(Duration::ZERO, 50);
+    let answer = change(&mut control, &run, CHANGE).unwrap();
+    let shown = answer.run.unwrap();
+    assert_eq!((&*shown.run, shown.state()), (&*run, RunState::Playing));
+    assert_eq!((shown.phones, shown.changes), (2, 1));
+    control.advance(Duration::ZERO, 20);
+    let more = "timeline: {crash: {at: 5ms, do: restart, who: amf}}";
+    let second = change(&mut control, &run, more).unwrap();
+    let before = save(&mut control, &run).unwrap();
+    advance(&mut control, 1000);
+    assert_eq!(get(&mut control, &run).unwrap().state(), RunState::Ended);
+
+    let all_events = events(&control, &all(&run));
+    let event = |id: u64| all_events.iter().find(|event| event.id == id).unwrap();
+    let added = event(answer.event);
+    assert_eq!((&*added.node, &*added.kind), ("timeline", "reported"));
+    let data: Value = serde_json::from_str(added.data()).unwrap();
+    assert_eq!(
+        data,
+        json!({"phones": ["late"], "steps": ["begin", "slow"]})
+    );
+    let fault = |name: &str| {
+        let mut faults = all_events.iter().filter(|event| event.kind == "fault");
+        faults.find(|event| event.data().contains(name)).unwrap()
+    };
+    let began = event(fault("crash").cause.unwrap());
+    assert_eq!((began.name(), began.cause), ("Began", Some(second.event)));
+    fault("slow");
+    let late = all_events.iter().filter(|event| event.node == "late");
+    let late: Vec<_> = late.map(Event::name).collect();
+    assert!(late.contains(&"NetworkAuthenticated"), "{late:?}");
+
+    for snapshot in [before, save(&mut control, &run).unwrap()] {
+        let restored = restore(&mut control, snapshot).unwrap().run;
+        advance(&mut control, 7);
+        let shown = get(&mut control, &restored).unwrap();
+        assert_eq!(shown.changes, 2);
+        if shown.state() != RunState::Ended {
+            play(&mut control, &restored, None, None).unwrap();
+            advance(&mut control, 1000);
+        }
+        assert_eq!(events(&control, &all(&restored)), all_events);
+    }
+}
+
+#[test]
+fn a_fork_can_change_without_the_original() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    play(&mut control, &run, None, Some(SECOND / 2)).unwrap();
+    advance(&mut control, 1000);
+    let forked = fork(&mut control, &run).unwrap().run;
+    change(&mut control, &forked, CHANGE).unwrap();
+    for run in [&run, &forked] {
+        play(&mut control, run, None, None).unwrap();
+    }
+    advance(&mut control, 1000);
+    let [original, changed] = [run, forked].map(|run| get(&mut control, &run).unwrap());
+    assert_eq!((original.phones, original.changes), (1, 0));
+    assert_eq!((changed.phones, changed.changes), (2, 1));
+    assert_eq!(changed.registered_phones, 2);
+}
+
+#[test]
+fn changes_have_limits_too() {
+    let limits = Limits {
+        phones: 2,
+        changes: 2,
+        faults: 1,
+        points: 2,
+        listed_gnbs: 1,
+        scenario_octets: PING.len() + 2 * CHANGE.len(),
+        ..Limits::default()
+    };
+    let mut control = Control::new(limits);
+    let run = create(&mut control, PING).unwrap().run;
+    let refused = |control: &mut Control, text: &str, expected: Code, message: &str| {
+        let before = save(control, &run).unwrap();
+        let error = change(control, &run, text).unwrap_err();
+        assert_eq!(error.code, expected);
+        assert!(error.message.contains(message), "{}", error.message);
+        assert_eq!(save(control, &run).unwrap(), before);
+    };
+    let group = |count: u32| {
+        format!(
+            "groups: {{g: {{count: {count}, first_supi: imsi-999700000001000, gnbs: [gnb-1]}}}}"
+        )
+    };
+    let too_much = Code::ResourceExhausted;
+    refused(
+        &mut control,
+        &group(2),
+        too_much,
+        "would have 3 phones, and the limit is 2",
+    );
+    refused(
+        &mut control,
+        &"#".repeat(3 * CHANGE.len()),
+        too_much,
+        "octets",
+    );
+    refused(
+        &mut control,
+        "phones: 3",
+        Code::InvalidArgument,
+        "added to the run:\n1:9: ",
+    );
+    refused(
+        &mut control,
+        "stop: {at: 1h}",
+        Code::InvalidArgument,
+        "unknown field `stop`",
+    );
+    let one_more =
+        "timeline: {a: {at: 0s, do: restart, who: amf}, b: {at: 0s, do: restart, who: smf}}";
+    refused(&mut control, one_more, too_much, "would have 2 faults");
+    let moving = |mobility: &str| {
+        let mobility = format!("mobility: {{speed: 500km/h, {mobility}}}, gnbs");
+        group(1).replace("gnbs", &mobility)
+    };
+    refused(
+        &mut control,
+        &moving("model: path, points: [{x: 0, y: 0}, {x: 9, y: 0}, {x: 0, y: 0}]"),
+        too_much,
+        "3 points on a path",
+    );
+    refused(
+        &mut control,
+        &group(1).replace("[gnb-1]", "[gnb-1, gnb-2]"),
+        too_much,
+        "would have 2 entries in the lists of gNBs, groups and UPFs",
+    );
+    // The run is short, so even this phone does not turn often enough in it.
+    refused(
+        &mut control,
+        &moving("model: random_waypoint, area: {from: {x: 0, y: 0}, to: {x: 1, y: 0}}"),
+        Code::InvalidArgument,
+        "`mobility` needs the section `radio`",
+    );
+    change(&mut control, &run, CHANGE).unwrap();
+    let step = "timeline: {go: {at: 0s, who: late, do: register}}";
+    // What was added counts, also in a fork.
+    let forked = fork(&mut control, &run).unwrap().run;
+    let crash = "timeline: {crash: {at: 0s, do: restart, who: amf}}".to_owned();
+    for run in [&run, &forked] {
+        for (more, problem) in [(&group(1), "3 phones"), (&crash, "2 faults")] {
+            let error = change(&mut control, run, more).unwrap_err();
+            assert_eq!(error.code, too_much);
+            assert!(error.message.contains(problem), "{error}");
+        }
+    }
+    change(&mut control, &run, step).unwrap();
+    refused(&mut control, step, too_much, "more than 2 changes");
+
+    play(&mut control, &run, None, None).unwrap();
+    advance(&mut control, 1000);
+    let late = change(&mut control, &run, step);
+    assert_eq!(code(late), too_much);
+}
+
+#[test]
+fn what_is_added_cannot_turn_without_end() {
+    let mut control = Control::default();
+    let area = |edge: u32| {
+        format!(
+            "model: random_waypoint, speed: 500km/h, \
+             area: {{from: {{x: 0, y: 0}}, to: {{x: {edge}, y: 0}}}}"
+        )
+    };
+    let run = create(&mut control, &moving(1, &area(100_000), ""))
+        .unwrap()
+        .run;
+    let group = format!(
+        "groups: {{more: {{count: 1, first_supi: imsi-999700000001000, gnbs: [g0], \
+         mobility: {{{}}}}}}}",
+        area(1)
+    );
+    let error = change(&mut control, &run, &group).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted);
+    assert!(error.message.contains("turns on the way"), "{error}");
+}
+
+#[test]
+fn a_scenario_and_its_changes_can_be_as_long_as_the_limit() {
+    let add = |scenario_octets| {
+        let mut control = Control::new(Limits {
+            scenario_octets,
+            ..Limits::default()
+        });
+        let run = create(&mut control, PING).unwrap().run;
+        change(&mut control, &run, CHANGE)
+    };
+    let both = PING.len() + CHANGE.len();
+    assert!(add(both).is_ok());
+    // The scenario alone still fits.
+    for limit in [PING.len(), both - 1] {
+        assert_eq!(code(add(limit)), Code::ResourceExhausted);
+    }
+}
+
+/// To repeat a change can take long, so nobody waits for more than one.
+#[test]
+fn a_turn_repeats_one_change_at_most() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    for time in ["1s", "2s", "3s"] {
+        let step = format!("timeline: {{after-{time}: {{at: {time}, who: phone-1, do: ping}}}}");
+        change(&mut control, &run, &step).unwrap();
+    }
+    let snapshot = save(&mut control, &run).unwrap();
+    let restored = restore(&mut control, snapshot).unwrap().run;
+    for changes in 1..=3 {
+        control.advance(Duration::ZERO, 1000);
+        let shown = get(&mut control, &restored).unwrap();
+        assert_eq!(
+            (shown.state(), shown.changes),
+            (RunState::Restoring, changes)
+        );
+    }
+    advance(&mut control, 1000);
+    assert_eq!(
+        get(&mut control, &restored).unwrap().state(),
+        RunState::Paused
+    );
+}
+
+/// Whoever restores a file did not write its changes, so the error says which one is wrong.
+#[test]
+fn a_damaged_change_in_a_snapshot_is_named() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    change(&mut control, &run, CHANGE).unwrap();
+    let step = "timeline: {go: {at: 0s, who: late, do: register}}";
+    change(&mut control, &run, step).unwrap();
+    let snapshot = save(&mut control, &run).unwrap();
+    let damaged = snapshot.replace("timeline: {go: {at: 0s", "timelin: {go: {at: 0s");
+    assert_ne!(damaged, snapshot);
+    let error = restore(&mut control, damaged).unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(
+        error.message.starts_with("change 2 in the snapshot: "),
+        "{error}"
+    );
+}
+
+/// A copy is short, but it can have as many phones and lists as its group.
+#[test]
+fn copies_have_the_same_limits() {
+    let group = "groups: {g: {count: 3, first_supi: imsi-999700000001000, gnbs: [gnb-1]}}";
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    change(&mut control, &run, group).unwrap();
+    let before = save(&mut control, &run).unwrap();
+    let copy = "copies: {h: {of: g, count: 4}}";
+    change(&mut control, &run, copy).unwrap();
+    let snapshot = save(&mut control, &run).unwrap();
+    let limits = Limits::default();
+    for (strict, problem) in [
+        (
+            Limits {
+                phones: 7,
+                ..limits
+            },
+            "would have 8 phones, and the limit is 7",
+        ),
+        (
+            Limits {
+                listed_gnbs: 1,
+                ..limits
+            },
+            "would have 2 entries in the lists of gNBs, groups and UPFs",
+        ),
+    ] {
+        let mut control = Control::new(strict);
+        let error = restore(&mut control, snapshot.clone()).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains(problem), "{error}");
+
+        let run = restore(&mut control, before.clone()).unwrap().run;
+        advance(&mut control, 1000);
+        let error = change(&mut control, &run, copy).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains(problem), "{error}");
+    }
+    let run = restore(&mut control, snapshot).unwrap().run;
+    advance(&mut control, 1000);
+    // The copy of a group that is not there says so.
+    let error = change(&mut control, &run, "copies: {i: {of: x, count: 1}}").unwrap_err();
+    assert_eq!(error.code, Code::InvalidArgument);
+    assert!(error.message.contains("no group named x"), "{error}");
+}
+
+/// A snapshot from elsewhere cannot go beyond the limits of changes either.
+#[test]
+fn restoring_changes_has_the_same_limits() {
+    let mut control = Control::default();
+    let run = create(&mut control, PING).unwrap().run;
+    change(&mut control, &run, CHANGE).unwrap();
+    let step = "timeline: {go: {at: 0s, who: late, do: register}}";
+    change(&mut control, &run, step).unwrap();
+    let snapshot = save(&mut control, &run).unwrap();
+    let limits = Limits::default();
+    for (strict, problem) in [
+        (
+            Limits {
+                phones: 1,
+                ..limits
+            },
+            "would have 2 phones, and the limit is 1",
+        ),
+        (
+            Limits {
+                changes: 1,
+                ..limits
+            },
+            "more than 1 changes",
+        ),
+        (
+            Limits {
+                scenario_octets: PING.len() + CHANGE.len(),
+                ..limits
+            },
+            "octets",
+        ),
+    ] {
+        let mut control = Control::new(strict);
+        let error = restore(&mut control, snapshot.clone()).unwrap_err();
+        assert_eq!(error.code, Code::ResourceExhausted);
+        assert!(error.message.contains(problem), "{error}");
+    }
 }

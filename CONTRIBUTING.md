@@ -18,6 +18,19 @@ an approach in an issue before writing a large change.
 7. It is squash-merged under the [merging rules](GOVERNANCE.md#merging). Nobody
    pushes to `main` directly.
 
+## Build and run
+
+You need Git, [rustup](https://rustup.rs) and a C linker, such as the one in `build-essential` on Ubuntu. Rustup
+installs the right version of Rust on first use. With that, the first build takes a minute or more and about 3 GB.
+
+```sh
+git clone https://github.com/aruizrab/rusty-core.git
+cd rusty-core
+cargo run -- sim scenarios/one-ping.yaml runs/first
+```
+
+In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo run --release --` for large runs.
+
 ## What a change needs
 
 - **One purpose.** Split unrelated changes.
@@ -69,6 +82,7 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.
@@ -81,6 +95,7 @@ scripts/check-tables.sh       # The same. Needs Python with duckdb.
 scripts/check-metrics.sh      # The same. Needs promtool, which is part of Prometheus.
 scripts/check-dataset.sh      # The same. Needs tshark, jq, promtool and Python with duckdb.
 scripts/check-quick-start.sh  # The same. Needs tshark and the client of DuckDB.
+scripts/check-skill.sh        # After changing user documentation or the skill. Needs Python with duckdb.
 scripts/fuzz.sh               # After changing the codec, SCTP, the AMF or the UPF. Needs cargo-fuzz. See docs/fuzzing.md.
 scripts/check-sctp.sh         # After changing SCTP or `run`. Needs Ubuntu, QEMU and what the script lists.
 scripts/build-release-image.sh # After changing the Dockerfile or the script. Needs Docker, skopeo and archives of a release.
