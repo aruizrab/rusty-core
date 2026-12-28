@@ -137,18 +137,30 @@ fn calls() -> BTreeSet<String> {
     names
 }
 
-/// Adds the program files below a directory, without tests and what other programs make.
+/// Adds the program files below a directory, without tests, documentation, what other programs
+/// make, and the scripts that only build and check this repository.
 fn add_sources(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
         if path.is_dir() {
-            if !["dist", "generated", "node_modules", "target", "tests"].contains(&name) {
+            let others = [
+                "dist",
+                "docs",
+                "generated",
+                "node_modules",
+                "scripts",
+                "target",
+                "tests",
+            ];
+            if !name.starts_with('.') && !others.contains(&name) {
                 add_sources(&path, files);
             }
-        } else if ["rs", "js", "mjs", "ts", "tsx"]
-            .iter()
-            .any(|it| name.ends_with(&format!(".{it}")))
+        } else if [
+            "cjs", "go", "html", "js", "jsx", "mjs", "py", "rs", "sh", "ts", "tsx",
+        ]
+        .iter()
+        .any(|it| name.ends_with(&format!(".{it}")))
             && !name.contains(".test.")
         {
             files.push(path);
@@ -159,9 +171,7 @@ fn add_sources(directory: &Path, files: &mut Vec<PathBuf>) {
 #[test]
 fn whoever_reaches_a_core_is_in_the_list() {
     let mut files = Vec::new();
-    for directory in ["crates", "console", "site"] {
-        add_sources(&Path::new(ROOT).join(directory), &mut files);
-    }
+    add_sources(Path::new(ROOT), &mut files);
     // The definition, whoever answers its calls or makes them, and the engine below it.
     let signs = [
         "rusty_core_control",
@@ -170,6 +180,9 @@ fn whoever_reaches_a_core_is_in_the_list() {
         "rusty_core.control",
         "rusty_core/control",
         "ControlService",
+        "control_pb",
+        // The start of every path of REST.
+        "v1alpha1",
     ];
     let mut found = BTreeSet::new();
     for file in files {
@@ -179,7 +192,10 @@ fn whoever_reaches_a_core_is_in_the_list() {
         let is_core = ["control", "playback"]
             .iter()
             .any(|name| file.starts_with(&format!("crates/portable/{name}/")));
-        if !is_core && signs.iter().any(|sign| text.contains(sign)) {
+        // The pages also make calls without the definition.
+        let is_page = !file.ends_with(".rs");
+        let calls = is_page && !named(&text, &[".call(", ".stream("]).is_empty();
+        if !is_core && (calls || signs.iter().any(|sign| text.contains(sign))) {
             found.insert(file.to_owned());
         }
     }
@@ -198,15 +214,32 @@ fn whoever_reaches_a_core_is_in_the_list() {
     );
 }
 
-/// The calls that a file makes: `call("GetRun"` or `method.getRun`.
-fn made_by(text: &str) -> BTreeSet<String> {
+/// The text without comments, which can name calls that nobody makes.
+fn without_comments(text: &str) -> String {
+    let mut parts = text.split("/*");
+    let mut code = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        code.push_str(part.split_once("*/").map_or("", |(_, code)| code));
+    }
+    let lines = code.lines().map(|line| {
+        // Not the slashes of an address.
+        let mut starts = line.match_indices("//");
+        let start = starts.find(|(at, _)| !line[..*at].ends_with(':'));
+        start.map_or(line, |(at, _)| &line[..at])
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn word(text: &str) -> String {
+    text.chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+/// The calls that are written as text for one of these functions, as in `call("GetRun"`.
+fn named(text: &str, functions: &[&str]) -> BTreeSet<String> {
     let mut made = BTreeSet::new();
-    let word = |text: &str| -> String {
-        text.chars()
-            .take_while(char::is_ascii_alphanumeric)
-            .collect()
-    };
-    for function in ["call(", "stream(", "go(", "new("] {
+    for function in functions {
         for (at, _) in text.match_indices(function) {
             let Some(rest) = text[at + function.len()..].trim_start().strip_prefix('"') else {
                 continue;
@@ -219,6 +252,12 @@ fn made_by(text: &str) -> BTreeSet<String> {
             }
         }
     }
+    made
+}
+
+/// The calls that a file makes: `call("GetRun"` or `method.getRun`.
+fn made_by(text: &str) -> BTreeSet<String> {
+    let mut made = named(text, &["call(", "stream(", "go(", "new("]);
     for (at, before) in text.match_indices("method.") {
         let name = word(&text[at + before.len()..]);
         let (first, rest) = name.split_at(1);
@@ -227,6 +266,27 @@ fn made_by(text: &str) -> BTreeSet<String> {
     made
 }
 
+/// Fails if a page makes a call in a way that hides its name from these tests.
+fn check_names_are_there(file: &str, text: &str) {
+    for function in [".call(", ".stream("] {
+        for (at, _) in text.match_indices(function) {
+            let name = text[at + function.len()..].trim_start();
+            assert!(
+                name.starts_with('"') || name.starts_with("method."),
+                "{file} makes a call without its name: {}",
+                name.lines().next().unwrap_or_default()
+            );
+        }
+    }
+    let paths = text.replace("control/v1alpha1/", "");
+    assert!(
+        !paths.contains("v1alpha1"),
+        "{file} makes calls by their path, so nobody sees which"
+    );
+}
+
+/// `play` can do nothing to a run without a call, because it only gets to look at it. So its
+/// commands need no list here.
 #[test]
 fn no_way_lacks_a_call_or_has_its_own() {
     let calls = calls();
@@ -234,12 +294,21 @@ fn no_way_lacks_a_call_or_has_its_own() {
         let Offers::AllBut(left_out) = way.offers else {
             continue;
         };
-        let texts = way.files.iter().map(|file| read(file));
-        let made: BTreeSet<_> = texts.flat_map(|text| made_by(&text)).collect();
+        let mut made = BTreeSet::new();
+        for file in way.files {
+            let text = without_comments(&read(file));
+            if !file.ends_with(".rs") {
+                check_names_are_there(file, &text);
+            }
+            made.extend(made_by(&text));
+        }
         let name = way.name;
         let own: Vec<_> = made.difference(&calls).collect();
         assert!(own.is_empty(), "{name}: {own:?} is not in {DEFINITION}");
         let reasons: BTreeMap<_, _> = left_out.iter().copied().collect();
+        assert_eq!(reasons.len(), left_out.len(), "{name} has a call twice");
+        let has_reasons = reasons.values().all(|reason| !reason.is_empty());
+        assert!(has_reasons, "{name} leaves out a call without a reason");
         for call in &calls {
             let reason = reasons.get(&**call);
             assert!(
@@ -345,7 +414,11 @@ async fn whoever_passes_calls_on_knows_all() {
     for call in calls() {
         let answer = ask(&mut client, &call, &()).await;
         let status = answer.map_or_else(|error| error.code(), |_| Code::Ok);
-        assert_ne!(status, Code::Unimplemented, "gRPC has no `{call}`");
+        assert_ne!(
+            status,
+            Code::Unimplemented,
+            "the core does not answer `{call}`"
+        );
 
         // This makes the call with REST. Only a mistake in what it is told is an error of `call`.
         let (_, help, _) = core.run(&["call", &call, "--help"], "");
@@ -413,7 +486,7 @@ async fn the_same_calls_lead_to_the_same_events() {
     let (status, saved) = rest(&core, "GET", "/runs/run-2/snapshot", "");
     assert_eq!(status, 200, "{saved}");
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(saved["snapshot"], *expected);
+    assert_eq!(saved["snapshot"], *expected, "REST and gRPC differ");
 
     let lines = format!("create-run scenario=@{ping}\nstep run=run-3 steps=20\n");
     let (_, _, errors) = core.run(&["call"], &lines);
@@ -423,10 +496,14 @@ async fn the_same_calls_lead_to_the_same_events() {
         "",
     );
     let file = |name| fs::read_to_string(core.directory.join(name)).unwrap();
-    assert_eq!(file("called.json"), expected);
+    assert_eq!(
+        file("called.json"),
+        expected,
+        "the command `call` and gRPC differ"
+    );
 
     core.run(&["play", ping], "step 20\nsave played.json\nquit\n");
-    assert_eq!(file("played.json"), expected);
+    assert_eq!(file("played.json"), expected, "`play` and gRPC differ");
 
     // And whoever watches sees the same.
     let watch = |run: &str| {
