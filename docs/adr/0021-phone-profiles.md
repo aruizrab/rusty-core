@@ -46,7 +46,7 @@ groups:
 |---|---|
 | Only the group or phone | How many, which identities, `gnbs`, the place (`area`, `points`), `real_packets` |
 | The profile | `open_session_after`, `traffic`, `behaviors`, `habits`, `early_or_late`, `mobility`, `on_failure`, and what later issues add about the device, such as how it [sleeps](https://github.com/aruizrab/rusty-core/issues/721) |
-| Either | What concerns the subscriber: `subscription`, `authentication`, `slice`, `requested_slices`. [#768](https://github.com/aruizrab/rusty-core/issues/768) decides about the rest of the contract |
+| Either | What concerns the subscriber: `subscription`, `authentication`, `requested_slices`, and `contract` ([ADR 23](0023-contracts.md)) or `slice` |
 
 - **`profile` of a phone is one name. That of a group is a name, a list for equal parts, or names with shares** that
   add up to 100%. A name is a profile of the file, or a preset with its version. Names of the file's own profiles have
@@ -201,7 +201,8 @@ there. An attack at one certain moment is a step.
 
 How the 5G part of a phone tries again is fixed by 3GPP and the same for all
 ([#720](https://github.com/aruizrab/rusty-core/issues/720) lists the clauses). The app on top is free. `on_failure`
-names a reaction, or takes one and changes values: `{like: stubborn, answer_within: 10s}`.
+names a reaction, or takes one and changes values: `{like: stubborn, answer_within: 10s}`. Without `like`, all keys
+have to be there that mean something for it, so `rest_for` not with `tries: unlimited`.
 
 | Key | Says | `patient` | `stubborn` | `broken` |
 |---|---|---|---|---|
@@ -231,7 +232,9 @@ asks every 5 seconds and `broken` restarts every minute: one wait for the answer
   that is just restarting still registers.
 - **`send_again` repeats the burst that failed.** `reopen_session` closes the data session and opens it again first.
   `restart_modem` drops everything without a word and registers again first. Both then send the burst as soon as the
-  session is open, and the stream does not start over.
+  session is open, and the stream does not start over. The wait for the answer begins with the try and not with the
+  burst, so the next try comes at its time also if the session does not open again. If the network told the phone to
+  wait longer, that counts, unless it `ignores_waits`.
 - **What `broken` does is labelled as a fault, and what `stubborn` does is not**, because it is allowed. The label
   begins with a `Misbehaves` row whenever a phone restarts its modem because of a failure, or asks although it was
   told to wait. So a broken phone is no fault as long as all goes well, and the label follows from these two keys and
