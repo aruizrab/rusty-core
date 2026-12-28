@@ -11,7 +11,7 @@ use super::order;
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window};
 use super::values::{FiveQiNumber, Rate, TacText};
-use super::who::{Link, WhoFile};
+use super::who::{Link, Members, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, Time, Word, present,
     without_default,
@@ -71,6 +71,9 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "WhoFile", transform = without_default)]
     pub(super) who: Option<Spanned<WhoFile>>,
+    /// See [`File::find_members`].
+    #[serde(skip)]
+    pub(super) members: Members,
     /// What happens.
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
@@ -613,7 +616,7 @@ impl File {
             // This has been reported already.
             return;
         }
-        for who in self.members(step).of {
+        for who in &step.members.of.names {
             let group = self.group_of(who);
             let group = self.groups.get(group.as_ref().unwrap_or(who));
             let wait = group.and_then(|group| Some((group, group.open_session_after.as_ref()?)));

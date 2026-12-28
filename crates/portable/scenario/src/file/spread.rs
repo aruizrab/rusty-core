@@ -298,7 +298,7 @@ impl File {
     /// step can begin.
     pub(super) fn check_spread(&self, step: &StepFile, window: &Window, problems: &mut Problems) {
         let end = self.stop.at.0;
-        let most = self.most(step);
+        let most = step.most();
         step.check_stages(most, problems);
         let repeats = step.times.as_ref().is_none_or(|times| times.value > 1);
         if let Some(every) = step

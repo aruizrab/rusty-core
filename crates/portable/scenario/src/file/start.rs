@@ -318,7 +318,7 @@ impl File {
             let over = over.map_or([first, last], |over| {
                 [0, 1].map(|end| over[end].saturating_add(wait[end]))
             });
-            let own = self.length(step);
+            let own = Self::length(step);
             let [shortest, longest] = own.unwrap_or_else(|| {
                 let of_one = step.length(Some(1)).unwrap_or_default();
                 [of_one, of_one]
@@ -488,9 +488,9 @@ impl File {
 
     /// The least and the most time from the beginning of a round until the last one has begun.
     /// `None` if only the run knows how many are in a queue.
-    fn length(&self, step: &StepFile) -> Option<[Duration; 2]> {
-        let longest = step.length(self.most(step))?;
-        let shortest = if self.has_exact_number(step) {
+    fn length(step: &StepFile) -> Option<[Duration; 2]> {
+        let longest = step.length(step.most())?;
+        let shortest = if step.has_exact_number() {
             longest
         } else {
             step.length(Some(1))?

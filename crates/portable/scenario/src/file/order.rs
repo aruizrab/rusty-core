@@ -15,6 +15,10 @@ use crate::{Name, Spread};
 /// the others.
 const MOST_ROUNDS: u32 = 100;
 
+/// The most rounds of all steps that are looked at, for all phones together. In a file with more, some
+/// phones are not checked, so that nobody has to wait long. The run finds out anyway.
+const MOST_IN_ALL: usize = 2_000_000;
+
 /// Those among all who do a step for whom something is checked: some in a row of the queue.
 #[derive(Clone, Copy)]
 struct Part {
@@ -119,8 +123,8 @@ pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems)
         if step.word().is_for() != For::Phones {
             continue;
         }
-        let members = file.members(step);
-        let most = file.most(step);
+        let members = &step.members;
+        let most = step.most();
         if !members.is_named {
             let part = Part {
                 before: 0,
@@ -133,7 +137,7 @@ pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems)
             continue;
         }
         let mut before = 0_u32;
-        for who in members.of {
+        for who in &members.of.names {
             let count = file.count_of(who);
             let part = Part {
                 before,
@@ -149,6 +153,7 @@ pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems)
     // By their place, because a step of a group can be wrong for several who have steps of
     // their own.
     let mut found = BTreeMap::new();
+    let mut left = MOST_IN_ALL;
     for (&who, own) in &by_who {
         let group = file.group_of(who);
         let is_alone = file.phones.contains_key(who);
@@ -174,7 +179,13 @@ pub(super) fn check(file: &File, windows: &Windows<'_>, problems: &mut Problems)
         let steps = steps.flat_map(|(step, part)| Planned::rounds(step, part, end));
         let group = file.groups.get(group.as_ref().unwrap_or(who));
         let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
-        for (at, message) in check_steps(who, steps.collect(), opens_by_itself) {
+        // One more than there may be shows that there are too many.
+        let steps: Vec<_> = steps.take(left.saturating_add(1)).collect();
+        let Some(others) = left.checked_sub(steps.len()) else {
+            break;
+        };
+        left = others;
+        for (at, message) in check_steps(who, steps, opens_by_itself) {
             let place = (at.line(), at.column());
             found.entry(place).or_insert((at, message));
         }

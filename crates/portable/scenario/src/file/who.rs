@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 
 use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
@@ -12,7 +13,7 @@ use serde_saphyr::{Location, Spanned};
 use super::start::Windows;
 use super::timeline::{For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, events::Kind, faults::DATA_NETWORK};
+use crate::{FaultInterface, Name, Part, Who, events::Kind, faults::DATA_NETWORK, start::in_order};
 
 /// Who does a step.
 #[derive(JsonSchema)]
@@ -185,15 +186,39 @@ impl<'de> Visitor<'de> for ReadNames {
 
 /// Who a step may concern, as far as the file says it.
 #[derive(Clone)]
-pub(super) struct Members<'a> {
-    /// The phones, groups or nodes, in the order in which they queue.
-    pub(super) of: Vec<&'a Name>,
+pub(super) struct Members {
+    pub(super) of: Rc<Known>,
     /// Whether all of them do it for sure.
     pub(super) is_sure: bool,
     /// Whether what happens in the run decides who does it.
     pub(super) depends: bool,
     /// Whether the file names them. Otherwise, it can be any phone.
     pub(super) is_named: bool,
+}
+
+/// Phones, groups or nodes. Many steps can share them, so what they need of them is here.
+#[derive(Default)]
+pub(super) struct Known {
+    /// In the order in which they queue.
+    pub(super) names: Vec<Name>,
+    sorted: BTreeSet<Name>,
+    /// How many these are.
+    pub(super) total: u32,
+    /// How many things all of them do by themselves after they register.
+    pub(super) habits: u64,
+    /// The most that one of them does.
+    pub(super) most_habits: u64,
+}
+
+impl Default for Members {
+    fn default() -> Self {
+        Self {
+            of: Rc::default(),
+            is_sure: true,
+            depends: false,
+            is_named: true,
+        }
+    }
 }
 
 impl Names {
@@ -257,6 +282,28 @@ impl StepFile {
         let count = self.choice()?.count.as_ref();
         count.map(|count| count.value)
     }
+
+    /// The most who can do this step. `None` if that depends on the run.
+    pub(super) fn most(&self) -> Option<u32> {
+        let count = self.most_members().unwrap_or(u32::MAX);
+        (!self.members.depends).then(|| count.min(self.members.of.total))
+    }
+
+    /// Whether the file says exactly how many do this step.
+    pub(super) fn has_exact_number(&self) -> bool {
+        let is_by_chance = self.choice().is_some_and(|choice| choice.share.is_some());
+        !self.members.depends && !is_by_chance && self.reaches_all(self.members.of.total)
+    }
+
+    /// The step whose members this one chooses from, if it does not say it itself, or to which its
+    /// own have to belong.
+    fn source(&self) -> Option<&Name> {
+        let step = self.each_after.as_ref().or_else(|| {
+            let choice = self.choice().filter(|choice| choice.of.is_none());
+            choice.and_then(|choice| choice.step.as_ref())
+        });
+        step.map(|step| &step.value)
+    }
 }
 
 impl File {
@@ -265,96 +312,103 @@ impl File {
         self.groups.get(name).map_or(1, |group| group.count.value)
     }
 
-    /// How many all of these are.
-    pub(super) fn total(&self, names: &[&Name]) -> u32 {
-        let counts = names.iter().map(|name| self.count_of(name));
-        counts.fold(0, u32::saturating_add)
-    }
-
-    /// The most who can do this step. `None` if that depends on the run.
-    pub(super) fn most(&self, step: &StepFile) -> Option<u32> {
-        let members = self.members(step);
-        let total = self.total(&members.of);
-        let count = step.most_members().unwrap_or(u32::MAX);
-        (!members.depends).then(|| count.min(total))
-    }
-
-    /// Whether the file says exactly how many do this step.
-    pub(super) fn has_exact_number(&self, step: &StepFile) -> bool {
-        let is_by_chance = step.choice().is_some_and(|choice| choice.share.is_some());
-        let members = self.members(step);
-        !members.depends && !is_by_chance && step.reaches_all(self.total(&members.of))
-    }
-
-    /// Who may do this step.
-    pub(super) fn members<'a>(&'a self, step: &'a StepFile) -> Members<'a> {
-        let mut members = Members {
-            of: Vec::new(),
-            is_sure: true,
-            depends: false,
-            is_named: true,
+    fn known<'a>(&self, names: impl IntoIterator<Item = &'a Name>) -> Rc<Known> {
+        let names: Vec<_> = names.into_iter().cloned().collect();
+        let mut known = Known {
+            sorted: names.iter().cloned().collect(),
+            ..Known::default()
         };
-        let mut is_found = false;
-        let mut next = Some(step);
-        // Steps that name each other in a circle are wrong, and this ends then too.
-        for _ in 0..=self.timeline.len() {
-            let Some(step) = next else { break };
-            let of = match step.who.as_ref().map(|who| &who.value) {
-                None => None,
-                Some(WhoFile::Link(_)) => return members,
-                Some(WhoFile::Named(names)) => Some(names),
-                Some(WhoFile::Choice(choice)) => {
-                    members.depends |=
-                        choice.at_gnb.is_some() || choice.step.is_some() || choice.except.is_some();
-                    let share = choice.share.as_ref();
-                    members.is_sure &=
-                        !members.depends && share.is_none_or(|share| share.value.0 == 100);
-                    if let (Some(count), Some(of)) = (&choice.count, &choice.of) {
-                        members.is_sure &= count.value >= self.total(&of.value.all());
-                    }
-                    choice.of.as_ref().map(|of| &of.value)
-                }
-            };
-            if let Some(of) = of {
-                let of = of.all();
-                if is_found {
-                    members.is_sure &= self.are_among(&members.of, &of);
-                } else {
-                    members.of = of;
-                    is_found = true;
-                }
-            }
-            // Only those who did that step do this one.
-            let is_each = step.each_after.is_some();
-            let before = step.each_after.as_ref().or_else(|| {
-                let choice = step.choice().filter(|choice| choice.of.is_none());
-                choice.and_then(|choice| choice.step.as_ref())
-            });
-            next = before.and_then(|before| self.timeline.get(&before.value));
-            if let Some(before) = next.filter(|_| is_each) {
-                // There can be fewer than the names say.
-                let is_all = before.choice().is_none() && before.stages.is_none();
-                members.depends |= !is_all;
-                members.is_sure &= is_all;
-            }
+        for name in &names {
+            let group = self.group_of(name);
+            let group = self.groups.get(group.as_ref().unwrap_or(name));
+            let opens = group.filter(|group| group.open_session_after.is_some());
+            let habits = opens.map_or(0, |group| 1 + u64::from(group.sends()));
+            let count = self.count_of(name);
+            known.total = known.total.saturating_add(count);
+            let all = habits.saturating_mul(count.into());
+            known.habits = known.habits.saturating_add(all);
+            known.most_habits = known.most_habits.max(habits);
         }
-        if !is_found {
-            members.is_named = false;
-            members.is_sure = false;
-            members.of = self.phones.keys().chain(self.groups.keys()).collect();
+        known.names = names;
+        Rc::new(known)
+    }
+
+    /// Finds out who may do each step.
+    pub(super) fn find_members(&mut self) {
+        let steps: Vec<_> = self.timeline.values().collect();
+        let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
+        let sources = steps
+            .iter()
+            .map(|step| numbers.get(step.source()?).copied());
+        let sources: Vec<Option<usize>> = sources.collect();
+        let anyone = Members {
+            of: self.known(self.phones.keys().chain(self.groups.keys())),
+            is_sure: false,
+            depends: true,
+            is_named: false,
+        };
+        // Steps that name each other in a circle are wrong, and keep this.
+        let mut found = vec![anyone.clone(); steps.len()];
+        for number in in_order(&sources) {
+            let source = sources[number].map(|source| (steps[source], &found[source]));
+            found[number] = self.members_of(steps[number], source, &anyone);
+        }
+        for (step, members) in self.timeline.values_mut().zip(found) {
+            step.members = members;
+        }
+    }
+
+    /// `source` is the step that [`StepFile::source`] names, and `anyone` has all phones.
+    fn members_of(
+        &self,
+        step: &StepFile,
+        source: Option<(&StepFile, &Members)>,
+        anyone: &Members,
+    ) -> Members {
+        let own = match step.who.as_ref().map(|who| &who.value) {
+            None => None,
+            Some(WhoFile::Link(_)) => return Members::default(),
+            Some(WhoFile::Named(names)) => Some(self.known(names.all())),
+            Some(WhoFile::Choice(choice)) => {
+                choice.of.as_ref().map(|of| self.known(of.value.all()))
+            }
+        };
+        let mut members = match (source, &own) {
+            (Some((_, members)), _) => members.clone(),
+            (None, Some(_)) => Members::default(),
+            (None, None) => anyone.clone(),
+        };
+        if let Some((source, _)) = source.filter(|_| step.each_after.is_some()) {
+            // There can be fewer than the names say.
+            let is_all = source.choice().is_none() && source.stages.is_none();
+            members.is_sure &= is_all;
+            members.depends |= !is_all;
+        }
+        if let Some(own) = own {
+            // Only those who did that step do this one.
+            if source.is_some() {
+                let mut names = own.names.iter();
+                members.is_sure &= names.all(|name| self.is_among(name, &members.of));
+            }
+            members.of = own;
+            members.is_named = true;
+        }
+        if let Some(choice) = step.choice() {
+            members.depends |=
+                choice.at_gnb.is_some() || choice.step.is_some() || choice.except.is_some();
+            let share = choice.share.as_ref();
+            let count = choice.count.as_ref();
+            members.is_sure &= !members.depends
+                && share.is_none_or(|share| share.value.0 == 100)
+                && count.is_none_or(|count| count.value >= members.of.total);
         }
         members
     }
 
-    /// Whether all of these are among the others.
-    fn are_among(&self, these: &[&Name], others: &[&Name]) -> bool {
-        let others: BTreeSet<_> = others.iter().copied().collect();
-        these.iter().all(|name| self.is_among(name, &others))
-    }
-
-    fn is_among(&self, name: &Name, others: &BTreeSet<&Name>) -> bool {
+    /// Whether this phone or node is among these, or everybody in this group.
+    fn is_among(&self, name: &Name, known: &Known) -> bool {
         let group = self.group_of(name);
-        others.contains(name) || group.is_some_and(|group| others.contains(&group))
+        known.sorted.contains(name) || group.is_some_and(|group| known.sorted.contains(&group))
     }
 
     /// Whether somebody can do both of these steps.
@@ -362,7 +416,7 @@ impl File {
         if step.who.is_none() {
             return true;
         }
-        let [one, two] = [step, other].map(|step| self.members(step));
+        let (one, two) = (&step.members, &other.members);
         if step.word().is_for() == For::Links || other.word().is_for() == For::Links {
             return false;
         }
@@ -370,19 +424,19 @@ impl File {
         if !one.is_named || !two.is_named {
             return is_phone(step) == is_phone(other);
         }
-        let is_apart = |these: &[&Name], others: &[&Name]| {
-            let others: BTreeSet<_> = others.iter().copied().collect();
-            !these.iter().any(|name| self.is_among(name, &others))
+        let shares = |these: &Known, others: &Known| {
+            let mut names = these.names.iter();
+            names.any(|name| self.is_among(name, others))
         };
-        !is_apart(&one.of, &two.of) || !is_apart(&two.of, &one.of)
+        shares(&one.of, &two.of) || shares(&two.of, &one.of)
     }
 
     /// Those who do each step that does not say it itself.
     pub(super) fn inherited(&self) -> BTreeMap<Name, Who> {
         let steps = self.timeline.iter().filter(|(_, step)| step.who.is_none());
         let who = steps.map(|(name, step)| {
-            let members = self.members(step);
-            let of = members.of.into_iter().filter(|_| members.is_named);
+            let members = &step.members;
+            let of = members.of.names.iter().filter(|_| members.is_named);
             (name.clone(), Who::all_of(of.cloned().collect()))
         });
         who.collect()
@@ -438,8 +492,7 @@ impl File {
             problems.add(step.action.referenced, message);
             return;
         };
-        let members = self.members(step);
-        let mut names = members.of.iter();
+        let mut names = step.members.of.names.iter();
         if names.any(|name| self.exists(name) && self.why_not(name, is_for).is_some()) {
             let message = format!("not everybody who does {} can do this step", before.value);
             problems.add(before.referenced, message);
@@ -452,12 +505,16 @@ impl File {
         if places.is_empty() {
             problems.add(at, "this list needs at least one name".to_owned());
         }
+        let groups = places.iter().map(|(_, name)| *name);
+        let groups: BTreeSet<_> = groups
+            .filter(|name| self.groups.contains_key(*name))
+            .collect();
         for &(at, name) in &places {
             if let Some(message) = self.why_not(name, is_for) {
                 problems.add(at, message);
             }
             let group = self.group_of(name);
-            if group.is_some_and(|group| places.iter().any(|(_, other)| **other == group)) {
+            if group.is_some_and(|group| groups.contains(&group)) {
                 let message = format!("{name} is in one of these groups already");
                 problems.add(at, message);
             }
@@ -541,11 +598,10 @@ impl File {
             let message = "`share` and `count` exclude each other".to_owned();
             problems.add(share.referenced, message);
         }
-        let members = self.members(step);
-        let total = self.total(&members.of);
+        let Known { names, total, .. } = &*step.members.of;
         // If the names are wrong, how many there are would only confuse.
-        let is_known = members.is_named && members.of.iter().all(|name| self.exists(name));
-        let known = is_known.then_some(total);
+        let is_known = step.members.is_named && names.iter().all(|name| self.exists(name));
+        let known = is_known.then_some(*total);
         check_share(choice.share.as_ref(), known, problems);
         check_count(choice.count.as_ref(), known, problems);
     }
