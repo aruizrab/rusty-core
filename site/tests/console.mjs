@@ -1,0 +1,139 @@
+// Runs a scenario in the console of a built site, in a headless browser, from its first event to the last.
+// Usage: node console.mjs <directory of the built site> <directory for the browser>
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { openPage } from "../../crates/portable/browser/tests/browser.mjs";
+
+const [site, profile] = process.argv.slice(2);
+
+/** Runs in the page that has the console in a frame. */
+async function visit() {
+  const failures = [];
+  const frame = Object.assign(document.createElement("iframe"), { width: 1280, height: 800, src: "/console/?run=one-ping" });
+  const loaded = new Promise((resolve) => (frame.onload = resolve));
+  document.body.append(frame);
+  await loaded;
+  const page = frame.contentDocument;
+  page.addEventListener("securitypolicyviolation", ({ blockedURI, violatedDirective }) =>
+    failures.push(`${violatedDirective} blocked ${blockedURI}`));
+  frame.contentWindow.addEventListener("error", ({ message }) => failures.push(message));
+  frame.contentWindow.addEventListener("unhandledrejection", ({ reason }) => failures.push(String(reason)));
+
+  const until = async (what, isTrue) => {
+    for (let tries = 0; tries < 600; tries++) {
+      if (isTrue()) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`waited 30 s, but ${what}. It shows: ${page.body.innerText.slice(0, 500)}`);
+  };
+  const button = (name) => [...page.querySelectorAll("button")].find((one) => name === (one.ariaLabel ?? one.innerText.trim()));
+  const now = () => page.querySelector(".now")?.innerText ?? "";
+  const set = (selector, value, event) => {
+    const element = page.querySelector(selector);
+    element.value = value;
+    element.dispatchEvent(new Event(event, { bubbles: true }));
+  };
+  try {
+    await until("the run did not start", () => button("Play"));
+    button("One step on").click();
+    await until("the first step did not happen", () => /A step of the scenario begins/.test(now()));
+    for (const line of page.querySelectorAll(".line")) {
+      const [outer, inner] = [line, line.querySelector(".name")].map((part) => part.getBoundingClientRect());
+      if (inner.top < outer.top || inner.bottom > outer.bottom) failures.push(`${line.title} is not on its line of the list`);
+    }
+    button("Play").click();
+    await until("it does not play", () => button("Pause") && /RegistrationRequest|InitialUeMessage/.test(now()));
+    button("Pause").click();
+    await until("it does not pause", () => button("Play"));
+    set(".until select", "end", "change");
+    button("Run until").click();
+    await until("it did not get to the end", () => button("One step on").disabled && /^\d+\.\d+ s/.test(now()));
+    if (!page.body.innerText.includes("PingAnswered")) failures.push("nobody answered the ping");
+    // The keys also work next to the list alone, and after the end.
+    button("Messages").click();
+    const press = (key) => page.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    const last = now();
+    press("ArrowLeft");
+    await until("the left arrow does nothing in Messages", () => now() !== last);
+    button("Both").click();
+
+    // The messages of a line stay open next to another view, and inside of the canvas on every screen.
+    await until("the canvas did not come back", () => page.querySelector("[data-line]"));
+    page.querySelector("[data-line]").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const opened = () => page.querySelector(".window");
+    await until("a line does not open its messages", () => opened()?.querySelector(".row"));
+    if (!opened().querySelector("footer input")?.checked && !/phone-1/.test(opened().ariaLabel)) {
+      failures.push("a window does not say that it only has the messages of one phone");
+    }
+    // Its list follows what happens now, but not while somebody reads above it.
+    const list = () => opened().querySelector(".rows");
+    await until("the messages of a line do not start at the newest", () => list().scrollTop > 0);
+    list().scrollTop = 0;
+    const seen = now();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    press("ArrowLeft");
+    await until("the left arrow does nothing next to a window", () => now() !== seen);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (list().scrollTop !== 0) failures.push("the messages of a line do not stay where somebody reads");
+    button("Messages").click();
+    await until("the canvas is still there", () => !page.querySelector(".canvas"));
+    button("Both").click();
+    await until("the messages of a line closed next to another view", () => opened()?.querySelector(".row"));
+    for (const key of ["ArrowRight", "ArrowDown"]) {
+      for (let presses = 0; presses < 30; presses++) {
+        opened().querySelector(".title").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    const [canvas, moved] = [page.querySelector(".canvas"), opened()].map((part) => part.getBoundingClientRect());
+    if (moved.right > canvas.right + 1 || moved.bottom > canvas.bottom + 1) failures.push("a window leaves the canvas");
+    if (moved.left < canvas.left + 50) failures.push("the arrow keys do not move a window");
+    // On a phone, the messages, the network and the list keep room next to the details of an event.
+    Object.assign(frame, { width: 412, height: 839 });
+    await until("the messages of a line do not fill the width of a phone", () => opened().getBoundingClientRect().width > 400);
+    for (const [part, least] of [[".window .rows", 150], [".canvas", 150], [".messages .scroll", 100]]) {
+      const height = page.querySelector(part).clientHeight;
+      if (height < least) failures.push(`${part} is only ${height} px high on a phone`);
+    }
+    Object.assign(frame, { width: 1280, height: 800 });
+    await until("the window did not come back", () => opened().getBoundingClientRect().width < 400);
+
+    const address = () => frame.contentWindow.location.search;
+    if (address() !== "?run=one-ping") failures.push(`the address does not name the open scenario: ${address()}`);
+    // The file of this scenario comes only when another one is open.
+    button("Open another").click();
+    await until("the start page is not there", () => button("Write your own"));
+    if (address() !== "") failures.push(`the address still names a scenario after it was closed: ${address()}`);
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
+    await until("it does not say that it starts", () => button("Cancel"));
+    button("Cancel").click();
+    await until("the start page did not come back", () => button("Write your own"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("One phone")).click();
+    await until("the other scenario did not start", () => button("Play"));
+    await fetch("/release", { method: "POST" });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (!button("Play") || !page.querySelector("h1").innerText.includes("one-ping")) {
+      failures.push("a scenario that came late took the place of the one that was opened after it");
+    }
+    if (address() !== "?run=one-ping") failures.push(`the address names another scenario: ${address()}`);
+  } catch (error) {
+    failures.push(error.message);
+  }
+  await fetch("/report", { method: "POST", body: JSON.stringify({ failures }) });
+}
+
+let release;
+const released = new Promise((resolve) => (release = resolve));
+const { error, failures = [] } = await openPage({
+  file: async (path) => {
+    if (path === "/") return `<!doctype html><title>Test</title><body><script type="module">(${visit})()</script>`;
+    if (path.endsWith("/faults.yaml")) await released;
+    return readFile(join(site, path.endsWith("/") ? `${path}index.html` : path));
+  },
+  keep: async () => release(),
+  profile,
+});
+if (error) failures.push(error);
+for (const problem of failures) console.error(`error: ${problem}`);
+if (failures.length === 0) console.log("The console runs a network in a browser.");
+process.exit(failures.length === 0 ? 0 : 1);

@@ -13,6 +13,7 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_codec::icmp::Echo;
 use rusty_core_codec::ngap::{self, RanUeNgapId};
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_codec::traffic::IpPacket;
 use rusty_core_node::{EventKind, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, KeyFile};
@@ -42,7 +43,7 @@ const GNB_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 33);
 
 mod radio;
 
-use radio::{GNB, open_session, ping};
+use radio::{GNB, PHONE, open_session, ping};
 
 type Core = LiveCore<Seed>;
 
@@ -200,6 +201,15 @@ fn a_phone_outside_registers_and_its_ping_is_answered() {
     lab.tell(open_session());
     lab.run(Duration::from_millis(500));
     assert_eq!(lab.sessions(), 1);
+    let rate = BitRate::new(1_000_000_000).unwrap();
+    let limit = Ambr {
+        downlink: rate,
+        uplink: rate,
+    };
+    let Some(AnyNode::Gnb(gnb)) = lab.radio.node(GNB) else {
+        panic!("no gNB");
+    };
+    assert_eq!(gnb.limit(PHONE), Some(limit));
     for _ in 0..3 {
         lab.tell(ping());
     }

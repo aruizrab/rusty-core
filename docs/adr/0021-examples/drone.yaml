@@ -1,0 +1,64 @@
+# Format 2 with the profiles planned in docs/adr/0021-phone-profiles.md. No version reads this file yet.
+#
+# A drone films and is steered at the same time. It has no profile of its own, so its keys stand with the phone. Next to
+# it, twenty cameras are plain presets, and two others are infected and flood the network from time to time.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: rural_macro
+
+gnbs:
+  hill:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+
+profiles:
+  infected:
+    open_session_after: 1s
+    behaviors:
+      film:   {lasts: 1h, traffic: {video: {every: 1s, uplink: {rate: 3Mbps}}}}
+      attack: {lasts: 2min, misbehave: {do: flood, every: 100ms}}
+    habits:
+      always: {spend: {film: "95%", attack: "5%"}}
+
+phones:
+  drone:
+    supi: imsi-999700000000001
+    gnbs: [hill]
+    open_session_after: 1s
+    points: [{x: 0, y: 100}, {x: 2000, y: 100}]
+    mobility: {model: path, speed: 60km/h}
+    traffic:
+      video:   {every: 1s, uplink: {rate: 4Mbps}}
+      control: {every: 40ms, downlink: {packets: 1, octets: 52}} # The host begins by itself.
+
+groups:
+  cameras:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [hill]
+    area: {from: {x: -100, y: -100}, to: {x: 100, y: 100}}
+    profile: traffic_camera/1
+  infected-cameras:
+    count: 2
+    first_supi: imsi-999700000002001
+    gnbs: [hill]
+    area: {from: {x: -100, y: -100}, to: {x: 100, y: 100}}
+    profile: infected
+
+timeline:
+  install: {at: 1s, who: [cameras, infected-cameras], do: register, over: 10s}
+  fly:     {at: 1min, who: drone, do: register}
+  land:    {after: fly, wait: 20min, who: drone, do: switch_off}
+
+capture:
+  interfaces: [n1, n2, n3]
+
+stop:
+  at: 2h

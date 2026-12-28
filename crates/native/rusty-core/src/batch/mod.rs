@@ -23,10 +23,7 @@ mod store;
 
 use store::{Record, Store};
 
-use crate::{cannot_write_output, problems_in, record, sim};
-
-/// The stack of each thread. The main thread, on which `sim` runs, usually has as much.
-const STACK: usize = 8 << 20;
+use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
 /// What to run, as the command line says it.
 #[derive(Debug, PartialEq, Eq)]
@@ -146,7 +143,14 @@ impl Batch {
         let threads = side_by_side(
             count,
             jobs,
-            |index| self.run_one(&sources, store.as_ref(), self.in_batch(index)),
+            |index| {
+                self.run_one(
+                    &sources,
+                    store.as_ref(),
+                    self.in_batch(index),
+                    jobs.min(count),
+                )
+            },
             |index, result| {
                 let name = self.name(&sources, self.in_batch(index));
                 let (text, is_right) = match result {
@@ -255,6 +259,7 @@ impl Batch {
         sources: &[Source],
         store: Option<&Store>,
         index: usize,
+        jobs: usize,
     ) -> Result<Ended, String> {
         let (source, seed) = self.find(sources, index);
         let yaml = source.yaml.as_ref().map_err(Clone::clone)?;
@@ -282,10 +287,17 @@ impl Batch {
         }
         let mut simulation = Simulation::new(&scenario).map_err(|error| error.to_string())?;
         let directory = store.unfinished(&name);
-        let recorded = record::record(&directory, &scenario, &yaml, &mut simulation, |it, seen| {
-            let end = Time::ZERO.after(simulated);
-            it.sim.run_until(end, &mut seen.observer());
-        });
+        let recorded = record::record(
+            &directory,
+            &scenario,
+            &yaml,
+            jobs,
+            &mut simulation,
+            |it, seen| {
+                let end = Time::ZERO.after(simulated);
+                it.sim.run_until(end, &mut seen.observer());
+            },
+        );
         // Half a dataset is of no use, and the disk may be full.
         let ((), checksum) = recorded.inspect_err(|_| store.discard(&name))?;
         let (text, is_right) = outcome(&scenario, &simulation);

@@ -76,7 +76,6 @@ const fn kind(node: &AnyNode) -> api::NodeKind {
         AnyNode::DataNetwork(_) => api::NodeKind::DataNetwork,
         AnyNode::Gnb(_) => api::NodeKind::Gnb,
         AnyNode::Phone(_) => api::NodeKind::Phone,
-        AnyNode::Timeline(_) => api::NodeKind::Timeline,
     }
 }
 
@@ -100,8 +99,7 @@ fn describe(simulation: &Simulation, id: NodeId, node: &AnyNode) -> api::Node {
         | AnyNode::Nssf(_)
         | AnyNode::Pcf(_)
         | AnyNode::Smf(_)
-        | AnyNode::DataNetwork(_)
-        | AnyNode::Timeline(_) => None,
+        | AnyNode::DataNetwork(_) => None,
     };
     api::Node {
         name: name(simulation, id),

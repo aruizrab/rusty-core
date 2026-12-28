@@ -80,14 +80,14 @@ impl A3Monitor {
         event: &A3Event,
         now: Time,
         serving: Level,
-        neighbors: &[(u32, Level)],
+        neighbors: impl Iterator<Item = (u32, Level)> + Clone,
     ) -> Vec<A3Change> {
         let mut changes = Vec::new();
         let gone: Vec<u32> = self
             .neighbors
             .keys()
-            .filter(|known| neighbors.iter().all(|(number, _)| number != *known))
             .copied()
+            .filter(|known| neighbors.clone().all(|(number, _)| number != *known))
             .collect();
         for number in gone {
             if !matches!(self.neighbors.remove(&number), Some(State::Entering(_))) {
@@ -95,7 +95,11 @@ impl A3Monitor {
             }
         }
 
-        for &(number, level) in neighbors {
+        for (number, level) in neighbors {
+            // Most cells are far away and never become a neighbor to remember.
+            if self.neighbors.is_empty() && !event.enters(serving, level) {
+                continue;
+            }
             let old = self.neighbors.get(&number).copied();
             let waited = |since: Time| now.since(since) >= event.time_to_trigger;
             let new = match old {
@@ -138,11 +142,13 @@ impl A3Monitor {
         changes
     }
 
-    /// Whether this neighbor triggered the event, and has not left it yet.
-    #[must_use]
-    pub fn is_triggered(&self, neighbor: u32) -> bool {
-        let state = self.neighbors.get(&neighbor);
-        matches!(state, Some(State::Triggered | State::Leaving(_)))
+    /// The neighbors that triggered the event and have not left it yet, in the order of their
+    /// numbers.
+    pub fn triggered(&self) -> impl Iterator<Item = u32> {
+        let neighbors = self.neighbors.iter();
+        let triggered =
+            neighbors.filter(|(_, state)| matches!(state, State::Triggered | State::Leaving(_)));
+        triggered.map(|(number, _)| *number)
     }
 }
 
@@ -165,7 +171,7 @@ mod tests {
         for (i, level) in neighbor.iter().enumerate() {
             let now = Time::from_nanos(80_000_000 * i as u64);
             let neighbors = [(7, Level::from_hundredths(-9000 + level))];
-            let changes = monitor.measured(event, now, SERVING, &neighbors);
+            let changes = monitor.measured(event, now, SERVING, neighbors.iter().copied());
             found.extend(changes.into_iter().map(|change| (i, change)));
         }
         found
@@ -212,7 +218,7 @@ mod tests {
         let strong = Level::from_hundredths(-8000);
         let mut measured = |millis: u64, neighbors: &[(u32, Level)]| {
             let now = Time::from_nanos(millis * 1_000_000);
-            monitor.measured(&EVENT, now, SERVING, neighbors)
+            monitor.measured(&EVENT, now, SERVING, neighbors.iter().copied())
         };
         assert_eq!(measured(0, &[(1, strong), (2, strong)]), []);
         assert_eq!(measured(100, &[(1, strong)]), []);
@@ -222,7 +228,6 @@ mod tests {
         );
         assert_eq!(measured(300, &[(2, strong)]), [A3Change::Left(1)]);
         assert_eq!(measured(400, &[(2, strong)]), vec![A3Change::Entered(2)]);
-        assert!(monitor.is_triggered(2));
-        assert!(!monitor.is_triggered(1));
+        assert_eq!(monitor.triggered().collect::<Vec<_>>(), [2]);
     }
 }

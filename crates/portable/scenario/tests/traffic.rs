@@ -174,9 +174,10 @@ fn changing_one_group_leaves_the_traffic_of_the_others() {
         ("device: camera", "device: sensor"),
         ("\"0%\"", "\"50%\""),
         ("every: 5s", "every: 1ms"),
-        ("  cameras:", "  aliens:"),
+        ("cameras", "aliens"),
     ] {
-        let changed = parse(&edited(from, to));
+        assert!(EXAMPLE.contains(from), "{from}");
+        let changed = parse(&EXAMPLE.replace(from, to));
         assert_eq!(of_group(&changed, "people"), original, "{to}");
     }
 }
@@ -267,7 +268,7 @@ fn traffic_needs_a_data_session() {
         "device: camera",
         "`device` needs the key `open_session_after`",
     );
-    let meters = EXAMPLE.replace("every: 100ms\n    open_session_after: 1s", "every: 100ms");
+    let meters = EXAMPLE.replace("slice: \"3\"\n    open_session_after: 1s", "slice: \"3\"");
     let message = "`traffic` needs the key `open_session_after`";
     rejects(&meters, "every: 5s", message);
     rejects(
@@ -283,10 +284,53 @@ fn traffic_needs_a_data_session() {
 fn traffic_needs_time() {
     let message = "not all of these phones can send traffic";
     let quick = |stop: &str| {
-        let yaml = edited("within: 5s", "within: 1s");
+        let yaml = edited("over: 5s", "over: 1s");
         yaml.replace("at: 30s", &format!("at: {stop}"))
     };
-    rejects(&quick("6900ms"), "start: 2s", message);
+    rejects(&quick("6900ms"), "meters-start:", message);
     assert!(Scenario::parse(&quick("6900001us")).is_ok());
-    rejects(&quick("5900ms"), "start: 2s", "the run stops before");
+    rejects(&quick("5900ms"), "meters-start:", "the run stops before");
+}
+
+/// Phones that come back shortly before the end do what there is still time for.
+#[test]
+fn a_later_registration_needs_no_time() {
+    let again = |at: &str| {
+        let steps = format!(
+            "  zz-leave: {{at: 20s, who: cameras, do: deregister}}\n  \
+             zz-return: {{at: {at}, who: cameras, do: register}}\n"
+        );
+        let yaml = edited("timeline:\n", &format!("timeline:\n{steps}"));
+        let steps = parse(&yaml).every_step().into_iter();
+        let late = steps.filter(|step| step.phone.as_str() == "cameras-1");
+        let late = late.filter(|step| step.at > Duration::from_secs(20));
+        late.map(|step| match step.action {
+            Action::Register => "register",
+            Action::OpenSession(_) => "open",
+            Action::StartTraffic(_) => "send",
+            action => panic!("{action:?}"),
+        })
+        .collect::<Vec<_>>()
+    };
+    // They open their sessions after one second.
+    assert_eq!(again("27999ms"), ["register", "open", "send"]);
+    assert_eq!(again("28s"), ["register", "open"]);
+    assert_eq!(again("28999ms"), ["register", "open"]);
+    assert_eq!(again("29s"), ["register"]);
+}
+
+/// Neither the only registration of a phone nor the first of its group is a later one.
+#[test]
+fn a_first_registration_needs_time() {
+    let yaml = edited(
+        "timeline:\n",
+        "timeline:\n  zz: {at: 29s, who: WHO, do: register}\n",
+    );
+    assert!(Scenario::parse(&yaml.replace("WHO", "cameras-2")).is_ok());
+    let start = "  cameras-start:";
+    let without = yaml.lines().filter(|line| !line.starts_with(start));
+    let without = without.collect::<Vec<_>>().join("\n");
+    for who in ["cameras", "cameras-2"] {
+        rejects(&without.replace("WHO", who), "zz:", "the run stops before");
+    }
 }

@@ -17,11 +17,13 @@ use rusty_core_codec::{
         XnSetupFailure, XnSetupRequest, XnSetupResponse,
     },
 };
-use rusty_core_gnb::{Config, Event, Gnb, HandoverCause, Message, Neighbor};
-use rusty_core_node::{HideKeys as _, NodeId, Time};
+use rusty_core_gnb::{Command, Config, Event, Gnb, HandoverCause, Message, Neighbor};
+use rusty_core_node::{HideKeys as _, Node as _, NodeId, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::GnbId;
 
+/// The operator.
+const TIMELINE: NodeId = NodeId::new(9, 0);
 const UNSPECIFIED: Cause = Cause::Misc(CauseMisc::Unspecified);
 
 fn after(millis: u64) -> Time {
@@ -142,6 +144,56 @@ fn a_gnb_asks_its_neighbor_once_the_amf_accepts_it() {
     // The same answer again.
     let again = send(&mut bench, OTHER_GNB, &response(2, "000002"));
     assert_eq!(again, [unexpected(OTHER_GNB)]);
+}
+
+#[test]
+fn a_neighbor_that_is_added_later_is_asked_too() {
+    let alone = || {
+        let config = Config {
+            neighbors: [].into(),
+            ..config()
+        };
+        Gnb::new(config).unwrap()
+    };
+    let start = || {
+        let mut sim = Sim::new(1);
+        sim.insert(GNB, alone(), Time::ZERO).unwrap();
+        let mut bench = Bench(sim);
+        bench.run_until(Time::ZERO);
+        bench
+    };
+    let add = || {
+        let neighbor = Neighbor {
+            has_xn: true,
+            ..neighbor()
+        };
+        Message::Command(Command::AddNeighbor {
+            gnb: OTHER_GNB,
+            neighbor,
+        })
+    };
+
+    let mut bench = start();
+    bench.amf(setup_response());
+    let done = send(&mut bench, OTHER_GNB, &response(2, "000002"));
+    assert_eq!(done, [unexpected(OTHER_GNB)]);
+    assert_eq!(bench.send(TIMELINE, add()), [asked()]);
+    let done = send(&mut bench, OTHER_GNB, &response(2, "000002"));
+    assert_eq!(done, [is_up()]);
+    // It knows it already.
+    assert_eq!(bench.send(TIMELINE, add()), []);
+    assert_eq!(bench.run_until(after(60_000)), []);
+
+    // The AMF has not accepted it yet.
+    let mut bench = start();
+    assert_eq!(bench.send(TIMELINE, add()), []);
+    assert_eq!(bench.amf(setup_response())[1..], [asked()]);
+
+    // One that starts anew still knows it.
+    let mut fresh = alone();
+    fresh.restart_after(bench.gnb());
+    assert!(fresh.has_neighbor(OTHER_GNB));
+    assert!(!alone().has_neighbor(OTHER_GNB));
 }
 
 #[test]

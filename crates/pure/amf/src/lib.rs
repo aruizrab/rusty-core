@@ -108,6 +108,9 @@
 //! last (TS 23.502 §4.2.3.3, TS 24.501 §5.6.2). If the phone does not answer three calls, the AMF
 //! tells the SMF.
 //!
+//! A phone without a connection says from time to time that it is still there. If it does not, the
+//! AMF first stops to call it, and then ends its registration (TS 24.501 §5.3.7).
+//!
 //! # When a phone moves to another gNB
 //!
 //! The gNB of a phone can ask for this while the phone is connected (TS 23.502 §4.9.1.3).
@@ -191,15 +194,14 @@
 //! - If it loses its last gNB, it does not have the NSSF forget what it supports (TS 29.531
 //!   §5.3.2.6). There are no phones then, and the next gNB replaces that.
 //! - It does not tell the gNB that a phone gets other slices, before the phone connects again.
-//! - There are no periodic registrations, so the AMF does not notice that a phone is gone
-//!   unless the gNB says so (issue #120).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
 //! - When a connected phone gets new keys, the gNB does not get a new one for the radio
 //!   (TS 33.501 §6.9.4.4, issue #141). The next gNB gets one if the phone is handed over.
-//! - It does not ask a PCF about the phone, so the steps with it are skipped (TS 23.502 §4.2.2.2.2, steps
-//!   15, 16 and 21b).
+//! - It asks the PCF only for the most that all sessions of a phone may use together (TS 23.502
+//!   §4.2.2.2.2, step 16), and does not wait for the answer. There is no policy for the phone
+//!   itself (step 21b).
 //! - It does not subscribe to changes in the UDM (step 14c).
 //! - It keeps the temporary identity and the keys of a phone without a connection, also if
 //!   the phone left by itself (TS 33.501 §6.8.1.1.1). They go when the phone is
@@ -231,6 +233,8 @@ mod ng_setup;
 mod paging;
 mod path_switch;
 mod phones;
+mod policy;
+mod reachability;
 mod refusal;
 mod registration;
 mod reset;
@@ -245,6 +249,8 @@ use alloc::{
     vec::Vec,
 };
 
+use core::time::Duration;
+
 use rusty_core_codec::ngap::{self, EncodeError, NodeName};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
@@ -256,6 +262,9 @@ pub use interface::{Command, Departure, Event, Failure, Message, Timer};
 use paging::Pages;
 use phones::Phones;
 pub use phones::Registration;
+use policy::Policies;
+pub use reachability::PERIODIC_UPDATE;
+use reachability::Silent;
 use sessions::contexts::Sessions;
 
 /// What an operator decides about an AMF.
@@ -271,6 +280,9 @@ pub struct Config {
     pub gnbs: Option<BTreeSet<GnbId>>,
     /// How NAS messages are encrypted. A phone that does not support this is refused.
     pub ciphering: NasAlgorithm,
+    /// T3512: how often a phone without a connection has to say that it is still there. If it is
+    /// silent for longer, the AMF gives it up. Usually [`PERIODIC_UPDATE`].
+    pub periodic_update: Duration,
     /// The AUSF to ask.
     pub ausf: NodeId,
     /// The UDM to ask.
@@ -278,6 +290,8 @@ pub struct Config {
     /// The NSSF to ask which slices a phone gets. If this is absent, the AMF decides it by
     /// itself.
     pub nssf: Option<NodeId>,
+    /// The PCF to ask what phones may do. If this is absent, the subscription decides it.
+    pub pcf: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
     pub smfs: BTreeMap<Snssai, SmfChoice>,
     /// How many strangers can connect. Any number can if this is absent.
@@ -303,6 +317,8 @@ pub struct SmfChoice {
     pub smf: NodeId,
     /// The data network of a session for which the phone names none.
     pub default_dnn: Dnn,
+    /// Whether it is told which gNB a phone uses, which it needs to choose among several UPFs.
+    pub needs_gnb: bool,
 }
 
 /// A gNB that completed NG Setup.
@@ -325,7 +341,10 @@ pub struct Amf {
     phones: Phones,
     sessions: Sessions,
     pages: Pages,
+    /// The phones without a connection.
+    silent: Silent,
     availability: Availability,
+    policies: Policies,
     /// The phones for which the UDM was told that this AMF serves them.
     known_to_udm: BTreeSet<Supi>,
 }
@@ -336,16 +355,19 @@ impl Amf {
     /// # Errors
     ///
     /// If no gNB could be told about the configuration, because it has no slices
-    /// or too many.
+    /// or too many, or if no phone could be told how often to update its registration.
     pub fn new(config: Config) -> Result<Self, EncodeError> {
         ngap::Message::from(ng_setup::response(&config, None)).encode()?;
+        reachability::check(config.periodic_update)?;
         Ok(Self {
             config,
             gnbs: BTreeMap::new(),
             phones: Phones::default(),
             sessions: Sessions::default(),
             pages: Pages::default(),
+            silent: Silent::default(),
             availability: Availability::default(),
+            policies: Policies::default(),
             known_to_udm: BTreeSet::new(),
         })
     }
@@ -360,6 +382,12 @@ impl Amf {
     #[must_use]
     pub fn registration(&self, supi: Supi) -> Option<&Registration> {
         self.phones.registration(supi)
+    }
+
+    /// Whether a phone is registered, connected or not.
+    #[must_use]
+    pub fn is_registered(&self, supi: Supi) -> bool {
+        self.phones.is_registered(supi)
     }
 
     /// How many phones are registered, whether they are connected or not.
@@ -402,7 +430,10 @@ impl Node for Amf {
                 Message::Nnssf(message) if Some(from) == self.config.nssf => {
                     self.receive_nnssf(from, message, ctx);
                 }
-                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) => {
+                Message::Npcf(message) if Some(from) == self.config.pcf => {
+                    self.receive_npcf(from, message, ctx);
+                }
+                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) | Message::Npcf(_) => {
                     ctx.emit(|| Event::Ignored);
                 }
             },

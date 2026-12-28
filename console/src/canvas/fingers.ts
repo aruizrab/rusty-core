@@ -62,6 +62,8 @@ export class Hand {
     if (!this.isMoving) {
       const far = Math.hypot(x, y);
       if (far < TREMBLE) return undefined;
+      // The browser can be late to say that it scrolls, but it never does that for what goes to the side.
+      if (canScroll && Math.abs(y) > Math.abs(x)) return undefined;
       if (canScroll && Math.abs(y) * 1.2 > Math.abs(x) && !this.#isDecided) {
         this.#isDecided = far >= DECIDED;
         return undefined;

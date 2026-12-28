@@ -301,8 +301,9 @@ fn gnbs_that_share_moving_phones_are_neighbors() {
 #[test]
 fn xn_needs_a_radio() {
     let yaml = include_str!("../../../../scenarios/two-groups.yaml");
-    let fault = "\nfaults:\n  a: {at: 1s, do: drop, interface: xn}\n";
-    let yaml = yaml.replacen("gnb-1:\n", "gnb-1:\n    xn: []\n", 1) + fault;
+    let step = "\ntimeline:\n  a: {at: 1s, do: drop, who: {interface: xn}}";
+    let yaml = yaml.replacen("\ntimeline:", step, 1);
+    let yaml = yaml.replacen("gnb-1:\n", "gnb-1:\n    xn: []\n", 1);
     let problems = Scenario::parse(&yaml).expect_err("no radio");
     let found: Vec<_> = problems.iter().map(|it| it.message.as_str()).collect();
     assert_eq!(
@@ -312,10 +313,10 @@ fn xn_needs_a_radio() {
 }
 
 #[test]
-fn faults_on_xn_are_between_two_gnbs() {
+fn messages_on_xn_are_between_two_gnbs() {
     let parse = |ends: &str| {
-        let fault = format!("faults:\n  a: {{at: 1s, do: drop, interface: xn{ends}}}\ntimeline:");
-        Scenario::parse(&edited("timeline:", &fault))
+        let step = format!("timeline:\n  a: {{at: 1s, do: drop, who: {{interface: xn{ends}}}}}");
+        Scenario::parse(&edited("timeline:", &step))
     };
     for ends in ["", ", from: west", ", from: west, to: middle"] {
         parse(ends).expect(ends);

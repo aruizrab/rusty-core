@@ -61,23 +61,25 @@ fn a_small_configuration_serves_only_this_machine() {
     assert!(!found.capture.real_identities);
     assert!(!found.capture.user_packets);
     assert_eq!(found.capture.size_limit, 10 << 30);
+    assert!(!found.capture.allow_gaps);
 }
 
 #[test]
 fn everything_can_be_configured() {
     let yaml = "
 format: 1
-network: {plmn: 001-01, slices: [1], ciphering: nea0}
+network: {plmn: 001-01, slices: [1], ciphering: nea0, periodic_update: 10min}
 n2: {addresses: [192.0.2.1, \"2001:db8::1\"], sctp: user_space, limits: {gnbs: 2, new_phones: 30}}
 n3: {address: 192.0.2.2}
 n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
-capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true, size_limit_mib: 3}
+capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true, size_limit_mib: 3, allow_gaps: true}
 ";
     let found = Configuration::parse(yaml).unwrap();
     assert_eq!(found.ciphering, Ciphering::Nea0);
+    assert_eq!(found.periodic_update, Some(Duration::from_secs(600)));
     let addresses: Vec<_> = found.n2.addresses.iter().map(ToString::to_string).collect();
     assert_eq!(addresses, ["192.0.2.1", "2001:db8::1"]);
     assert_eq!(found.n2.sctp, SctpChoice::UserSpace);
@@ -95,6 +97,7 @@ capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_
     assert_eq!(found.capture.tables, [TableFormat::Parquet]);
     assert_eq!(found.capture.measure_every, Duration::from_secs(10));
     assert_eq!(found.capture.size_limit, 3 << 20);
+    assert!(found.capture.allow_gaps);
     assert!(found.capture.real_identities);
     assert!(!found.capture.user_packets);
     let packets = yaml.replace("real_identities", "user_packets");
@@ -162,7 +165,7 @@ fn mistakes_in_the_list_of_gnbs_are_reported() {
 fn contradictions_are_reported_together() {
     let yaml = "
 format: 2
-network: {plmn: 001-01, slices: [1, 1]}
+network: {plmn: 001-01, slices: [1, 1], periodic_update: 3s}
 n2: {addresses: [0.0.0.0, 192.0.2.1, '::ffff:192.0.2.1']}
 n3: {address: 224.0.0.1}
 n6: {allow: [10.0.0.0/8]}
@@ -171,6 +174,8 @@ capture: {interfaces: [n1, n2, n2, xn], measure_every: 1us, size_limit_mib: 0}
     let expected = [
         "2:9: format 2 is not supported, this version reads format 1",
         "3:37: slice 1 is already on line 3",
+        "3:58: phones cannot be told this time. `periodic_update` has to be 1 to 31 times `2s`, \
+         `30s`, `1min`, `10min`, `1h`, `10h` or `320h`",
         "4:18: gNBs are told this address, so \"any\" is not possible here. Name those of this machine",
         "4:38: the address 192.0.2.1 is already on line 4",
         "5:15: 224.0.0.1 is not the address of one machine",

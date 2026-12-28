@@ -1,6 +1,11 @@
 // How the console writes times and events.
 import { kindNumber as kinds, NONE, type Run } from "./run/run.ts";
 
+/** Hundredths of a decibel, with a real minus sign. */
+export function decibels(hundredths: number): string {
+  return (hundredths / 100).toFixed(1).replace("-", "\u2212");
+}
+
 /** A place in time as seconds, such as "20.050" or, with all digits, "14.495673633". */
 export function seconds(nanoseconds: number, digits: 3 | 9 = 3): string {
   const whole = Math.floor(nanoseconds / 1e9);
@@ -72,6 +77,10 @@ export function sentence(run: Run, row: number): string {
         : `A fault strikes ${nameOf(run, run.message[row] as number)} of ${node}: ${name}`;
     case kinds.measured:
       return `${node} is measured: ${name}`;
+    case kinds.step:
+      // Its name in the scenario is in its data, which is not in memory.
+      if (name === "Began") return "A step of the scenario begins";
+      return name === "Undone" ? "A step of the scenario is undone" : `A step of the scenario: ${name}`;
     default:
       return `${node}: ${run.kinds[run.kind[row] as number]} ${name}`;
   }

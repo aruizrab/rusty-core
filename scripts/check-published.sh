@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Do with a published release what the readme, docs/container.md and the quick start of that
+# release tell its users, on the architecture of this machine. Best on a new one.
+# Needs curl, jq, a signed-in gh, Docker, tshark 4.2 or later and the client of DuckDB, and a clone
+# with the tag. Releases before v0.3.0 have no image, and another way to verify.
+# Usage: scripts/check-published.sh <tag>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tag=${1:?}
+arch=$(uname -m)
+work=$(mktemp -d)
+server=''
+trap '[[ -z $server ]] || kill "$server"; docker rm --force check-published >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+for file in README.md docs/container.md docs/quick-start.md; do
+  git show "refs/tags/$tag:$file" >"$work/$(basename "$file")"
+done
+serves=true # Releases before v0.3.0-rc.2 do not.
+git show "refs/tags/$tag:docs/control-api.md" >"$work/control-api.md" || serves=false
+
+# Prints one of the blocks of commands below a heading.
+block() { # file, heading, number
+  awk -v heading="## $2" -v number="$3" '
+    $0 == heading {found = 1} /^```$/ {inside = 0} inside && count == number
+    found && /^```sh$/ {inside = 1; count++}' "$work/$1"
+}
+
+# Runs the first one, for this release and architecture.
+follow() { # file, heading, option for each verification...
+  local block
+  block=$(block "$1" "$2" 1)
+  [[ $block == *"gh attestation verify "* ]] || { echo "error: $1 does not say how to verify" >&2; exit 1; }
+  block=$(sed -E "s/^tag=v[^ ]*/tag=$tag/; s/(rusty-core:)v[^ ]*/\1$tag/; s/x86_64/$arch/" <<<"$block")
+  block=${block/attestation verify/attestation verify ${3:-}}
+  echo "$block"
+  (cd "$work" && bash -euo pipefail -c "$block")
+}
+
+# Does what docs/control-api.md shows with a server that is starting, and calls it over gRPC too.
+control() { # file with the output of the server, name of the server
+  local token block
+  for _ in {1..100}; do
+    token=$(sed -n 's/^token //p' "$1")
+    [[ -z $token ]] || break
+    sleep 0.1
+  done
+  block=$(block control-api.md "Try it" 2 | sed "s/^token=[^ ]*/token=$token/")
+  (cd "$work/$name" && bash -euo pipefail -c "$block") >"$work/answers"
+  grep --quiet '"phone-1","RegistrationRequest"' "$work/answers" || { cat "$1" "$work/answers" >&2; exit 1; }
+  # An empty message, and only a call that worked ends with status 0.
+  printf '\0\0\0\0\0' | curl --silent --show-error --http2-prior-knowledge --data-binary @- --output /dev/null \
+    --dump-header "$work/headers" --header "Authorization: Bearer $token" \
+    --header "Content-Type: application/grpc" --header "TE: trailers" \
+    http://127.0.0.1:5117/rusty_core.control.v1alpha1.ControlService/Hello
+  grep --quiet '^grpc-status: 0' "$work/headers" || { cat "$work/headers" >&2; exit 1; }
+  echo "$2 answers over REST and gRPC"
+}
+
+# People see the readme and the install script of main, so this takes those next to this script,
+# for this release.
+mkdir "$work/home" "$work/try"
+cp README.md "$work/try.md"
+steps=$(block try.md "Try it" 1)
+[[ $steps == "curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh"$'\n'* ]] ||
+  { echo "error: README.md does not begin with the install script" >&2; exit 1; }
+echo "$steps"
+steps="sh '$PWD/install.sh' --version $tag --verify"$'\n'${steps#*$'\n'}
+(
+  export HOME=$work/home SHELL=/bin/bash
+  (cd "$work/try" && bash -euo pipefail -c "$steps") | tee "$work/tried" | grep -v '^[0-9]'
+  bash -ic 'rusty-core --version' # In a new terminal.
+  sh install.sh --uninstall
+  [[ -z $(find "$HOME/.local" ! -type d -path '*rusty-core*') ]]
+)
+end=$(grep --fixed-strings '  end: ' README.md)
+grep --quiet --line-regexp --fixed-strings "$end" "$work/tried" || { echo "error: README.md shows another end: $end" >&2; exit 1; }
+
+name=rusty-core-$tag-$arch-unknown-linux-musl
+for file in "$name.tar.gz" SHA256SUMS; do
+  curl --fail --silent --show-error --location --retry 3 --output "$work/$file" \
+    "https://github.com/aruizrab/rusty-core/releases/download/$tag/$file"
+done
+(cd "$work" && sha256sum --check --ignore-missing SHA256SUMS)
+follow README.md "Download and verify"
+follow README.md "Download and verify" "--predicate-type https://cyclonedx.org/bom"
+
+tar --extract --gzip --file "$work/$name.tar.gz" --directory "$work"
+version=$("$work/$name/rusty-core" --version)
+[[ $version == "rusty-core ${tag#v}+"* ]] || { echo "error: $tag has $version" >&2; exit 1; }
+PROGRAM=$work/$name scripts/check-quick-start.sh "$work/quick-start.md"
+
+if $serves; then
+  : >"$work/server"
+  "$work/$name/rusty-core" serve >"$work/server" 2>&1 &
+  server=$!
+  control "$work/server" "the program"
+  kill "$server"
+  wait "$server"
+  server=''
+fi
+
+image=ghcr.io/aruizrab/rusty-core:$tag
+docker pull "$image"
+follow container.md Verify
+follow container.md Verify "--predicate-type https://cyclonedx.org/bom"
+[[ $(docker run --rm "$image" --version) == "$version" ]] || { echo "error: the image has another program" >&2; exit 1; }
+docker run --rm "$image" sim scenarios/one-ping.yaml | tail -n 1
+if $serves; then
+  : >"$work/server"
+  docker run --detach --name check-published --network host "$image" serve >/dev/null
+  docker logs --follow check-published >"$work/server" 2>&1 &
+  control "$work/server" "the image"
+  docker stop check-published >/dev/null
+fi
+latest=$(gh api repos/aruizrab/rusty-core/releases/latest --jq .tag_name)
+if [[ $tag == "$latest" ]]; then # The newest official one.
+  docker pull "${image%:*}:latest"
+  [[ $(docker run --rm "${image%:*}:latest" --version) == "$version" ]] || { echo "error: the image latest is another version" >&2; exit 1; }
+fi
+echo "$tag works as its documentation says, on $arch"

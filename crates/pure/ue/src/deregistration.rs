@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
+    refusals::forbids_area,
     registration::LONG_PAUSE,
     session::{Outcome, Session},
 };
@@ -72,6 +73,7 @@ impl Phone {
             self.waits.switched_off();
             self.refusals.switched_off(ctx);
             self.slices.switched_off();
+            self.forget_refused_areas();
         }
         let known = match state {
             State::Deregistered(mut deregistered) => {
@@ -215,7 +217,7 @@ impl Phone {
         octets: &[u8],
         ctx: &mut Ctx<'_>,
     ) -> State {
-        match self.receive(&mut leaving.session, None, octets, ctx) {
+        match self.receive(&mut leaving.session, None, false, octets, ctx) {
             Outcome::Done => {}
             // T3521 stops while the phone waits for another challenge (§5.4.1.3.7).
             Outcome::Refused => leaving.stop_waiting(ctx),
@@ -291,22 +293,29 @@ impl Phone {
 
     /// Does what the cause asks for, if the phone should not register again at once.
     ///
-    /// The phone has one cell. So where a real one looks for another cell, area or network,
-    /// this one stops.
+    /// A real phone also looks for another network. This one only looks for another tracking area,
+    /// see [`Phone::check_area`].
     fn removed(&mut self, known: Known, cause: Option<GmmCause>, ctx: &mut Ctx<'_>) -> State {
         self.reset_attempts(ctx);
         let departure = Departure::Removed(cause);
+        if let Some(cause) = cause {
+            self.refused_here(cause, false, ctx.now());
+        }
         match cause {
             // The phone could only ask for the slices again that it may not use.
             Some(GmmCause::NoNetworkSlicesAvailable) => gone(known, departure, ctx),
+            Some(cause) if forbids_area(cause) => {
+                ctx.emit(|| Event::Deregistered(departure));
+                State::Deregistered(Deregistered {
+                    register_elsewhere: true,
+                    ..Deregistered::default()
+                })
+            }
             Some(
                 GmmCause::IllegalUe
                 | GmmCause::IllegalMe
                 | GmmCause::ServicesNotAllowed
                 | GmmCause::PlmnNotAllowed
-                | GmmCause::TrackingAreaNotAllowed
-                | GmmCause::RoamingNotAllowed
-                | GmmCause::NoSuitableCells
                 | GmmCause::N1ModeNotAllowed,
             ) => gone(Known::default(), departure, ctx),
             // The others count as faults of the network (§5.5.2.3.4 b).

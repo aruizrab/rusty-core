@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::slice;
 
+use rusty_core_codec::session::{Ambr, BitRate};
 use rusty_core_scenario::{self as scenario, Phone, Scenario, Subscription};
 use rusty_core_types::Supi;
 use rusty_core_udm::{
@@ -10,6 +11,16 @@ use rusty_core_udm::{
 use crate::{
     keys::{SimKeys, wrong_k},
     user_plane::data_networks,
+};
+
+/// The most that all sessions of a phone may use together, after its subscription: 1 Gbit/s each way.
+/// Our choice, more than what its session may use.
+pub(crate) const PHONE_LIMIT: Ambr = {
+    let rate = BitRate::new(1_000_000_000).expect("a valid rate");
+    Ambr {
+        downlink: rate,
+        uplink: rate,
+    }
 };
 
 /// The subscribers that the core of this scenario knows.
@@ -34,6 +45,7 @@ pub fn subscribers(scenario: &Scenario) -> Result<BTreeMap<Supi, Subscriber>, In
         let subscriber = Subscriber {
             authentication,
             slices: SubscribedSlices::new(default, other)?,
+            ue_ambr: Some(PHONE_LIMIT),
             data_networks: data_networks(slices),
         };
         known.insert(phone.supi, subscriber);

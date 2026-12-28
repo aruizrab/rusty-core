@@ -49,7 +49,7 @@ use rusty_core_codec::{
 };
 use rusty_core_node::NodeId;
 use rusty_core_smf::{
-    self as smf, AddressRange, Command, DataNetwork, Event, Message, NotForwarded, Smf,
+    self as smf, AddressRange, Anchor, Command, DataNetwork, Event, Message, NotForwarded, Smf,
 };
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
@@ -105,8 +105,11 @@ fn ambr(megabits: u64) -> Ambr {
 /// The local policy of a network with room for two phones.
 fn internet() -> DataNetwork {
     DataNetwork {
-        upf: UPF,
-        addresses: AddressRange::new(FIRST, SECOND).unwrap(),
+        anchors: vec![Anchor {
+            upf: UPF,
+            gnbs: None,
+            addresses: AddressRange::new(FIRST, SECOND).unwrap(),
+        }],
         default_qos: qos(9),
         ambr: ambr(100),
     }
@@ -261,6 +264,7 @@ impl Core {
             slice: slice.parse().unwrap(),
             dnn: dnn.parse().unwrap(),
             nas,
+            gnb: Some("000001/24".parse().unwrap()),
         };
         let id = self.next();
         let request = nsmf::Message::CreateSmContext(Request { id, operation });
@@ -994,6 +998,29 @@ fn the_upf_is_asked_to_delete_a_session_until_it_does() {
     assert_eq!(core.network.sessions_of_upf().len(), 1);
 }
 
+/// The phone uses a gNB that no UPF reaches (TS 24.501 §6.4.1.4.1).
+#[test]
+fn a_session_without_a_upf_near_the_phone_is_refused() {
+    let mut config = config();
+    for network in config.networks.values_mut().flat_map(BTreeMap::values_mut) {
+        network.anchors[0].gnbs = Some(["000002/24".parse().unwrap()].into());
+    }
+    let mut core = Core::with(config);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    let refusal = core.created().unwrap_err();
+    assert_eq!(refusal.error, nsmf::Error::PeerNotResponding);
+    let cause = SmCause::InsufficientResources;
+    assert_eq!(read(refusal.nas.as_ref()), reject(cause));
+    let refused = Event::DataSessionRefused {
+        supi: supi(1),
+        session: number(),
+        cause,
+    };
+    assert_eq!(core.reported(), [refused]);
+    assert_eq!(core.network.sessions_of_upf().len(), 0);
+}
+
 /// The association takes the session with it, so nothing is left to delete.
 #[test]
 fn a_refused_deletion_is_not_tried_again_while_the_association_ends() {
@@ -1024,14 +1051,50 @@ fn phones_in_one_data_network_cannot_get_the_same_address() {
     let slices = ["1", "2"].map(|slice| slice.parse().unwrap());
     let dnn: Dnn = "Internet".parse().unwrap();
     let mut network = internet();
-    network.upf = NodeId::new(2, 1);
+    network.anchors[0].upf = NodeId::new(2, 1);
     let of_second = config.networks.get_mut(&slices[1]).unwrap();
     of_second.insert(dnn.clone(), network);
     let error = Smf::new(config).unwrap_err();
-    assert_eq!(error, smf::SharedAddresses { dnn, slices });
+    assert_eq!(
+        error,
+        smf::SharedAddresses {
+            dnn: dnn.clone(),
+            slices
+        }
+    );
     assert_eq!(
         error.to_string(),
-        "the slices 1 and 2 have the same addresses in the data network `Internet`"
+        "the slices 1 and 2 have the same addresses in the data network `internet`"
+    );
+
+    // Neither can two UPFs of one slice, also if another range is in between.
+    let range = |first: [u8; 4], last: [u8; 4]| AddressRange::new(first.into(), last.into());
+    let anchors = |ranges: [AddressRange; 3]| {
+        let mut network = internet();
+        network.anchors = (ranges.into_iter().zip(0..))
+            .map(|(addresses, number)| Anchor {
+                upf: NodeId::new(2, number),
+                gnbs: None,
+                addresses,
+            })
+            .collect();
+        let networks = BTreeMap::from([(dnn.clone(), network)]);
+        Smf::new(smf::Config {
+            networks: [(slices[0], networks)].into(),
+            ..smf_config()
+        })
+    };
+    let [low, middle, high] = [
+        range([10, 0, 0, 1], [10, 0, 0, 9]).unwrap(),
+        range([10, 0, 0, 10], [10, 0, 0, 19]).unwrap(),
+        range([10, 0, 0, 20], [10, 0, 0, 29]).unwrap(),
+    ];
+    assert!(anchors([high, low, middle]).is_ok());
+    let wide = range([10, 0, 0, 0], [10, 0, 0, 25]).unwrap();
+    let error = anchors([high, wide, middle]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "two UPFs have the same addresses for the slice 1 in the data network `Internet`"
     );
 }
 
@@ -3022,14 +3085,16 @@ fn tunnels_of_bearers_are_only_for_gnbs_that_reach_each_other() {
 #[test]
 fn a_phone_moves_without_its_packets_if_need_be() {
     let v6 = TunnelAddress::V6(std::net::Ipv6Addr::LOCALHOST);
-    for said in [
-        wants_packets(TunnelAddress::V4(NEW_GNB), &[]),
-        wants_packets(v6, &[1]),
+    for (said, reported) in [
+        (wants_packets(TunnelAddress::V4(NEW_GNB), &[]), &[][..]),
+        (wants_packets(v6, &[]), &[]),
+        (wants_packets(v6, &[1]), &[NotForwarded::Unusable]),
     ] {
         let mut core = Core::new();
         let context = core.opened(1);
         core.prepare(context, said);
         assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+        assert_eq!(core.not_forwarded(), reported);
         assert_eq!(relay_of_upf(&core), None);
         let answer = core.hand_over(context, HandoverState::Completed, None);
         assert_eq!(answer, DONE);
@@ -3052,6 +3117,18 @@ fn a_upf_can_refuse_to_pass_packets_on() {
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
+}
+
+/// It says that it has made the tunnel, but not where.
+#[test]
+fn a_tunnel_without_an_address_is_reported() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let caught = core.catch(common::MODIFICATION);
+    core.prepare(context, wants_all());
+    core.upf_refuses(&caught, pfcp::Cause::RequestAccepted);
+    assert_eq!(commanded(core.updated().0), NOT_FORWARDED);
+    assert_eq!(core.not_forwarded(), [NotForwarded::Unusable]);
 }
 
 /// It changes nothing then (TS 29.244 §6.3.3.3), so the tunnel from before is still there.

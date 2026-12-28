@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use rusty_core_codec::ngap::{Cause, CauseRadioNetwork};
 use rusty_core_gnb as gnb;
-use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
+use rusty_core_node::{EventKind, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_radio::Position;
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
+use rusty_core_setup::{AMF, AnyNode, Event, INTERNET, Message, Simulation, Timer, UPF};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue as ue;
+use serde_json::{Value, json};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
@@ -188,8 +189,9 @@ impl Observer<AnyNode> for Calls {
 /// The phone does not notice that its gNB starts again, and still listens there.
 #[test]
 fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
-    let faults = "faults:\n  crash: {at: 5s, do: restart, node: west}\n";
-    let scenario = Scenario::parse(&format!("{EXAMPLE}\n{faults}")).expect("a valid scenario");
+    let crash = "timeline:\n  crash: {at: 5s, do: restart, who: west}";
+    let scenario =
+        Scenario::parse(&EXAMPLE.replacen("timeline:", crash, 1)).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let node = |name: &str| {
         let mut names = simulation.names.iter();
@@ -225,8 +227,27 @@ fn a_gnb_that_restarted_still_reaches_sleeping_phones() {
 /// session, and the core finds it where it is now when a packet for it arrives.
 #[test]
 fn a_sleeping_phone_is_called_where_it_is_now() {
-    let area = "    tracking_area: \"000001\"\n";
-    let sleepy = EXAMPLE.replace(area, &format!("{area}    inactivity_timer: 5s\n"));
+    a_sleeping_phone_is_called(EXAMPLE, 0);
+}
+
+/// TS 24.501 §5.5.1.3.2 a: it tells the core that it came to another area, because only the gNBs of
+/// one area call it.
+#[test]
+fn a_sleeping_phone_is_called_in_another_tracking_area() {
+    let (others, east) = EXAMPLE.split_once("  east:").expect("a gNB in the east");
+    let east = east.replacen("000001", "000002", 1);
+    a_sleeping_phone_is_called(&format!("{others}  east:{east}"), 1);
+}
+
+/// It connects this often to update its registration.
+fn a_sleeping_phone_is_called(example: &str, updates: u32) {
+    let mut sleepy = String::new();
+    for line in example.lines() {
+        sleepy.extend([line, "\n"]);
+        if line.starts_with("    tracking_area:") {
+            sleepy.push_str("    inactivity_timer: 5s\n");
+        }
+    }
     let scenario = Scenario::parse(&sleepy).expect("a valid scenario");
     let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
     let node = |name: &str| {
@@ -256,9 +277,8 @@ fn a_sleeping_phone_is_called_where_it_is_now() {
 
     sim.run_until(at(9), &mut log);
     assert_eq!(log.quiet, 1);
-    // It is let go only once, because it is not connected any more.
     sim.run_until(at(70), &mut log);
-    assert_eq!((log.quiet, log.received), (1, 1));
+    assert_eq!((log.quiet, log.received), (1 + updates, 1));
     assert_eq!(log.called, []);
 
     sim.send(INTERNET, UPF, packet, &mut ());
@@ -381,14 +401,13 @@ fn a_phone_keeps_its_session_from_gnb_to_gnb() {
 /// that are not connected through the UPF (TS 23.502 §4.9.1.3.3).
 #[test]
 fn packets_follow_the_phones() {
-    let delays = "
-  far: {at: 0s, do: delay, by: 30ms, interface: n6}
-  slow: {at: 0s, do: delay, by: 20ms, interface: radio}
-  slower: {at: 0s, do: delay, by: 5ms, interface: xn}
-timeline:";
+    let delays = "timeline:
+  far: {at: 0s, do: delay, by: 30ms, who: {interface: n6}}
+  slow: {at: 0s, do: delay, by: 20ms, who: {interface: radio}}
+  slower: {at: 0s, do: delay, by: 5ms, who: {interface: xn}}";
     let traffic = "traffic: {every: 40ms, timing: steady, \
                    uplink: {packets: 1, octets: 60}, downlink: {packets: 3, octets: 200}}";
-    let busy = EXAMPLE.replacen("timeline:", &format!("faults:{delays}"), 1);
+    let busy = EXAMPLE.replacen("timeline:", delays, 1);
     let busy = busy.replace("device: smartphone", traffic);
     let unconnected = busy.replace("    tracking_area", "    xn: []\n    tracking_area");
     for (yaml, is_connected) in [(busy, true), (unconnected, false)] {
@@ -419,7 +438,7 @@ fn a_lost_message_to_the_upf_does_not_stop_a_handover() {
     for to in ["upf", "smf"] {
         let yaml = format!(
             r#"
-format: 1
+format: 2
 seed: 1
 network: {{plmn: 999-70, slices: ["1"]}}
 radio: {{environment: rural_macro}}
@@ -432,13 +451,12 @@ groups:
     count: 1
     first_supi: imsi-999700000000001
     gnbs: [west, east]
-    arrival: {{start: 1s, pattern: together}}
     open_session_after: 1s
     traffic: {{every: 20ms, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}
     mobility: {{model: path, points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}], speed: 300km/h}}
-faults:
-  lost: {{at: 4s, do: drop, interface: n4, to: {to}, count: 1}}
-timeline: []
+timeline:
+  start: {{at: 1s, who: bus, do: register}}
+  lost: {{at: 4s, do: drop, who: {{interface: n4, to: {to}}}, count: 1}}
 capture: {{interfaces: []}}
 stop: {{at: 20s}}
 "#
@@ -474,7 +492,7 @@ fn a_phone_survives_what_is_lost_between_gnbs() {
             "xn"
         };
         let fault = format!(
-            "faults:\n  loss: {{at: 20s, do: drop, interface: {interface}, from: {from}, to: {to}, count: {count}}}\ntimeline:"
+            "timeline:\n  loss: {{at: 20s, do: drop, who: {{interface: {interface}, from: {from}, to: {to}}}, count: {count}}}"
         );
         let scenario = EXAMPLE.replacen("timeline:", &fault, 1);
         let scenario = Scenario::parse(&scenario).expect("a valid scenario");
@@ -496,7 +514,7 @@ fn a_phone_survives_what_is_lost_between_gnbs() {
 #[test]
 fn a_session_can_move_before_it_is_open() {
     let yaml = r#"
-format: 1
+format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1"]}
 radio: {environment: urban_macro}
@@ -509,12 +527,11 @@ groups:
     count: 1
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    arrival: {start: 1s, pattern: together}
     open_session_after: 10080ms
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 500, y: 30}], speed: 30m/s}
-faults:
-  slow: {at: 10s, for: 3s, do: delay, by: 100ms, interface: n2, from: west}
-timeline: []
+timeline:
+  start: {at: 1s, who: bus, do: register}
+  slow: {at: 10s, for: 3s, do: delay, by: 100ms, who: {interface: n2, from: west}}
 capture: {interfaces: []}
 stop: {at: 60s}
 "#;
@@ -534,7 +551,7 @@ stop: {at: 60s}
 fn a_phone_comes_back_after_a_lost_handover() {
     for (from, to) in [("west", "bus-1"), ("bus-1", "middle"), ("middle", "bus-1")] {
         let fault = format!(
-            "faults:\n  loss: {{at: 5s, do: drop, interface: radio, from: {from}, to: {to}, count: 1}}\ntimeline:"
+            "timeline:\n  loss: {{at: 5s, do: drop, who: {{interface: radio, from: {from}, to: {to}}}, count: 1}}"
         );
         let scenario = EXAMPLE.replacen("timeline:", &fault, 1);
         let scenario = Scenario::parse(&scenario).expect("a valid scenario");
@@ -552,6 +569,236 @@ fn a_phone_comes_back_after_a_lost_handover() {
             .run_until(Time::ZERO.after(Duration::from_secs(62)), &mut log);
         assert_eq!(log.answers, 150, "{from} to {to}");
     }
+}
+
+/// TS 33.501 §6.9.2.3.3 and §6.9.2.3.4: the new gNB and the phone make their keys on their own, so a
+/// mistake of the AMF shows. The phone is not at the new gNB then, but connects again.
+#[test]
+fn a_wrong_key_of_the_amf_makes_a_handover_fail() {
+    let unconnected = EXAMPLE.replace("    tracking_area", "    xn: []\n    tracking_area");
+    let scenario = Scenario::parse(&unconnected).expect("a valid scenario");
+    // The phone goes to the next gNB at 23 s and at 49 s. The first time, the AMF makes the key from
+    // the one of the first gNB. A next hop takes its place, so another one follows. The second time,
+    // only the count is wrong.
+    let wrong_hop = |keys: &Value| Some(json!({"Link": [1, keys.get("Start")?]}));
+    let wrong_count = |keys: &Value| {
+        let last = keys.get("Link")?;
+        Some(json!({"Link": [(last[0].as_u64()? + 1) % 8, last[1]]}))
+    };
+    let changes: [(&Change, u64); 4] = [
+        (&|_| None, 20),
+        (&|_| None, 45),
+        (&wrong_hop, 20),
+        (&wrong_count, 45),
+    ];
+    for (number, (change, at)) in changes.into_iter().enumerate() {
+        let is_right = number < 2;
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let phone = node(&simulation, "bus-1");
+        let start = Time::ZERO.after(Duration::from_secs(at));
+        simulation.sim.run_until(start, &mut ());
+        let mut saved = serde_json::to_value(&simulation.sim).expect("the state can be saved");
+        assert_eq!(change_keys(&mut saved, change) == 0, is_right);
+        simulation.sim = serde_json::from_value(saved).expect("the state can be loaded");
+
+        let mut log = Handovers::default();
+        let end = start.after(Duration::from_secs(20));
+        simulation.sim.run_until(end, &mut log);
+        let arrived = log.done.iter().any(|(id, _)| *id == phone);
+        assert_eq!(arrived, is_right, "{number}");
+        ping_all_the_time(&mut simulation, phone, at + 20..at + 35, &mut log);
+        assert_eq!(log.answers, 150, "{number}");
+    }
+}
+
+/// The AMF gives phones new keys before their counts run out. The phone and the gNBs make the key of
+/// the next handover from these then (TS 33.501 §6.9.2.3.3 and §6.9.2.3.4), with the same count of
+/// messages.
+#[test]
+fn handovers_go_on_with_new_keys() {
+    for has_xn in [true, false] {
+        let yaml = if has_xn {
+            EXAMPLE.to_owned()
+        } else {
+            EXAMPLE.replace("    tracking_area", "    xn: []\n    tracking_area")
+        };
+        let scenario = Scenario::parse(&yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let start = Time::ZERO.after(Duration::from_secs(15));
+        simulation.sim.run_until(start, &mut ());
+        let mut saved = serde_json::to_value(&simulation.sim).expect("the state can be saved");
+        assert!(use_up_counts(&mut saved) > 0);
+        simulation.sim = serde_json::from_value(saved).expect("the state can be loaded");
+
+        let mut log = NewKeys::default();
+        let end = start.after(Duration::from_secs(85));
+        simulation.sim.run_until(end, &mut log);
+        let NewKeys { told, claims } = log;
+        assert!(told > 0, "{has_xn}");
+        assert!(claims.0.len() > 5, "{has_xn}");
+        assert!(claims.0.iter().all(|(_, taken)| *taken), "{has_xn}");
+    }
+}
+
+/// Has the phones and the AMF near the end of the counts of their messages. Returns how many counts
+/// that are.
+fn use_up_counts(state: &mut Value) -> usize {
+    match state {
+        Value::Object(fields) => (fields.iter_mut())
+            .map(|(name, value)| {
+                if name == "next_sent" || name == "next_received" {
+                    *value = ((1 << 24) - 1000).into();
+                    1
+                } else {
+                    use_up_counts(value)
+                }
+            })
+            .sum(),
+        Value::Array(items) => items.iter_mut().map(use_up_counts).sum(),
+        _ => 0,
+    }
+}
+
+/// How often a phone heard of a new key for its next handover, or in one.
+#[derive(Default)]
+struct NewKeys {
+    told: usize,
+    claims: Claims,
+}
+
+impl Observer<AnyNode> for NewKeys {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Input(Input::Message { message, .. }) = event.kind {
+            self.told += usize::from(match message.with_keys() {
+                Message::Downlink(gnb::Downlink::NewKey(_)) => true,
+                Message::Downlink(gnb::Downlink::HandOver { command, .. }) => command.has_new_key,
+                _ => false,
+            });
+        }
+        self.claims.event(event);
+    }
+}
+
+/// What the AMF has instead of these keys, if a change is about them.
+type Change = dyn Fn(&Value) -> Option<Value>;
+
+/// Changes what the AMF makes the next key of each phone from. Returns for how many.
+fn change_keys(state: &mut Value, change: &Change) -> usize {
+    match state {
+        Value::Object(fields) => {
+            if let Some(changed) = fields.get("keys").and_then(change) {
+                fields.insert("keys".to_owned(), changed);
+                return 1;
+            }
+            let fields = fields.values_mut();
+            fields.map(|field| change_keys(field, change)).sum()
+        }
+        Value::Array(items) => (items.iter_mut())
+            .map(|item| change_keys(item, change))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// Which phone says to which gNB that it arrives, when, and with which identity.
+#[derive(Default)]
+struct Arrivals {
+    /// When a gNB said that another one can send a phone.
+    expected: Vec<(NodeId, Time)>,
+    said: Vec<(NodeId, NodeId, u16, Time)>,
+    handovers: Handovers,
+}
+
+impl Observer<AnyNode> for Arrivals {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        match event.kind {
+            EventKind::Reported(Event::Gnb(gnb::Event::PhoneExpected { .. })) => {
+                self.expected.push((event.node, event.time));
+            }
+            EventKind::Input(Input::Message { from, message }) => {
+                if let Message::Uplink(gnb::Uplink::Arrive { identity, .. }) = message.with_keys() {
+                    self.said.push((from, event.node, *identity, event.time));
+                }
+            }
+            _ => {}
+        }
+        self.handovers.event(event);
+    }
+}
+
+/// Who claimed to come from another gNB, and whether the gNB took the phone.
+#[derive(Default)]
+struct Claims(Vec<(NodeId, bool)>);
+
+impl Observer<AnyNode> for Claims {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Gnb(event)) = event.kind {
+            match event {
+                gnb::Event::ArrivalRefused { phone } => self.0.push((*phone, false)),
+                gnb::Event::PhoneArrived { phone, .. } => self.0.push((*phone, true)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The example of the guide shows what it is about: the gNB waits for the bus, refuses the thief,
+/// and then takes the bus.
+#[test]
+fn the_thief_of_the_example_meets_the_bus() {
+    let example = include_str!("../../../../scenarios/stolen-handover.yaml");
+    let scenario = Scenario::parse(example).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let [thief, bus] = ["thief", "bus-1"].map(|name| node(&simulation, name));
+    let mut log = Claims::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    // The bus changes between the gNBs twice before that.
+    let expected = [(bus, true), (bus, true), (thief, false), (bus, true)];
+    assert_eq!(log.0, expected);
+}
+
+/// It knows the identity of the phone that is on its way, but not the key.
+#[test]
+fn a_phone_cannot_take_over_the_connection_of_another() {
+    // The first gNB is asked for its phones at the same time in both runs.
+    let slow = "timeline:\n  slow: {at: 0s, do: delay, by: 50ms, who: {interface: radio}}";
+    let with_thief = |step: &str| {
+        let phones = "phones:\n  thief: {supi: imsi-999700000009999, gnb: middle}\n";
+        let yaml = EXAMPLE.replacen("phones: {}\n", phones, 1);
+        assert_ne!(yaml, EXAMPLE);
+        let yaml = yaml.replacen("timeline:", &format!("{slow}{step}"), 1);
+        let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut log = Arrivals::default();
+        let end = Time::ZERO.after(scenario.stop.at);
+        simulation.sim.run_until(end, &mut log);
+        let [thief, middle] = ["thief", "middle"].map(|name| node(&simulation, name));
+        (log, thief, middle)
+    };
+    let (honest, _, middle) = with_thief("");
+    let expected = honest.expected.iter().find(|(gnb, _)| *gnb == middle);
+    let (_, first) = expected.expect("a phone goes there");
+    let at = first.as_nanos() / 1_000_000 - 40;
+    let step =
+        format!("\n  steals: {{at: {at}ms, who: thief, do: take_over, every: 1ms, times: 20}}");
+    let (log, thief, _) = with_thief(&step);
+
+    let of_thief = log.said.iter().filter(|(from, ..)| *from == thief);
+    let is_right = |claim: &&(NodeId, NodeId, u16, Time)| {
+        let (_, gnb, identity, time) = **claim;
+        let mut honest = log.said.iter().filter(|(from, ..)| *from != thief);
+        time > *first
+            && honest.any(|(_, to, own, later)| (*to, *own) == (gnb, identity) && *later > time)
+    };
+    assert!(
+        of_thief.clone().any(|claim| is_right(&claim)),
+        "{:?}",
+        log.said
+    );
+    assert_eq!(of_thief.count(), 20);
+    assert_eq!(log.handovers.done, honest.handovers.done);
+    assert_eq!(log.handovers.failed, []);
 }
 
 fn node(simulation: &Simulation, name: &str) -> NodeId {
@@ -637,13 +884,12 @@ fn gnbs_that_share_moving_phones_are_connected() {
     // Whatever gets lost, they find each other.
     for (from, to) in [(west, middle), (middle, west)] {
         let loss = format!(
-            "faults:\n  loss: {{at: 0s, do: drop, interface: xn, from: {from}, to: {to}, count: 2}}\ntimeline:"
+            "timeline:\n  loss: {{at: 0s, do: drop, who: {{interface: xn, from: {from}, to: {to}}}, count: 2}}"
         );
         assert_eq!(with("timeline:", &loss), all);
     }
     for node in [west, middle, east, "amf"] {
-        let restart =
-            format!("faults:\n  restart: {{at: 5s, do: restart, node: {node}}}\ntimeline:");
+        let restart = format!("timeline:\n  restart: {{at: 5s, do: restart, who: {node}}}");
         assert_eq!(with("timeline:", &restart), all);
         let (simulation, links) = links(&EXAMPLE.replacen("timeline:", &restart, 1));
         let again = if node == "amf" { 0 } else { 4 };
@@ -657,5 +903,71 @@ fn gnbs_that_share_moving_phones_are_connected() {
             let mut others = others.map(|(other, _)| other).filter(|other| *other != id);
             assert!(others.all(|other| gnb.has_xn_with(other)), "{node}");
         }
+    }
+}
+
+/// The gNB in the middle is in an area without the only slice of the phone.
+const WITHOUT_SLICE: &str = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1", "3"]
+  nssf: {}
+radio: {environment: urban_macro}
+gnbs:
+  west:   {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  middle: {id: 000002/24, tracking_area: "000002", position: {x: 1000, y: 0}, inactivity_timer: 5s}
+  east:   {id: 000003/24, tracking_area: "000003", position: {x: 2000, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [west, middle, east]
+    slice: "3"
+    open_session_after: 1s
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 2000, y: 30}], speed: 20m/s}
+timeline:
+  arrive: {at: 1s, who: bus, do: register}
+  no-slice: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
+capture: {interfaces: []}
+stop: {at: 4000s}
+"#;
+
+/// The network refuses it there, and it registers again in the next area. Whether it asks for the
+/// slice decides how it is refused.
+#[test]
+fn a_sleeping_phone_survives_an_area_without_its_slice() {
+    let asks = WITHOUT_SLICE.replace(
+        "slice: \"3\"\n    o",
+        "slice: \"3\"\n    requested_slices: [\"3\"]\n    o",
+    );
+    assert_ne!(asks, WITHOUT_SLICE);
+    for yaml in [WITHOUT_SLICE, &asks] {
+        let scenario = Scenario::parse(yaml).expect("a valid scenario");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let phone = node(&simulation, "bus-1");
+        let mut refusals = 0;
+        let mut silent_for = 0;
+        for seconds in 2..4000 {
+            let at = Time::ZERO.after(Duration::from_secs(seconds));
+            simulation.sim.run_until(at, &mut ());
+            let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone) else {
+                panic!("the phone is gone");
+            };
+            let Some(AnyNode::Amf(amf)) = simulation.sim.node(AMF) else {
+                panic!("the AMF is gone");
+            };
+            if amf.is_registered(phone.supi()) {
+                silent_for = 0;
+            } else {
+                refusals += u32::from(silent_for == 0);
+                silent_for += 1;
+            }
+            // It measures often, and is in another area soon.
+            assert!(silent_for < 60, "at {seconds} s");
+        }
+        assert!(refusals > 0);
     }
 }

@@ -21,14 +21,14 @@ use rusty_core_codec::{
         UlNasTransport,
         sm::{
             self, Body, Direction, EstablishmentAccept, EstablishmentReject, EstablishmentRequest,
-            Fault, FlowChange, FlowDescription, Matches, ModificationCommand,
+            Fault, FlowChange, FlowDescription, FlowParameters, Matches, ModificationCommand,
             ModificationCommandReject, ModificationComplete, PacketFilter, PduAddress, QosRule,
             ReleaseCommand, ReleaseComplete, ReleaseReject, ReleaseRequest, SmCause, Status,
             Transaction,
         },
     },
     ngap::RrcEstablishmentCause,
-    session::{Ambr, BitRate, FiveQi, SessionType, SscMode},
+    session::{Ambr, BitRate, FiveQi, FlowRates, SessionType, SscMode},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_sim::Sim;
@@ -43,6 +43,8 @@ const TIMER: Duration = Duration::from_secs(16);
 const MOMENT: Duration = Duration::from_nanos(1);
 /// How long a phone waits after some refusals if the network says no time.
 const LONG: Duration = Duration::from_mins(12);
+/// Not long enough for T3512, after which the phone says that it is still there.
+const NEARLY_T3512: Duration = Duration::from_mins(53);
 /// Longer than any time in these tests.
 const FOREVER: Duration = Duration::from_hours(100);
 const NOTHING: [Did; 0] = [];
@@ -176,6 +178,7 @@ fn accept() -> EstablishmentAccept {
         flows: vec![FlowDescription {
             flow: Qfi::new(1).unwrap(),
             five_qi: FiveQi::new(9).unwrap(),
+            rates: None,
         }],
         dnn: Some(dnn("internet")),
     }
@@ -850,6 +853,7 @@ fn described(flow: u8, five_qi: u8) -> FlowDescription {
     FlowDescription {
         flow: Qfi::new(flow).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
+        rates: None,
     }
 }
 
@@ -903,7 +907,13 @@ fn follows_a_change_of_a_session() {
     };
     let did = bench.smf(1, 0, only_flow);
     assert_eq!(did, [changed(first, &[described(1, 8)]), done()]);
-    for flows in [vec![], vec![FlowChange::Keep(described(1, 8).flow)]] {
+    for flows in [
+        vec![],
+        vec![FlowChange::Extend(
+            described(1, 8).flow,
+            FlowParameters::default(),
+        )],
+    ] {
         let nothing = ModificationCommand {
             flows,
             ..ModificationCommand::default()
@@ -934,7 +944,51 @@ fn refuses_a_change_that_makes_no_sense() {
     let did = bench.session_octets(1, with(&[0x79, 0, 3, 1, 0, 0]));
     let refused = not_changed(SmCause::SyntacticalQosError);
     assert_eq!(after_fault(&did, Fault::Qos), refused);
+    // Flow 2 gets 5QI 1, which needs a guaranteed rate.
+    let did = bench.session_octets(1, with(&[0x79, 0, 6, 2, 0b0010_0000, 0x41, 1, 1, 1]));
+    assert_eq!(did, refused);
     assert_eq!(bench.session(), &before);
+}
+
+/// TS 24.501 §6.3.2.4 b, case 8.
+#[test]
+fn closes_a_session_whose_default_flow_lacks_its_rate() {
+    let mut bench = Bench::open();
+    let command = vec![0x2E, 1, 0, 203, 0x79, 0, 6, 1, 0b0110_0000, 0x41, 1, 1, 1];
+    let cause = SmCause::SyntacticalQosError;
+    let request = ReleaseRequest { cause: Some(cause) };
+    let session = id(1);
+    let did = bench.session_octets(1, command);
+    let not_changed = Did::Reported(Event::SessionNotChanged { session, cause });
+    assert_eq!(did, [not_changed, said(1, 2, request)]);
+}
+
+/// TS 24.501 §9.11.4.12.
+#[test]
+fn a_flow_can_get_a_guaranteed_rate() {
+    let mut bench = Bench::open();
+    let rate = |bits| BitRate::new(bits).unwrap();
+    let voice = FlowDescription {
+        rates: Some(FlowRates {
+            guaranteed_downlink: rate(64_000),
+            guaranteed_uplink: rate(64_000),
+            maximum_downlink: rate(128_000),
+            maximum_uplink: rate(128_000),
+        }),
+        ..described(2, 1)
+    };
+    let command = ModificationCommand {
+        flows: vec![FlowChange::Create(voice)],
+        ..change()
+    };
+    let did = bench.smf(1, 0, command);
+    let flows = [described(1, 9), voice];
+    let ambr = change().ambr.unwrap();
+    assert_eq!(
+        did,
+        [changed(ambr, &flows), said(1, 0, ModificationComplete)]
+    );
+    assert_eq!(bench.session().flows, flows);
 }
 
 #[test]
@@ -1424,7 +1478,7 @@ fn gives_up_a_service_request_without_a_connection() {
     ] {
         let mut bench = asking();
         assert_eq!(bench.radio(downlink), [not_opened(2, reason)]);
-        assert_eq!(bench.wait(FOREVER), NOTHING);
+        assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
         assert_eq!(bench.sessions(), [1]);
         let did = bench.close(1);
         service_request(&mut bench, &did);
@@ -1517,7 +1571,7 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert_eq!(bench.ask(2), [not_opened(2, refused)]);
             assert_eq!(bench.close(1), [not_closed(1, refused)]);
             // T3247 lifts it if anyone could have sent the reject.
-            assert_eq!(bench.wait(FOREVER), NOTHING);
+            assert_eq!(bench.wait(NEARLY_T3512), NOTHING);
             let did = bench.close(1);
             if is_protected {
                 assert_eq!(did, [not_closed(1, refused)]);

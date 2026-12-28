@@ -30,7 +30,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             max_timeout: usual.max_timeout / 10,
             heartbeat_interval: usual.heartbeat_interval / 10,
             acknowledgement_delay: usual.acknowledgement_delay / 10,
-            max_failures: 4,
+            // `max_failures` stays at its default. With two links that lose packets, a few losses
+            // in a row are already five timeouts.
             max_path_failures: 3,
             max_associations: 2,
             ..usual
@@ -42,6 +43,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         let pause = (!waiting.is_empty()).then_some(Duration::from_millis(5));
         match transport.next(pause) {
             Some(Report::Status(status)) => println!("{status}"),
+            Some(Report::Unproven(address)) => println!("Unproven {address}"),
             Some(Report::Event(Event::Received {
                 association,
                 message,

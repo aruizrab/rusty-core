@@ -55,7 +55,7 @@ replays the run up to there ([ADR 17](adr/0017-snapshots.md)).
 | AMF, AUSF, UDM/UDR, simulated gNB and phone | Built |
 | SMF, UPF | Built |
 | NSSF | Built. It chooses the slices of phones, also when they change during a run, if the scenario has one. Without it, the AMF does |
-| PCF | Built. It decides what data sessions may do, also when that changes while they are open, if the scenario has one. Without it, the subscription does |
+| PCF | Built. It decides what data sessions may do, and how much all those of a phone may use together, also when that changes while they are open, if the scenario has one. Without it, the subscription does |
 | Radio model: path loss, shadows, signal strength and A3 events, in the style of TR 38.901 | Built in `crates/pure/radio`. Phones of a group can move by it and choose their gNB, also with a handover over N2 or Xn |
 | NRF | Milestone "The core runs on a Kubernetes cluster", when functions first need to find each other |
 | NWDAF subset | Milestone "The core analyses its own data", after all others |
@@ -109,10 +109,11 @@ release and checksums.
   for gRPC, REST and MCP. The [browser build](browser.md) exposes the same calls over messages to a Web Worker.
   [ADR 18](adr/0018-control-api.md) says how it is answered, and [control-api.md](control-api.md) how to use it.
 - Only unary and server-streaming calls, because browsers cannot do bidirectional gRPC.
-- A first call returns the mode, role and capabilities, so clients hide what a core cannot do.
+- A first call returns the mode and capabilities, so clients hide what a core cannot do. It still has a role, which
+  goes with [#799](https://github.com/aruizrab/rusty-core/issues/799).
 - Streams are filtered on the server, resume from a cursor and report what they dropped.
-- Permissions separate reading, operator actions and scenario actions. Every action is written to a
-  hash-chained audit log.
+- Whoever has the token can do everything. There are no roles: limiting an agent is up to the program that runs it. Every
+  action is an event that names who asked for it.
 - Even a core on the user's own machine checks the `Host` and `Origin` headers and asks for a token.
   Otherwise any website the user visits could try to drive it.
 - In `sim`, each action is recorded with its virtual time. Replaying the log reproduces the session.

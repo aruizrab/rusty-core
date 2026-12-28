@@ -1,4 +1,5 @@
-//! Protection of NAS signaling with AES, TS 33.501 §6.4.
+//! Protection of NAS signaling with AES, TS 33.501 §6.4, and of the first message of a phone to
+//! its new gNB, §6.5.1.
 //!
 //! Annex D makes 128-NEA2 and 128-NIA2 the same as 128-EEA2 and 128-EIA2 of
 //! TS 33.401 Annex B: AES in counter mode, and AES-CMAC cut to 32 bits.
@@ -9,11 +10,13 @@ use ctr::Ctr64BE;
 use ctr::cipher::{KeyInit as _, KeyIvInit as _, StreamCipher as _};
 use zeroize::Zeroizing;
 
-use crate::key::{KNasEnc, KNasInt, NasMac};
+use crate::key::{KNasEnc, KNasInt, KRrcInt, MacI, NasMac};
 
 /// BEARER for 3GPP access: the NAS connection identifier of TS 33.501 §6.4.2.2.
 /// Other access is not supported.
 const BEARER_3GPP_ACCESS: Bearer = Bearer::new(1);
+/// BEARER for the signaling radio bearer 1: one less than its number (TS 38.323 §5.9).
+const BEARER_SRB1: Bearer = Bearer::new(0);
 
 /// NAS COUNT, TS 24.501 §4.4.3.1. Each direction of a connection has its own.
 ///
@@ -79,6 +82,19 @@ impl KNasInt {
     pub fn nia2(&self, count: NasCount, direction: Direction, message: &[u8]) -> NasMac {
         let header = header(count.into(), BEARER_3GPP_ACCESS, direction);
         NasMac::from_bytes(aes_cmac(self.as_bytes(), header, message))
+    }
+}
+
+impl KRrcInt {
+    /// Computes MAC-I with 128-NIA2 for a message on the signaling radio bearer 1.
+    ///
+    /// `count` is the COUNT of PDCP. The code covers the header of PDCP and the message
+    /// (TS 38.323 §5.9). To check a received code, compare it with the result by `==`, which
+    /// takes constant time.
+    #[must_use]
+    pub fn nia2(&self, count: u32, direction: Direction, packet: &[u8]) -> MacI {
+        let header = header(count, BEARER_SRB1, direction);
+        MacI::from_bytes(aes_cmac(self.as_bytes(), header, packet))
     }
 }
 
@@ -181,6 +197,19 @@ mod tests {
             let int = KNasInt::from_bytes(key);
             assert_eq!(int.nia2(count, direction, &message).as_bytes(), &mac);
         }
+    }
+
+    /// These values come from OpenSSL too.
+    #[test]
+    fn radio_inputs_are_placed_as_specified() {
+        let key = KRrcInt::from_bytes(hex!("000102030405060708090a0b0c0d0e0f"));
+        let packet = hex!("00000800");
+        // 12345678 00000000
+        let code = key.nia2(0x1234_5678, Direction::Uplink, &packet);
+        assert_eq!(code.as_bytes(), &hex!("65b89cb6"));
+        // 12345678 04000000
+        let code = key.nia2(0x1234_5678, Direction::Downlink, &packet);
+        assert_eq!(code.as_bytes(), &hex!("b06dcb47"));
     }
 
     #[test]
