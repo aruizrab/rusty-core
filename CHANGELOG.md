@@ -27,6 +27,10 @@ says how a new section is made.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - Speeds of `play` go from 0.001 to 1000 now, as in the control API. Before, any speed above zero worked.
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
 - A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
   shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
   another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on

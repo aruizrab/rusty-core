@@ -537,6 +537,39 @@ fn slices_and_policies_change_live_too() {
     }
 }
 
+/// New phones use the UPFs and servers of the run, and a step can name them.
+#[test]
+fn new_phones_reach_the_servers_of_the_run() {
+    let user_plane = "servers: {cache: {}}, upfs: {center: {servers: [internet]}, \
+                      edge: {gnbs: [gnb-2], servers: [cache], upfs: []}}, security:";
+    let yaml = EMPTY.replace("security:", user_plane);
+    let mut playback = start(&yaml);
+    let mut lines = Lines::new(&playback);
+    let phone = |gnb: &str| {
+        format!(
+            "phones: {{late: {{supi: imsi-999700000000901, gnb: {gnb}}}}}\ntimeline:\n  \
+             in: {{at: 0s, who: late, do: register}}\n  \
+             open: {{at: 1s, who: late, do: open_session}}\n  \
+             ask: {{at: 2s, who: late, do: ping, server: cache}}"
+        )
+    };
+    let Err(ChangeError::Scenario(problems)) = playback.change(&phone("gnb-1"), &mut lines) else {
+        panic!("no UPF connects gnb-1 with this server");
+    };
+    assert_eq!(problems.iter().map(|it| it.line).collect::<Vec<_>>(), [5]);
+    change(&mut playback, &phone("gnb-2"), &mut lines);
+    play_to(&mut playback, 2500, &mut lines);
+    assert!(lines.has("late", "PingAnswered"));
+    let restart = "timeline: {odd: {at: 0s, do: restart, who: edge}}";
+    let event = change(&mut playback, restart, &mut lines);
+    play_to(&mut playback, 2600, &mut lines);
+    let followed = lines.follow(event);
+    assert!(
+        followed.iter().any(|(node, _)| node == "edge"),
+        "{followed:?}"
+    );
+}
+
 /// It has to know what it sent before, although nobody said then that it would misbehave.
 #[test]
 fn new_phones_can_replay_what_they_sent() {
@@ -640,6 +673,12 @@ fn each_fault_does_the_same_when_it_is_added_later() {
 fn each_step_of_a_thief_does_the_same_when_it_is_added_later() {
     let yaml = include_str!("../../../../scenarios/stolen-handover.yaml");
     assert_eq!(each_step_later(yaml), 4);
+}
+
+#[test]
+fn each_step_with_several_upfs_does_the_same_when_it_is_added_later() {
+    let yaml = include_str!("../../../../scenarios/several-upfs.yaml");
+    assert_eq!(each_step_later(yaml), 6);
 }
 
 #[test]

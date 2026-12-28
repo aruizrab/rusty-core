@@ -324,8 +324,10 @@ impl File {
                 problems.add(place, message);
             }
         }
+        let upfs = self.upfs().into_iter().flat_map(BTreeMap::keys);
         let names = self.gnbs.keys().chain(self.phones.keys());
-        for name in names.chain(self.groups.keys()) {
+        let names = names.chain(self.groups.keys()).chain(upfs);
+        for name in names.chain(self.network.servers.keys()) {
             let Some((group, number)) = name.as_phone_of_group() else {
                 continue;
             };

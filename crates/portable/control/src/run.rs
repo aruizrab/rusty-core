@@ -447,7 +447,7 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
             limits.phone_steps.into(),
         ),
         (
-            "gNBs in lists",
+            "entries in the lists of gNBs, groups and UPFs",
             count(size.listed_gnbs),
             limits.listed_gnbs.into(),
         ),

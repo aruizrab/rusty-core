@@ -50,7 +50,7 @@ pub enum AnyNode {
     /// The user plane function.
     Upf(Box<Upf>),
     /// What the phones reach through the UPF.
-    DataNetwork(DataNetwork),
+    DataNetwork(Box<DataNetwork>),
     /// A simulated base station.
     Gnb(Box<Gnb>),
     /// A simulated phone.

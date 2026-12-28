@@ -148,7 +148,7 @@ export function network(run: Run, { bundles, pairs, plot, where }: Plan, apart: 
     marks.push({ ...bundle, isGroup, isPlaced, x, y, ...(isAway ? { site } : {}) });
   };
   const sites = new Map(plot?.sites.map((site) => [site.node, plot.at(site)]));
-  const places = placesOf(bundles, plot);
+  const places = placesOf(run, bundles, plot);
   const ownColumn =
     Math.min(...bundles.flatMap(({ role }, at) => (role === "gnb" ? [(places[at] as Place)[0]] : [])), GNBS) - 125;
   for (const [at, bundle] of bundles.entries()) {
@@ -223,7 +223,7 @@ const HOME_BY_MAP = new Map<string, Place>([
   ["internet", [670, 340]],
 ]);
 
-function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
+function placesOf({ parts }: Run, bundles: Bundle[], plot: Plot | undefined): Place[] {
   const gnbs = bundles.filter(({ role }) => role === "gnb");
   const phones = bundles.filter(({ role }) => role === "phone");
   const ofGnbs = columns(gnbs.length, GNBS, 110);
@@ -232,17 +232,20 @@ function placesOf(bundles: Bundle[], plot: Plot | undefined): Place[] {
     ? Math.min(plot.left, ...Array.from(sites?.values() ?? [], ([x]) => x)) - 210
     : Math.min(GNBS, ...ofGnbs.map(([x]) => x)) - 265;
   const ofPhones = columns(phones.length, left, 150);
-  const taken = new Set<string>();
+  const taken = new Map<string, number>();
   let extra = 0;
   return bundles.map(({ role, name, nodes }) => {
     const site = role === "gnb" ? sites?.get(nodes[0] as number) : undefined;
     if (site) return site;
     if (role === "gnb") return ofGnbs.shift() as Place;
     if (role === "phone") return ofPhones.shift() as Place;
-    const home = (plot ? HOME_BY_MAP : HOME).get(name);
-    if (home && !taken.has(name)) {
-      taken.add(name);
-      return home;
+    const part = nodes.length === 1 ? (parts[nodes[0] as number] as string) : name;
+    const home = (plot ? HOME_BY_MAP : HOME).get(part);
+    const others = taken.get(part) ?? 0;
+    // Nothing is below UPFs and servers, so there is room for more of them.
+    if (home && (others === 0 || part === "upf" || part === "internet")) {
+      taken.set(part, others + 1);
+      return [home[0], home[1] + others * 118];
     }
     extra += 1;
     return [1050 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];

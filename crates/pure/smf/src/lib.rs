@@ -151,7 +151,7 @@ pub use interface::{
     ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
     Timer,
 };
-pub use policy::{DataNetwork, SharedAddresses};
+pub use policy::{Anchor, DataNetwork, SharedAddresses};
 pub use pool::{AddressRange, InvalidRange};
 use sessions::Session;
 
