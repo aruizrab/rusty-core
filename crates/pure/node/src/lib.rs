@@ -78,7 +78,7 @@ mod observed;
 mod owned;
 mod time;
 
-pub use ctx::{Ctx, Effect, random_below};
+pub use ctx::{Ctx, Effect, Underway, random_below};
 pub use event::{EventKind, FaultEffect, Observer, RunEvent};
 pub use id::{EventId, NodeId, TimerId};
 pub use observed::{HideKeys, Observed};

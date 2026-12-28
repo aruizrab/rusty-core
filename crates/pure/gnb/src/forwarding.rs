@@ -15,7 +15,7 @@ use core::time::Duration;
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel, TunnelAddress},
-    traffic::{Amount, TunnelDatagram},
+    traffic::{Amount, TunnelDatagram, amount_of},
     xnap::{AdmittedSession, Forwarding},
 };
 use rusty_core_node::{NodeId, TimerId};
@@ -150,11 +150,10 @@ fn cancel(timer: Option<TimerId>, ctx: &mut Ctx<'_>) {
 /// The user packets in a datagram.
 fn amount((_, _, datagram): &Waiting) -> Amount {
     let octets = match Packet::decode(&datagram.octets).map(|packet| packet.message) {
-        Ok(gtpu::Message::Data(octets)) => octets.len() as u64,
+        Ok(gtpu::Message::Data(octets)) => octets.len(),
         _ => return Amount::default(),
     };
-    let one = Amount { packets: 1, octets };
-    datagram.stands_for.unwrap_or(one)
+    amount_of(datagram.stands_for, octets)
 }
 
 impl Gnb {
