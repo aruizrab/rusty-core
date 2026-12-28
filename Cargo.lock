@@ -1968,7 +1968,6 @@ dependencies = [
  "signal-hook",
  "smoltcp",
  "tokio",
- "tonic",
  "tun-rs",
 ]
 
