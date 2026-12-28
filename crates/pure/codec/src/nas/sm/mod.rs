@@ -35,7 +35,10 @@ pub use messages::{
     ModificationCommand, ModificationCommandReject, ModificationComplete, ReleaseCommand,
     ReleaseComplete, ReleaseReject, ReleaseRequest, Status,
 };
-pub use qos::{Direction, FlowChange, FlowDescription, Matches, PacketFilter, QosRule};
+pub use qos::{
+    Direction, FlowChange, FlowDescription, FlowParameters, Matches, NotChanged, PacketFilter,
+    QosRule,
+};
 
 pub(super) use elements::{back_off_from_wire, back_off_to_wire};
 
