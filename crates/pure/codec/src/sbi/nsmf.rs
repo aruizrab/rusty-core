@@ -405,6 +405,12 @@ pub enum Error {
     InsufficientResources,
     /// `HANDOVER_RESOURCE_ALLOCATION_FAILURE`: the new gNB does not take the session.
     HandoverRefused,
+    /// `LATE_OVERLAPPING_REQUEST`: the phone has a session with this number for which the AMF asked
+    /// later (TS 29.502 §5.2.3.3.1.2).
+    LateOverlappingRequest,
+    /// `TIMED_OUT_REQUEST`: the AMF has asked for something else since, so it does not wait for
+    /// this any more (TS 29.500 §6.11.2).
+    TimedOutRequest,
     /// `UPF_NOT_RESPONDING`
     UpfNotResponding,
     /// `PEER_NOT_RESPONDING`: another function that the SMF needs, such as the UDM.

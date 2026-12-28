@@ -21,7 +21,7 @@ use rusty_core_codec::{
     ngap::Transfer,
     pfcp::{self, CreatedPdr, Seid, Tunnel},
     sbi::{
-        Request, RequestId, Response, namf,
+        AnsweredRequests, Arrival, Request, RequestId, Response, namf,
         nsmf::{
             self, CreateError, NotifySmContextStatus, ReleaseError, SmContextCreated, SmContextRef,
             ToGnb, UpdateError, Updated,
@@ -54,6 +54,8 @@ pub(crate) struct DataSessions {
     pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
+    /// What AMFs asked. A copy of that must not be carried out again.
+    requested: AnsweredRequests<()>,
     /// Requests to AMFs to call phones for which packets wait.
     calls: BTreeMap<RequestId, SmContextRef>,
     /// Names the next context or request.
@@ -65,6 +67,9 @@ pub(crate) struct DataSessions {
 struct DataSession {
     /// The AMF that asked for it. No other one may use it.
     amf: NodeId,
+    /// The latest request of the AMF that said where its packets go. An older one that arrives
+    /// after it would undo it.
+    newest: RequestId,
     supi: Supi,
     session: PduSessionId,
     slice: Snssai,
@@ -377,6 +382,16 @@ impl Smf {
         message: nsmf::Message,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        if let nsmf::Message::CreateSmContext(Request { id, .. })
+        | nsmf::Message::UpdateSmContext(Request { id, .. })
+        | nsmf::Message::ReleaseSmContext(Request { id, .. }) = message
+        {
+            let arrival = self.data_sessions.requested.receive(from, id, ctx.now());
+            if arrival != Arrival::New {
+                // The answer to the first one does for both.
+                return ctx.emit(|| Event::Ignored);
+            }
+        }
         match message {
             nsmf::Message::CreateSmContext(request) => self.creation_requested(from, request, ctx),
             nsmf::Message::UpdateSmContext(request) => self.sm_update_requested(from, request, ctx),

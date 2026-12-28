@@ -166,6 +166,7 @@ pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGn
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(number),
+        context: CURRENT,
         slice: "1".parse().unwrap(),
         nas: Some(container(0xC2)),
         gnb: Some(gnb),
@@ -173,9 +174,7 @@ pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGn
         notify: None,
         recovery_time: RecoveryTime::ZERO,
     };
-    let id = RequestId(7);
-    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
-    network.send(smf, Sent::Namf(message))
+    network.transfer(smf, operation)
 }
 
 /// The AMF sends a message of an SMF to the phone. This is what its gNB gets.
@@ -183,6 +182,7 @@ pub(crate) fn sent_to_phone(network: &mut Network, octet: u8) -> NasPdu {
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(5),
+        context: CURRENT,
         slice: "1".parse().unwrap(),
         nas: Some(container(octet)),
         gnb: None,
@@ -190,14 +190,12 @@ pub(crate) fn sent_to_phone(network: &mut Network, octet: u8) -> NasPdu {
         notify: None,
         recovery_time: RecoveryTime::ZERO,
     };
-    let id = RequestId(7);
-    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
-    let log = network.send(SMF, Sent::Namf(message));
+    let log = network.transfer(SMF, operation);
     NasPdu(log.nas().to_vec())
 }
 
 pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
-    let id = RequestId(7);
+    let id = TRANSFER;
     let response = namf::Message::N1N2MessageTransferResponse(Response { id, result });
     [Sent::Namf(response)]
 }
@@ -591,6 +589,41 @@ fn a_new_session_replaces_the_one_with_the_same_number() {
     assert_eq!(notify(&mut network, SMF, 5, SECOND), Ok(()));
 }
 
+/// A copy of the question can open a session after the AMF had its answer. A copy of the answer
+/// changes nothing.
+#[test]
+fn a_session_that_no_phone_has_is_released() {
+    let (mut network, mut phone) = registered();
+    let asked = say(&mut network, &mut phone, wish(5));
+    let request = creation(&asked.smf);
+    for (context, released) in [(FIRST, vec![]), (FIRST, vec![]), (SECOND, vec![SECOND])] {
+        let log = answer_creation(&mut network, SMF, request, Ok(context));
+        assert_eq!(releases(&log.smf), (released, &[][..]));
+    }
+    assert_eq!(network.amf().data_sessions().count(), 1);
+}
+
+/// The answer that names a session is slower than the notice that it is gone. A notice about
+/// another one changes nothing.
+#[test]
+fn a_session_can_be_gone_before_the_amf_knows_its_name() {
+    for (gone, is_known) in [(FIRST, false), (SECOND, true)] {
+        let (mut network, mut phone) = registered();
+        let asked = say(&mut network, &mut phone, wish(5));
+        let answer = notify(&mut network, SMF, 5, gone);
+        assert_eq!(answer, Err(nsmf::Error::ContextNotFound));
+        let log = answer_creation(&mut network, SMF, creation(&asked.smf), Ok(FIRST));
+        log.assert_silent();
+        let released = Event::SessionReleased {
+            supi: supi(),
+            session: session(5),
+        };
+        let expected = (!is_known).then_some(released);
+        assert_eq!(log.reported, Vec::from_iter(expected));
+        assert_eq!(network.amf().data_sessions().count(), usize::from(is_known));
+    }
+}
+
 /// The old session ends also if there is no new one (TS 24.501 §5.4.5.2.5 a) 12).
 #[test]
 fn a_new_session_that_no_smf_can_get_still_ends_the_old_one() {
@@ -927,10 +960,11 @@ fn a_context_that_comes_too_late_is_released() {
     assert_eq!(second.smf, [], "there is no context to release yet");
     assert_eq!(second.reported, [given_up(5)]);
 
-    // An answer of the wrong SMF does not count.
+    // An answer of the wrong SMF does not count, and nobody wants its session either.
     let request = creation(&first.smf);
     let log = answer_creation(&mut network, OTHER_SMF, request, Ok(FIRST));
-    log.assert_silent();
+    assert_eq!((&log.smf[..], &log.n2[..]), (&[][..], &[][..]));
+    assert_eq!(releases(&log.other_smf), (vec![FIRST], &[][..]));
     assert_eq!(log.reported, [Event::Ignored]);
 
     let log = answer_creation(&mut network, SMF, request, Ok(FIRST));

@@ -74,6 +74,10 @@ says how a new section is made.
   `DataSessionWaits` of the SMF is new.
 - When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
   the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
+- A message between core functions that arrives late does not undo what a later one did, and a copy does nothing.
+  Before, a late request could end a good data session, bring old limits back, or send packets to the old gNB after a
+  handover, without the phone knowing. In the events of a run, the SMF can answer `LateOverlappingRequest` and
+  `TimedOutRequest`, the AMF `TimedOutRequest`, and `N1N2MessageTransfer` names the `context`.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under

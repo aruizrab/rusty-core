@@ -1,5 +1,6 @@
 //! What is left after a function restarted: nothing that another one lost, and phones that
-//! came before, come during and come long after the restart can all use the network.
+//! came before, come during and come long after the restart can all use the network. And what is
+//! left after messages between functions came late or twice.
 
 #![expect(
     clippy::unwrap_used,
@@ -269,6 +270,7 @@ timeline:
   arrive: {{at: 1s, who: runners, do: register, over: 5s}}
   join: {{at: 100s, who: last, do: register}}
   connect: {{at: 102s, who: last, do: open_session}}
+  ping-all: {{at: 110s, who: runners, do: ping}}
   connect-again: {{at: 120s, who: last, do: open_session}}
   ping: {{at: 121s, who: last, do: ping}}
 {faults}
@@ -305,6 +307,22 @@ fn stays_consistent(seed: u64, xn: &str, faults: &str) -> usize {
             for (session, _) in gnb.data_sessions(*id) {
                 assert!(sessions.contains(&(supi, session)), "{context}: {name}");
             }
+        }
+        let AnyNode::Udm(udm) = run.node("udm") else {
+            panic!("no UDM");
+        };
+        for id in (1..=15).map(|id| PduSessionId::new(id).unwrap()) {
+            if udm.serving_smf(supi, id).is_some() {
+                assert!(
+                    sessions.contains(&(supi, id)),
+                    "{context}: {name} at the UDM"
+                );
+            }
+        }
+        // Its session works, if both sides have it.
+        let has_session = sessions.iter().any(|(other, _)| *other == supi);
+        if has_session && run.phone(&name).data_sessions().next().is_some() {
+            assert_eq!(run.phone(&name).answered_pings(), 1, "{context}: {name}");
         }
     }
     sessions.len()
@@ -448,4 +466,77 @@ fn a_late_answer_of_a_upf_does_not_end_a_new_session() {
     run.until(30_000);
     assert_eq!(run.pings()["phone"], 2);
     assert_eq!(run.all_agree(faults), [run.supi("phone")]);
+}
+
+/// Faults between these functions, one after the other.
+fn on_sbi(from: &str, to: &str, at: u32, what: &str) -> String {
+    let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
+    format!("  late: {{at: {at}ms, for: 1ms, who: {who}, count: 1, {what}}}\n")
+}
+
+/// The phone asks again, and the request that it does not wait for any more comes after that.
+#[test]
+fn a_late_request_does_not_end_the_session_that_the_next_one_opened() {
+    let phone = [(1000, "register"), (2000, "open_session"), (30_000, "ping")];
+    let timeline = in_order(steps("p1", &phone));
+    for by in [15, 17, 20, 40] {
+        let fault = on_sbi("amf", "smf", 2000, &format!("do: delay, by: {by}s"));
+        let mut run = Run::new(&["p1"], &timeline, &fault, 60);
+        run.until(60_000);
+        assert_eq!(run.pings()["p1"], 1, "{by}");
+        assert_eq!(run.all_agree(&format!("{by}")).len(), 1);
+    }
+}
+
+/// Each message about a session comes twice, at once or later, while a phone opens it, uses it, and
+/// closes it. In between, the phone sleeps and is called.
+#[test]
+fn copies_do_no_harm() {
+    let phone = [
+        (1000, "register"),
+        (2000, "open_session"),
+        (3000, "ping"),
+        (40_000, "ping"),
+        (50_000, "close_session"),
+        (51_000, "open_session"),
+        (52_000, "ping"),
+        (53_000, "deregister"),
+        (54_000, "register"),
+        (55_000, "open_session"),
+        (56_000, "ping"),
+    ];
+    let timeline = in_order(steps("p1", &phone));
+    for by in ["0ms", "1ms", "500ms", "1500ms", "4s", "17s", "70s"] {
+        for interface in ["sbi", "sbi, from: smf", "sbi, to: smf"] {
+            let fault = format!(
+                "  copy: {{at: 0s, for: 160s, who: {{interface: {interface}}}, do: duplicate, by: {by}}}\n"
+            );
+            let mut run = Run::new(&["p1"], &timeline, &fault, 160);
+            run.until(160_000);
+            let context = format!("{interface}, {by}");
+            assert_eq!(run.pings()["p1"], 4, "{context}");
+            assert_eq!(run.all_agree(&context).len(), 1, "{context}");
+        }
+    }
+}
+
+/// Messages between functions are slow at random while phones open sessions, move, sleep and come
+/// back, so that later ones overtake them everywhere.
+#[test]
+fn slow_messages_undo_nothing() {
+    for (seed, xn, who, by) in [
+        (2, XN[0], ", from: smf, to: amf", "17s"),
+        (10, XN[0], ", from: smf, to: amf", "17s"),
+        (4, XN[0], "", "17s"),
+        (7, XN[0], "", "17s"),
+        (5, XN[0], "", "4s"),
+        (4, XN[1], "", "4s"),
+        (12, XN[1], "", "4s"),
+    ] {
+        let who = format!("{{interface: sbi{who}}}");
+        let fault = format!(
+            "  slow: {{at: 5s, for: 60s, who: {who}, do: delay, by: {by}, chance: \"20%\"}}\n"
+        );
+        stays_consistent(seed, xn, &fault);
+    }
 }

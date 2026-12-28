@@ -94,7 +94,12 @@ impl Amf {
                     nsmf::Message::CreateSmContext(Request { id, operation })
                 });
                 let state = State::Asked(question);
-                let route = Route { smf, slice, state };
+                let route = Route {
+                    smf,
+                    slice,
+                    state,
+                    last_transfer: None,
+                };
                 self.sessions.insert(supi, session, route);
             }
             (None, Some(owner)) => {

@@ -11,7 +11,7 @@ use rusty_core_codec::{
     ngap::SetupResponseTransfer,
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
-        Life, Request,
+        Life, Request, RequestId,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{self, CreateSmContext, SmContextRef, Updated},
         nudm::{self, GetSessionData, RegisterSmf, SessionData},
@@ -77,6 +77,10 @@ impl Smf {
                 return self.answer_creation(create, Err((error, None)), ctx);
             }
         }
+        if self.has_newer(amf, supi, session, create.request) {
+            let error = nsmf::Error::LateOverlappingRequest;
+            return self.answer_creation(create, Err((error, None)), ctx);
+        }
         let (transaction, wish) = match read_request(session, &nas) {
             Ok(request) => request,
             Err(nas) => {
@@ -105,6 +109,7 @@ impl Smf {
         let id = SmContextRef(self.data_sessions.new_id());
         let data = DataSession {
             amf,
+            newest: create.request,
             supi,
             session,
             slice,
@@ -130,6 +135,22 @@ impl Smf {
         let operation = GetSessionData { supi, slice, dnn };
         let request = |id| nudm::Message::GetSessionData(Request { id, operation }).into();
         self.ask(id, self.config.udm, request, ctx);
+    }
+
+    /// Whether the phone has a session with this number for which the AMF asked later. Then the
+    /// phone does not wait for the older one any more (TS 29.502 §5.2.3.3.1.2).
+    fn has_newer(
+        &self,
+        amf: NodeId,
+        supi: Supi,
+        session: PduSessionId,
+        request: RequestId,
+    ) -> bool {
+        let of_phone = self.data_sessions.by_phone.get(&supi);
+        let known = of_phone.and_then(|sessions| sessions.get(&session));
+        let known = known.and_then(|id| self.data_sessions.contexts.get(id));
+        // The numbers of different AMFs say nothing about their order.
+        known.is_some_and(|known| known.amf == amf && known.newest > request)
     }
 
     /// An AMF restarted, so nobody can use what its former life asked for (TS 23.527 §6.4.2).
@@ -444,6 +465,7 @@ impl Smf {
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
+            context: id,
             slice: session.slice,
             nas: session.reject(EstablishmentReject::new(cause)),
             gnb: None,
@@ -492,6 +514,7 @@ impl Smf {
         let operation = N1N2MessageTransfer {
             supi: session.supi,
             session: session.session,
+            context: id,
             slice: session.slice,
             nas: Some(offer.accept.clone()),
             gnb: session.for_gnb.clone().map(nsmf::ToGnb::SetUp),

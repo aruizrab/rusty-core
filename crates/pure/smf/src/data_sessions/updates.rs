@@ -7,13 +7,18 @@ use rusty_core_codec::{
     },
     ngap::SetupResponseTransfer,
     sbi::{
-        Request,
-        nsmf::{self, FromGnb, SmContextRef, UpdateSmContext, Updated, UserPlaneState},
+        Request, RequestId,
+        nsmf::{
+            self, FromGnb, HandoverState, SmContextRef, UpdateSmContext, Updated, UserPlaneState,
+        },
     },
 };
 use rusty_core_node::{Ctx, NodeId};
 
-use super::{Asker, NotUpdated, Stage, answer_other_session, answer_unreadable, update_error};
+use super::{
+    Asker, NotUpdated, Stage, answer_other_session, answer_unreadable, handover::not_switched,
+    update_error,
+};
 use crate::Smf;
 
 impl Smf {
@@ -38,6 +43,14 @@ impl Smf {
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
             return self.answer_update(update, Err(update_error(error)), ctx);
+        }
+        if self.is_overtaken(context, request.id, user_plane, handover, gnb.as_ref()) {
+            let error = nsmf::Error::TimedOutRequest;
+            let refusal = match gnb {
+                Some(FromGnb::PathSwitch(_)) => not_switched(error),
+                _ => update_error(error),
+            };
+            return self.answer_update(update, Err(refusal), ctx);
         }
         if release.is_some() {
             return self.release_for_amf(context, update, ctx);
@@ -89,6 +102,48 @@ impl Smf {
                 self.answer_update(update, Err(update_error(error)), ctx);
             }
         }
+    }
+
+    /// Whether the AMF has said something newer about where the packets of a session go. This would
+    /// undo that, and the AMF does not expect it any more (TS 29.500 §6.11.2). Otherwise this is the
+    /// newest.
+    ///
+    /// The order does not matter for the rest: it ends the session, or it answers something and
+    /// names that.
+    fn is_overtaken(
+        &mut self,
+        id: SmContextRef,
+        request: RequestId,
+        user_plane: Option<UserPlaneState>,
+        handover: Option<HandoverState>,
+        gnb: Option<&FromGnb>,
+    ) -> bool {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return false;
+        };
+        let says_where = user_plane.is_some()
+            || handover.is_some()
+            || matches!(
+                gnb,
+                Some(
+                    FromGnb::SetUp(_)
+                        | FromGnb::NotSetUp(_)
+                        | FromGnb::PathSwitch(_)
+                        | FromGnb::NoPathSwitch(_)
+                        | FromGnb::LetGo(_)
+                )
+            );
+        if !says_where {
+            return false;
+        }
+        if session.newest > request {
+            return true;
+        }
+        // A session that is not active is not handed over, so what its gNB says still counts.
+        if handover.is_none() || session.stage == Stage::Active {
+            session.newest = request;
+        }
+        false
     }
 
     fn phone_said(

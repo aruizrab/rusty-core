@@ -2025,6 +2025,149 @@ fn a_new_session_replaces_one_with_the_same_number() {
     }
 }
 
+/// TS 29.502 §5.2.3.3.1.2. The numbers of different AMFs say nothing about their order.
+#[test]
+fn a_late_request_does_not_end_the_session_for_which_the_amf_asked_after_it() {
+    for (amf, is_late) in [(AMF, true), (OTHER_AMF, false)] {
+        let mut core = Core::new();
+        core.last = 10;
+        let context = core.opened(1);
+        let newest = std::mem::replace(&mut core.last, 9);
+        core.create_from(amf, 1, "1", "internet", wants(SessionType::Ipv4));
+        if is_late {
+            let refusal = core.created().unwrap_err();
+            assert_eq!(refusal.error, nsmf::Error::LateOverlappingRequest);
+            assert_eq!(refusal.nas, None);
+            assert_eq!(core.network.sessions_of_upf().len(), 1);
+            core.last = newest;
+            core.suspend(context);
+            assert_eq!(core.updated().0, DONE);
+        } else {
+            core.sent();
+            assert_eq!(core.network.sessions_of_upf(), []);
+        }
+    }
+}
+
+/// The answer to the first one does for both.
+#[test]
+fn a_copy_of_a_request_does_nothing() {
+    fn again(core: &mut Core) {
+        core.last -= 1;
+    }
+    let mut core = Core::new();
+    core.create(1);
+    again(&mut core);
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    assert_eq!(core.sent().len(), 2);
+    again(&mut core);
+    core.create(1);
+    assert_eq!(core.sent(), []);
+
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    again(&mut core);
+    core.suspend(context);
+    assert_eq!(core.sent(), []);
+
+    let id = core.next();
+    let operation = ReleaseSmContext { context };
+    for expected in [2, 0] {
+        let operation = operation.clone();
+        let release = nsmf::Message::ReleaseSmContext(Request { id, operation });
+        core.network.arrive_at_smf(AMF, release);
+        // The answer, and a word to the UDM.
+        assert_eq!(core.sent().len(), expected);
+    }
+}
+
+/// Says that a request comes too late, and that nothing changed.
+#[track_caller]
+fn assert_overtaken(core: &mut Core) -> Option<ToGnb> {
+    let error = core.updated().0.unwrap_err();
+    assert_eq!(
+        (error.error, error.nas),
+        (nsmf::Error::TimedOutRequest, None)
+    );
+    error.gnb
+}
+
+/// TS 29.500 §6.11.2. Each of these would send the packets of the phone to the wrong place.
+#[test]
+fn a_late_word_about_the_tunnel_does_not_undo_a_later_one() {
+    let late = [
+        gnb_is_ready(),
+        gnb_failed(),
+        has_moved(1),
+        FromGnb::NoPathSwitch(Transfer(vec![])),
+        FromGnb::LetGo(Transfer(vec![])),
+    ];
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.last += 100;
+    core.suspend(context);
+    assert_eq!(core.updated().0, DONE);
+    core.activate(context);
+    core.updated().0.unwrap();
+    let before = core.last;
+    core.last -= 50;
+    for what in late {
+        let is_switch = matches!(what, FromGnb::PathSwitch(_));
+        core.update_from(AMF, context, None, Some(what));
+        let answer = assert_overtaken(&mut core);
+        assert_eq!(
+            matches!(answer, Some(ToGnb::PathNotSwitched(_))),
+            is_switch,
+            "{answer:?}"
+        );
+    }
+    core.suspend(context);
+    assert_eq!(assert_overtaken(&mut core), None);
+    core.activate(context);
+    assert_eq!(assert_overtaken(&mut core), None);
+    // What does not say where the packets go still counts.
+    assert_eq!(core.gnb_says(context, gnb_released()).0, DONE);
+
+    core.last = before;
+    assert_eq!(core.gnb_says(context, gnb_is_ready()).0, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+}
+
+/// The AMF gave a handover up, and then the request arrives that began it.
+#[test]
+fn a_late_handover_does_not_begin_after_its_end() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.last += 100;
+    // There is none, but this is what the AMF said last.
+    let answer = core.hand_over(context, HandoverState::Cancelled, None);
+    assert_eq!(answer, DONE);
+    let before = core.last;
+    core.last -= 50;
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert_eq!(answer.unwrap_err().error, nsmf::Error::TimedOutRequest);
+    core.last = before;
+    core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()))
+        .unwrap();
+}
+
+/// A session that is being set up does not move, so the word of its gNB still counts.
+#[test]
+fn a_refused_handover_does_not_make_the_gnb_late() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.last += 100;
+    let answer = core.hand_over(context, HandoverState::Preparing, Some(wants_to_move()));
+    assert!(answer.is_err());
+    core.last -= 50;
+    assert_eq!(core.gnb_says(context, gnb_is_ready()).0, DONE);
+    assert_eq!(gnb_of_upf(&core), Some(GNB));
+}
+
 #[test]
 fn a_request_that_is_replaced_gets_an_answer_and_nothing_else() {
     for amf in [AMF, OTHER_AMF] {
