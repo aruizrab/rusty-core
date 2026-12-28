@@ -1616,7 +1616,6 @@ fn a_turn_repeats_one_change_at_most() {
     );
 }
 
-/// A snapshot from elsewhere cannot go beyond the limits of changes either.
 /// Whoever restores a file did not write its changes, so the error says which one is wrong.
 #[test]
 fn a_damaged_change_in_a_snapshot_is_named() {
@@ -1683,6 +1682,7 @@ fn copies_have_the_same_limits() {
     assert!(error.message.contains("no group named x"), "{error}");
 }
 
+/// A snapshot from elsewhere cannot go beyond the limits of changes either.
 #[test]
 fn restoring_changes_has_the_same_limits() {
     let mut control = Control::default();

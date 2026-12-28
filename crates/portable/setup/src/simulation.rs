@@ -262,22 +262,27 @@ impl Simulation {
         let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
         let (timeline, faults) = self.steps_of(new, first, fresh)?;
 
-        let steps = added.every_step();
+        let steps = added.every_step().into_iter();
+        let (before, steps): (Vec<_>, Vec<_>) = steps.partition(|step| step.step < first);
+        let of_phone = |name: &Name| all.subscriber(name).map(|(supi, _)| phone_node(supi));
         let known = steps
             .iter()
             .filter(|step| !phones.contains_key(&step.phone));
-        let known = known.filter_map(|step| all.subscriber(&step.phone));
-        let known: BTreeSet<_> = known.map(|(supi, _)| phone_node(supi)).collect();
-        let mut commands = self.plan(steps, |name| all.subscriber(name))?;
-        for command in &mut commands {
-            command.step = command.step.saturating_add(first);
-        }
+        let known: BTreeSet<_> = known.filter_map(|step| of_phone(&step.phone)).collect();
+        // A new step can end a registration after which a phone was to do something by itself.
+        let stays = before.iter().filter(|step| step.by_itself);
+        let stays = stays.filter_map(|step| {
+            let at = Time::ZERO.after(step.at);
+            Some((of_phone(&step.phone)?, step.step, at))
+        });
+        let stays: BTreeSet<_> = stays.collect();
+        let commands = self.plan(steps, |name| all.subscriber(name))?;
         self.expect_outages(&all, &all.every_phone());
         // Nobody follows what state these are in.
-        for phone in known {
-            self.expect_anything(phone);
-            self.uncounted_pings.insert(phone);
-            self.uncounted_traffic.insert(phone);
+        for phone in &known {
+            self.expect_anything(*phone);
+            self.uncounted_pings.insert(*phone);
+            self.uncounted_traffic.insert(*phone);
         }
 
         let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
@@ -309,6 +314,7 @@ impl Simulation {
         let timeline = timeline.ready(commands, self.sim.now());
         let between = self.sim.hook_mut();
         between.faults.add(faults);
+        between.timeline.cancel(&known, &stays);
         between.timeline.add(timeline, event);
         between.timeline.add_subscribers(&subscribers);
         Ok(event)
@@ -436,6 +442,7 @@ impl Simulation {
                 step: step.step,
                 node: target,
                 message: command,
+                by_itself: step.by_itself,
             });
         }
         self.expect_answers(last.pings);

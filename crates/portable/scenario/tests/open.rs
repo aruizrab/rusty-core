@@ -66,17 +66,17 @@ timeline:
     let steps: Vec<_> = steps
         .map(|step| (step.at, step.step, step.phone.as_str(), step.action.clone()))
         .collect();
-    // Steps have the numbers of their names, among the new ones.
+    // The example has the first four.
     assert_eq!(
         steps,
         [
-            (after(0), 1, "late", Action::Register),
-            (after(5), 2, "crowd-1", Action::Register),
-            (after(6), 2, "crowd-2", Action::Register),
-            (after(7), 3, "sensors-3", Action::Deregister),
+            (after(0), 5, "late", Action::Register),
+            (after(5), 6, "crowd-1", Action::Register),
+            (after(6), 6, "crowd-2", Action::Register),
+            (after(7), 7, "sensors-3", Action::Deregister),
             (
                 after(7),
-                5,
+                9,
                 "crowd-2",
                 Action::Ping(PduSessionId::new(1).unwrap())
             ),
@@ -223,6 +223,13 @@ fn lines_are_those_of_the_piece() {
     assert_eq!(
         problems(&grown, &group("late", "imsi-999700000000400")),
         ["2 the run already has late-1, and a phone of this group is called so too"]
+    );
+    // The same with a group that is called like it.
+    let numbered = group("late-2", "imsi-999700000000500");
+    let grown_too = open.add(&numbered, NOW).unwrap().grown;
+    assert_eq!(
+        problems(&grown_too, &group("late", "imsi-999700000000400")),
+        ["2 the run already has late-2, and a phone of this group is called so too"]
     );
     let small = group("late", "imsi-999700000000400").replace("count: 3", "count: 1");
     assert_eq!(problems(&grown, &small).len(), 1, "it has only late-1");

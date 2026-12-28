@@ -83,7 +83,12 @@ enum Happens {
     /// It is undone for this node.
     Ends(NodeId),
     /// Somebody is told what to do.
-    Told(NodeId, Message),
+    Told {
+        to: NodeId,
+        message: Message,
+        /// As [`PhoneStep::by_itself`](rusty_core_scenario::PhoneStep::by_itself).
+        by_itself: bool,
+    },
     Struck(NodeId, NodeFault),
 }
 
@@ -106,6 +111,8 @@ pub(crate) struct Command {
     pub(crate) step: u32,
     pub(crate) node: NodeId,
     pub(crate) message: Message,
+    /// Whether no step says so.
+    pub(crate) by_itself: bool,
 }
 
 /// Collects what happens when.
@@ -166,7 +173,11 @@ impl Timeline {
             step: told.step,
             turn: Turn::Begun,
             gives_way: false,
-            happens: Happens::Told(told.node, told.message),
+            happens: Happens::Told {
+                to: told.node,
+                message: told.message,
+                by_itself: told.by_itself,
+            },
         });
         self.moments.extend(told);
         self.sort();
@@ -190,6 +201,23 @@ impl Timeline {
         self.moments.reverse();
         self.moments.extend(new.moments.into_iter().rev());
         self.sort();
+    }
+
+    /// Forgets what these phones were to do by themselves, unless `stays` says for the phone, the
+    /// step and the time that it is still so.
+    pub(crate) fn cancel(
+        &mut self,
+        phones: &BTreeSet<NodeId>,
+        stays: &BTreeSet<(NodeId, u32, Time)>,
+    ) {
+        self.moments.retain(|moment| match &moment.happens {
+            Happens::Told {
+                to,
+                by_itself: true,
+                ..
+            } => !phones.contains(to) || stays.contains(&(*to, moment.step, moment.at)),
+            _ => true,
+        });
     }
 
     /// Lets a UDM know them that is still to restart.
@@ -239,7 +267,7 @@ impl Timeline {
         Some(match happens {
             Happens::Begins => self.say(step, TIMELINE, StepEvent::Began)?,
             Happens::Ends(node) => self.say(step, node, StepEvent::Undone)?,
-            Happens::Told(to, message) => Action::Send {
+            Happens::Told { to, message, .. } => Action::Send {
                 cause,
                 from: TIMELINE,
                 to,
@@ -342,7 +370,7 @@ impl Plan<'_> {
                     areas: areas.clone(),
                 };
                 let withdraw = nssf::Command::Withdraw { slice, areas };
-                happens(Happens::Told(NSSF, withdraw.into()));
+                happens(told(NSSF, withdraw.into()));
                 Some((NSSF, Some(restore.into())))
             }
             What::ChangePolicy(change) => {
@@ -355,7 +383,7 @@ impl Plan<'_> {
                         five_qi: change.five_qi,
                     },
                 };
-                happens(Happens::Told(PCF, new.into()));
+                happens(told(PCF, new.into()));
                 // A change that starts at the same moment replaces this one.
                 let is_replaced = step.end().is_some_and(|end| self.changes_at(end, change));
                 let revert = (!is_replaced).then(|| pcf::Command::Revert { slice }.into());
@@ -365,7 +393,7 @@ impl Plan<'_> {
         if let (Some(end), Some((node, command))) = (step.end(), undo)
             && end < self.scenario.stop.at
         {
-            let told = command.map(|command| Happens::Told(node, command));
+            let told = command.map(|command| told(node, command));
             for happens in [Some(Happens::Ends(node)), told].into_iter().flatten() {
                 let moment = Moment {
                     at: Time::ZERO.after(end),
@@ -387,6 +415,15 @@ impl Plan<'_> {
             step.at == at
                 && matches!(&step.what, What::ChangePolicy(other) if other.slice == change.slice)
         })
+    }
+}
+
+/// The operator tells a core function something.
+const fn told(to: NodeId, message: Message) -> Happens {
+    Happens::Told {
+        to,
+        message,
+        by_itself: false,
     }
 }
 

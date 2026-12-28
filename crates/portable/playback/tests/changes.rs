@@ -573,6 +573,103 @@ fn a_function_that_restarts_later_knows_the_new_phones() {
     }
 }
 
+/// Its phones open a session by themselves one second after they register, and send every 100 ms.
+fn talkative(steps: &str) -> String {
+    let group = GROUP.split_once("timeline:").unwrap().0;
+    let group = group.replace("count: 5", "count: 2").replace("100ms", "1s");
+    EMPTY.replace(
+        "timeline: {}",
+        &format!("{}timeline: {{{steps}}}", &group[1..]),
+    )
+}
+
+/// What the phones say, and what they are told, with the time of each.
+fn told(lines: &Lines) -> Vec<String> {
+    let rows = lines.json().filter(|row| {
+        let is_told = row["interface"] == "command";
+        let is_said = row["kind"] == "reported" && row["name"] != "Changed";
+        is_told || is_said
+    });
+    let rows = rows.map(|row| {
+        let part = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        format!(
+            "{} {} {} {} {}",
+            row["time_ns"],
+            part("node"),
+            part("peer"),
+            part("name"),
+            row["data"]
+        )
+    });
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort();
+    rows
+}
+
+/// What a phone does by itself after it registers depends on all steps, whoever wrote them when.
+#[test]
+fn steps_that_are_added_count_as_if_they_were_there_before() {
+    let join = "a-join: {at: 1s, who: crowd, do: register}";
+    let again = "b-again: {at: 1500ms, who: crowd-1, do: register}";
+    let step = |what: &str, at: &str| format!("c-new: {{at: {at}, who: crowd-1, do: {what}}}");
+    for (planned, what, now, at) in [
+        // The new step ends a registration of the run, at once or later.
+        (join, "switch_off", 1500, 0),
+        (join, "deregister", 1500, 0),
+        (join, "network_deregister", 1500, 0),
+        (join, "switch_off", 500, 900),
+        (join, "register", 1500, 0),
+        // It comes too late to do so.
+        (join, "switch_off", 1500, 600),
+        // A step of the run ends the new registration.
+        (again, "register", 700, 0),
+        (again, "register", 1200, 0),
+        (again, "register", 1200, 400),
+        // It ends nothing.
+        (join, "ping", 1500, 0),
+    ] {
+        let mut whole = start(&talkative(&format!(
+            "{planned}, {}",
+            step(what, &format!("{}ms", now + at))
+        )));
+        let mut expected = Lines::new(&whole);
+        play_to(&mut whole, 5000, &mut expected);
+        let mut playback = start(&talkative(planned));
+        let mut lines = Lines::new(&playback);
+        play_to(&mut playback, now, &mut lines);
+        let piece = format!("timeline: {{{}}}", step(what, &format!("{at}ms")));
+        change(&mut playback, &piece, &mut lines);
+        play_to(&mut playback, 5000, &mut lines);
+        assert_eq!(
+            told(&lines),
+            told(&expected),
+            "{planned}: {what} at {now} + {at}"
+        );
+        assert!(told(&lines).len() > 3);
+    }
+}
+
+/// The same for two changes after each other, one of them for the whole group.
+#[test]
+fn a_change_ends_what_an_earlier_one_began() {
+    let mut playback = start(&talkative(""));
+    let mut lines = Lines::new(&playback);
+    play_to(&mut playback, 500, &mut lines);
+    let join = "timeline: {z-join: {at: 0s, who: crowd, do: register}}";
+    change(&mut playback, join, &mut lines);
+    play_to(&mut playback, 900, &mut lines);
+    let leave = "timeline: {a-leave: {at: 0s, who: crowd-2, do: deregister}}";
+    change(&mut playback, leave, &mut lines);
+    play_to(&mut playback, 3000, &mut lines);
+    let opens = |phone: &str| {
+        let rows = lines.json();
+        let is_told = |row: &Value| row["interface"] == "command" && row["peer"] == phone;
+        let rows = rows.filter(|row| is_told(row) && row["name"] == "OpenSession");
+        rows.count()
+    };
+    assert_eq!([opens("crowd-1"), opens("crowd-2")], [1, 0]);
+}
+
 /// Nobody follows in which state a phone is that was told something new.
 #[test]
 fn only_phones_that_get_new_steps_may_end_in_any_state() {
