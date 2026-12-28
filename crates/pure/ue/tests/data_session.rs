@@ -944,10 +944,23 @@ fn refuses_a_change_that_makes_no_sense() {
     let did = bench.session_octets(1, with(&[0x79, 0, 3, 1, 0, 0]));
     let refused = not_changed(SmCause::SyntacticalQosError);
     assert_eq!(after_fault(&did, Fault::Qos), refused);
-    // Flow 1 gets 5QI 1, which needs a guaranteed rate.
-    let did = bench.session_octets(1, with(&[0x79, 0, 6, 1, 0b0110_0000, 0x41, 1, 1, 1]));
-    assert_eq!(after_fault(&did, Fault::Qos), refused);
+    // Flow 2 gets 5QI 1, which needs a guaranteed rate.
+    let did = bench.session_octets(1, with(&[0x79, 0, 6, 2, 0b0010_0000, 0x41, 1, 1, 1]));
+    assert_eq!(did, refused);
     assert_eq!(bench.session(), &before);
+}
+
+/// TS 24.501 §6.3.2.4 b, case 8.
+#[test]
+fn closes_a_session_whose_default_flow_lacks_its_rate() {
+    let mut bench = Bench::open();
+    let command = vec![0x2E, 1, 0, 203, 0x79, 0, 6, 1, 0b0110_0000, 0x41, 1, 1, 1];
+    let cause = SmCause::SyntacticalQosError;
+    let request = ReleaseRequest { cause: Some(cause) };
+    let session = id(1);
+    let did = bench.session_octets(1, command);
+    let not_changed = Did::Reported(Event::SessionNotChanged { session, cause });
+    assert_eq!(did, [not_changed, said(1, 2, request)]);
 }
 
 /// TS 24.501 §9.11.4.12.

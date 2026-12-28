@@ -878,6 +878,7 @@ pub(crate) fn sm() -> Vec<sm::Message> {
                 sm::FlowChange::Create(described(2, 7)),
                 sm::FlowChange::Modify(described(1, 8)),
                 sm::FlowChange::Delete(flow(3)),
+                sm::FlowChange::Incomplete(flow(1), sm::FlowParameters::default()),
                 sm::FlowChange::Extend(
                     flow(4),
                     sm::FlowParameters {

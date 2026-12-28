@@ -312,13 +312,13 @@ impl FlowParameters {
         }
     }
 
-    /// The description of a flow that has these parameters.
+    /// The description of a flow that has these parameters, or `None` if it lacks a rate.
     ///
-    /// A flow lacks a rate if its 5QI needs all four of them and one is missing (§6.3.2.4 b, case
-    /// 8, and §6.4.1.3 b, case 5). If its 5QI is not in the table of TS 23.501, it has a
-    /// guaranteed rate with all four and none without any (TS 24.501 §9.11.4.12). For one with some,
-    /// no clause says what it is. We say that it lacks the others.
-    fn describe(self, flow: Qfi) -> Result<FlowDescription, Fault> {
+    /// It does if its 5QI needs all four of them and one is missing (§6.3.2.4 b, case 8, and
+    /// §6.4.1.3 b, case 5). If its 5QI is not in the table of TS 23.501, it has a guaranteed rate
+    /// with all four and none without any (TS 24.501 §9.11.4.12). For one with some, no clause says
+    /// what it is. We say that it lacks the others.
+    fn describe(self, flow: Qfi) -> Result<Option<FlowDescription>, Fault> {
         // It has to be there only if it differs from the flow (§6.2.5.1.1.4).
         let five_qi = (self.five_qi.or_else(|| FiveQi::new(flow.get()))).ok_or(Fault::Qos)?;
         let description = |rates| FlowDescription {
@@ -327,7 +327,7 @@ impl FlowParameters {
             rates,
         };
         if five_qi.has_no_guaranteed_rate() {
-            return Ok(description(None));
+            return Ok(Some(description(None)));
         }
         let rates = match self {
             Self {
@@ -348,14 +348,14 @@ impl FlowParameters {
                 guaranteed_uplink: None,
                 maximum_downlink: None,
                 maximum_uplink: None,
-            } if !five_qi.has_guaranteed_rate() => return Ok(description(None)),
-            _ => return Err(Fault::Qos),
+            } if !five_qi.has_guaranteed_rate() => return Ok(Some(description(None))),
+            _ => return Ok(None),
         };
         // §9.11.4.12.
         if rates.maximum_downlink.get() == 0 && rates.maximum_uplink.get() == 0 {
             return Err(Fault::Qos);
         }
-        Ok(description(Some(rates)))
+        Ok(Some(description(Some(rates))))
     }
 }
 
@@ -398,7 +398,8 @@ fn read_flow(description: &wire::QosFlowDescription) -> Result<FlowDescription, 
         _ => return Err(Fault::Qos),
     }
     let flow = read_flow_id(description)?;
-    FlowParameters::from_wire(&description.params)?.describe(flow)
+    let parameters = FlowParameters::from_wire(&description.params)?;
+    parameters.describe(flow)?.ok_or(Fault::Qos)
 }
 
 /// Reads which flow it is about. 0 is reserved.
@@ -479,10 +480,23 @@ pub enum FlowChange {
     Modify(FlowDescription),
     /// These parameters replace the earlier ones of the flow, which keeps the others. The flow
     /// must have a description. None stands for those that are not implemented, such as the number of
-    /// a 4G bearer.
+    /// a 4G bearer. A deviation: rates that a flow got while its 5QI has no guaranteed rate are
+    /// forgotten, so a later 5QI that needs them has to come with them.
     Extend(Qfi, FlowParameters),
     /// The flow has no description any more, so that its number is its 5QI.
     Delete(Qfi),
+    /// The flow gets a description, or another one, with these parameters, which lacks a rate that
+    /// its 5QI needs (§6.3.2.4 b, case 8). No network should send that. It is written as a new one.
+    Incomplete(Qfi, FlowParameters),
+}
+
+/// Why a phone does not follow a command to change a session (TS 24.501 §6.3.2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NotChanged {
+    /// It refuses the command with this cause, and the session stays as it was.
+    Refused(SmCause),
+    /// It releases the session with this cause.
+    Released(SmCause),
 }
 
 /// Reads what a command changes.
@@ -494,11 +508,13 @@ pub(super) fn changes_from_wire(
         let description = description.map_err(|error| fault(error.gsm_cause()))?;
         let flow = read_flow_id(&description)?;
         let parameters = FlowParameters::from_wire(&description.params)?;
+        let described = |change: fn(_) -> _| {
+            let description = parameters.describe(flow)?;
+            Ok(description.map_or(FlowChange::Incomplete(flow, parameters), change))
+        };
         changes.push(match description.op_code {
-            wire::QosFlowOpCode::Create => FlowChange::Create(parameters.describe(flow)?),
-            wire::QosFlowOpCode::Modify if description.e_flag => {
-                FlowChange::Modify(parameters.describe(flow)?)
-            }
+            wire::QosFlowOpCode::Create => described(FlowChange::Create)?,
+            wire::QosFlowOpCode::Modify if description.e_flag => described(FlowChange::Modify)?,
             wire::QosFlowOpCode::Modify => FlowChange::Extend(flow, parameters),
             wire::QosFlowOpCode::Delete => FlowChange::Delete(flow),
             _ => return Err(Fault::Qos),
@@ -538,6 +554,16 @@ pub(super) fn changes_to_wire(
                     Vec::new(),
                 ))
             }
+            FlowChange::Incomplete(flow, parameters) => {
+                let operation = wire::QosFlowOpCode::Create;
+                let parameters = parameters.to_wire()?;
+                Ok(wire::QosFlowDescription::new(
+                    flow.get(),
+                    operation,
+                    true,
+                    parameters,
+                ))
+            }
         })
         .collect::<Result<_, _>>()?;
     let wire = wire::QosFlowDescriptions::from_descriptions(&operations).map_err(|_| invalid)?;
@@ -548,17 +574,31 @@ pub(super) fn changes_to_wire(
     Ok(Some(wire))
 }
 
-/// Changes descriptions as a phone does (§6.3.2.4). The error is why it refuses that.
+/// Changes descriptions as a phone does (§6.3.2.4). The error is why it does not.
 ///
-/// In case 16, a session of unstructured data with a flow besides the default one, the phone
-/// should accept the change and ask to delete that flow. It cannot ask for a change yet (issue
-/// #158), so it refuses.
+/// In two cases the phone should accept the change and ask to delete a flow. It cannot ask for a
+/// change yet (issue #158), so it refuses: in case 16 of a, a session of unstructured data with a
+/// flow besides the default one, and in case 8 of b, a flow that lacks a rate, if it is not that of
+/// the default rule and the command also has a valid description.
+///
+/// Each change has to leave a flow with all that it needs. No clause says whether a later one of the
+/// same command may bring what is missing.
 pub(super) fn change_flows(
     changes: &[FlowChange],
     rules: &[QosRule],
     flows: &[FlowDescription],
     session_type: SessionType,
-) -> Result<Vec<FlowDescription>, SmCause> {
+) -> Result<Vec<FlowDescription>, NotChanged> {
+    let refused = |fault: Fault| NotChanged::Refused(fault.qos_cause());
+    // Case 8 of b.
+    let lacks_rate = |flow: Qfi| {
+        let cause = SmCause::SyntacticalQosError;
+        if rules.iter().any(|rule| rule.default && rule.flow == flow) {
+            NotChanged::Released(cause)
+        } else {
+            NotChanged::Refused(cause)
+        }
+    };
     let mut flows = flows.to_vec();
     for change in changes {
         let place = |flow: Qfi| flows.iter().position(|earlier| earlier.flow == flow);
@@ -569,20 +609,22 @@ pub(super) fn change_flows(
             },
             // Case 13.
             FlowChange::Modify(new) => {
-                let place = place(new.flow).ok_or(SmCause::SemanticQosError)?;
+                let place = place(new.flow).ok_or(refused(Fault::QosSemantics))?;
                 replace(&mut flows, place, new);
             }
             FlowChange::Extend(flow, parameters) => {
                 let earlier = flows.iter_mut().find(|earlier| earlier.flow == flow);
-                let earlier = earlier.ok_or(SmCause::SemanticQosError)?;
+                let earlier = earlier.ok_or(refused(Fault::QosSemantics))?;
                 let parameters = parameters.or((*earlier).into());
-                *earlier = parameters.describe(flow).map_err(Fault::qos_cause)?;
+                let described = parameters.describe(flow).map_err(refused)?;
+                *earlier = described.ok_or(lacks_rate(flow))?;
             }
             // Case 14 says that it is no error if there is none.
             FlowChange::Delete(flow) => flows.retain(|earlier| earlier.flow != flow),
+            FlowChange::Incomplete(flow, _) => return Err(lacks_rate(flow)),
         }
     }
-    check_flows(rules, &flows, session_type).map_err(Fault::qos_cause)?;
+    check_flows(rules, &flows, session_type).map_err(refused)?;
     Ok(flows)
 }
 

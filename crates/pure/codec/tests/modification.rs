@@ -14,7 +14,7 @@ use rusty_core_codec::{
         Side,
         sm::{
             self, Fault, FlowChange, FlowDescription, FlowParameters, Message, ModificationCommand,
-            ModificationCommandReject, SmCause, Status,
+            ModificationCommandReject, NotChanged, SmCause, Status,
         },
     },
     ngap,
@@ -127,8 +127,9 @@ fn flows_with_a_guaranteed_rate() {
         let length = octets(&content).len();
         command(&format!("2E0500CB 79 {length:04X} {content}"))
     };
-    let lacks_rate = |result: Result<_, sm::DecodeError>| {
-        assert_eq!(result.unwrap_err().fault(), Fault::Qos);
+    let lacks_rate = |result: Result<ModificationCommand, _>| {
+        let changes = result.unwrap().flows;
+        assert!(matches!(changes[..], [FlowChange::Incomplete(of, _)] if of == flow(5)));
     };
     for five_qi in 1..=254 {
         let number = FiveQi::new(five_qi).unwrap();
@@ -163,10 +164,10 @@ fn flows_with_a_guaranteed_rate() {
     // The most that a message can say is more than we can: 65535 times 256 Pbit/s.
     let command =
         command("2E0500CB 79 001A 05 20 45 010101 020319FFFF 030319FFFF 040319FFFF 050319FFFF");
-    let [FlowChange::Create(flow)] = command.unwrap().flows[..] else {
+    let [FlowChange::Create(described)] = command.unwrap().flows[..] else {
         panic!("another change");
     };
-    assert_eq!(flow.rates.unwrap().maximum_uplink, BitRate::MAX);
+    assert_eq!(described.rates.unwrap().maximum_uplink, BitRate::MAX);
 }
 
 /// The parameters that a command gives replace the earlier ones, and the others stay
@@ -204,11 +205,12 @@ fn a_command_can_change_one_rate() {
     // 5QI 9 has no use for it, and 5QI 128 lacks the others.
     let unchanged = vec![description(2, 7), description(1, 9)];
     assert_eq!(apply(&command, description(1, 9)), Ok(unchanged));
-    let lacks_rate = Err(SmCause::SyntacticalQosError);
+    let lacks_rate = Err(NotChanged::Refused(SmCause::SyntacticalQosError));
     assert_eq!(apply(&command, description(1, 128)), lacks_rate);
     // Case 13: there is no such flow.
     let unknown = apply(&command, description(3, 9));
-    assert_eq!(unknown, Err(SmCause::SemanticQosError));
+    let semantic = NotChanged::Refused(SmCause::SemanticQosError);
+    assert_eq!(unknown, Err(semantic));
 
     // Another 5QI keeps the rates, if it has any.
     let to = |five_qi| {
@@ -244,16 +246,13 @@ fn a_command_can_change_one_rate() {
 fn a_phone_refuses_faulty_commands() {
     let (syntax, rules) = (SmCause::SyntacticalQosError, SmCause::InsufficientResources);
     for (message, fault, cause) in [
-        // Flow 0 in each operation, a reserved operation, a 5QI that needs a guaranteed rate
-        // without one, and with the maximum missing.
+        // Flow 0 in each operation, a reserved operation, and a flow that may send nothing.
         ("79 0006 00 20 41 010108", Fault::Qos, syntax),
         ("79 0006 00 60 41 010108", Fault::Qos, syntax),
         ("79 0003 00 40 00", Fault::Qos, syntax),
         ("79 0006 05 80 41 010108", Fault::Qos, syntax),
-        ("79 0006 05 20 41 010101", Fault::Qos, syntax),
-        ("79 0006 05 60 41 010101", Fault::Qos, syntax),
         (
-            "79 0010 05 20 43 010101 0203010001 0303010001",
+            "79 001A 05 20 45 010101 0203010001 0303010001 0403010000 0503010000",
             Fault::Qos,
             syntax,
         ),
@@ -356,6 +355,10 @@ fn a_command_that_cannot_be_said() {
     }
     assert_eq!(encode(&[FlowChange::Modify(description(0, 9))]), invalid);
     assert_eq!(encode(&[FlowChange::Delete(flow(0))]), invalid);
+    // Only a description that lacks a rate is incomplete.
+    let incomplete = |number| FlowChange::Incomplete(flow(number), FlowParameters::default());
+    assert!(encode(&[incomplete(1)]).is_ok());
+    assert_eq!(encode(&[incomplete(5)]), invalid);
 }
 
 /// TS 24.501 §6.3.2.4 a and b.
@@ -412,7 +415,7 @@ fn a_phone_works_out_the_new_flows() {
         assert_eq!(change(1, &before, &changes), Ok(expected), "{changes:?}");
     }
     // Case 13.
-    let semantic = Err(SmCause::SemanticQosError);
+    let semantic = Err(NotChanged::Refused(SmCause::SemanticQosError));
     assert_eq!(change(1, &before, &[Modify(description(3, 8))]), semantic);
     assert_eq!(change(1, &before, &[keep(3)]), semantic);
     assert_eq!(
@@ -420,12 +423,29 @@ fn a_phone_works_out_the_new_flows() {
         semantic
     );
     // Case 7 B: 5QI 1 needs a guaranteed rate, 5QI 5 does not.
-    let syntactical = Err(SmCause::SyntacticalQosError);
+    let syntactical = Err(NotChanged::Refused(SmCause::SyntacticalQosError));
     assert_eq!(change(1, &before, &[Delete(flow(1))]), syntactical);
     assert_eq!(
         change(5, &[description(5, 9)], &[Delete(flow(5))]),
         Ok(vec![])
     );
+    // Case 8: without its rates, the flow of the default rule ends the session. For another flow the
+    // phone refuses the command, also next to a valid description, which deviates (issue #158).
+    let released = Err(NotChanged::Released(SmCause::SyntacticalQosError));
+    let voice = FlowParameters {
+        five_qi: FiveQi::new(1),
+        ..FlowParameters::default()
+    };
+    for (of, expected) in [(1, released), (2, syntactical)] {
+        for wrong in [
+            FlowChange::Incomplete(flow(of), voice),
+            FlowChange::Extend(flow(of), voice),
+        ] {
+            assert_eq!(change(1, &before, &[wrong]), expected);
+            let valid = Create(description(3, 8));
+            assert_eq!(change(1, &before, &[valid, wrong]), expected);
+        }
+    }
     // A deviation from case 16 (issue #158): a session of unstructured data has one flow.
     let unstructured = |new| {
         let changes = flows(&[Create(new)]);
