@@ -605,7 +605,7 @@ fn octets_of_one(amount: Amount) -> u64 {
 /// receiver.
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
     match carried.message {
-        Message::Uplink(Uplink::Arrive(_)) => Some(|gnb, to| gnb != to),
+        Message::Uplink(Uplink::Arrive { .. }) => Some(|gnb, to| gnb != to),
         Message::Uplink(Uplink::Release) => Some(|gnb, to| gnb == to),
         // It drops what it had.
         Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
@@ -969,7 +969,10 @@ mod tests {
             s_tmsi: None,
             nas: NasPdu(Vec::new()),
         };
-        let arrive = Uplink::Arrive(1);
+        let arrive = Uplink::Arrive {
+            identity: 1,
+            code: [0; 4],
+        };
         for (message, returned) in [
             (connect, 2),
             (arrive, 2),
@@ -1011,7 +1014,11 @@ mod tests {
             .clone();
         let [phone, _] = PHONES;
         let elsewhere = NodeId::new(100, 1);
-        for (to, message) in [(GNB, Uplink::Release), (elsewhere, Uplink::Arrive(1))] {
+        let arrive = Uplink::Arrive {
+            identity: 1,
+            code: [0; 4],
+        };
+        for (to, message) in [(GNB, Uplink::Release), (elsewhere, arrive)] {
             let mut sim = sim();
             sim.hook_mut().faults = faults.clone();
             let mut seen = Log::default();

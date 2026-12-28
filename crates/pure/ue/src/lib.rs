@@ -50,7 +50,8 @@
 //!
 //! While it is registered and has a connection, it tells its gNB about another one that has been
 //! better by a margin for a while ([`Movement::handover`]), and changes when its gNB says so. Its
-//! data sessions go on.
+//! data sessions go on. It proves to the new gNB that it has the key for it, which it makes by itself
+//! (TS 33.501 §6.9.2.3.4).
 //!
 //! What it sends when it misbehaves goes to the gNB of its last measurement.
 //!
@@ -116,6 +117,7 @@ mod interface;
 mod misbehavior;
 mod movement;
 mod ping;
+mod radio_keys;
 mod refusals;
 mod registration;
 mod service;
@@ -564,9 +566,10 @@ impl Phone {
             } => return self.receive_packet(session, &packet, ctx),
             Downlink::HandOver {
                 to,
-                identity,
+                command,
                 without,
-            } => return self.hand_over(to, identity, &without, ctx),
+            } => return self.hand_over(to, command, &without, ctx),
+            Downlink::NewKey(count) => return self.take_new_key(count, ctx),
             Downlink::Arrived => return self.check_area(ctx),
             other => other,
         };
@@ -648,6 +651,7 @@ impl Phone {
                 | Downlink::SessionReady { .. }
                 | Downlink::Reject { .. }
                 | Downlink::HandOver { .. }
+                | Downlink::NewKey(_)
                 | Downlink::Arrived
                 | Downlink::Data { .. },
             ) => {
@@ -764,8 +768,9 @@ impl Phone {
     fn serve(&mut self, mut registered: Registered, octets: &[u8], ctx: &mut Ctx<'_>) -> State {
         let is_asking = registered.is_asking();
         let update = registered.update_request();
+        let is_served = registered.connected;
         let session = &mut registered.session;
-        match self.receive(session, update.as_deref(), octets, ctx) {
+        match self.receive(session, update.as_deref(), is_served, octets, ctx) {
             Outcome::Done => {}
             Outcome::Answered => {
                 service::wait_for_answer(&mut registered, true, ctx);

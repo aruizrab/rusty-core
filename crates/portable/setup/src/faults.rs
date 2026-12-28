@@ -226,7 +226,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
         Message::Uplink(
             Uplink::HearsBetter(_)
-            | Uplink::Arrive(_)
+            | Uplink::Arrive { .. }
             | Uplink::Listen(_)
             | Uplink::StopListening(_)
             | Uplink::Release,
@@ -235,6 +235,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             Downlink::Reject { .. }
             | Downlink::SessionReady { .. }
             | Downlink::HandOver { .. }
+            | Downlink::NewKey(_)
             | Downlink::Arrived
             | Downlink::Page(_)
             | Downlink::Release

@@ -382,7 +382,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
         gnb::Uplink::Nas(_) => "NAS message",
         gnb::Uplink::Data { packet, .. } => return packet_name(packet),
         gnb::Uplink::HearsBetter(_) => "report of a better gNB",
-        gnb::Uplink::Arrive(_) => "arrival from another gNB",
+        gnb::Uplink::Arrive { .. } => "arrival from another gNB",
         gnb::Uplink::Listen(_) => "phone listens for pages",
         gnb::Uplink::StopListening(_) => "phone ignores pages",
         gnb::Uplink::Release => "loss of the radio connection",
@@ -397,6 +397,7 @@ fn downlink_name(downlink: &gnb::Downlink) -> String {
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
         gnb::Downlink::SessionReady { .. } => "radio setup of a session",
         gnb::Downlink::HandOver { .. } => "command to go to another gNB",
+        gnb::Downlink::NewKey(_) => "command to use its new keys",
         gnb::Downlink::Arrived => "welcome from the new gNB",
         gnb::Downlink::Page(_) => "page",
         gnb::Downlink::Release => "radio connection release",
@@ -479,6 +480,7 @@ const fn misbehavior(how: ue::Misbehavior) -> &'static str {
         ue::Misbehavior::Flood => "flood the core with registrations",
         ue::Misbehavior::Malformed => "send malformed messages",
         ue::Misbehavior::WrongKeys => "use wrong keys",
+        ue::Misbehavior::TakeOver => "take over connections of others",
     }
 }
 
@@ -1009,20 +1011,13 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PhoneSentAway { phone, to } => {
             format!("sent {} to {}", name(phone), name(to))
         }
-        gnb::Event::PhoneExpected { ran_ue_id } => {
-            format!("expects phone {} from another gNB", ran_ue_id.0)
-        }
-        gnb::Event::PhoneNotTaken { cause } => {
-            format!("cannot take a phone from another gNB: {}", why_not(*cause))
-        }
-        gnb::Event::PhoneArrived { phone, ran_ue_id } => {
-            format!("took over {} as phone {}", name(phone), ran_ue_id.0)
-        }
+        gnb::Event::PhoneExpected { .. }
+        | gnb::Event::PhoneNotTaken { .. }
+        | gnb::Event::PhoneArrived { .. }
+        | gnb::Event::PhoneNotArrived { .. }
+        | gnb::Event::ArrivalRefused { .. } => arrival_event(event, names),
         gnb::Event::PathSwitched { phone } => {
             format!("gets the packets for {} from the core now", name(phone))
-        }
-        gnb::Event::PhoneNotArrived { ran_ue_id } => {
-            format!("waited in vain for phone {}", ran_ue_id.0)
         }
         gnb::Event::PhoneReleased { phone, reason, .. } => {
             format!("released {}: {reason:?}", name(phone))
@@ -1051,6 +1046,32 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::TunnelLost(teid) => {
             about_tunnel("learned that the other end does not know", *teid)
         }
+    }
+}
+
+/// What a gNB reports about phones that come from another one.
+fn arrival_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
+    let name = |id: &NodeId| name(names, *id);
+    match event {
+        gnb::Event::PhoneExpected { ran_ue_id } => {
+            format!("expects phone {} from another gNB", ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotTaken { cause } => {
+            format!("cannot take a phone from another gNB: {}", why_not(*cause))
+        }
+        gnb::Event::PhoneArrived { phone, ran_ue_id } => {
+            format!("took over {} as phone {}", name(phone), ran_ue_id.0)
+        }
+        gnb::Event::PhoneNotArrived { ran_ue_id } => {
+            format!("waited in vain for phone {}", ran_ue_id.0)
+        }
+        gnb::Event::ArrivalRefused { phone } => {
+            format!(
+                "refused {}, which does not have the key of the phone that it claims to be",
+                name(phone)
+            )
+        }
+        _ => format!("{event:?}"),
     }
 }
 

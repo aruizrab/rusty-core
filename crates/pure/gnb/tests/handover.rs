@@ -10,8 +10,9 @@ mod common;
 use core::time::Duration;
 
 use common::{
-    AMF, Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, config, connect,
-    downlink_nas, good, neighbor, release, session, set_up, uplink, wanted, with_unknown_element,
+    AMF, Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, amf_id, arrive_with,
+    config, connect, downlink_nas, good, neighbor, release, session, set_up, setup_response,
+    uplink, wanted, with_unknown_element,
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
@@ -32,10 +33,13 @@ use rusty_core_codec::{
     session::{Ambr, BitRate},
     traffic::TunnelDatagram,
 };
+use rusty_core_crypto::{TargetCell, key};
 use rusty_core_gnb::{
-    Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason, Uplink,
+    Cell, Config, Downlink, DropReason, Event, Gnb, HandoverCause, HandoverPath, Message,
+    ReleaseReason, Uplink,
 };
 use rusty_core_node::Time;
+use rusty_core_sim::Sim;
 use rusty_core_types::{Qfi, Tai, Teid};
 
 const HERE: RanUeNgapId = RanUeNgapId(0);
@@ -120,15 +124,33 @@ fn required(history: Vec<VisitedCell>) -> Did {
     Did::ToAmf(message.into())
 }
 
+/// What the AMF gives this gNB for the key of a phone.
+const NEXT_HOP: [u8; 32] = [1; 32];
+
 /// What the other gNB sends to the phone.
-fn target_container(identity: u16) -> Transfer {
-    let command = rrc::HandoverCommand {
+fn for_phone(identity: u16) -> rrc::HandoverCommand {
+    rrc::HandoverCommand {
         identity,
         chaining_count: ChainingCount::try_from(3).unwrap(),
         has_new_key: false,
-    };
+    }
+}
+
+/// The phone comes with the key that the AMF meant (TS 33.501 §6.9.2.3.3).
+fn arrive(identity: u16) -> Uplink {
+    arrive_from(identity, NEXT_HOP, 1)
+}
+
+/// The phone comes with the key from another next hop, or for the cell with this number.
+fn arrive_from(identity: u16, next_hop: [u8; 32], pci: u16) -> Uplink {
+    let cell = TargetCell::new(pci, 632_628).unwrap();
+    let key = key::NextHop::from_bytes(next_hop).for_target(cell);
+    arrive_with(identity, &key)
+}
+
+fn target_container(identity: u16) -> Transfer {
     let container = TargetContainer {
-        rrc: NasPdu(command.encode().to_vec()),
+        rrc: NasPdu(for_phone(identity).encode().to_vec()),
     };
     container.encode().unwrap()
 }
@@ -234,7 +256,7 @@ fn sent_away() -> Bench {
     let mut bench = with_session();
     bench.phone(PHONE, BETTER);
     let done = bench.amf(command(target_container(9)));
-    let (phone, to, identity) = (PHONE, OTHER_GNB, 9);
+    let (phone, to) = (PHONE, OTHER_GNB);
     assert_eq!(
         done,
         [
@@ -242,7 +264,7 @@ fn sent_away() -> Bench {
                 PHONE,
                 Downlink::HandOver {
                     to,
-                    identity,
+                    command: for_phone(9),
                     without: vec![]
                 }
             ),
@@ -270,7 +292,7 @@ fn a_session_can_stay_behind() {
         };
         let downlink = Downlink::HandOver {
             to: OTHER_GNB,
-            identity: 9,
+            command: for_phone(9),
             without,
         };
         assert_eq!(bench.amf(command)[0], Did::ToPhone(PHONE, downlink));
@@ -618,7 +640,7 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
         },
         security_context: SecurityContext {
             chaining_count: ChainingCount::try_from(3).unwrap(),
-            next_hop: KGnb::from_bytes([1; 32]),
+            next_hop: KGnb::from_bytes(NEXT_HOP),
         },
         has_new_key: false,
         nas: None,
@@ -682,7 +704,7 @@ fn a_phone_comes_from_another_gnb() {
     let (phone, ran_ue_id) = (PHONE, HERE);
     let session = session(5);
     assert_eq!(
-        bench.phone(PHONE, Uplink::Arrive(identity)),
+        bench.phone(PHONE, arrive(identity)),
         [
             Did::ToPhone(PHONE, Downlink::Arrived),
             Did::ToAmf(notify.into()),
@@ -707,13 +729,61 @@ fn a_phone_comes_from_another_gnb() {
     assert_eq!(container.history, history);
 }
 
+/// Also if the AMF gave the gNB a wrong next hop, so that the right phone has another key.
+#[test]
+fn a_phone_without_the_key_does_not_get_the_connection() {
+    let mut bench = Bench::ready();
+    let identity = expecting(&mut bench);
+    let wrong_hop = arrive_from(identity, [2; 32], 1);
+    let wrong_cell = arrive_from(identity, NEXT_HOP, 2);
+    let refused = || Did::Reported(Event::ArrivalRefused { phone: OTHER_PHONE });
+    let wrongs = [
+        (wrong_hop.clone(), refused()),
+        (wrong_cell, refused()),
+        (arrive(identity + 1), unexpected(OTHER_PHONE)),
+    ];
+    for (wrong, reported) in wrongs {
+        assert_eq!(
+            bench.phone(OTHER_PHONE, wrong),
+            [Did::ToPhone(OTHER_PHONE, Downlink::Release), reported]
+        );
+    }
+    bench.save_and_load();
+    // One that has a connection keeps it.
+    bench.phone(OTHER_PHONE, connect());
+    bench.amf(downlink_nas(71, 1));
+    assert_eq!(bench.phone(OTHER_PHONE, wrong_hop), [refused()]);
+    assert_eq!(bench.gnb().known_phones(), 2);
+    // The right one can still come.
+    assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 4);
+}
+
+/// It cannot make a key.
+#[test]
+fn a_gnb_with_an_impossible_cell_takes_no_phone() {
+    let cell = Cell {
+        pci: 1008,
+        ..config().cell
+    };
+    let gnb = Gnb::new(Config { cell, ..config() }).unwrap();
+    let mut sim = Sim::new(1);
+    sim.insert(GNB, gnb, Time::ZERO).unwrap();
+    let mut bench = Bench(sim);
+    bench.run_until(Time::ZERO);
+    bench.amf(setup_response());
+    let done = bench.amf(request(vec![to_take_over(5, &wanted())]));
+    let cause = failed(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
+    let cause = HandoverCause::N2(cause);
+    assert_eq!(done[1], Did::Reported(Event::PhoneNotTaken { cause }));
+}
+
 #[test]
 fn a_phone_that_arrives_twice_stays() {
     let mut bench = Bench::ready();
     let identity = expecting(&mut bench);
-    bench.phone(PHONE, Uplink::Arrive(identity));
+    bench.phone(PHONE, arrive(identity));
     bench.save_and_load();
-    let again = bench.phone(PHONE, Uplink::Arrive(identity));
+    let again = bench.phone(PHONE, arrive(identity));
     assert_eq!(again, [unexpected(PHONE)]);
     assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
     // Also if it is about to go on to another gNB, which can fail.
@@ -722,12 +792,12 @@ fn a_phone_that_arrives_twice_stays() {
         amf_ue_id: amf_id(70),
         ..command(target_container(9))
     });
-    let again = bench.phone(PHONE, Uplink::Arrive(identity));
+    let again = bench.phone(PHONE, arrive(identity));
     assert_eq!(again, [unexpected(PHONE)]);
     assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
     // Also if it has connected anew since.
     bench.phone(PHONE, connect());
-    let again = bench.phone(PHONE, Uplink::Arrive(identity));
+    let again = bench.phone(PHONE, arrive(identity));
     assert_eq!(again, [unexpected(PHONE)]);
 }
 
@@ -737,7 +807,7 @@ fn a_phone_that_was_here_before_drops_its_old_connection() {
     let identity = expecting(&mut bench);
     bench.phone(PHONE, connect());
     bench.amf(downlink_nas(71, 1));
-    let done = bench.phone(PHONE, Uplink::Arrive(identity));
+    let done = bench.phone(PHONE, arrive(identity));
     let old = Did::Reported(Event::PhoneReleased {
         phone: PHONE,
         ran_ue_id: RanUeNgapId(1),
@@ -751,13 +821,13 @@ fn a_phone_that_was_here_before_drops_its_old_connection() {
 fn a_phone_that_nobody_expects_has_to_connect() {
     let mut bench = Bench::ready();
     let gone = [Did::ToPhone(PHONE, Downlink::Release), unexpected(PHONE)];
-    assert_eq!(bench.phone(PHONE, Uplink::Arrive(1)), gone);
+    assert_eq!(bench.phone(PHONE, arrive(1)), gone);
 
     // The AMF gave up the handover.
     let identity = expecting(&mut bench);
     let cancelled = failed(CauseRadioNetwork::HandoverCancelled);
     assert_eq!(bench.amf(release_command(70, cancelled)), [released(70)]);
-    assert_eq!(bench.phone(PHONE, Uplink::Arrive(identity)), gone);
+    assert_eq!(bench.phone(PHONE, arrive(identity)), gone);
     assert_eq!(bench.run_until(after(60)), []);
 }
 
@@ -779,7 +849,7 @@ fn a_phone_that_does_not_arrive_is_given_up() {
             Did::ToAmf(request.into())
         ]
     );
-    assert_eq!(bench.phone(PHONE, Uplink::Arrive(identity)).len(), 2);
+    assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 2);
     bench.run_until(after(60));
     assert_eq!(bench.gnb().known_phones(), 0);
 }
@@ -914,7 +984,7 @@ fn only_so_many_phones_can_be_on_their_way() {
     assert_eq!(bench.amf(request.clone()), refusal);
 
     // The first one arrives, which leaves room for another.
-    bench.phone(PHONE, Uplink::Arrive(1));
+    bench.phone(PHONE, arrive(1));
     assert_ne!(bench.amf(request), refusal);
 }
 
@@ -1081,7 +1151,7 @@ fn packets_from_the_old_gnb_come_first() {
     let (mut bench, _) = offered(flows());
     assert_eq!(bench.send(UPF, data(FORWARDED, 1)), []);
     bench.save_and_load();
-    let done = bench.phone(PHONE, Uplink::Arrive(1));
+    let done = bench.phone(PHONE, arrive(1));
     assert_eq!(received(&done), [1]);
     assert_eq!(bench.send(UPF, data(NEW, 4)), []);
     assert_eq!(received(&bench.send(UPF, data(FORWARDED, 2))), [2]);
@@ -1101,11 +1171,11 @@ fn packets_from_the_old_gnb_come_first() {
 #[test]
 fn a_phone_does_not_wait_long_for_what_the_old_gnb_has() {
     let (mut bench, _) = offered(flows());
-    bench.phone(PHONE, Uplink::Arrive(1));
+    bench.phone(PHONE, arrive(1));
     // The AMF and the SMF have to tell the UPF first. Once it sends here, the end marker is due.
     let ended = Did::Reported(Event::TunnelNotEnded(FORWARDED));
     let (mut without, _) = offered(flows());
-    without.phone(PHONE, Uplink::Arrive(1));
+    without.phone(PHONE, arrive(1));
     assert_eq!(received(&without.run_until(after(2))), NONE);
     assert!(without.run_until(after(3)).contains(&ended));
     // Without a packet from the old gNB, it may have been told to send none.
@@ -1128,7 +1198,7 @@ fn a_phone_does_not_wait_long_for_what_the_old_gnb_has() {
     // With one, the wait is a second, no matter which of the two comes first.
     for is_before in [true, false] {
         let (mut bench, _) = offered(flows());
-        bench.phone(PHONE, Uplink::Arrive(1));
+        bench.phone(PHONE, arrive(1));
         bench.run_until(after(1));
         if is_before {
             bench.send(UPF, data(FORWARDED, 1));
@@ -1150,7 +1220,7 @@ fn a_phone_does_not_wait_long_for_what_the_old_gnb_has() {
 #[test]
 fn a_phone_that_goes_on_gets_what_waits_first() {
     let (mut bench, _) = offered(flows());
-    bench.phone(PHONE, Uplink::Arrive(1));
+    bench.phone(PHONE, arrive(1));
     bench.send(UPF, data(NEW, 1));
     bench.phone(PHONE, BETTER);
     let done = bench.amf(HandoverCommand {

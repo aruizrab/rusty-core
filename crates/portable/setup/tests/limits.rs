@@ -340,6 +340,16 @@ fn phones_that_move_take_along_what_waits() {
     assert_eq!(radio.sent, all, "nothing gets lost without a word");
     assert!(radio.returned.packets > 0 && radio.forwarded > 0);
     assert_eq!(radio.lost, 0);
+    // What waits, or comes again through the new gNB, does not change the keys.
+    let count = |name| {
+        radio
+            .events
+            .iter()
+            .filter(|event| event.contains(name))
+            .count()
+    };
+    assert!(count("PhoneArrived") > 0);
+    assert_eq!(count("ArrivalRefused"), 0);
     let mut phones = simulation.sim.nodes().filter_map(|(_, node)| match node {
         AnyNode::Phone(phone) => Some(phone.is_registered()),
         _ => None,

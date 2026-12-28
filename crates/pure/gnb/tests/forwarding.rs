@@ -7,8 +7,8 @@ mod common;
 use common::{
     AMF, Bench, Did, OTHER_GNB, PHONE, THIRD_GNB, UPF, config, handover_request, release, session,
     xn::{
-        BETTER, FROM_GNB, accept, after, arrived, connected, done_there, is_switched, ready,
-        sent_away, switched, unexpected, with_session, xn,
+        BETTER, FROM_GNB, accept, after, arrive, arrived, connected, done_there, is_switched,
+        ready, sent_away, switched, unexpected, with_session, xn,
     },
 };
 use rusty_core_codec::{
@@ -304,7 +304,7 @@ fn packets_from_the_old_gnb_come_first() {
     assert_eq!(bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 1)), []);
     assert_eq!(bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 2)), []);
     bench.save_and_load();
-    let done = bench.phone(PHONE, Uplink::Arrive(identity));
+    let done = bench.phone(PHONE, arrive(identity));
     assert_eq!(done[0], Did::ToPhone(PHONE, Downlink::Arrived));
     assert_eq!(done[done.len() - 2..], [to_phone(1), to_phone(2)]);
 
@@ -343,7 +343,7 @@ fn an_end_that_comes_before_the_phone_waits_too() {
     for datagram in [packet(FROM_GNB, 1), end(FROM_GNB)] {
         assert_eq!(bench.gnb_sends(OTHER_GNB, datagram), []);
     }
-    let done = bench.phone(PHONE, Uplink::Arrive(identity));
+    let done = bench.phone(PHONE, arrive(identity));
     assert_eq!(done[done.len() - 2..], [to_phone(1), ended(FROM_GNB)]);
     assert_eq!(bench.upf(packet(FROM_UPF, 2)), [to_phone(2)]);
 }
@@ -419,7 +419,7 @@ fn only_so_many_packets_wait() {
     }
     assert_eq!(bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 1)), [LOST]);
     assert_eq!(bench.gnb().lost_before_arrival(), packets(1));
-    let done = bench.phone(PHONE, Uplink::Arrive(identity));
+    let done = bench.phone(PHONE, arrive(identity));
     assert_eq!(done.iter().filter(|did| **did == to_phone(1)).count(), 1024);
     // Now it is known whose packet was lost.
     assert_eq!(bench.lost(), [(PHONE, packets(1))]);
@@ -527,7 +527,7 @@ fn a_gnb_only_takes_what_the_other_one_offers() {
         assert_eq!(answer.admitted.as_ref().unwrap()[0].forwarding, None);
         let command = &answer.container.as_ref().unwrap().0;
         let command = rusty_core_codec::rrc::HandoverCommand::decode(command).unwrap();
-        bench.phone(PHONE, Uplink::Arrive(command.identity));
+        bench.phone(PHONE, arrive(command.identity));
         assert_eq!(bench.upf(packet(FROM_UPF, 1)), [to_phone(1)]);
         assert_eq!(bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 1))[0], UNKNOWN);
     }

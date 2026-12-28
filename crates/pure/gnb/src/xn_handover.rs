@@ -24,6 +24,7 @@ use rusty_core_codec::{
         RefusedSession, SessionToSetUp, UeContext, UeContextRelease, UeXnapId,
     },
 };
+use rusty_core_crypto::key::KGnb;
 use rusty_core_node::{NodeId, Time, TimerId};
 use serde::{Deserialize, Serialize};
 
@@ -256,7 +257,7 @@ impl Gnb {
         self.handovers.note_target_id(id, answer.target_id);
         let container = answer.container.as_ref();
         let command = container.and_then(|it| rrc::HandoverCommand::decode(&it.0));
-        let Some(rrc::HandoverCommand { identity, .. }) = command else {
+        let Some(command) = command else {
             self.cancel_handover(connection, gnb, Stop::Unreadable, ctx);
             return;
         };
@@ -267,7 +268,7 @@ impl Gnb {
         let without = self.stay_behind(id, |id| admitted.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to: gnb,
-            identity,
+            command,
             without,
         };
         ctx.send(phone, Message::Downlink(downlink));
@@ -342,15 +343,16 @@ impl Gnb {
         self.end_earlier_try(context.amf_ue_id, ctx);
         (self.connections).expect(ran_ue_id, context.amf_ue_id, context.ambr, ctx.now());
         let (not_admitted, failed): (Vec<_>, Vec<_>) = refused.into_iter().unzip();
+        let key = KGnb::from_bytes(*context.key.as_bytes());
         let command = rrc::HandoverCommand {
-            identity: self.await_phone(ran_ue_id, ctx),
+            identity: self.await_phone(ran_ue_id, &key, ctx),
             chaining_count: context.chaining_count,
             has_new_key: false,
         };
         let kept = Context::new(
             request.guami,
             context.security_capabilities,
-            &context.key,
+            key,
             context.chaining_count,
         );
         self.handovers.contexts.insert(ran_ue_id, kept);
@@ -621,9 +623,10 @@ impl Gnb {
         if let (Some(context), Some(here)) = (self.handovers.contexts.get_mut(&ran_id), here) {
             context.capabilities = answer.security_capabilities.unwrap_or(context.capabilities);
             if answer.has_new_key {
-                // The gNB should use it at once (TS 33.501 §6.9.2.3.2). The phone would have to be
-                // told, if its radio was encrypted.
+                // The gNB should use it at once (TS 33.501 §6.9.2.3.2).
                 context.take_key(&answer.security_context, here);
+                let new_key = Downlink::NewKey(answer.security_context.chaining_count);
+                ctx.send(phone, Message::Downlink(new_key));
             } else {
                 context.keep_next(&answer.security_context);
             }

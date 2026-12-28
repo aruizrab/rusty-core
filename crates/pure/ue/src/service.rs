@@ -373,6 +373,9 @@ impl Phone {
         let Some((guti, Ok(octets))) = request else {
             return self.registers_anew(registered, ctx);
         };
+        if let Some(keys) = registered.session.keys() {
+            self.connects_with(&keys.context);
+        }
         let connect = Uplink::Connect {
             cause,
             s_tmsi: Some(guti.s_tmsi()),

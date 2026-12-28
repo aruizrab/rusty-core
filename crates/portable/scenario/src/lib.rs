@@ -331,6 +331,8 @@ pub enum MisbehaviorKind {
     Malformed,
     /// It sends messages protected with keys that the core does not have.
     WrongKeys,
+    /// It says that it comes from another gNB, to take over the connection of a phone that does.
+    TakeOver,
 }
 
 /// The data session that a phone asks for.

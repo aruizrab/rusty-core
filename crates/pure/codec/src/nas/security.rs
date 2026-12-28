@@ -360,6 +360,8 @@ impl SecurityContext {
     }
 
     /// The count of the last message that this side protected, if it protected one with these keys.
+    /// The phone derives `K_gNB` from it, right after it sent one of the messages that
+    /// [`last_received`](Self::last_received) names.
     #[must_use]
     pub fn last_sent(&self) -> Option<NasCount> {
         self.next_sent.previous()

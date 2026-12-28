@@ -21,6 +21,7 @@ use rusty_core_codec::{
     traffic::TunnelDatagram,
     xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
+use rusty_core_crypto::key;
 use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Timer, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
@@ -346,6 +347,14 @@ pub(crate) fn handover_request() -> HandoverRequest {
             size: CellSize::Large,
             seconds: 10,
         }])),
+    }
+}
+
+/// The phone comes from another gNB, and has this key.
+pub(crate) fn arrive_with(identity: u16, key: &key::KGnb) -> Uplink {
+    Uplink::Arrive {
+        identity,
+        code: *rrc::arrival_code(key).as_bytes(),
     }
 }
 

@@ -11,6 +11,7 @@ use rusty_core_codec::ngap::{
     UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UeNgapIds,
     UplinkNasTransport, UplinkRanStatusTransfer,
 };
+use rusty_core_crypto::key::KGnb;
 
 use crate::{
     Ctx, Downlink, Event, Gnb, HandoverCause, Message, ReleaseReason, Setup,
@@ -291,7 +292,7 @@ impl Gnb {
             let context = Context::new(
                 request.guami,
                 request.security_capabilities,
-                &request.key,
+                KGnb::from_bytes(*request.key.as_bytes()),
                 ChainingCount::default(),
             );
             self.handovers.contexts.insert(ran_ue_id, context);
