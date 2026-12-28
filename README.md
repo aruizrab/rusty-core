@@ -80,7 +80,7 @@ it as a table and adds a fault.
 
 You can also run Rusty Core without building it. Each
 [release](https://github.com/aruizrab/rusty-core/releases) has a static binary for Linux on x86-64
-and ARM64, packed with the example scenarios. Releases after v0.2.0 also
+and ARM64, packed with the example scenarios. Releases after v0.3.0 also
 have a [skill for AI agents](docs/ai-agents.md).
 
 Before you run it, check that it was built from this repository. This needs the

@@ -41,7 +41,7 @@ It has to be `{version}`, alone or with a `+` and a commit after it.
 Otherwise the references can be wrong about formats, options and columns, because all of
 them change between versions until 1.0. Tell the user. Then use what fits the installed program: `rusty-core --help`,
 `rusty-core schema`, the errors of `validate`, and the `docs/` of its own version. Each release archive after
-v0.2.0 has the skill for its version in `skills/`, and in a clone, `docs/` fits what was built from it. Replace the
+v0.3.0 has the skill for its version in `skills/`, and in a clone, `docs/` fits what was built from it. Replace the
 program or this skill only if the user agrees.
 
 {if clone}

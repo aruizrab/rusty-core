@@ -7,7 +7,7 @@ it, and answer questions about the recording. It works in every agent that knows
 It is a folder of text files: a short `SKILL.md`, which the agent reads first, and all of this documentation with the
 example scenarios, which it searches without a network. Nothing in the folder runs by itself.
 
-Each release after v0.2.0 has it. Until the first one is out, [build it yourself](#build-it-from-a-clone).
+Each release after v0.3.0 has it. Until the first one is out, [build it yourself](#build-it-from-a-clone).
 
 ## Get the folder
 
@@ -15,7 +15,7 @@ Either way, you get the folder `skills/rusty-core`:
 
 - **From a release:** it is in the archive, next to the program that it describes. [Check the archive](../README.md#download-and-verify)
   first. The archives are for Linux, but the skill in them is the same for every system.
-- **From the repository:** `skills/rusty-core` on `main` is that of the newest official release. A tag such as `v0.3.0` has that of
+- **From the repository:** `skills/rusty-core` on `main` is that of the newest official release. A tag such as `v0.4.0` has that of
   its own version.
 
 ## Install it
@@ -52,7 +52,7 @@ Node.js:
 DISABLE_TELEMETRY=1 npx skills add aruizrab/rusty-core --skill rusty-core
 ```
 
-`aruizrab/rusty-core@v0.3.0` takes that version instead of the newest. Before the first release with the skill, it finds nothing. Keep the option `--skill`, because the repository also has skills
+`aruizrab/rusty-core@v0.4.0` takes that version instead of the newest. Before the first release with the skill, it finds nothing. Keep the option `--skill`, because the repository also has skills
 for those who work on Rusty Core. This downloads and runs a program that is not ours, with your rights, so copy the folder if you do not want that.
 
 ### What we tried
@@ -60,14 +60,15 @@ for those who work on Rusty Core. This downloads and runs a program that is not 
 | | Agent finds the skill | Agent works with it |
 |---|---|---|
 | Claude Code 2.1.358 | Tried | Tried with Claude models, as [below](#does-it-help) |
-| Codex 0.180.0 | Tried | Tried once with gpt-oss 20B, a free model on the same computer |
+| Codex 0.180.0 | Tried | One whole task, at the fourth start, with gpt-oss 20B, a free model on the same computer |
 | Gemini CLI 0.74.1 | Tried | Not tried |
 | Kiro | Only read in its documentation | Not tried |
 | `skills` 1.12.2 | Tried from a local folder, for all four. Not with a download from GitHub | |
 
 This was on 28 December 2026. Codex had no network and was told to use the skill, and where the clone is. It built Rusty Core, wrote a
 scenario for 50 phones, ran it, and answered from the recording how many registered and when the last one did. Both answers were
-right. It needed several attempts for the scenario and the query, and half an hour, most of it because the model ran without a graphics card.
+right. It needed several attempts for the scenario and the query, and half an hour, most of it because the model ran without a graphics card. At the
+first start, it read the clone instead of the skill, so we stopped it and said that the clone is only for building. Two more ran out of memory.
 
 ## Versions
 
