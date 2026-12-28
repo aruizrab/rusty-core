@@ -328,6 +328,9 @@ impl Scenario {
             if until_then.any(|(then, step)| ends_registration(step.action, *then > at)) {
                 continue;
             }
+            if opens_at >= self.stop.at {
+                continue;
+            }
             add(
                 opens_at,
                 Action::OpenSession(OpenSession {
@@ -336,7 +339,9 @@ impl Scenario {
                     dnn: None,
                 }),
             );
-            if let Some(traffic) = group.traffic {
+            // What they asked for still arrives then.
+            let until = self.stop.at.saturating_sub(LAST_ANSWERS);
+            if let Some(traffic) = group.traffic.filter(|_| opens_at < until) {
                 let traffic = Traffic {
                     session: DEFAULT_SESSION,
                     every: traffic.every,
@@ -344,8 +349,7 @@ impl Scenario {
                     uplink: traffic.uplink,
                     downlink: traffic.downlink,
                     real: is_real(self.seed, member.supi, traffic.real_percent),
-                    // What they asked for still arrives then.
-                    until: self.stop.at.saturating_sub(LAST_ANSWERS),
+                    until,
                 };
                 add(opens_at, Action::StartTraffic(traffic));
             }

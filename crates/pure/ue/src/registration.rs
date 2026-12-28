@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Ctx, Deregistered, Event, Failure, Known, Phone, Registered, State, Timer, Uplink,
     data_session::DataSessions,
+    refusals::is_about_area,
     session::{CAPABILITY, Outcome, Session},
 };
 
@@ -90,8 +91,8 @@ impl Failure {
 
     /// TS 24.501 §5.5.1.2.5 and §5.5.1.2.7.
     ///
-    /// The phone has one cell to connect to. So where a real one looks for another
-    /// cell, area or network, this one stops.
+    /// A real phone also looks for another network. This one only looks for another tracking area,
+    /// see [`Phone::check_area`].
     const fn consequence(self) -> Consequence {
         match self {
             Self::AuthenticationRejected
@@ -263,14 +264,16 @@ impl Phone {
         } = registration;
         self.reset_attempts(ctx);
         self.refusals.accepted();
-        self.slices.accepted(accept, ctx);
+        let can_ask = self.slices.accepted(accept, ctx);
+        self.area_accepted(accept);
+        self.update_every.accepted(accept);
         session.settle(ctx);
         let guti = accept.guti;
         if guti.is_some() {
             self.send(RegistrationComplete, &mut session, ctx);
         }
         ctx.emit(|| Event::Registered { guti });
-        State::Registered(Registered {
+        let mut registered = Registered {
             // Without a new one, the old one stays valid.
             guti: guti.or(old_guti),
             session,
@@ -278,7 +281,14 @@ impl Phone {
             connected: true,
             service: None,
             update: None,
-        })
+            only_periodic: false,
+            is_outdated: false,
+            periodic: None,
+        };
+        if can_ask {
+            registered.needs_update();
+        }
+        self.update_if_needed(registered, ctx)
     }
 
     /// Ends a registration and the connection with it.
@@ -307,6 +317,9 @@ impl Phone {
         };
         let known = registration.end(ctx);
         ctx.emit(|| Event::RegistrationFailed(failure));
+        if let Failure::Rejected(cause) = failure {
+            self.refused_here(cause, doubted.is_some(), ctx.now());
+        }
         if matches!(failure, Failure::Rejected(cause) if cause != GmmCause::NoNetworkSlicesAvailable)
         {
             self.slices.not_registered();
@@ -341,6 +354,7 @@ impl Phone {
             retry,
             register_after_refusal,
             register_on_release: false,
+            register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
             power_off: None,
         })
     }

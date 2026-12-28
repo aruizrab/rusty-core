@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use rusty_core_codec::nas;
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::de::value::Error as ValueError;
@@ -48,6 +49,8 @@ const TIMELINE: &str = "timeline";
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 /// Our choice. With less, the phone could be let go while the core still answers it.
 const MIN_INACTIVITY: Duration = Duration::from_secs(1);
+/// The same as in the AMF.
+const DEFAULT_PERIODIC_UPDATE: Duration = Duration::from_hours(1);
 
 /// A Rusty Core scenario: one complete experiment.
 #[derive(Deserialize, JsonSchema)]
@@ -97,6 +100,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NssfFile", transform = without_default)]
     nssf: Option<NssfFile>,
+    /// How often a phone without a connection says that it is still there, which is every hour
+    /// if absent. If it is silent for longer, the core gives it up.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    periodic_update: Option<Spanned<Time>>,
     /// The policy control function (PCF), as `{}`. If absent, the network has none, and data
     /// sessions stay as they were opened.
     #[serde(default, deserialize_with = "present")]
@@ -542,6 +550,28 @@ fn requested_slices(slices: Option<Spanned<Vec<Spanned<Snssai>>>>) -> Vec<Snssai
     slices
 }
 
+/// The network tells the phones this time, and can only name some (TS 24.008 §10.5.7.4a).
+pub(crate) fn check_periodic_update(every: Option<&Spanned<Time>>, problems: &mut Problems) {
+    let Some(every) = every else {
+        return;
+    };
+    let time = every.value.0;
+    let is_whole = time.subsec_nanos() == 0;
+    let is_possible = is_whole && nas::Timer::Seconds(time.as_secs()).fits_periodic_updates();
+    if !is_possible {
+        let message = "phones cannot be told this time. `periodic_update` has to be 1 to 31 times \
+                       `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h`";
+        problems.add(every.referenced, message.to_owned());
+    }
+}
+
+/// The time in which phones say that they are there, or `None` if it is the usual one, so that it
+/// makes no difference whether a file spells that out.
+pub(crate) fn other_than_usual(every: Option<Spanned<Time>>) -> Option<Duration> {
+    let time = every?.value.0;
+    (time != DEFAULT_PERIODIC_UPDATE).then_some(time)
+}
+
 /// Reports what is wrong with the slices of a network.
 pub(crate) fn check_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut Problems) {
     if slices.value.is_empty() {
@@ -629,6 +659,7 @@ impl File {
         let mut problems = Problems::default();
 
         check_slices(&self.network.slices, &mut problems);
+        check_periodic_update(self.network.periodic_update.as_ref(), &mut problems);
         let gnbs = self.gnbs.values();
         problems.repeats(
             gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
@@ -794,6 +825,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
+                periodic_update: other_than_usual(self.network.periodic_update),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 security: self.network.security,
             },

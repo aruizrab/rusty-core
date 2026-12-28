@@ -83,6 +83,10 @@ pub struct Network {
     /// The function that decides which slices a phone gets. If absent, the AMF does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nssf: Option<Nssf>,
+    /// How often a phone without a connection says that it is still there, if not as often as
+    /// usual.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub periodic_update: Option<Duration>,
     /// The function that decides what data sessions may do. If absent, they stay as they were
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]

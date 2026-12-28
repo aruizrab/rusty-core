@@ -1,5 +1,7 @@
 //! Files of format 1 are refused, with what to write instead.
 
+use std::time::{Duration, Instant};
+
 use rusty_core_scenario::{Problem, Scenario};
 
 /// Everything that is somewhere else since format 2.
@@ -306,4 +308,16 @@ fn a_long_name_still_gives_valid_ones() {
     let scenario = scenario.expect("a valid scenario");
     let last = format!("{}-5", &long[..55]);
     assert!(scenario.timeline.contains_key(&*last), "{steps}");
+}
+
+/// Not even for a stranger's file may this take minutes, because `serve` answers nobody meanwhile.
+#[test]
+fn a_file_with_many_equal_entries_is_refused_quickly() {
+    let entries = "0,".repeat(50_000);
+    let yaml = format!("format: 1\nnetwork: {{nssf: {{outages: [{entries}]}}}}\n");
+    let started = Instant::now();
+    let found = problems(&yaml);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let last = &found.last().expect("a problem").message;
+    assert!(last.contains("`withdraw-slice-50000: {"), "{last}");
 }
