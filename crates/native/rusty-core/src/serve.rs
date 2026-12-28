@@ -56,15 +56,15 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
     let server = server.map_err(cannot_listen)?;
     let address = server.address().map_err(cannot_listen)?;
     let mut control = Control::new(Limits::default());
-    let mut recorded = String::new();
+    // Written at once, because a program may stop to read once it knows the address and the token.
+    let mut lines = format!("listening at {scheme}://{address}\n{shown}\n");
     if let Some(recordings) = &parsed.recordings {
         let directory = directory.join(&recordings.directory);
-        recorded = format!("recordings go to {}\n", directory.display());
+        writeln!(lines, "recordings go to {}", directory.display())
+            .map_err(|error| error.to_string())?;
         control = control.with_recordings(Box::new(Shelf::new(directory, recordings)));
     }
-    print(format_args!(
-        "listening at {scheme}://{address}\n{shown}\n{recorded}"
-    ))?;
+    print(format_args!("{lines}"))?;
     server.run(control, end());
     Ok(())
 }
