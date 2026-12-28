@@ -118,10 +118,11 @@ fn packets_and_their_end_go_from_the_old_gnb_to_the_new_one() {
     assert_eq!(sent, [forwarded(end(Teid(FORWARDED)))]);
     assert_eq!(upf.traffic(), before);
 
-    let stands_for = Some(Amount {
+    let amount = Amount {
         packets: 5,
         octets: 500,
-    });
+    };
+    let stands_for = Some(amount.into());
     let datagram = |octets| {
         let mut datagram = TunnelDatagram::new(octets);
         datagram.stands_for = stands_for;

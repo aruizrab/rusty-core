@@ -13,7 +13,7 @@ use common::{
 };
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{Tunnel, TunnelAddress},
+    ngap::{self, NasPdu, Tunnel, TunnelAddress},
     pfcp::Dscp,
     traffic::{Amount, IpPacket, TunnelDatagram},
     xnap::{self, Forwarding, HandoverRequestAcknowledge},
@@ -88,7 +88,14 @@ fn to_phone(number: u8) -> Did {
         stands_for: None,
     };
     let session = session(5);
-    Did::ToPhone(PHONE, Downlink::Data { session, packet })
+    Did::ToPhone(
+        PHONE,
+        Downlink::Data {
+            session,
+            flow: flow(1),
+            packet,
+        },
+    )
 }
 
 const fn packets(number: u64) -> Amount {
@@ -140,7 +147,7 @@ fn packets_follow_the_phone_until_the_upf_says_that_there_are_no_more() {
     let mut bench = followed();
     let mut first = packet(FROM_UPF, 1);
     first.marking = Some(Dscp(46));
-    first.stands_for = Some(packets(10));
+    first.stands_for = Some(packets(10).into());
     let expected = TunnelDatagram {
         octets: packet(THERE, 1).octets,
         ..first.clone()
@@ -158,6 +165,60 @@ fn packets_follow_the_phone_until_the_upf_says_that_there_are_no_more() {
     );
     assert_eq!(bench.upf(packet(FROM_UPF, 3)), [LOST]);
     assert_eq!(bench.lost(), [(PHONE, packets(2))]);
+}
+
+/// The radio gives back what it had not sent when the phone left.
+fn not_sent(of: Qfi, number: u8) -> Message {
+    Message::NotSent(Downlink::Data {
+        session: session(5),
+        flow: of,
+        packet: IpPacket {
+            octets: vec![number],
+            stands_for: Some(packets(10).into()),
+        },
+    })
+}
+
+#[test]
+fn what_was_not_sent_follows_the_phone() {
+    let mut bench = followed();
+    let expected = TunnelDatagram {
+        stands_for: Some(packets(10).into()),
+        ..packet(THERE, 1)
+    };
+    assert_eq!(
+        bench.send(PHONE, not_sent(flow(1), 1)),
+        [Did::Forwarded(OTHER_GNB, expected)]
+    );
+    // The other gNB did not ask for this flow.
+    assert_eq!(bench.send(PHONE, not_sent(flow(2), 2)), [LOST]);
+    assert_eq!(bench.lost(), [(PHONE, packets(10))]);
+    let nas = NasPdu(vec![3]);
+    let Did::ToAmf(ngap::Message::NasNonDeliveryIndication(told)) = bench
+        .send(PHONE, Message::NotSent(Downlink::Nas(nas.clone())))
+        .remove(0)
+    else {
+        panic!("the AMF is not told");
+    };
+    let cause = ngap::CauseRadioNetwork::XnHandoverTriggered;
+    assert_eq!(
+        (told.nas, told.cause),
+        (Some(nas), Some(ngap::Cause::RadioNetwork(cause)))
+    );
+    // For the rest it is too late.
+    let page = Message::NotSent(Downlink::Arrived);
+    assert_eq!(bench.send(PHONE, page), []);
+}
+
+#[test]
+fn what_was_not_sent_is_lost_without_another_gnb() {
+    let mut away = sent_away();
+    assert_eq!(away.send(PHONE, not_sent(flow(1), 1)), [LOST]);
+    assert_eq!(away.lost(), [(PHONE, packets(10))]);
+    let lost = Did::Reported(Event::PacketDropped(DropReason::NotSent));
+    let mut here = with_session();
+    assert_eq!(here.send(PHONE, not_sent(flow(1), 1)), [lost]);
+    assert_eq!(here.lost(), []);
 }
 
 /// TS 38.423 §8.2.7.2: also after the old gNB may forget the phone.
@@ -325,7 +386,7 @@ fn packets_for_a_phone_that_does_not_come_are_lost() {
     let mut bench = connected();
     accept(&mut bench);
     let mut many = packet(FROM_GNB, 1);
-    many.stands_for = Some(packets(10));
+    many.stands_for = Some(packets(10).into());
     bench.gnb_sends(OTHER_GNB, many);
     bench.gnb_sends(OTHER_GNB, packet(FROM_GNB, 2));
     bench.gnb_sends(OTHER_GNB, end(FROM_GNB));

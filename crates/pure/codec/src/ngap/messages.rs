@@ -113,6 +113,18 @@ messages! {
         121 Ignore Expected location: UserLocation,
     }
 
+    /// The gNB could not give a NAS message of the AMF to the phone (TS 38.413 §9.2.5.4).
+    NasNonDeliveryIndication = 19 Initiating Ignore {
+        /// The number that the AMF gave the phone.
+        10 Reject Required amf_ue_id: AmfUeNgapId,
+        /// The number that the gNB gave the phone.
+        85 Reject Required ran_ue_id: RanUeNgapId,
+        /// The message.
+        38 Ignore Expected nas: NasPdu,
+        /// Why.
+        15 Ignore Expected cause: Cause,
+    }
+
     /// The AMF gives the gNB what it needs to serve a phone, above all the key
     /// (TS 38.413 §9.2.2.1).
     InitialContextSetupRequest = 14 Initiating Reject {
@@ -610,6 +622,7 @@ impl Message {
             Self::InitialUeMessage(_)
             | Self::DownlinkNasTransport(_)
             | Self::UplinkNasTransport(_)
+            | Self::NasNonDeliveryIndication(_)
             | Self::InitialContextSetupRequest(_)
             | Self::InitialContextSetupResponse(_)
             | Self::InitialContextSetupFailure(_)

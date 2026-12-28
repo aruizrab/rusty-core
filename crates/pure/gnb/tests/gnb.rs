@@ -308,8 +308,11 @@ fn turns_phones_away_without_a_core() {
     assert_eq!(
         bench.phone(PHONE, connect()),
         [
-            Did::ToPhone(PHONE, Downlink::Reject),
-            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+            Did::ToPhone(PHONE, Downlink::Reject { wait: None }),
+            Did::Reported(Event::PhoneRejected {
+                phone: PHONE,
+                wait: None
+            }),
         ]
     );
 }
@@ -355,8 +358,11 @@ fn turns_away_a_phone_whose_first_message_is_too_long() {
         bench.phone(PHONE, connect_with_too_much),
         [
             unsendable,
-            Did::ToPhone(PHONE, Downlink::Reject),
-            Did::Reported(Event::PhoneRejected { phone: PHONE }),
+            Did::ToPhone(PHONE, Downlink::Reject { wait: None }),
+            Did::Reported(Event::PhoneRejected {
+                phone: PHONE,
+                wait: None
+            }),
         ]
     );
     // It is not connected, and can try again.

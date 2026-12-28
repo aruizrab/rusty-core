@@ -247,7 +247,8 @@ Ready-made settings mimic real life, such as a normal day, a crowded place and a
 Phones and their apps react: they send less, try again, or give up. The core defends itself as 3GPP describes: it tells gNBs and phones to stay away for a while.
 
 - Where limits are and what happens at them: [#726](https://github.com/aruizrab/rusty-core/issues/726)
-- Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727)
+- Cells: [#727](https://github.com/aruizrab/rusty-core/issues/727), [#850](https://github.com/aruizrab/rusty-core/issues/850)
+- Set in a scenario: [#849](https://github.com/aruizrab/rusty-core/issues/849)
 - Links: [#728](https://github.com/aruizrab/rusty-core/issues/728)
 - Core functions: [#729](https://github.com/aruizrab/rusty-core/issues/729)
 - The core defends itself: [#730](https://github.com/aruizrab/rusty-core/issues/730)
@@ -527,8 +528,8 @@ In a container, the core is independent of the kernel that runs it. It never nee
 ## Where the plan deviates
 
 The plan does not deliver every goal as written. These are all the differences known today. The maintainer went
-through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper and the
-exporter of training text. A new one is only a proposal until the maintainer accepts
+through them one by one and accepted them on 2026-12-25, and on 2026-12-28 those on roles, the Gym-style wrapper, the
+exporter of training text and gaps that no goal needs. A new one is only a proposal until the maintainer accepts
 it.
 
 ### Narrower than the goal
@@ -545,7 +546,7 @@ it.
 | Datasets | `host.json`, with the time and machine of a run, is not part of the same bytes | It is there to differ. The manifest leaves it out |
 | Datasets | A new version can change the bytes, so the promise is per version | The goal says "same scenario, seed and version" |
 | Hardening | A scenario can export keys into the dataset, but only keys that the simulation generated itself, never configured ones | Encrypted signaling cannot be read without them. [#290](https://github.com/aruizrab/rusty-core/issues/290) adds a decrypted copy that needs no keys |
-| Core functions | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue with a milestone when it is found | The specifications are too large for this project |
+| Core functions | Not every procedure and option of the 3GPP specifications will be there. Every gap gets an issue when it is found, and one that no goal needs [stays outside the milestones](tracking.md#what-belongs-to-a-goal) | The specifications are too large for this project |
 | Hardening, Real bytes | Security algorithms based on SNOW 3G and ZUC are missing, and the documentation says so | Both need a signed undertaking and a fee, and ZUC a patent license too. [#41](https://github.com/aruizrab/rusty-core/issues/41) stays open for when that changes |
 | Scale | With everything recorded and `profile_b` concealment, which is not the default, a run misses the target for time | It takes about twice as long as a recorded run with the default. The target stays, and [#313](https://github.com/aruizrab/rusty-core/issues/313) plans it. [performance.md](performance.md) has the numbers for the other cases |
 
