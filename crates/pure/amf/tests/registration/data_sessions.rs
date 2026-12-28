@@ -17,11 +17,12 @@ use rusty_core_codec::{
         UeContextReleaseRequest,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
-            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
+            SmContextCreated, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            UserPlaneState,
         },
     },
 };
@@ -45,7 +46,7 @@ pub(crate) fn session(number: u8) -> PduSessionId {
 /// After this time, the AMF takes an answer of the gNB for lost.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn container(octet: u8) -> NasContainer {
+pub(crate) fn container(octet: u8) -> NasContainer {
     NasContainer(vec![0x2E, octet])
 }
 
@@ -75,7 +76,7 @@ fn registered() -> (Network, SecurityContext) {
 }
 
 /// The same with only some of the slices.
-fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
+pub(crate) fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
     let (mut network, mut phone) = Network::secured();
     let complete = whole_request(slices(names));
     let log = network.finish(&mut phone, complete);
@@ -129,6 +130,10 @@ pub(crate) fn answer_creation(
     request: &Request<CreateSmContext>,
     result: Result<SmContextRef, CreateError>,
 ) -> Log {
+    let result = result.map(|context| SmContextCreated {
+        context,
+        recovery_time: RecoveryTime::ZERO,
+    });
     let response = nsmf::Message::CreateSmContextResponse(request.respond(result));
     network.send(smf, Sent::Nsmf(response))
 }
@@ -166,10 +171,29 @@ pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGn
         gnb: Some(gnb),
         skip_if_idle: false,
         notify: None,
+        recovery_time: RecoveryTime::ZERO,
     };
     let id = RequestId(7);
     let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
     network.send(smf, Sent::Namf(message))
+}
+
+/// The AMF sends a message of an SMF to the phone. This is what its gNB gets.
+pub(crate) fn sent_to_phone(network: &mut Network, octet: u8) -> NasPdu {
+    let operation = N1N2MessageTransfer {
+        supi: supi(),
+        session: session(5),
+        slice: "1".parse().unwrap(),
+        nas: Some(container(octet)),
+        gnb: None,
+        skip_if_idle: false,
+        notify: None,
+        recovery_time: RecoveryTime::ZERO,
+    };
+    let id = RequestId(7);
+    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
+    let log = network.send(SMF, Sent::Namf(message));
+    NasPdu(log.nas().to_vec())
 }
 
 pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
@@ -229,7 +253,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
 }
 
 /// The AMF has the gNB release a session on its own.
-fn own_release(network: &Network, number: u8) -> ngap::Message {
+pub(crate) fn own_release(network: &Network, number: u8) -> ngap::Message {
     let cause = Cause::Nas(CauseNas::NormalRelease);
     let command = PduSessionResourceReleaseCommand {
         amf_ue_id: network.id,
@@ -243,7 +267,7 @@ fn own_release(network: &Network, number: u8) -> ngap::Message {
     command.into()
 }
 
-fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport {
+pub(crate) fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport {
     match phone.open(octets) {
         Ok(nas::Message::DlNasTransport(transport)) => transport,
         other => panic!("unexpected {other:?}"),
@@ -289,6 +313,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         dnn: "internet".parse().unwrap(),
         nas: container(0xC1),
         gnb: Some("000001/24".parse().unwrap()),
+        recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(request.operation, expected);
     answer_creation(&mut network, SMF, request, Ok(FIRST)).assert_silent();
@@ -442,6 +467,7 @@ fn a_session_that_the_smf_refuses_is_gone() {
         let error = CreateError {
             error: nsmf::Error::DnnDenied,
             nas: nas.clone(),
+            recovery_time: RecoveryTime::ZERO,
         };
         let log = answer_creation(&mut network, SMF, creation(&asked.smf), Err(error));
         assert_eq!(log.smf, []);
@@ -979,6 +1005,7 @@ fn a_failed_update_can_have_content_too() {
         error,
         nas,
         gnb: None,
+        recovery_time: RecoveryTime::ZERO,
     };
     let asked = say(&mut network, &mut phone, later(5, 0xFF));
     let status = failure(nsmf::Error::N1SmError, Some(container(0xD6)));
@@ -1255,6 +1282,7 @@ const REFUSED: Result<Updated, UpdateError> = Err(UpdateError {
     error: nsmf::Error::SystemFailure,
     nas: None,
     gnb: None,
+    recovery_time: RecoveryTime::ZERO,
 });
 
 /// A phone that is back on a new connection and waits for the answers to these requests.

@@ -23,7 +23,7 @@ struct Compare {
 
 impl Observer<AnyNode> for Compare {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        let row = self.rows.next(event, &self.names).unwrap();
+        let row = self.rows.next(event, &self.names).unwrap().unwrap();
         match &event.kind {
             EventKind::Sent { to, message } => {
                 let message = message.without_keys();

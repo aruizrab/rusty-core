@@ -49,6 +49,9 @@ says how a new section is made.
   also 20 more phones like those of a group that it has. Whatever follows from it has it as its cause, and a saved
   run repeats it.
 - A run that `serve` or the core in a browser pauses in real time keeps the time that passed since its last event.
+- If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
+  Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
+  `Unreadable`.
 - The PCF can also limit how much all data sessions of a phone may use together, with
   [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
   `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
@@ -56,6 +59,11 @@ says how a new section is made.
 - The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
   the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
   said 4 Tbit/s.
+- When the SMF or the AMF restarts, the other functions notice it at the next contact and drop the sessions and
+  phones that it lost. Before, they kept them, a phone could go on sending into a session that nobody served, and
+  two phones could have the same address. See [Faults](docs/scenarios.md#faults). In the events of a run,
+  `PeerRestarted` of the AMF, the SMF, the UDM and the PCF, the message `SessionReleased` on the radio and
+  the field `recovery_time` in messages between the core functions are new.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   a third less time. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.

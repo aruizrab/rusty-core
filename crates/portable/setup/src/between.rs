@@ -1,21 +1,26 @@
 //! What stands between the nodes of a run.
 
-use rusty_core_node::{RunEvent, Time};
-use rusty_core_sim::{Action, Hook, Interference, Nodes, Report, Sending};
+use rusty_core_node::{EventKind, Input, NodeId, RunEvent, Time};
+use rusty_core_sim::{
+    Action, Carried, Hook, Interference, Nodes, Released, Report, Reports, Sending,
+};
+use rusty_core_ue as ue;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnyNode, Event, Expected, Faults, Message, Timer, measurements::Measurements,
+    AnyNode, Event, Expected, Faults, Message, Timer, limits::Limits, measurements::Measurements,
     timeline::Timeline,
 };
 
-/// Makes the steps of a scenario happen and measures the nodes. It is saved with the run.
+/// Makes the steps of a scenario happen, lets messages wait where the network is full, and measures the nodes. It is
+/// saved with the run.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Between {
     /// What should come out of what the phones were told so far.
     pub expected: Expected,
     pub(crate) timeline: Timeline,
     pub(crate) faults: Faults,
+    pub(crate) limits: Limits,
     pub(crate) measurements: Measurements,
 }
 
@@ -37,12 +42,61 @@ impl Hook<AnyNode> for Between {
             .act(now, nodes, &mut self.faults, &mut self.expected)
     }
 
+    fn leave(
+        &mut self,
+        now: Time,
+        at: Time,
+        carried: Carried<Message>,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<(Time, Carried<Message>)> {
+        self.limits.leave(now, at, carried, reports)
+    }
+
+    fn next_release(&self) -> Option<Time> {
+        self.limits.next_release()
+    }
+
+    fn release(
+        &mut self,
+        now: Time,
+        reports: &mut Reports<'_, Event>,
+    ) -> Option<Released<Message>> {
+        self.limits.release(now, reports)
+    }
+
+    fn restarted(
+        &mut self,
+        now: Time,
+        node: NodeId,
+        reports: &mut Reports<'_, Event>,
+    ) -> Vec<Carried<Message>> {
+        self.limits.restarted(now, node, reports)
+    }
+
+    fn last_kept(&self, now: Time, node: NodeId, peer: NodeId) -> Option<Time> {
+        self.limits.last_kept(now, node, peer)
+    }
+
+    fn keeps(&self) -> usize {
+        self.limits.keeps()
+    }
+
     fn observes(&self) -> bool {
         true
     }
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.timeline.observe(event);
+        match &event.kind {
+            EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
+                self.limits.heard(event.node, *sinr);
+            }
+            EventKind::Input(Input::Message { from, message }) => {
+                let message = message.with_keys();
+                (self.limits).received(event.time, *from, event.node, message);
+            }
+            _ => {}
+        }
         self.measurements.add(event);
     }
 

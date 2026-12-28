@@ -23,7 +23,10 @@ impl Message {
         match self {
             Message::Uplink(Uplink::Connect { .. } | Uplink::Nas(_))
             | Message::Downlink(Downlink::Nas(_)) => EventInterface::N1,
-            Message::Uplink(_) | Message::Downlink(_) => EventInterface::Radio,
+            Message::Uplink(_)
+            | Message::Downlink(_)
+            | Message::UplinkNotSent(_)
+            | Message::DownlinkNotSent(_) => EventInterface::Radio,
             Message::N2(_) | Message::N2Lost => EventInterface::N2,
             Message::N3(_) => EventInterface::N3,
             Message::N4(_) => EventInterface::N4,
@@ -64,6 +67,7 @@ impl Message {
             | Message::Downlink(Downlink::Nas(nas)) => of_nas(nas),
             Message::Uplink(uplink) => of_variant(uplink),
             Message::Downlink(downlink) => of_variant(downlink),
+            Message::UplinkNotSent(_) | Message::DownlinkNotSent(_) => Some("NotSent"),
             Message::Namf(message) => of_variant(message),
             Message::Nausf(message) => of_variant(message),
             Message::Nnssf(message) => of_variant(message),
@@ -108,7 +112,7 @@ impl Event {
             Event::Gnb(event) => of_variant(event),
             Event::Phone(event) => of_variant(event),
             Event::Misdirected { .. } => of_variant(self),
-            Event::Step(_) | Event::Changed(_) | Event::Measured(_) => None,
+            Event::Step(_) | Event::Changed(_) | Event::Measured(_) | Event::Limit(_) => None,
         }
     }
 }

@@ -126,13 +126,15 @@ impl Amf {
                 }
             }
             ngap::Message::HandoverCancel(cancel) => {
-                let id = cancel.amf_ue_id;
-                if self.identify(from, id, cancel.ran_ue_id, ctx) {
-                    self.handover_cancelled(id, in_answer(ignored), ctx);
+                if self.identify(from, cancel.amf_ue_id, cancel.ran_ue_id, ctx) {
+                    self.handover_cancelled(cancel.amf_ue_id, in_answer(ignored), ctx);
                 }
             }
             ngap::Message::PathSwitchRequest(request) if self.gnbs.contains_key(&from) => {
                 self.path_switch_requested(from, request, in_answer(ignored), ctx);
+            }
+            ngap::Message::NasNonDeliveryIndication(message) => {
+                self.not_delivered(from, message, ignored, ctx);
             }
             ngap::Message::ErrorIndication(error) => self.error_reported(from, &error, ctx),
             message => {
@@ -377,6 +379,9 @@ impl Amf {
         let held = self.phones.take_held(id);
         let supi = self.phones.supi(id);
         self.suspend_sessions(id, ctx);
+        for _ in self.phones.take_not_delivered(id) {
+            ctx.emit(|| Event::NotRepeated(id));
+        }
         if self.phones.disconnect(id) {
             ctx.emit(|| Event::PhoneReleased(id));
         }
@@ -498,7 +503,7 @@ fn in_answer(ignored: Option<CriticalityDiagnostics>) -> Option<CriticalityDiagn
 
 /// Tells the gNB about elements that were ignored, if it wants to know. These messages
 /// have no answer that could say so (§10.3.4.2).
-fn report_ignored(
+pub(crate) fn report_ignored(
     gnb: NodeId,
     id: AmfUeNgapId,
     ran_id: RanUeNgapId,

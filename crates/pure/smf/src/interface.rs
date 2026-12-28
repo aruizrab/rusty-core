@@ -304,6 +304,8 @@ pub enum Event {
     },
     /// A UPF is ready for sessions.
     Associated(NodeId),
+    /// An AMF restarted. The sessions that it had asked for before end.
+    PeerRestarted(NodeId),
     /// A UPF refused an association. The SMF tries again later.
     AssociationRefused {
         /// The UPF.

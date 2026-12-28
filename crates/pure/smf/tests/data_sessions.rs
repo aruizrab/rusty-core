@@ -35,7 +35,7 @@ use rusty_core_codec::{
         OuterHeaderCreation, PdrId, QerId, delivery::Datagram,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
@@ -207,6 +207,7 @@ fn gnb_released() -> FromGnb {
 struct Core {
     network: Network,
     last: u64,
+    amf_started: RecoveryTime,
 }
 
 impl Core {
@@ -219,7 +220,11 @@ impl Core {
         let mut network = Network::new();
         network.restart_smf(config, Duration::ZERO);
         network.settle();
-        Self { network, last: 0 }
+        Self {
+            network,
+            last: 0,
+            amf_started: RecoveryTime::ZERO,
+        }
     }
 
     /// Takes what the SMF sent to others than the UPF, after everything that is due now.
@@ -269,6 +274,7 @@ impl Core {
             dnn: dnn.parse().unwrap(),
             nas,
             gnb: Some("000001/24".parse().unwrap()),
+            recovery_time: self.amf_started,
         };
         let id = self.next();
         let request = nsmf::Message::CreateSmContext(Request { id, operation });
@@ -297,7 +303,7 @@ impl Core {
             panic!("{sent:?}");
         };
         assert_eq!((to, response.id), (AMF, RequestId(self.last)));
-        response.result
+        response.result.map(|created| created.context)
     }
 
     /// The SMF refuses, and keeps nothing.
@@ -326,7 +332,7 @@ impl Core {
         let Message::Nsmf(nsmf::Message::CreateSmContextResponse(response)) = created.1 else {
             panic!("{created:?}");
         };
-        (response.result.unwrap(), transfer_in(transfer))
+        (response.result.unwrap().context, transfer_in(transfer))
     }
 
     /// Takes a transfer that the SMF sent.
@@ -623,7 +629,9 @@ fn assert_ended(sent: &[Message], context: SmContextRef, was_registered: bool) {
         let Message::Nudm(nudm::Message::DeregisterSmf(request)) = message else {
             panic!("{message:?}");
         };
-        let nudm::DeregisterSmf { supi: of, session } = request.operation;
+        let nudm::DeregisterSmf {
+            supi: of, session, ..
+        } = request.operation;
         assert_eq!((of, session), (supi(1), number()));
     }
     let message = sent.next().unwrap();
@@ -743,6 +751,7 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         slice: "1".parse().unwrap(),
         dnn: "internet".parse().unwrap(),
         plmn: "999-70".parse().unwrap(),
+        recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(register.operation, registration);
     let far = &core.rules().fars[&FarId(2)];
@@ -759,8 +768,14 @@ fn a_phone_gets_an_ipv4_session_after_local_policy() {
         address: FIRST,
     };
     assert_eq!(core.reported(), [opened]);
+}
 
-    // It stays, although the UDM never answers.
+#[test]
+fn a_session_stays_although_the_udm_does_not_answer() {
+    let mut core = Core::new();
+    let (context, transfer) = core.offered(1);
+    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
     core.network.run(SECONDS * 300);
     assert_eq!(core.sent(), []);
     assert_eq!(core.network.sessions_of_upf().len(), 1);
@@ -1889,7 +1904,10 @@ fn the_amf_ends_a_session() {
     core.release(context);
     let not_found = Response {
         id: RequestId(core.last),
-        result: Err(nsmf::Error::ContextNotFound),
+        result: Err(nsmf::ReleaseError {
+            error: nsmf::Error::ContextNotFound,
+            recovery_time: RecoveryTime::at(core.network.now),
+        }),
     };
     let not_found = nsmf::Message::ReleaseSmContextResponse(not_found);
     assert_eq!(core.sent_one(), (AMF, not_found.into()));
@@ -2733,7 +2751,9 @@ fn ended_tunnels(core: &mut Core) -> Vec<Teid> {
 /// The session cannot move, and the old gNB is told so.
 #[track_caller]
 fn assert_not_moved(answer: Result<Updated, UpdateError>, why: nsmf::Error) {
-    let UpdateError { error, nas, gnb } = answer.unwrap_err();
+    let UpdateError {
+        error, nas, gnb, ..
+    } = answer.unwrap_err();
     assert_eq!((error, nas), (why, None));
     let Some(ToGnb::DoNotHandOver(transfer)) = gnb else {
         panic!("{gnb:?}");
@@ -3678,7 +3698,9 @@ fn a_tunnel_that_cannot_follow_stays() {
     let refused = |core: &mut Core, context, said, why| {
         let (answer, sent) = core.gnb_says(context, said);
         assert_eq!(sent, []);
-        let UpdateError { error, nas, gnb } = answer.unwrap_err();
+        let UpdateError {
+            error, nas, gnb, ..
+        } = answer.unwrap_err();
         assert_eq!((error, nas), (why, None));
         let Some(ToGnb::PathNotSwitched(transfer)) = gnb else {
             panic!("{gnb:?}");
@@ -3709,4 +3731,189 @@ fn a_session_that_did_not_move_is_suspended() {
     assert_suspended(&core);
     core.activate(context);
     assert_eq!(core.updated().0, Ok(again(&transfer)));
+}
+
+/// The phones and addresses of all sessions that the SMF knows.
+fn known(core: &Core) -> Vec<(Supi, Option<Ipv4Addr>)> {
+    let sessions = core.network.smf.data_sessions();
+    let mut known: Vec<_> = sessions
+        .map(|(supi, session, address)| {
+            assert_eq!(session, number());
+            (supi, address)
+        })
+        .collect();
+    known.sort();
+    known
+}
+
+/// TS 23.527 §6.4.2: nobody can use a session any more that an AMF asked for in its former life.
+#[test]
+fn the_sessions_of_an_amf_that_restarted_end() {
+    let mut core = Core::new();
+    core.opened(1);
+    core.create_from(OTHER_AMF, 2, "1", "internet", wants(SessionType::Ipv4));
+    core.sent_one();
+    core.reported();
+
+    core.amf_started = RecoveryTime(SECONDS);
+    core.create(3);
+    let (events, _) = core.network.settle();
+    assert_eq!(events[..2], [Event::PeerRestarted(AMF), released(1)]);
+    let sent = core.sent();
+    let [
+        (UDM, Message::Nudm(nudm::Message::DeregisterSmf(gone))),
+        (UDM, Message::Nudm(nudm::Message::GetSessionData(question))),
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(gone.operation.supi, supi(1));
+    assert_eq!(question.operation.supi, supi(3));
+    assert_eq!(core.network.sessions_of_upf(), []);
+    assert_eq!(known(&core), [(supi(2), None), (supi(3), None)]);
+    let answer = nudm::Message::GetSessionDataResponse(question.respond(Ok(subscription())));
+    core.network.arrive_at_smf(UDM, answer);
+    core.sent();
+    assert_eq!(known(&core), [(supi(2), None), (supi(3), Some(SECOND))]);
+
+    // A request that the AMF sent before it restarted comes too late.
+    core.amf_started = RecoveryTime::ZERO;
+    core.create(3);
+    let refusal = core.created().unwrap_err();
+    assert_eq!(
+        (refusal.error, refusal.nas),
+        (nsmf::Error::SystemFailure, None)
+    );
+    assert_eq!(known(&core), [(supi(2), None), (supi(3), Some(SECOND))]);
+}
+
+/// Everything that an AMF compares after a restart: names of sessions are new, and answers say when
+/// the SMF started. A message can arrive before the SMF was told to start.
+#[test]
+fn an_smf_that_restarted_can_be_told_from_its_former_life() {
+    let mut core = Core::new();
+    let mut contexts = vec![core.opened(1)];
+    for _ in 0..2 {
+        core.network.run(Duration::from_nanos(1));
+        core.network.smf = Smf::new(config()).unwrap();
+        core.update_from(AMF, contexts[0], None, None);
+        let error = core.updated().0.unwrap_err();
+        assert_eq!(error.error, nsmf::Error::ContextNotFound);
+        assert_eq!(error.recovery_time, RecoveryTime::at(core.network.now));
+
+        core.create_from(AMF, 1, "1", "unknown", wants(SessionType::Ipv4));
+        let refusal = core.created().unwrap_err();
+        assert_eq!(refusal.recovery_time, error.recovery_time);
+
+        core.create(1);
+        core.answer_question(Err(nudm::Error::UserNotFound));
+        core.sent();
+        core.network.restart_smf(config(), Duration::from_nanos(1));
+        core.network.settle();
+        let context = core.opened(1);
+        assert!(!contexts.contains(&context), "{context:?} of {contexts:?}");
+        contexts.push(context);
+    }
+}
+
+/// A UPF that does not answer when the SMF deletes a session that it does not know may still have it.
+/// The next association makes sure that it does not.
+#[test]
+fn an_unknown_session_that_cannot_be_deleted_ends_with_the_association() {
+    let mut core = Core::new();
+    core.network.fate = Box::new(|from, octets| match octets[1] {
+        50 => vec![SECONDS * 2],
+        54 => vec![],
+        _ => deliver(from, octets),
+    });
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.sent();
+    core.network.restart_smf(config(), SECONDS);
+    core.network.run(SECONDS * 2);
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+    core.network.run(SECONDS * 30);
+    assert_eq!(core.network.sessions_of_upf(), []);
+    core.network.fate = Box::new(deliver);
+    core.assert_nothing_is_left();
+}
+
+/// The former SMF asked the UPF for a session, which hears of it, also twice, after it associated
+/// with the new one. Nobody else would ever delete that session.
+#[test]
+fn a_session_that_the_former_smf_asked_for_is_deleted() {
+    let establishment = |octets: &[u8]| octets[1] == 50;
+    let mut core = Core::new();
+    core.network.fate = Box::new(move |from, octets| {
+        if establishment(octets) {
+            vec![SECONDS * 2, SECONDS * 3]
+        } else {
+            deliver(from, octets)
+        }
+    });
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.sent();
+    core.network.restart_smf(config(), SECONDS);
+    core.network.settle();
+    core.network.fate = Box::new(deliver);
+    let context = core.opened(2);
+    core.network.run(SECONDS);
+    let (_, events) = core.network.settle();
+    let created = |event: &&upf::Event| matches!(event, upf::Event::SessionEstablished(_));
+    assert_eq!(events.iter().filter(created).count(), 1);
+    core.network.run(SECONDS * 5);
+    assert_eq!(core.network.sessions_of_upf().len(), 1);
+    assert_eq!(core.sent(), []);
+
+    // An answer that arrives twice does not delete the session that it is about.
+    core.network.fate = Box::new(move |_, octets| {
+        let is_answer = octets[1] == 51;
+        vec![Duration::ZERO; 1 + usize::from(is_answer)]
+    });
+    let other = core.opened(3);
+    assert_eq!(core.network.sessions_of_upf().len(), 2);
+    for context in [context, other] {
+        core.release(context);
+        core.sent();
+    }
+    core.network.fate = Box::new(deliver);
+    core.assert_nothing_is_left();
+}
+
+/// The same while the new SMF still waits for the answer that sets up its association.
+#[test]
+fn a_session_of_the_former_smf_is_deleted_before_the_new_one_is_associated() {
+    let mut core = Core::new();
+    core.network.fate = Box::new(|_, octets| {
+        let delay = match octets[1] {
+            common::ESTABLISHMENT => Duration::from_millis(1500),
+            // The answer to the setup of the association.
+            6 => SECONDS * 2,
+            _ => Duration::ZERO,
+        };
+        vec![delay]
+    });
+    core.create(1);
+    core.answer_question(Ok(subscription()));
+    core.sent();
+    core.network.restart_smf(config(), SECONDS);
+    core.network.run(SECONDS);
+    let deleted = |event: &upf::Event| matches!(event, upf::Event::SessionDeleted(_));
+    let (_, events) = core.network.settle();
+    assert_eq!(events.iter().filter(|event| deleted(event)).count(), 1);
+    core.network.run(SECONDS * 5);
+    core.network.fate = Box::new(deliver);
+    core.assert_nothing_is_left();
+}
+
+/// The session is ending already, so the failure of the gNB counts as its release.
+#[test]
+fn a_gnb_can_fail_to_set_up_a_session_that_ends() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    core.command(SmCause::RegularDeactivation);
+    core.transfer();
+    let (answer, _) = core.gnb_says(context, gnb_failed());
+    assert_eq!(answer, Ok(Updated::default()));
 }

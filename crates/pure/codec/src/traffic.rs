@@ -22,7 +22,7 @@ pub struct TunnelDatagram {
     /// How the IP header around it is marked for the network between the two.
     pub marking: Option<Dscp>,
     /// If it is an example, the user packets that it stands for.
-    pub stands_for: Option<Amount>,
+    pub stands_for: Option<Example>,
 }
 
 impl TunnelDatagram {
@@ -44,18 +44,52 @@ pub struct IpPacket {
     /// The packet, from its IP header on.
     pub octets: Vec<u8>,
     /// If it is an example, the packets that it stands for.
-    pub stands_for: Option<Amount>,
+    pub stands_for: Option<Example>,
 }
 
 impl IpPacket {
     /// How much traffic it is.
     #[must_use]
     pub fn amount(&self) -> Amount {
-        self.stands_for.unwrap_or(Amount {
-            packets: 1,
-            octets: self.octets.len() as u64,
-        })
+        amount_of(self.stands_for, self.octets.len())
     }
+}
+
+/// How much traffic a user packet with so many octets is, or the example that it is.
+#[must_use]
+pub fn amount_of(stands_for: Option<Example>, octets: usize) -> Amount {
+    let one = Amount {
+        packets: 1,
+        octets: octets as u64,
+    };
+    stands_for.map_or(one, |example| example.amount)
+}
+
+/// The packets that a message stands for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Example {
+    /// How much it is.
+    #[serde(flatten)]
+    pub amount: Amount,
+    /// How many packets of the same burst went before in messages of their own, because something on the
+    /// way sends large bursts in parts. So who answers the first packet of a burst answers once.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub before: u64,
+}
+
+impl From<Amount> for Example {
+    /// A whole burst.
+    fn from(amount: Amount) -> Self {
+        Self { amount, before: 0 }
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_zero(number: &u64) -> bool {
+    *number == 0
 }
 
 /// User packets hold no key of this core.
