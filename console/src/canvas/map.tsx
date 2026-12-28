@@ -113,7 +113,7 @@ export function Crowd(props: {
       <path class="reach" d={lines} opacity={Math.min(0.75, 3 / Math.sqrt(phones.length))} />
       <path class="rim" d={dots} />
       <path class="dots" d={dots} />
-      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The list of the group does the same with the keyboard. */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: The list of the group does the same with the keyboard. */}
       <path class="grab" data-dots d={dots} onClick={onPick} />
     </g>
   );

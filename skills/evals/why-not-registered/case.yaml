@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: why-not-registered
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  cams-24 never registered, because weak-link dropped its messages on N2. weak-link dropped 14 messages and slow-core delayed 35. Others were affected too, and labels miss effects of dropped messages.
