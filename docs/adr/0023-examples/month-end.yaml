@@ -1,0 +1,69 @@
+# Format 2 with the contracts planned in docs/adr/0023-contracts.md. No version reads this file yet.
+#
+# The last hour of a month in a busy cell. About half of the people use up their data in it: most get slower, and
+# those with the large contract only go last. At one hour, the new month begins for everybody at once,
+# except for the few who just changed their contract.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  pcf: {}
+
+limits:
+  cell: {downlink: 200Mbps, uplink: 30Mbps, queue: 2MB}
+
+gnbs:
+  square:
+    id: 000001/24
+    tracking_area: "000001"
+
+profiles:
+  resident:
+    open_session_after: 1s
+    traffic:
+      pages: {every: {each_time: {average: 1m}}, uplink: {size: 2kB}, downlink: {size: 2MB}}
+      video: {every: 2s, uplink: {size: 1kB}, downlink: {rate: 1Mbps}}
+
+contracts:
+  small:
+    session_rate: {uplink: 10Mbps, downlink: 50Mbps}
+    data:
+      included: 5GB
+      used_before: {from: 4GB, to: 5GB}
+      renews_every: 720h
+      first_renewal: 1h
+      then: {slow_down: {session_rate: {uplink: 128kbps, downlink: 1Mbps}}}
+  large:
+    session_rate: {uplink: 50Mbps, downlink: 300Mbps}
+    data:
+      included: 50GB
+      used_before: {from: 49GB, to: 50GB}
+      renews_every: 720h
+      first_renewal: 1h
+      then: {slow_down: {serving_priority: 100}}
+
+phones: {}
+
+groups:
+  people:
+    count: 200
+    first_supi: imsi-999700000001001
+    gnbs: [square]
+    profile: resident
+    contract: {small: "70%", large: "30%"}
+
+timeline:
+  start:   {at: 1s, who: people, do: register, over: 1m}
+  buys:    {at: 30m, who: {of: people, contract: small, share: "10%"}, do: add_data, amount: 1GB, over: 10m}
+  upgrade: {at: 40m, who: {of: people, contract: small, share: "5%"}, do: change_contract, contract: large, over: 10m}
+
+expect:
+  all-there: {who: people, is: in_session}
+
+capture:
+  interfaces: [n2, n4]
+
+stop:
+  at: 80m
