@@ -13,6 +13,7 @@ use rusty_core_codec::{
     ngap::{self, Cause, CauseNas},
     sbi::nsmf::{ReleaseCause, SmContextRef},
 };
+use rusty_core_crypto::NasAlgorithm;
 
 use crate::{
     data_sessions::{
@@ -21,7 +22,7 @@ use crate::{
     },
     deregistration,
     handover::{answer_all, arrived, commanded, prepare, updates},
-    network::*,
+    network::{self, *},
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
     service,
@@ -306,6 +307,59 @@ fn a_phone_that_registers_again_while_a_slice_is_away_gets_it_back() {
         } else {
             let command = command(&mut phone, &log);
             assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+        }
+    }
+}
+
+/// The AMF does not know the keys of the phone any more, for example because its messages came twice. It
+/// still knows what the phone was refused, once that proves who it is.
+#[test]
+fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
+    type Before = fn(&mut Network, &mut SecurityContext);
+    let connected: Before = |network, phone| {
+        confirm(network, phone);
+    };
+    let gone: Before = |network, phone| {
+        confirm(network, phone);
+        network.leave();
+    };
+    // It got the command, but the AMF does not know that.
+    let in_doubt: Before = |_, _| {};
+    let left: Before = |network, phone| {
+        confirm(network, phone);
+        let request = deregistration::wish(network, false);
+        network.uplink(protected(phone, request));
+        network.leave();
+    };
+    for (before, still_wants) in [
+        (connected, true),
+        (gone, true),
+        (in_doubt, true),
+        (left, false),
+    ] {
+        let (mut network, mut phone) = registered(&["2", "3"]);
+        command(&mut phone, &only(&mut network, &["1", "3"]));
+        before(&mut network, &mut phone);
+
+        let asked = network.connect(request());
+        let mut log = network.authenticate(&asked);
+        // Its old connection, if it still has one.
+        let is_release = |sent: &_| matches!(sent, ngap::Message::UeContextReleaseCommand(_));
+        log.n2.retain(|sent| !is_release(sent));
+        phone = network::phone(NasAlgorithm::Aes);
+        phone.open(log.nas()).unwrap();
+        let asked = network.ask_for(&mut phone, &["3"]);
+        let log = network.select(&asked, Ok(selected(&["3"])));
+        open_accept(&mut phone, &log);
+        network.uplink(protected(&mut phone, RegistrationComplete));
+        assert_eq!(allowed(&network), slices(&["3"]));
+
+        let log = only(&mut network, &["1", "2", "3"]);
+        if still_wants {
+            let command = command(&mut phone, &log);
+            assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+        } else {
+            log.assert_silent();
         }
     }
 }

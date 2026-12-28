@@ -68,6 +68,13 @@ impl Entitlement {
         }
         self.wanted = wanted;
     }
+
+    /// The phone had these slices, and starts again. Only what it could not ask for still counts.
+    pub(crate) fn forget(&mut self, had: &[Snssai]) {
+        if !self.is_in_doubt {
+            self.wanted.retain(|slice| !had.contains(slice));
+        }
+    }
 }
 
 /// Other slices for a phone.

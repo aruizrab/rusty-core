@@ -321,10 +321,11 @@ stop: {at: 14s}
     assert_eq!(allowed_at_the_end(yaml), ["2"]);
 }
 
-/// The phone may not ask for the slice that is away when it registers anew, and gets it back later.
+/// The phone may not ask for the slice that is away when it registers anew, and gets it back later. If
+/// all that it says comes twice, the AMF authenticates it again on the way.
 #[test]
 fn a_phone_that_registers_anew_while_a_slice_is_away_gets_it_back() {
-    let yaml = r#"format: 2
+    let once = r#"format: 2
 seed: 1
 network: {plmn: 999-70, slices: ["1", "2", "3"], nssf: {}}
 gnbs:
@@ -338,7 +339,11 @@ timeline:
 capture: {interfaces: [], export_keys: false}
 stop: {at: 20s}
 "#;
-    assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
+    let fault = "\n  copies: {at: 6s, for: 1ms, who: {interface: radio, from: w-1}, do: duplicate}\ncapture:";
+    let twice = once.replace("\ncapture:", fault);
+    for yaml in [once, &twice] {
+        assert_eq!(allowed_at_the_end(yaml), ["2", "3"]);
+    }
 }
 
 /// The slices of the only phone at the end, as the AMF knows them.

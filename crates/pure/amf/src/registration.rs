@@ -701,9 +701,11 @@ impl Amf {
         {
             // A phone that was registered still may not ask for what it was refused. It is told of that
             // later, once it is there.
+            let supi = self.phones.supi(id);
+            let is_registered = supi.is_some_and(|supi| self.phones.is_registered(supi));
             let had = self.phones.take_profile(id);
             let had = had.map_or_default(|had| had.registration.allowed_slices);
-            let before = self.phones.entitlement(id).filter(|_| !had.is_empty());
+            let before = self.phones.entitlement(id).filter(|_| is_registered);
             let mut entitlement = Entitlement {
                 wanted: before.as_ref().map_or_default(|it| it.wanted.clone()),
                 subscribed: subscribed.clone(),
