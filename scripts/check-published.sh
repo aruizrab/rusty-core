@@ -56,15 +56,22 @@ control() { # file with the output of the server, name of the server
   echo "$2 answers over REST and gRPC"
 }
 
-# People see the readme of main, so this takes the one next to this script, for this release.
+# People see the readme and the install script of main, so this takes those next to this script,
+# for this release.
+export HOME=$work/home SHELL=/bin/bash
+mkdir "$HOME" "$work/try"
 cp README.md "$work/try.md"
-steps=$(block try.md "Try it" 1 | sed -E "s/^tag=v[^ ]*/tag=$tag/")
-[[ $steps == *"tag=$tag"* ]] || { echo "error: README.md does not name the release to try" >&2; exit 1; }
+steps=$(block try.md "Try it" 1)
+[[ $steps == "curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh"$'\n'* ]] ||
+  { echo "error: README.md does not begin with the install script" >&2; exit 1; }
 echo "$steps"
-mkdir "$work/try"
-(cd "$work/try" && bash -euo pipefail -c "$steps") | tee "$work/tried" | tail -n 2
+steps="sh '$PWD/install.sh' --version $tag --verify"$'\n'${steps#*$'\n'}
+(cd "$work/try" && bash -euo pipefail -c "$steps") | tee "$work/tried" | grep -v '^[0-9]'
 end=$(grep --fixed-strings '  end: ' README.md)
 grep --quiet --line-regexp --fixed-strings "$end" "$work/tried" || { echo "error: README.md shows another end: $end" >&2; exit 1; }
+bash -ic 'rusty-core --version' # In a new terminal.
+sh install.sh --uninstall
+[[ -z $(find "$HOME/.local" ! -type d -path '*rusty-core*') ]]
 
 name=rusty-core-$tag-$arch-unknown-linux-musl
 for file in "$name.tar.gz" SHA256SUMS; do

@@ -57,6 +57,6 @@ sed -i -E "/^name = \"rusty-core(-.*)?\"$/ { /-fuzz\"$/! { n; s/^version = \".*\
 
 # What people download, and the documentation that fits it. Links to other files of a version stay.
 old='v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'
-sed -i -E "s,^(.*id=\"commands\">)?tag=$old,\1tag=v$version,
+sed -i -E "s,^tag=$old,tag=v$version,
   s,(ghcr\.io/aruizrab/rusty-core:)$old,\1v$version,g
   s,(rusty-core/blob/)$old/docs/,\1v$version/docs/,g" README.md docs/quick-start.md docs/container.md site/index.html

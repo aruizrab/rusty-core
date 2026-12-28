@@ -29,7 +29,7 @@ cd rusty-core
 cargo run -- sim scenarios/one-ping.yaml runs/first
 ```
 
-In the documentation, write `cargo run --` in place of `./rusty-core`, and `cargo run --release --` for large runs.
+In the documentation, write `cargo run --` in place of `rusty-core`, and `cargo run --release --` for large runs.
 
 ## What a change needs
 
@@ -82,6 +82,7 @@ scripts/check-layers.sh
 scripts/check-specs.sh        # After changing a reference to a specification.
 cargo shear --deny-warnings    # Needs cargo-shear.
 scripts/check-layers-tests.sh # After changing a rule.
+scripts/install-tests.sh      # After changing install.sh. Also with other shells: dash "busybox sh".
 scripts/release-tests.sh      # After changing how versions and changelogs are made.
 scripts/version-tests.sh      # After changing crates/portable/dataset/build.rs.
 scripts/isolated-tests.sh     # After changing scripts/isolated.sh. Also as root. Needs bubblewrap and Python.

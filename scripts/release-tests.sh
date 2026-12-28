@@ -49,7 +49,7 @@ printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-co
   '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
 echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
 echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
-echo '<pre><code id="commands">tag=v0.1.0' >site/index.html
+echo '<a href="https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md">' >site/index.html
 git init -q --bare "$work/origin"
 git init -q -b main
 git remote add origin "$work/origin"
@@ -108,7 +108,7 @@ expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one
 [b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)
 tag=v0.2.0
 Pull ghcr.io/aruizrab/rusty-core:v0.2.0, or latest.
-<pre><code id="commands">tag=v0.2.0' \
+<a href="https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md">' \
   "$(for file in README.md docs/quick-start.md docs/container.md site/index.html; do git show "$release:$file"; done)"
 expect "it is what the scripts make" pass "$(prepared "$release")"
 expect "another commit is not" fail "$(prepared HEAD)"

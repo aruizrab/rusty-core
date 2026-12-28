@@ -175,12 +175,10 @@
   <div class="words">
     <h2 id="own-title">Light your own</h2>
     <p>One command starts the core, the gNBs and the phones. You need Linux on x86-64 or ARM64.</p>
-    <pre tabindex="0" aria-label="Commands"><code id="commands">tag=v0.3.0
-name=rusty-core-$tag-$(uname -m)-unknown-linux-musl
-curl -fLO https://github.com/aruizrab/rusty-core/releases/download/$tag/$name.tar.gz
-tar -xzf $name.tar.gz
-cd $name
-./rusty-core sim scenarios/one-ping.yaml runs/first</code></pre>
+    <pre tabindex="0" aria-label="Commands"><code id="commands">curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh
+export PATH="$PATH:$HOME/.local/bin"
+cp -r ~/.local/share/rusty-core/current/scenarios .
+rusty-core sim scenarios/one-ping.yaml runs/first</code></pre>
     <p class="actions">
       <button id="copy" type="button">Copy the commands</button>
       <a class="button" href="https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md">Read the quick start</a>

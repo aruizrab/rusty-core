@@ -2,6 +2,7 @@
 
 ## Use it
 
+- [Installing](install.md): the install script, what it changes and checks, and other systems.
 - [Quick start](quick-start.md): record a run, open it in Wireshark, query it as a table, add a fault.
 - [Scenarios](scenarios.md): the file that describes an experiment, and its [JSON Schema](scenario.schema.json).
 - [Playing](playing.md): pause, step, save and fork a run, or watch it in real time.

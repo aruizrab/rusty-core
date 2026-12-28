@@ -27,7 +27,8 @@ cd $name
 ```
 
 If you read this on the branch `main`, it can be ahead of that release. Then use
-[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) instead. You can
+[the guide of the release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) instead. The [install script](install.md) gets the newest
+release instead, and puts it in your `PATH`. You can
 [check the download](../README.md#download-and-verify) before you run it, or
 [build the program yourself](../CONTRIBUTING.md#build-and-run).
 

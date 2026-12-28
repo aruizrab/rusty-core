@@ -8,8 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
-- The readme, the quick start and the landing page now use a released program, so nobody has to build Rusty Core to try
-  it. [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
+- One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
+  the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
+  [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
 
 ## [0.3.0] - 2026-12-28
 

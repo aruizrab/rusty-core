@@ -54,17 +54,18 @@ The [roadmap](ROADMAP.md) has the rest.
 
 ## Try it
 
-You need Linux on x86-64 or ARM64. This downloads the newest [release](https://github.com/aruizrab/rusty-core/releases),
-one static program with example scenarios, and runs one of them. It installs nothing.
+You need Linux on x86-64 or ARM64. This installs the newest [release](https://github.com/aruizrab/rusty-core/releases)
+in your home directory, copies its example scenarios to where you are, and runs one:
 
 ```sh
-tag=v0.3.0
-name=rusty-core-$tag-$(uname -m)-unknown-linux-musl
-curl -fLO https://github.com/aruizrab/rusty-core/releases/download/$tag/$name.tar.gz
-tar -xzf $name.tar.gz
-cd $name
-./rusty-core sim scenarios/one-ping.yaml runs/first
+curl -fsSL https://raw.githubusercontent.com/aruizrab/rusty-core/main/install.sh | sh
+export PATH="$PATH:$HOME/.local/bin"
+cp -r ~/.local/share/rusty-core/current/scenarios .
+rusty-core sim scenarios/one-ping.yaml runs/first
 ```
+
+[Installing](docs/install.md) says what the script changes and checks, how to remove it, and what else works. New terminals
+find `rusty-core` without the second line.
 
 A phone registers, opens a data session and pings a host. This is how it ends:
 
@@ -86,8 +87,8 @@ Rusty Core, [build it from source](CONTRIBUTING.md#build-and-run).
 
 ## Download and verify
 
-Before you run a [release](https://github.com/aruizrab/rusty-core/releases), you can check that it was built from this
-repository. This needs the [GitHub CLI](https://cli.github.com), signed in to any account:
+To do by hand what the [install script](docs/install.md) does, download an archive from the
+[releases](https://github.com/aruizrab/rusty-core/releases). Before you run it, you can check that it was built from this repository. This needs the [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
 tag=v0.3.0 # The release that you downloaded.
@@ -114,6 +115,7 @@ above. These links stay on the branch that you are reading, and `main` can be ah
 
 | To | Read |
 |---|---|
+| Install, update or remove it | [Installing](docs/install.md) |
 | Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |

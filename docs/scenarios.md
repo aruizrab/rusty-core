@@ -6,7 +6,7 @@ scenario, seed and version of Rusty Core give the same bytes in simulation.
 ## Run
 
 ```sh
-cargo run -- sim scenarios/one-ping.yaml [directory]
+rusty-core sim scenarios/one-ping.yaml [directory]
 ```
 
 This prints the hash of the scenario, its seed, and one line for each thing that
@@ -81,7 +81,7 @@ With a directory, the run is also [recorded](datasets.md) there.
 You can check any scenario without running it:
 
 ```sh
-cargo run -- validate scenarios/one-phone.yaml
+rusty-core validate scenarios/one-phone.yaml
 ```
 
 This prints the hash, or each problem with its line and column.
@@ -91,7 +91,7 @@ This prints the hash, or each problem with its line and column.
 `batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
 
 ```sh
-cargo run --release -- batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
+rusty-core batch --seeds 1-100 --record runs/many scenarios/first-dataset.yaml scenarios/one-ping.yaml
 ```
 
 | Option | Says | If absent |
