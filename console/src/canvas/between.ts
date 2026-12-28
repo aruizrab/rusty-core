@@ -80,7 +80,7 @@ function placeOf(nth: number): number {
   return 10 + 30 * nth;
 }
 
-/** Keeps the title of a window where it can be taken. */
+/** Keeps something of the size `needed` inside of the room, or at its start if it is larger. */
 export function inside(at: number, room: number, needed: number): number {
   return Math.max(Math.min(at, room - needed), 0);
 }

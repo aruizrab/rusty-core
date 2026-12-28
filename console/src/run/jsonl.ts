@@ -149,11 +149,12 @@ function contentOf(line: string): Content {
 
 function octetsIn(found: Map<string, string>): Uint8Array | undefined {
   const octets: unknown = JSON.parse(found.get("octets") ?? "null");
-  return typeof octets === "string" ? fromHex(octets) : undefined;
+  if (typeof octets !== "string") return undefined;
+  if (octets.length % 2 !== 0 || /[^0-9a-f]/i.test(octets))
+    throw new Error(`The octets of event ${found.get("id")} are not hexadecimal.`);
+  return fromHex(octets);
 }
 
 function fromHex(text: string): Uint8Array {
-  if (text.length % 2 !== 0 || /[^0-9a-f]/i.test(text))
-    throw new Error("The octets of this event are not hexadecimal.");
   return Uint8Array.from({ length: text.length / 2 }, (_, at) => Number.parseInt(text.slice(at * 2, at * 2 + 2), 16));
 }

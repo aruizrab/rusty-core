@@ -556,12 +556,16 @@
 
 .window {
   position: absolute;
+  top: var(--top);
+  left: var(--left);
   display: flex;
   flex-direction: column;
   width: min(360px, calc(100% - 20px));
   min-width: 220px;
   height: min(270px, calc(100% - 20px));
+  max-width: 100%;
   min-height: 130px;
+  max-height: 100%;
   overflow: hidden;
   resize: both;
   border: 1px solid var(--edge);
@@ -826,5 +830,25 @@
 
   .tools button {
     width: 44px;
+  }
+}
+
+/* On a phone, the canvas is too low for a window. It takes the upper half of the screen, and the details have the lower one. */
+@media (max-width: 700px) {
+  .window {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    max-width: none;
+    height: 50dvh;
+    max-height: none;
+    resize: none;
+  }
+
+  .window header,
+  .window .title {
+    cursor: default;
+    touch-action: auto;
   }
 }

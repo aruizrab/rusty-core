@@ -105,7 +105,7 @@ describe("the windows", () => {
     assert.deepEqual(namesOf(mark("gnb-10"), mark("gnb-2")), ["gnb-2", "gnb-10"]);
   });
 
-  test("keep their titles in sight", () => {
+  test("stay inside of the canvas, or at its start if they are larger", () => {
     assert.deepEqual(
       [inside(-5, 400, 120), inside(50, 400, 120), inside(900, 400, 120), inside(10, 90, 120)],
       [0, 50, 280, 0],

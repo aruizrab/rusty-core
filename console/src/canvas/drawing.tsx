@@ -1,4 +1,4 @@
-import { useSignal } from "@preact/signals";
+import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { Capture, Messages } from "../run/capture.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
@@ -31,6 +31,8 @@ export interface NetworkProps {
   onProcedure?: (row: number) => void;
   /** Makes a file of messages. Without it, the lines do not open. */
   onSave?: (messages: Messages) => Promise<Capture>;
+  /** The open windows, for a page that takes the canvas away for a while. */
+  windows?: Signal<Open[]>;
   /** On a page with more than this, the wheel and a finger that goes up or down scroll the page. */
   isPart?: boolean;
 }
@@ -44,6 +46,7 @@ export function NetworkCanvas({
   onChoose,
   onProcedure,
   onSave,
+  windows: kept,
   isPart = false,
 }: NetworkProps) {
   const { run } = play;
@@ -249,7 +252,8 @@ export function NetworkCanvas({
     const nearest = phones.reduce((one, other) => (far(other) < far(one) ? other : one));
     pick(nearest.node);
   };
-  const windows = useSignal<Open[]>([]);
+  const own = useSignal<Open[]>([]);
+  const windows = kept ?? own;
   const openLine = ({ a, b }: Link) => {
     if (hand.current.isMoving) {
       hand.current.isMoving = false;

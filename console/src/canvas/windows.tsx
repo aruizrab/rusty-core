@@ -95,8 +95,20 @@ function MessageWindow(
     element.current?.querySelector<HTMLElement>("[role=listbox]")?.focus({ preventScroll: true });
   }, [isInFront]);
 
-  const x = inside(window.x, room.width, 120);
-  const y = inside(window.y, room.height, 44);
+  // All of it stays on the canvas, also when its corner is dragged.
+  const size = useSignal({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const own = element.current;
+    if (!own) return;
+    const observer = new ResizeObserver(() => {
+      size.value = { width: own.offsetWidth, height: own.offsetHeight };
+    });
+    observer.observe(own);
+    return () => observer.disconnect();
+  }, [size]);
+  const place = (left: number, top: number) =>
+    [inside(left, room.width, size.value.width), inside(top, room.height, size.value.height)] as const;
+  const [x, y] = place(window.x, window.y);
   const grip = useRef<{ x: number; y: number } | undefined>(undefined);
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
@@ -109,7 +121,7 @@ function MessageWindow(
     if (!way) return;
     event.preventDefault();
     event.stopPropagation();
-    onMove(inside(x + (way[0] as number) * 20, room.width, 120), inside(y + (way[1] as number) * 20, room.height, 44));
+    onMove(...place(x + (way[0] as number) * 20, y + (way[1] as number) * 20));
   };
   const title = window.names.join(" – ");
   return (
@@ -117,7 +129,7 @@ function MessageWindow(
       ref={element}
       class="window"
       aria-label={`Messages between ${window.names.join(" and ")}`}
-      style={{ left: `${x}px`, top: `${y}px`, zIndex: depth + 1 }}
+      style={{ "--left": `${x}px`, "--top": `${y}px`, zIndex: depth + 1 }}
       onKeyDown={onKeyDown}
       onPointerDown={onRaise}
       onFocusIn={onRaise}
@@ -130,10 +142,7 @@ function MessageWindow(
         }}
         onPointerMove={(event) => {
           if (!grip.current || event.buttons === 0) return;
-          onMove(
-            inside(event.clientX - grip.current.x, room.width, 120),
-            inside(event.clientY - grip.current.y, room.height, 44),
-          );
+          onMove(...place(event.clientX - grip.current.x, event.clientY - grip.current.y));
         }}
         onLostPointerCapture={() => {
           grip.current = undefined;
@@ -203,14 +212,19 @@ function List(props: {
     observer.observe(element);
     return () => observer.disconnect();
   }, [high]);
+  /** If the list goes on with the playback. Whoever scrolls away from there wants to read. */
+  const follows = useRef(true);
+  /** Where the list was scrolled to by itself. */
+  const scrolled = useRef(0);
+  const place = Math.max(now - skipped, 0) * lineHigh;
   // The last message that has happened stays in sight.
   useLayoutEffect(() => {
     const element = box.current;
-    if (!element) return;
-    const place = Math.max(now - skipped, 0) * lineHigh;
+    if (!element || !follows.current) return;
     if (place < element.scrollTop) element.scrollTop = place;
     else if (place + lineHigh > element.scrollTop + element.clientHeight)
       element.scrollTop = place + lineHigh - element.clientHeight;
+    scrolled.current = element.scrollTop;
     top.value = element.scrollTop;
   }, [now, rows, skipped, high.value]);
   const first = Math.max(Math.floor(top.value / lineHigh) - 3, 0);
@@ -230,6 +244,7 @@ function List(props: {
     event.preventDefault();
     event.stopPropagation();
     const row = rows[Math.min(Math.max(now + by, 0), shown - 1)];
+    follows.current = true;
     if (row !== undefined) onChoose(row);
   };
   return (
@@ -243,7 +258,11 @@ function List(props: {
       aria-activedescendant={isNow ? `${id}-${now}` : undefined}
       onKeyDown={onKeyDown}
       onScroll={({ currentTarget }) => {
-        top.value = currentTarget.scrollTop;
+        const { scrollTop, clientHeight } = currentTarget;
+        top.value = scrollTop;
+        if (scrollTop === scrolled.current) return;
+        scrolled.current = scrollTop;
+        follows.current = place + lineHigh > scrollTop && place < scrollTop + clientHeight;
       }}
     >
       {lines === 0 && <p>None until now.</p>}

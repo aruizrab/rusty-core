@@ -765,12 +765,15 @@ dialog::backdrop {
   background: #0009;
 }
 
-/* Without room for three columns, the chosen event lies over the lower part. */
-@media (max-width: 1100px) {
+/* The name of the run needs the room, and "About this run" has the facts too. */
+@media (max-width: 1400px) {
   .facts {
     display: none;
   }
+}
 
+/* Without room for three columns, the chosen event lies over the lower part. */
+@media (max-width: 1100px) {
   .run {
     grid-template-columns: 180px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
@@ -861,8 +864,24 @@ dialog::backdrop {
     display: none;
   }
 
+  /* The network and some lines of the list keep their height, and the details stand in front of what is below them. */
+  .run {
+    overflow-y: auto;
+  }
+
   .middle {
     flex: 1;
+  }
+
+  .middle.both {
+    flex: 1 0 640px;
+  }
+
+  .detail {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+    flex: none;
   }
 
   .filters {
@@ -902,13 +921,13 @@ dialog::backdrop {
 
 /* A small window that is also low, such as with a zoom of 200 %, scrolls as a whole. Otherwise no line would be left. */
 @media (max-width: 700px) and (max-height: 700px) {
-  .run {
-    overflow-y: auto;
+  .middle,
+  .middle.both {
+    flex: none;
   }
 
-  .middle,
   .detail {
-    flex: none;
+    position: static;
   }
 
   .messages {
