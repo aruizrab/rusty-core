@@ -112,18 +112,36 @@ Procedures, mobility and faults are exercised on a core you can pause, step, sna
 
 The web console interacts with a live core, on the user's machine or in the browser as in the demo. A person can also build a network there from nothing: place gNBs and phones on the drawing, connect them, set them up with the mouse and press play. The result is a normal scenario file.
 
+A run can also start with an empty network and no fixed end, recorded or not, and people or agents make things happen from the console or with commands. While it plays, somebody can pause the view, go back and step through what happened, and return to now. The network goes on meanwhile.
+
 - The core packaged for a browser. CI already runs it as wasm: [#50](https://github.com/aruizrab/rusty-core/issues/50)
 - Landing page with a live core: [#53](https://github.com/aruizrab/rusty-core/issues/53)
 - Pause, step, snapshot, fork and restore. A saved run continues with the same bytes: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#464](https://github.com/aruizrab/rusty-core/issues/464)
 - Play our own phones and gNBs in real time, then pause and step message by message: [#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64), [#558](https://github.com/aruizrab/rusty-core/issues/558)
+- Pause the view, go back and step while the network goes on, and return to now: [#64](https://github.com/aruizrab/rusty-core/issues/64)
+- Start with an empty network and without a fixed end: [#857](https://github.com/aruizrab/rusty-core/issues/857)
+- Record a live run or not, from the start or from any moment: [#858](https://github.com/aruizrab/rusty-core/issues/858)
 - Compare a fork with its parent: [#66](https://github.com/aruizrab/rusty-core/issues/66)
 - gRPC and REST, and reading state: [#52](https://github.com/aruizrab/rusty-core/issues/52)
 - Scenario actions: inject fault, spawn UEs: [#182](https://github.com/aruizrab/rusty-core/issues/182)
-- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557), [#559](https://github.com/aruizrab/rusty-core/issues/559)
+- Follow and act on a live core in the console, and see its network map: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#65](https://github.com/aruizrab/rusty-core/issues/65), [#66](https://github.com/aruizrab/rusty-core/issues/66), [#67](https://github.com/aruizrab/rusty-core/issues/67), [#556](https://github.com/aruizrab/rusty-core/issues/556), [#557](https://github.com/aruizrab/rusty-core/issues/557)
 - Build a network by hand in the console, without YAML, and save it as a scenario: [#555](https://github.com/aruizrab/rusty-core/issues/555)
 - A live session exports as a scenario: [#65](https://github.com/aruizrab/rusty-core/issues/65)
 - A core on the user's machine, with the command `serve`: [#61](https://github.com/aruizrab/rusty-core/issues/61)
 - A core in the browser: [#63](https://github.com/aruizrab/rusty-core/issues/63)
+
+### People and agents control a core with outside radios
+
+**Achieved when:** Phones of UERANSIM use data on a core that is recorded. Somebody pauses the view in the console, goes back, steps through what happened and returns to now, and the phones notice nothing. A fault injected from the console and one injected with a command are in the recording, with who asked for them.
+
+The console, the command line and agents control the command `run` with the same actions as a simulated network. Its phones and gNBs belong to other programs, or are real. So the core can send a phone away, fail or change its policy, but nobody can add a phone or move it from here.
+
+The network itself cannot be paused, saved or forked, because what is outside goes on. What was recorded can be: the view pauses, goes back to where the recording started, and steps message by message.
+
+- The control API for a core in `run`: [#559](https://github.com/aruizrab/rusty-core/issues/559)
+- Act on it, with the same actions: [#860](https://github.com/aruizrab/rusty-core/issues/860), [#633](https://github.com/aruizrab/rusty-core/issues/633)
+- Look back for as long as it was recorded, also in a simulation: [#859](https://github.com/aruizrab/rusty-core/issues/859)
+- Tried with UERANSIM: [#861](https://github.com/aruizrab/rusty-core/issues/861)
 
 ### Phones move between cells
 
@@ -515,7 +533,7 @@ it.
 |---|---|---|
 | Datasets, Modes | The same bytes every time only in `sim` | Outside programs and networks decide the timing in the other modes |
 | Datasets | A run that a person or agent steers repeats only by replaying the recorded actions | People and language models do not repeat themselves |
-| Pause and fork, Control API, Console | Pause, step, snapshot and fork only in `sim`, for now. `sim` can also play in real time ([#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)) | A peer outside the process keeps its own state, which cannot be saved or rewound |
+| Pause and fork, Control API, Console | Pause, step, snapshot and fork only in `sim`, for now. `sim` can also play in real time ([#51](https://github.com/aruizrab/rusty-core/issues/51), [#64](https://github.com/aruizrab/rusty-core/issues/64)). With a core in `run`, only the view of what was recorded can pause, go back and step ([#859](https://github.com/aruizrab/rusty-core/issues/859)) | A peer outside the process keeps its own state, which cannot be saved or rewound |
 | Kernel independence | No module of ours is ever needed. But where a node's kernel has no SCTP **and** the cluster forbids `NET_RAW`, outside radios cannot attach ([ADR 7](adr/0007-sctp-backends.md)) | SCTP needs the kernel or a raw socket. A relay is planned in [#189](https://github.com/aruizrab/rusty-core/issues/189) |
 | Kernel independence | On nodes where the kernel's own SCTP module is loaded, that module has to be used | It aborts every association that is not its own |
 | Real bytes, Datasets | By default, calls between functions (SBI) are real bytes only in `distributed`. In `sim` and `run`, functions pass each other typed messages, and the capture renders them as HTTP/2. A setting chooses real HTTP/2 there too ([#285](https://github.com/aruizrab/rusty-core/issues/285)), but the TCP and TLS connection exists only in `distributed` | Writing and parsing them inside one process costs time in every run. A test compares the rendering with what `distributed` sends ([#185](https://github.com/aruizrab/rusty-core/issues/185)) |
