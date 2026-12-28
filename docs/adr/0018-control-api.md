@@ -44,6 +44,9 @@ answered, so both are costly to change.
   call in the definition, whose options (`google.api.http`) say how it looks in REST. It passes octets on for gRPC, with
   [tonic](https://crates.io/crates/tonic), and translates JSON for REST, with
   [prost-reflect](https://crates.io/crates/prost-reflect). A call to come needs no change there.
+- **The command `call` is a client of REST, made from the same definition** ([#786](https://github.com/aruizrab/rusty-core/issues/786)).
+  Its calls, their fields and even their explanations come from there, so a call to come needs no change in it. It has no action of its
+  own. REST and not gRPC, because the answers are JSON already, and it needs no library that the server does not have.
 - **JSON has the names of the definition**, such as `time_ns`, and not `timeNs`. They are those of the datasets, and
   every reader of protobuf's JSON takes both.
 - **One secret token for all, and nothing without it**, not even which calls exist. Listening beyond the machine needs

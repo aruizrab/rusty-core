@@ -14,7 +14,7 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 | `message 5` | Goes on until five messages have arrived. What the timeline tells a node to do is a message too |
 | `event 100` | Goes on until event 100 has happened, as `id` in [the event tables](datasets.md#events). It ends with the step that the event is part of, or, for a [measurement](datasets.md#measurements), with the interval that it is about |
 | `to 1.5` | Goes on until everything up to 1.5 s of virtual time has happened. `1.5s` and `1500ms` are the same |
-| `play 2` | Plays twice as fast as real time. Any speed above zero works, and without a number it is real time. The next line that you enter pauses it, and is then carried out |
+| `play 2` | Plays twice as fast as real time. Speeds go from 0.001 to 1000, and without a number it is real time. The next line that you enter pauses it, and is then carried out |
 | `end` | Goes on until the scenario ends |
 | `save run.json` | Writes a [snapshot](#save-and-restore) in a new file |
 | `where` | Says where the run is |
@@ -25,6 +25,9 @@ Without a directory, nothing is recorded. Enter commands, one on each line:
 scenario, or when standard input does, unless it is playing: then it plays to the end. Ctrl+C stops it like `quit`, and
 a second one ends it at once, without completing the recording. While a program that reads the output does not go on
 reading, such as a pager, the first one has to wait for it.
+
+Each command is an action of the [control API](control-api.md), and the same code carries it out. So a run goes on, is saved
+and is forked in the same way here, over gRPC and REST, and with [`call`](control-api.md#command-line).
 
 Messages take no time in a simulation, unless a fault delays them. So a phone registers in a single moment, also in real
 time. Use `message` to watch how.
