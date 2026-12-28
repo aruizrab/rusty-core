@@ -290,19 +290,32 @@ A scenario says which share of a group can do it. The radio model decides when a
 
 ### AI agents operate the core
 
-**Achieved when:** An LLM agent diagnoses and repairs an injected fault through MCP, and every action it took is in the audit log.
+**Achieved when:** An LLM agent finds and repairs an injected fault over MCP, and the dataset shows every action that it took.
 
-gRPC, REST and MCP expose read state, operator actions (config, policy, handover, scale or restart) and scenario actions (inject fault, spawn UEs, pause, step, snapshot, fork) on a live core, separated by role, policy-checked and written to a hash-chained audit log.
+There are three ways to a live core, with one API below: the console for people, the command line for scripts and automation, and MCP for agents. The API reads the state, operates the core (config, policy, handover, scale or restart) and changes the experiment (inject fault, spawn UEs, pause, step, snapshot, fork). MCP offers all of that as tools, and nothing more.
 
-LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wrapper.
+What an agent may do, what it sees and how good it is, is up to whoever runs it. A program that runs an agent can block tools. So injected faults and their labels are read with a tool of their own, which can be blocked to keep the truth from an agent.
 
-- MCP server and tools: [#194](https://github.com/aruizrab/rusty-core/issues/194)
-- Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario and as events: [#184](https://github.com/aruizrab/rusty-core/issues/184)
-- Separated by role and policy-checked: [#195](https://github.com/aruizrab/rusty-core/issues/195)
-- Hash-chained audit log: [#196](https://github.com/aruizrab/rusty-core/issues/196), [#70](https://github.com/aruizrab/rusty-core/issues/70)
-- Gym-style wrapper: [#197](https://github.com/aruizrab/rusty-core/issues/197)
-- A scored example of an agent at work: [#199](https://github.com/aruizrab/rusty-core/issues/199)
+- MCP server with every action as a tool: [#194](https://github.com/aruizrab/rusty-core/issues/194)
+- Operator actions: config, policy, handover, scale, restart, also in the timeline of a scenario: [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- Every action is an event that names who asked for it: [#182](https://github.com/aruizrab/rusty-core/issues/182), [#184](https://github.com/aruizrab/rusty-core/issues/184)
+- Injected faults and labels are read with a tool of their own: [#790](https://github.com/aruizrab/rusty-core/issues/790)
+- Tried: an agent finds and repairs a fault: [#199](https://github.com/aruizrab/rusty-core/issues/199)
 - `sim` runs many isolated scenarios per process: [#183](https://github.com/aruizrab/rusty-core/issues/183)
+
+### An agent helps in the console
+
+**Achieved when:** Somebody without any other program opens the console, gives a key for a language model, and asks why phones have no service. The agent finds and repairs the injected fault, and the user sees each action as it happens.
+
+The console has a chat with an agent. The user brings a key of their own for a provider of language models, and the agent gets the same tools as over MCP. It answers while it writes, shows what it does to the core, and can be stopped at any time. A long conversation and a run with many events stay within what the model can read.
+
+The key goes only to the provider that the user chose. Rusty Core itself contains no AI model.
+
+- How the console talks to language models: [#791](https://github.com/aruizrab/rusty-core/issues/791)
+- A connection with the user's own key: [#792](https://github.com/aruizrab/rusty-core/issues/792)
+- The chat, with each action shown: [#793](https://github.com/aruizrab/rusty-core/issues/793)
+- Long conversations and large runs: [#794](https://github.com/aruizrab/rusty-core/issues/794)
+- Tried: the agent finds and repairs a fault: [#795](https://github.com/aruizrab/rusty-core/issues/795)
 
 ### Datasets come on request, with a description
 
@@ -310,7 +323,7 @@ LLM agents get MCP tools. Reinforcement learning gets a Gym-style reset/step wra
 
 Every dataset has a description in plain English. Rusty Core writes it by rules from the scenario and the recorded truth, never with an AI model, so it repeats exactly and says nothing that did not happen. It tells apart what was asked for and what really happened.
 
-An agent of the user's choice turns a wish into a scenario with ranges. It uses MCP tools that explain the format, check the file and forecast the cost. Nothing runs before the user has seen the plan and agreed. Rusty Core contains no AI model itself.
+An agent, in the console or in a program of the user's choice, turns a wish into a scenario with ranges. It uses tools that explain the format, check the file and forecast the cost. The plan and the start are separate tools, so the user can see the plan and agree before anything runs. Limits on runs, time and disk hold whatever the agent does. Rusty Core contains no AI model itself.
 
 Request, scenario and description belong together in each dataset, so others can pair a description with a behavior, in either direction. Training models on them is not part of Rusty Core.
 
@@ -433,7 +446,7 @@ Every network function and simulated node is a pure, deterministic state machine
 
 ### Define every action once
 
-What acts on a live core is separate from what triggers it. Every action is defined once, in the control API, and answered in one place. The console, the command line, REST, gRPC and MCP only pass it on. So whatever can be done with a live core can be done by a person in the console, by a command, and by an agent, as far as their role allows it.
+What acts on a live core is separate from what triggers it. Every action is defined once, in the control API, and answered in one place. The console, the command line, REST, gRPC and MCP only pass it on. So whatever can be done with a live core can be done by a person in the console, by a command, and by an agent.
 
 - One definition, answered without a network: [#52](https://github.com/aruizrab/rusty-core/issues/52)
 - The console and MCP use it: [#64](https://github.com/aruizrab/rusty-core/issues/64), [#194](https://github.com/aruizrab/rusty-core/issues/194)
@@ -509,6 +522,8 @@ it.
 |---|---|---|
 | Outside simulators | OCUDU instead of srsRAN | It is the successor of srsRAN. [#192](https://github.com/aruizrab/rusty-core/issues/192) also writes down whether srsRAN works |
 | Control API | The MCP server comes with the milestone "AI agents operate the core", not with M3 as the maintainer's original text planned | An agent first needs a live core that it can pause and change |
+| Control API, AI agents | No roles, no policy that checks actions, and no hash-chained audit log, which the maintainer's original text planned | One key opens the whole API. Every action is an event in the dataset. Limiting an agent is up to the program that runs it |
+| AI agents | No Gym-style wrapper with reset and step, which the maintainer's original text planned | Whoever trains or compares agents can build it on the API |
 | AI agents | No exporter of training text for language models (next message, masked IE, cause prediction, RCA Q&A), which the maintainer's original text planned | How signaling becomes training text depends on the model. Datasets have the messages, tables, true causes and descriptions to build it from ([#198](https://github.com/aruizrab/rusty-core/issues/198)) |
 | Real bytes | Independent oracles are weaker for NAS and PFCP today: captured messages and vectors, no second encoder | None was at hand. [#186](https://github.com/aruizrab/rusty-core/issues/186) adds one |
 

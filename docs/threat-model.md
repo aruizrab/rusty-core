@@ -44,7 +44,7 @@ risks we accept for that reason.
 | Another user or program on the same machine | Sends to the ports of `run`, also when only this machine reaches them. Reads recordings of simulations, if the user's system lets others read new files | No. Only the user can open a recording of `run`, and `run` warns if others can read the file with keys |
 | Another network (planned): another operator, 4G or voice | Serves our phones, or sends us theirs | No. It may act only for itself, after it proved who it is |
 | Core function | Serves the other functions | Yes in one process. Between processes only after it proved who it is (planned) |
-| Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. Roles are planned |
+| Person or AI agent on the control API | Reads state and plays runs. Later, changes the experiment | With the token, completely. A program that runs an agent can block tools |
 | Other websites in the user's browser | Try to reach a core on the same computer | No |
 | Maintainer | Directs, makes official releases | Yes |
 | AI agent that develops | Writes, reviews and merges with the maintainer's access | Within [GOVERNANCE.md](../GOVERNANCE.md). It can be deceived |
@@ -79,10 +79,10 @@ risks we accept for that reason.
 
 | Interface | Milestone | Who can send to it | Protection |
 |---|---|---|---|
-| MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | Roles, a policy and an audit log ([#194](https://github.com/aruizrab/rusty-core/issues/194), [#195](https://github.com/aruizrab/rusty-core/issues/195), [#196](https://github.com/aruizrab/rusty-core/issues/196)) |
-| Python package for reinforcement learning | AI agents operate the core | The user | The same limits as for a scenario ([#300](https://github.com/aruizrab/rusty-core/issues/300)) |
+| MCP, for AI agents | AI agents operate the core | Agents, and texts that they read | The token, and text from the network is marked as untrusted ([#194](https://github.com/aruizrab/rusty-core/issues/194)). Whoever runs the agent can block tools |
+| The agent in the console | An agent helps in the console | The provider of the language model, and texts that the agent reads | The user's key goes only to the provider, and the user sees each action and can stop it ([#792](https://github.com/aruizrab/rusty-core/issues/792), [#793](https://github.com/aruizrab/rusty-core/issues/793)) |
 | Calls between functions (HTTP/2) and N4 (UDP 8805) | The core runs on a Kubernetes cluster | Whoever reaches the port | TLS and tokens for the calls ([#209](https://github.com/aruizrab/rusty-core/issues/209), [#114](https://github.com/aruizrab/rusty-core/issues/114)), the network for N4 ([#301](https://github.com/aruizrab/rusty-core/issues/301)) |
-| Console and API of a cluster | The core runs on a Kubernetes cluster | Whoever reaches the gateway | Sign-in, and separate roles ([#72](https://github.com/aruizrab/rusty-core/issues/72)) |
+| Console and API of a cluster | The core runs on a Kubernetes cluster | Whoever reaches the gateway | Sign-in ([#72](https://github.com/aruizrab/rusty-core/issues/72)) |
 | Helm chart | The core runs on a Kubernetes cluster | Whoever installs it | Network policies ([#301](https://github.com/aruizrab/rusty-core/issues/301)), and a list of the cluster policies that it needs ([#210](https://github.com/aruizrab/rusty-core/issues/210)) |
 | N2 relay, SCTP on one side and TCP on the other | The core runs on a Kubernetes cluster | Radios, and whoever reaches the port | Encryption, and both ends prove who they are ([#189](https://github.com/aruizrab/rusty-core/issues/189)) |
 | Kubernetes operator | The core runs on a Kubernetes cluster | Whoever may change its resources in the cluster | No rights on the node, and the least that work in the cluster ([#188](https://github.com/aruizrab/rusty-core/issues/188)) |
@@ -150,9 +150,9 @@ missing.
 | Someone on the network, or another user of the computer, reads identities and traffic or operates the core | High | **High** | [Every call needs a token](control-api.md#who-can-use-it), compared in constant time. By default it has 256 random bits, and is only in the output of the program. A test goes through all calls of the definition without it. Other machines reach the core only with TLS 1.3. Whoever sees the terminal or the memory of the user has the token | |
 | A website drives the core on the user's computer | Medium | **High** | It does not have the token. Even with it, requests from pages of other origins are refused, and those for a name that is not configured, which is how a website pretends that the core is a part of it | **[#61](https://github.com/aruizrab/rusty-core/issues/61)** for the console |
 | Someone uses up the core through the API | Medium | Medium | Without the token: 512 connections, each for 10 seconds. Whoever opens new ones all the time keeps clients out, but does not stop the runs. With it: limits of runs, phones, streams, the memory for events, and of what all requests and answers together hold, with some room left for connections that have one call, and long work is cut into short pieces or has threads of its own. [All runs together](control-api.md#who-can-use-it) can still need about 4 GB | [#300](https://github.com/aruizrab/rusty-core/issues/300) |
-| Someone does more than their role allows | Medium | **High** | Not built yet | **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
-| Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#195](https://github.com/aruizrab/rusty-core/issues/195)** |
-| Someone hides what they did | Low | Medium | Not built yet | [#196](https://github.com/aruizrab/rusty-core/issues/196) |
+| Text from the network, such as the name of a node, gives orders to an AI agent | High | **High** | Not built yet. An agent has the whole API, unless the program that runs it blocks tools | **[#194](https://github.com/aruizrab/rusty-core/issues/194)**, **[#792](https://github.com/aruizrab/rusty-core/issues/792)** |
+| The key of a language model provider leaks from the console | Medium | Medium | Not built yet | **[#792](https://github.com/aruizrab/rusty-core/issues/792)** |
+| Someone hides what they did | Low | Low | Actions are rows of the dataset, but whoever has its files can change them. We accept that | |
 | A snapshot from a stranger crashes the core | Low | Medium | It is replayed from its scenario, and refused if another build made it or if it does not lead to the state whose hash it has | [#51](https://github.com/aruizrab/rusty-core/issues/51) |
 
 ### Keys and personal data
