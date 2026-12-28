@@ -201,7 +201,7 @@ async function change(next, from) {
 function add(fault) {
   const { played, isOver } = player;
   // Pressed again at the same moment, a restart would be the same one.
-  if (faults.some((other) => fault.do === "restart" && other.at === fault.at && other.node === fault.node)) return;
+  if (faults.some((other) => fault.do === "restart" && other.at === fault.at && other.who === fault.who)) return;
   // All before the fault stays as it was, so it goes on where it is.
   const later = (run) => Math.max(run.steps.findIndex(({ time }) => time >= fault.at * 1e6), 0);
   change([...faults, fault], isOver || played === 0 ? later : () => played);
@@ -210,8 +210,8 @@ function add(fault) {
 /** What a fault does in this run. One that comes later in the run can miss its message because of another. */
 function describe(fault, index) {
   const time = `${(fault.at / 1e3).toFixed(3)} s`;
-  if (fault.do === "restart") return `${title(fault.node)} restarts at ${time}`;
-  const ends = `from ${title(fault.from)} to ${title(fault.to)}`;
+  if (fault.do === "restart") return `${title(fault.who)} restarts at ${time}`;
+  const ends = `from ${title(fault.who.from)} to ${title(fault.who.to)}`;
   const struck = struckBy(player.run, index);
   return struck
     ? `“${struck.name}” ${ends} is lost at ${time}`

@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Action": {
-      "description": "Something that happens to a phone.",
+      "description": "What a step does.",
       "oneOf": [
         {
           "const": "register",
@@ -50,7 +50,7 @@
         },
         {
           "const": "flood",
-          "description": "The phone misbehaves: it asks to be registered again and again, each time on a new\nconnection, and never answers.",
+          "description": "The phone misbehaves: it asks to be registered, each time on a new connection, and never\nanswers.",
           "type": "string"
         },
         {
@@ -61,6 +61,46 @@
         {
           "const": "wrong_keys",
           "description": "The phone misbehaves: it protects messages with keys that the core does not have.",
+          "type": "string"
+        },
+        {
+          "const": "drop",
+          "description": "Messages on the link do not arrive.",
+          "type": "string"
+        },
+        {
+          "const": "delay",
+          "description": "Messages on the link arrive later. Others can overtake them.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A random part of each message on the link is different when it arrives.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "Messages on the link arrive twice.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "The core function or gNB loses its state and starts again at once.",
+          "type": "string"
+        },
+        {
+          "const": "disconnect",
+          "description": "The N2 association of the gNB is lost.",
+          "type": "string"
+        },
+        {
+          "const": "withdraw_slice",
+          "description": "The NSSF says that a slice is not there.",
+          "type": "string"
+        },
+        {
+          "const": "change_policy",
+          "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`.",
           "type": "string"
         }
       ]
@@ -83,52 +123,6 @@
         "to"
       ],
       "type": "object"
-    },
-    "ArrivalFile": {
-      "additionalProperties": false,
-      "properties": {
-        "every": {
-          "$ref": "#/$defs/Time",
-          "description": "Time from one phone to the next. Only for `steady`, which needs it."
-        },
-        "pattern": {
-          "$ref": "#/$defs/ArrivalPattern",
-          "description": "How they are spread from then on."
-        },
-        "start": {
-          "$ref": "#/$defs/Time",
-          "description": "Virtual time from which the phones register."
-        },
-        "within": {
-          "$ref": "#/$defs/Time",
-          "description": "Time in which all phones register. Only for `random`, which needs it."
-        }
-      },
-      "required": [
-        "start",
-        "pattern"
-      ],
-      "type": "object"
-    },
-    "ArrivalPattern": {
-      "description": "How the arrivals of a group are spread.",
-      "oneOf": [
-        {
-          "const": "together",
-          "description": "All phones at once.",
-          "type": "string"
-        },
-        {
-          "const": "steady",
-          "description": "One phone after the other, with the time `every` in between.",
-          "type": "string"
-        },
-        {
-          "const": "random",
-          "description": "Each phone at a random time of its own, before the time `within` has passed. That is\nalso what a Poisson process looks like once the number of arrivals is known.",
-          "type": "string"
-        }
-      ]
     },
     "Authentication": {
       "description": "How a phone and the core authenticate each other (TS 33.501 §6.1.3).",
@@ -295,101 +289,6 @@
         }
       ]
     },
-    "Fault": {
-      "description": "What a fault does.",
-      "oneOf": [
-        {
-          "const": "drop",
-          "description": "Messages do not arrive.",
-          "type": "string"
-        },
-        {
-          "const": "delay",
-          "description": "Messages arrive later. Others can overtake them.",
-          "type": "string"
-        },
-        {
-          "const": "change",
-          "description": "A random part of each message is different when it arrives.",
-          "type": "string"
-        },
-        {
-          "const": "duplicate",
-          "description": "Messages arrive twice.",
-          "type": "string"
-        },
-        {
-          "const": "restart",
-          "description": "A core function or gNB loses its state and starts again at once.",
-          "type": "string"
-        },
-        {
-          "const": "disconnect",
-          "description": "The N2 association of a gNB is lost.",
-          "type": "string"
-        }
-      ]
-    },
-    "FaultFile": {
-      "additionalProperties": false,
-      "description": "Something that goes wrong on purpose.",
-      "properties": {
-        "at": {
-          "$ref": "#/$defs/Time",
-          "description": "Virtual time at which it happens, or from which on it strikes messages."
-        },
-        "by": {
-          "$ref": "#/$defs/Time",
-          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
-        },
-        "chance": {
-          "$ref": "#/$defs/Percent",
-          "default": "100%",
-          "description": "The chance of each message, such as \"10%\". More than zero."
-        },
-        "count": {
-          "description": "The most messages that it strikes. All if absent.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "do": {
-          "$ref": "#/$defs/Fault",
-          "description": "What goes wrong."
-        },
-        "for": {
-          "$ref": "#/$defs/Time",
-          "description": "How long it strikes messages. Until the end of the run if absent."
-        },
-        "from": {
-          "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,\n`nssf`, `pcf` or `internet`. Any if absent."
-        },
-        "interface": {
-          "$ref": "#/$defs/FaultInterface",
-          "description": "The interface whose messages it strikes. Every fault in messages needs it."
-        },
-        "node": {
-          "$ref": "#/$defs/Name",
-          "description": "The node of `restart`: `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB. The\ngNB of `disconnect`."
-        },
-        "skip": {
-          "description": "How many messages it lets pass that it would strike otherwise, before it strikes the\nfirst. None if absent.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "to": {
-          "$ref": "#/$defs/Name",
-          "description": "Only messages to this node. Any if absent."
-        }
-      },
-      "required": [
-        "at",
-        "do"
-      ],
-      "type": "object"
-    },
     "FaultInterface": {
       "description": "Where a fault strikes messages.",
       "oneOf": [
@@ -496,10 +395,6 @@
       "additionalProperties": false,
       "description": "Phones that have the same configuration. They are called like the group, followed by a\nhyphen and their number from 1.",
       "properties": {
-        "arrival": {
-          "$ref": "#/$defs/ArrivalFile",
-          "description": "When the phones register."
-        },
         "authentication": {
           "$ref": "#/$defs/Authentication",
           "default": "5g_aka",
@@ -532,11 +427,11 @@
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
-          "description": "How the phones move, from when they register on. If absent, they are nowhere, and always\nhear their gNB."
+          "description": "How the phones move, from when they first register on. If absent, they are nowhere, and always\nhear their gNB."
         },
         "open_session_after": {
           "$ref": "#/$defs/Time",
-          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\". More than zero. If it is not registered by then, it opens the session as soon as\nit is. If absent, it does not open one."
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
         },
         "real_packets": {
           "$ref": "#/$defs/Percent",
@@ -570,8 +465,7 @@
       "required": [
         "count",
         "first_supi",
-        "gnbs",
-        "arrival"
+        "gnbs"
       ],
       "type": "object"
     },
@@ -633,6 +527,28 @@
         }
       ]
     },
+    "Link": {
+      "additionalProperties": false,
+      "description": "Messages on one interface.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,\n`nssf`, `pcf` or `internet`. Any if absent."
+        },
+        "interface": {
+          "$ref": "#/$defs/FaultInterface",
+          "description": "The interface that they are on."
+        },
+        "to": {
+          "$ref": "#/$defs/Name",
+          "description": "Only messages to this node. Any if absent."
+        }
+      },
+      "required": [
+        "interface"
+      ],
+      "type": "object"
+    },
     "MobilityFile": {
       "additionalProperties": false,
       "description": "How the phones of a group move.",
@@ -689,7 +605,7 @@
       ]
     },
     "Name": {
-      "description": "Name of a gNB or phone: 1 to 63 lowercase letters, digits and hyphens.",
+      "description": "Name of a gNB, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.",
       "pattern": "^[a-z0-9-]{1,63}$",
       "type": "string"
     },
@@ -698,11 +614,11 @@
       "properties": {
         "nssf": {
           "$ref": "#/$defs/Nssf",
-          "description": "The network slice selection function (NSSF). If absent, the network has none, and the\nAMF decides by itself which slices a phone gets."
+          "description": "The network slice selection function (NSSF), as `{}`. If absent, the network has none, and\nthe AMF decides by itself which slices a phone gets."
         },
         "pcf": {
           "$ref": "#/$defs/Pcf",
-          "description": "The policy control function (PCF). If absent, the network has none, and data sessions stay\nas they were opened."
+          "description": "The policy control function (PCF), as `{}`. If absent, the network has none, and data\nsessions stay as they were opened."
         },
         "periodic_update": {
           "$ref": "#/$defs/Time",
@@ -741,61 +657,11 @@
     "Nssf": {
       "additionalProperties": false,
       "description": "The function that tells the core which slices a phone gets.",
-      "properties": {
-        "outages": {
-          "description": "When slices are not there.",
-          "items": {
-            "$ref": "#/$defs/Outage"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "Outage": {
-      "additionalProperties": false,
-      "description": "A time during which a slice is not there.",
-      "properties": {
-        "from": {
-          "$ref": "#/$defs/Time",
-          "description": "When it goes away, as time since the start of the run."
-        },
-        "slice": {
-          "$ref": "#/$defs/SliceText",
-          "description": "The slice, one of the network."
-        },
-        "tracking_areas": {
-          "description": "The tracking areas where it goes away. Everywhere if absent.",
-          "items": {
-            "$ref": "#/$defs/TacText"
-          },
-          "minItems": 1,
-          "type": "array",
-          "uniqueItems": true
-        },
-        "until": {
-          "$ref": "#/$defs/Time",
-          "description": "When it comes back. Never if absent."
-        }
-      },
-      "required": [
-        "slice",
-        "from"
-      ],
       "type": "object"
     },
     "Pcf": {
       "additionalProperties": false,
       "description": "The function that tells the core what data sessions may do.",
-      "properties": {
-        "changes": {
-          "description": "When it decides something else for a slice.",
-          "items": {
-            "$ref": "#/$defs/PolicyChange"
-          },
-          "type": "array"
-        }
-      },
       "type": "object"
     },
     "Percent": {
@@ -839,41 +705,6 @@
       "required": [
         "supi",
         "gnb"
-      ],
-      "type": "object"
-    },
-    "PolicyChange": {
-      "additionalProperties": false,
-      "description": "A time during which the data sessions of a slice may do more or less, or are treated in\nanother way. It has at least one of `uplink`, `downlink` and `five_qi`.",
-      "properties": {
-        "downlink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that a data session may receive. As before if absent."
-        },
-        "five_qi": {
-          "$ref": "#/$defs/FiveQiNumber",
-          "description": "The number that says how the traffic is treated (5QI). As before if absent."
-        },
-        "from": {
-          "$ref": "#/$defs/Time",
-          "description": "When it starts, as time since the start of the run."
-        },
-        "slice": {
-          "$ref": "#/$defs/SliceText",
-          "description": "The slice, one of the network."
-        },
-        "until": {
-          "$ref": "#/$defs/Time",
-          "description": "When it ends. Never if absent."
-        },
-        "uplink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that a data session may send. As before if absent."
-        }
-      },
-      "required": [
-        "slice",
-        "from"
       ],
       "type": "object"
     },
@@ -1005,14 +836,23 @@
     },
     "StepFile": {
       "additionalProperties": false,
+      "description": "Something that happens.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Time",
           "description": "Virtual time since the start of the run, such as \"250ms\"."
         },
+        "by": {
+          "$ref": "#/$defs/Time",
+          "description": "How much later the message of `delay` or the copy of `duplicate` arrives. `delay` needs\nit. Without it, the copy arrives right after the original."
+        },
+        "chance": {
+          "$ref": "#/$defs/Percent",
+          "default": "100%",
+          "description": "The chance of each message on the link, such as \"10%\". More than zero."
+        },
         "count": {
-          "default": 1,
-          "description": "How many messages a phone sends that misbehaves. 1 if absent.",
+          "description": "The most messages that are struck. All if absent.",
           "format": "uint32",
           "minimum": 1,
           "type": "integer"
@@ -1025,14 +865,33 @@
           "$ref": "#/$defs/Action",
           "description": "What happens."
         },
+        "downlink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that a data session may receive after `change_policy`. As before if absent."
+        },
         "every": {
           "$ref": "#/$defs/Time",
-          "default": "100ms",
-          "description": "The time between two messages of a phone that misbehaves. More than zero."
+          "description": "A phone that misbehaves does so again and again, with this time in between."
         },
-        "phone": {
-          "$ref": "#/$defs/Name",
-          "description": "Name of the phone it concerns."
+        "fault": {
+          "description": "Whether it counts as a fault, so that the recording marks what follows from it. If absent,\nthat depends on what it does.",
+          "type": "boolean"
+        },
+        "five_qi": {
+          "$ref": "#/$defs/FiveQiNumber",
+          "description": "The number that says how `change_policy` lets traffic be treated (5QI). As before if\nabsent."
+        },
+        "for": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long it is undone: messages are safe again, a slice comes back, or a policy\nends. Until the end of the run if absent."
+        },
+        "gap": {
+          "$ref": "#/$defs/Time",
+          "description": "The phones of a group do it one after the other, in the order of their numbers, with this\ntime in between."
+        },
+        "over": {
+          "$ref": "#/$defs/Time",
+          "description": "Each phone does it at a random time of its own before this much has passed."
         },
         "session": {
           "default": 1,
@@ -1046,11 +905,44 @@
           "$ref": "#/$defs/SessionType",
           "default": "ipv4",
           "description": "What the session of `open_session` should carry. `ipv4` if absent."
+        },
+        "skip": {
+          "description": "How many messages pass that would be struck otherwise, before the first one is. None if\nabsent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "slice": {
+          "$ref": "#/$defs/SliceText",
+          "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
+        },
+        "times": {
+          "description": "How often it does so. Until the end of the run if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tracking_areas": {
+          "description": "The tracking areas where `withdraw_slice` takes the slice away. Everywhere if absent.",
+          "items": {
+            "$ref": "#/$defs/TacText"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "uplink": {
+          "$ref": "#/$defs/Rate",
+          "description": "The most that a data session may send after `change_policy`. As before if absent."
+        },
+        "who": {
+          "$ref": "#/$defs/Who",
+          "description": "Who does it, or to whom it happens: a phone, a group of phones, a gNB or a core function\nby its name, or for `drop`, `delay`, `change` and `duplicate` a link."
         }
       },
       "required": [
         "at",
-        "phone",
+        "who",
         "do"
       ],
       "type": "object"
@@ -1155,6 +1047,19 @@
         "uplink"
       ],
       "type": "object"
+    },
+    "Who": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name",
+          "description": "A name."
+        },
+        {
+          "$ref": "#/$defs/Link",
+          "description": "All messages between some nodes."
+        }
+      ],
+      "description": "Who does a step."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1165,19 +1070,9 @@
       "$ref": "#/$defs/CaptureFile",
       "description": "What to record."
     },
-    "faults": {
-      "additionalProperties": false,
-      "description": "What goes wrong on purpose, by name. The name tells apart what each fault did.",
-      "patternProperties": {
-        "^[a-z0-9-]{1,63}$": {
-          "$ref": "#/$defs/FaultFile"
-        }
-      },
-      "type": "object"
-    },
     "format": {
-      "const": 1,
-      "description": "Version of this file format. Always 1 for now.",
+      "const": 2,
+      "description": "Version of this file format, which is 2.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -1231,11 +1126,14 @@
       "description": "When the run ends."
     },
     "timeline": {
-      "description": "What happens to the phones in `phones`, in order of time. Steps at the same\ntime happen in the order written.",
-      "items": {
-        "$ref": "#/$defs/StepFile"
+      "additionalProperties": false,
+      "description": "Everything that happens, by the name of the step. Steps at the same time happen in the\norder of their names.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/StepFile"
+        }
       },
-      "type": "array"
+      "type": "object"
     }
   },
   "required": [
