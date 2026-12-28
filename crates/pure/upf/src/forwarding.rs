@@ -333,7 +333,8 @@ impl Upf {
         packet: &IpPacket,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(network) = self.config.data_networks.get(&from).cloned() else {
+        let network = self.config.data_networks.get(&from);
+        let Some(network) = network.map(|network| network.name.clone()) else {
             ctx.emit(|| Event::Ignored);
             return;
         };
@@ -430,7 +431,8 @@ impl Upf {
                 (gnb, Message::N3(datagram))
             } else {
                 let octets = packet.octets.to_vec();
-                let network = self.data_network(orders.forwarding.network.as_ref());
+                let network = orders.forwarding.network.as_ref();
+                let network = self.data_network(network, packet.octets);
                 (network, Message::N6(IpPacket { octets, stands_for }))
             };
         ctx.send(to.ok_or(DropReason::NoRoute)?, message);
@@ -454,12 +456,25 @@ impl Upf {
         send_about_tunnels(gnb, &marker, ctx);
     }
 
-    /// The data network with this name, or the only one.
-    fn data_network(&self, name: Option<&NetworkInstance>) -> Option<NodeId> {
-        let mut networks = self.config.data_networks.iter();
-        let (node, _) = networks.find(|(_, network)| name.is_none_or(|name| *network == name))?;
-        let is_clear = name.is_some() || networks.next().is_none();
-        is_clear.then_some(*node)
+    /// Where in the data network with this name, or in the only one, the receiver of a packet is.
+    fn data_network(&self, name: Option<&NetworkInstance>, octets: &[u8]) -> Option<NodeId> {
+        let networks = &self.config.data_networks;
+        let first = networks.values().next().map(|network| &network.name);
+        let only = first.filter(|first| networks.values().all(|network| network.name == **first));
+        let name = name.or(only)?;
+        let parts = || networks.iter().filter(|(_, network)| network.name == *name);
+        let own = || {
+            let receiver = Ipv4Header::decode(octets)?.destination;
+            parts().find(|(_, part)| {
+                let hosts = part.hosts.as_ref();
+                hosts.is_some_and(|hosts| hosts.contains(&receiver))
+            })
+        };
+        // Most networks have only one part, and then nobody has to look at the packet.
+        let has_hosts = parts().any(|(_, part)| part.hosts.is_some());
+        let own = has_hosts.then(own).flatten();
+        let part = own.or_else(|| parts().find(|(_, part)| part.hosts.is_none()));
+        part.map(|(node, _)| *node)
     }
 
     pub(crate) fn drop(

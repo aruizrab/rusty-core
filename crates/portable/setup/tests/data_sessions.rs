@@ -72,8 +72,11 @@ fn session(number: u8) -> PduSessionId {
 
 fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
     smf::DataNetwork {
-        upf: UPF,
-        addresses: AddressRange::new(first.into(), last.into()).unwrap(),
+        anchors: vec![smf::Anchor {
+            upf: UPF,
+            gnbs: None,
+            addresses: AddressRange::new(first.into(), last.into()).unwrap(),
+        }],
         default_qos: DefaultQos {
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
@@ -158,6 +161,7 @@ impl Network {
             epoch: EPOCH,
         })
         .unwrap();
+        let whole = |name: &[u8]| upf::DataNetwork::whole(NetworkInstance(name.into()));
         let upf = Upf::new(upf::Config {
             name: pfcp::NodeId::Name("upf.example".into()),
             n4_address: original.addresses[&UPF],
@@ -166,8 +170,8 @@ impl Network {
             gnbs: Gnbs::Listed([(original.addresses[&gnb], gnb)].into()),
             checks_senders: false,
             data_networks: BTreeMap::from([
-                (INTERNET, NetworkInstance(b"internet".into())),
-                (COMPANY, NetworkInstance(b"company".into())),
+                (INTERNET, whole(b"internet")),
+                (COMPANY, whole(b"company")),
             ]),
             silence_after_start: Duration::ZERO,
             epoch: EPOCH,
@@ -189,10 +193,11 @@ impl Network {
             let node = replaced.remove(&id).unwrap_or_else(|| node.clone());
             sim.insert(id, node, Time::ZERO).unwrap();
         }
-        let company = AnyNode::DataNetwork(DataNetwork::new(data_network::Config {
-            upf: UPF,
+        let company = DataNetwork::new(data_network::Config {
+            upfs: [UPF].into(),
             host: HOST_OF_COMPANY,
-        }));
+        });
+        let company = AnyNode::DataNetwork(Box::new(company));
         sim.insert(COMPANY, company, Time::ZERO).unwrap();
         let mut network = Self {
             sim,

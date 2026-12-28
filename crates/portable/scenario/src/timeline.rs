@@ -359,9 +359,10 @@ impl Scenario {
             );
             // What they asked for still arrives then.
             let until = self.stop.at.saturating_sub(LAST_ANSWERS);
-            if let Some(traffic) = group.traffic.filter(|_| opens_at < until) {
+            if let Some(traffic) = group.traffic.as_ref().filter(|_| opens_at < until) {
                 let traffic = Traffic {
                     session: DEFAULT_SESSION,
+                    server: traffic.server.clone(),
                     every: traffic.every,
                     timing: traffic.timing,
                     uplink: traffic.uplink,

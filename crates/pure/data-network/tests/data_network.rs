@@ -18,6 +18,7 @@ use rusty_core_sim::Sim;
 
 const NETWORK: NodeId = NodeId::new(1, 0);
 const UPF: NodeId = NodeId::new(2, 0);
+const OTHER_UPF: NodeId = NodeId::new(2, 1);
 const OTHER: NodeId = NodeId::new(3, 0);
 const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 const PHONE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -55,7 +56,7 @@ fn packet(octets: Vec<u8>, stands_for: Option<Amount>) -> IpPacket {
 /// What the data network does with a packet from this node.
 fn after(from: NodeId, packet: IpPacket) -> Log {
     let network = DataNetwork::new(Config {
-        upf: UPF,
+        upfs: [UPF, OTHER_UPF].into(),
         host: HOST,
     });
     let mut sim = Sim::new(1);
@@ -67,13 +68,13 @@ fn after(from: NodeId, packet: IpPacket) -> Log {
 }
 
 #[test]
-fn a_ping_is_answered_through_the_upf() {
+fn a_ping_is_answered_through_the_upf_that_it_came_from() {
     let many = Some(Amount {
         packets: 1000,
         octets: 32_000,
     });
-    for stands_for in [None, many] {
-        let log = after(UPF, packet(PING.encode().unwrap(), stands_for));
+    for (upf, stands_for) in [(UPF, None), (UPF, many), (OTHER_UPF, None)] {
+        let log = after(upf, packet(PING.encode().unwrap(), stands_for));
 
         let reply = Echo {
             kind: EchoKind::Reply,
@@ -82,7 +83,7 @@ fn a_ping_is_answered_through_the_upf() {
             ..PING
         };
         let reply = packet(reply.encode().unwrap(), stands_for);
-        assert_eq!(log.sent, [(UPF, reply)]);
+        assert_eq!(log.sent, [(upf, reply)]);
         assert_eq!(log.reports, [Event::PingAnswered { from: PHONE }]);
     }
 }
@@ -137,9 +138,11 @@ fn traffic_is_answered_with_what_it_asks_for() {
         destination: PHONE,
         wanted: None,
     };
-    for (real, received, messages) in [(true, (1, 100), 3), (false, (5, 500), 1)] {
-        let log = after(UPF, load(asking, real));
-        let answers: Vec<_> = (wanted.send(answer, real).map(|packet| (UPF, packet))).collect();
+    for (upf, real, received, messages) in
+        [(UPF, true, (1, 100), 3), (OTHER_UPF, false, (5, 500), 1)]
+    {
+        let log = after(upf, load(asking, real));
+        let answers: Vec<_> = (wanted.send(answer, real).map(|packet| (upf, packet))).collect();
         assert_eq!(answers.len(), messages);
         assert_eq!(log.sent, answers);
         let (packets, octets) = received;
