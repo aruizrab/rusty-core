@@ -128,6 +128,27 @@ fn does_not_ask_again_for_what_was_refused() {
     assert_eq!(asks_for(&mut bench), Some(slices(&[2, 3])));
 }
 
+/// §5.5.1.3.2 i: the network may have what it refused in the other area.
+#[test]
+fn asks_again_right_after_it_registers_in_another_area() {
+    let refused = [refused(3, SliceRefusal::NotInArea)];
+    for (code, updates) in [("000001", false), ("000002", true)] {
+        let mut bench = secured(&[1, 3]);
+        bench.protected(accept_with(&[1], &refused));
+        assert_eq!(asks_for(&mut bench), Some(slices(&[1])));
+        let did = bench.protected(RegistrationAccept {
+            tracking_areas: Some(area(code)),
+            ..accept_with(&[1], &[])
+        });
+        let request = did.into_iter().find_map(|did| match did {
+            Did::Said(Nas::RegistrationRequest(request)) => Some(request),
+            _ => None,
+        });
+        let asked = request.and_then(|it| it.requested_slices);
+        assert_eq!(asked, updates.then(|| slices(&[1, 3])));
+    }
+}
+
 /// §4.6.2.2 c and §5.5.1.2.4.
 #[test]
 fn forgets_a_refusal_when_it_leaves_or_is_switched_off() {
