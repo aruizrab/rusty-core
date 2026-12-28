@@ -13,7 +13,8 @@ use rusty_core_codec::{
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, NasPdu, RanUeNgapId},
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
-        nausf::{AuthCtxId, Authentication},
+        nausf::{self, AuthCtxId, Authentication},
+        nnssf, nudm,
     },
     session::Ambr,
 };
@@ -23,6 +24,7 @@ use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    Message,
     configuration::{Entitlement, SliceChange},
     handover::Handover,
     path_switch::PathSwitch,
@@ -60,7 +62,7 @@ struct Phone {
     /// Whether the gNB got what it needs to serve the phone.
     has_context: bool,
     /// The question to another function that this phone waits for.
-    question: Option<RequestId>,
+    question: Option<Box<Question>>,
     /// What ends the current step if nothing else does.
     deadline: Option<Deadline>,
     /// Who it is, once it proved that.
@@ -221,6 +223,35 @@ struct Numbers {
 impl Numbers {
     fn all(self) -> impl Iterator<Item = Tmsi> {
         self.confirmed.into_iter().chain(self.given)
+    }
+}
+
+/// A question to another function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Question {
+    /// Comes back in the answer.
+    pub id: RequestId,
+    pub to: NodeId,
+    /// The whole question, to repeat it.
+    pub asked: Asked,
+}
+
+/// What the AMF asks about a phone that registers. A whole [`Message`] can be more, and copying
+/// that takes much more code, which a browser has to download.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Asked {
+    Nausf(nausf::Message),
+    Nnssf(nnssf::Message),
+    Nudm(nudm::Message),
+}
+
+impl From<Asked> for Message {
+    fn from(asked: Asked) -> Self {
+        match asked {
+            Asked::Nausf(message) => Self::Nausf(message),
+            Asked::Nnssf(message) => Self::Nnssf(message),
+            Asked::Nudm(message) => Self::Nudm(message),
+        }
     }
 }
 
@@ -742,7 +773,7 @@ impl Phones {
     pub(crate) fn drop_question(&mut self, id: AmfUeNgapId) {
         let phone = self.by_id.get_mut(&id);
         if let Some(question) = phone.and_then(|phone| phone.question.take()) {
-            self.by_question.remove(&question);
+            self.by_question.remove(&question.id);
         }
     }
 
@@ -1224,17 +1255,19 @@ impl Phones {
         self.by_supi.get(&supi).copied()
     }
 
-    /// A number for a question to another function about this phone. It replaces the
-    /// last one.
-    pub(crate) fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
-        let question = self.new_question();
+    /// The phone waits for the answer to this question, and no longer for that to the last one.
+    pub(crate) fn ask(&mut self, id: AmfUeNgapId, question: Question) {
         if let Some(phone) = self.by_id.get_mut(&id) {
-            if let Some(old) = phone.question.replace(question) {
-                self.by_question.remove(&old);
+            self.by_question.insert(question.id, id);
+            if let Some(old) = phone.question.replace(Box::new(question)) {
+                self.by_question.remove(&old.id);
             }
-            self.by_question.insert(question, id);
         }
-        question
+    }
+
+    /// The question whose answer this phone waits for.
+    pub(crate) fn question(&self, id: AmfUeNgapId) -> Option<&Question> {
+        self.by_id.get(&id)?.question.as_deref()
     }
 
     /// The phone that waits for this answer. Each question has one answer.
@@ -1572,6 +1605,8 @@ impl Phones {
 mod tests {
     use std::format;
 
+    use rusty_core_codec::sbi;
+
     use super::*;
 
     fn connect(phones: &mut Phones) -> AmfUeNgapId {
@@ -1622,7 +1657,18 @@ mod tests {
         let id = connect(&mut phones);
         phones.authenticated(id, supi(1));
         phones.assign_tmsi(id, || 7);
-        let question = phones.ask(id);
+        let question = phones.new_question();
+        phones.ask(
+            id,
+            Question {
+                id: question,
+                to: NodeId::new(2, 0),
+                asked: Asked::Nudm(nudm::Message::GetAccessData(sbi::Request {
+                    id: question,
+                    operation: nudm::GetAccessData { supi: supi(1) },
+                })),
+            },
+        );
 
         assert!(phones.disconnect(id));
 
