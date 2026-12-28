@@ -1045,9 +1045,13 @@ dialog::backdrop {
   border: 0;
 }
 
-.parts .main {
+.parts > button {
   display: flex;
   align-items: center;
+  justify-content: center;
+}
+
+.parts .main {
   gap: 6px;
 }
 
@@ -1190,7 +1194,7 @@ dialog::backdrop {
   align-items: center;
   margin-bottom: 4px;
 }
-.parts .time {
+.parts input {
   box-sizing: border-box;
   width: 72px;
 }
