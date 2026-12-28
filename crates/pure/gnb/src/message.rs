@@ -436,6 +436,12 @@ pub enum Event {
         /// The sender.
         from: NodeId,
     },
+    /// A phone claimed to be one that comes from another gNB, but does not have its key. The gNB goes
+    /// on waiting for the right one.
+    ArrivalRefused {
+        /// The phone that made the claim.
+        phone: NodeId,
+    },
     /// The AMF sent something that is not a valid message.
     Undecodable(DecodeError),
     /// The AMF named a phone in a way that does not fit what the gNB knows.

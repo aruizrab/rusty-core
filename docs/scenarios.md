@@ -341,6 +341,11 @@ timeline:
   - {at: 20s, phone: phone-1, do: register}
 ```
 
+Without faults, messages take no time, so a phone that is handed over arrives in the same instant in which the gNB
+expects it. For `take_over` to meet it on its way, a fault has to delay it, as in
+[`stolen-handover.yaml`](../scenarios/stolen-handover.yaml). A gNB that refuses a claim to a connection because of the
+key reports `ArrivalRefused`.
+
 A phone can misbehave at any time, also before it registers. It stops early when it has to
 `register`, `deregister` or `switch_off`, or misbehave in another way. If it sent
 something at the moment of the `register`, it registers 1 ns later, so that no answer to its
@@ -647,7 +652,8 @@ too, which only the gNBs learn. The other four have these keys:
 
 A few things to know:
 
-- `change` does not work on `sbi`, because these messages have no octets yet.
+- `change` does not work on `sbi`, because these messages have no octets yet. On `radio` it changes only the messages
+  between phones and the core (NAS) and IP packets, not what a phone and a gNB say to each other.
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.

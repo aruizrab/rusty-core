@@ -760,7 +760,7 @@ fn a_phone_without_the_key_does_not_get_the_connection() {
         bench.phone(OTHER_PHONE, arrive_with(identity, &wrong)),
         [
             Did::ToPhone(OTHER_PHONE, Downlink::Release),
-            unexpected(OTHER_PHONE)
+            Did::Reported(Event::ArrivalRefused { phone: OTHER_PHONE })
         ]
     );
     assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 4);

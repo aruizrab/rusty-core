@@ -925,6 +925,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(from))
         }
+        gnb::Event::ArrivalRefused { phone } => {
+            format!(
+                "refused {}, which does not have the key of the phone that it claims to be",
+                name(phone)
+            )
+        }
         gnb::Event::Undecodable(error) => format!("got a message it cannot read: {error}"),
         gnb::Event::WrongPhone(cause) => {
             format!("got a message for a phone it does not know: {cause:?}")

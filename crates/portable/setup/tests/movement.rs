@@ -660,6 +660,38 @@ impl Observer<AnyNode> for Arrivals {
     }
 }
 
+/// Who claimed to come from another gNB, and whether the gNB took the phone.
+#[derive(Default)]
+struct Claims(Vec<(NodeId, bool)>);
+
+impl Observer<AnyNode> for Claims {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::Gnb(event)) = event.kind {
+            match event {
+                gnb::Event::ArrivalRefused { phone } => self.0.push((*phone, false)),
+                gnb::Event::PhoneArrived { phone, .. } => self.0.push((*phone, true)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The example of the guide shows what it is about: the gNB waits for the bus, refuses the thief,
+/// and then takes the bus.
+#[test]
+fn the_thief_of_the_example_meets_the_bus() {
+    let example = include_str!("../../../../scenarios/stolen-handover.yaml");
+    let scenario = Scenario::parse(example).expect("a valid scenario");
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let [thief, bus] = ["thief", "bus-1"].map(|name| node(&simulation, name));
+    let mut log = Claims::default();
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    // The bus changes between the gNBs twice before that.
+    let expected = [(bus, true), (bus, true), (thief, false), (bus, true)];
+    assert_eq!(log.0, expected);
+}
+
 /// It knows the identity of the phone that is on its way, but not the key.
 #[test]
 fn a_phone_cannot_take_over_the_connection_of_another() {

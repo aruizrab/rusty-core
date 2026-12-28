@@ -771,8 +771,13 @@ impl Gnb {
     ) {
         let is_here = self.connections.of_phone(phone).is_some();
         let is_expected = self.handovers.is_expected(identity, code);
+        let refused = if self.handovers.coming.contains_key(&identity) {
+            Event::ArrivalRefused { phone }
+        } else {
+            Event::Unexpected { from: phone }
+        };
         if is_here && !is_expected {
-            ctx.emit(|| Event::Unexpected { from: phone });
+            ctx.emit(|| refused);
             return;
         }
         self.lose(phone, ReleaseReason::Reconnected, ctx);
@@ -781,7 +786,7 @@ impl Gnb {
         let arrived = coming.and_then(|it| self.connections.arrive(it.id, phone, ctx.now()));
         let Some((amf_ue_id, ran_ue_id, lost)) = arrived else {
             ctx.send(phone, Message::Downlink(Downlink::Release));
-            ctx.emit(|| Event::Unexpected { from: phone });
+            ctx.emit(|| refused);
             return;
         };
         ctx.cancel_timer(lost.timer);

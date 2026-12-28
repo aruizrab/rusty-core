@@ -736,23 +736,23 @@ fn a_phone_without_the_key_does_not_get_the_connection() {
     let identity = expecting(&mut bench);
     let wrong_hop = arrive_from(identity, [2; 32], 1);
     let wrong_cell = arrive_from(identity, NEXT_HOP, 2);
-    for wrong in [wrong_hop.clone(), wrong_cell, arrive(identity + 1)] {
+    let refused = || Did::Reported(Event::ArrivalRefused { phone: OTHER_PHONE });
+    let wrongs = [
+        (wrong_hop.clone(), refused()),
+        (wrong_cell, refused()),
+        (arrive(identity + 1), unexpected(OTHER_PHONE)),
+    ];
+    for (wrong, reported) in wrongs {
         assert_eq!(
             bench.phone(OTHER_PHONE, wrong),
-            [
-                Did::ToPhone(OTHER_PHONE, Downlink::Release),
-                unexpected(OTHER_PHONE)
-            ]
+            [Did::ToPhone(OTHER_PHONE, Downlink::Release), reported]
         );
     }
     bench.save_and_load();
     // One that has a connection keeps it.
     bench.phone(OTHER_PHONE, connect());
     bench.amf(downlink_nas(71, 1));
-    assert_eq!(
-        bench.phone(OTHER_PHONE, wrong_hop),
-        [unexpected(OTHER_PHONE)]
-    );
+    assert_eq!(bench.phone(OTHER_PHONE, wrong_hop), [refused()]);
     assert_eq!(bench.gnb().known_phones(), 2);
     // The right one can still come.
     assert_eq!(bench.phone(PHONE, arrive(identity)).len(), 4);
