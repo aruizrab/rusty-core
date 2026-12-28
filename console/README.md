@@ -33,6 +33,10 @@ npm run build     # Write the page to dist/.
   each of these commands except the first and `format`. It is not in the repository.
 - Tests are next to the code, as `*.test.ts`. Node.js runs them as they are, so types must be
   [erasable](https://nodejs.org/api/typescript.html#type-stripping): no `enum`, no `namespace`.
+- `site/tests/console.test.mjs` uses the built console in a browser: on a laptop and a phone, in light and dark, with the
+  mouse, a finger or only the keys. It checks contrast, names for screen readers and 44 px for fingers in what it opens.
+  Whoever adds something that can be dragged tests there that keys do the same. `scripts/check-site.sh` runs it, or, much
+  faster, `SITE=<site> node --test site/tests/console.test.mjs` with a built site whose `console/` is a new build.
 - Text from a run can come from a stranger. Show it only through Preact, which never takes it for HTML. The page also has a
   content security policy in `src/index.html`.
 
