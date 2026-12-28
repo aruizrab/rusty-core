@@ -26,7 +26,7 @@ use steps::{Does, Habit, Members, Pace, Planned};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
-    changes::{Changes, Setting},
+    changes::Changes,
     core::AMF,
     waiting::{self, Missing, Never, Next, Waiters, Waiting},
 };
@@ -1208,18 +1208,16 @@ impl Timeline {
         rest.map(|(_, happens)| happens)
     }
 
-    /// Whether another step changes the same policy at this moment.
+    /// Whether another step changes the same about the policy at this moment.
     fn changes_policy_now(&self, number: u32) -> bool {
-        // A step without a slice is for whole phones.
-        let slice = |number| match self.step(number).map(|step| &step.does) {
-            Some(Does::Set(Setting::Policy(slice, _))) => Some(Some(*slice)),
-            Some(Does::Set(Setting::PhoneRate(_))) => Some(None),
+        let setting = |number| match self.step(number).map(|step| &step.does) {
+            Some(Does::Set(setting)) => setting.of_pcf(),
             _ => None,
         };
-        let own = slice(number);
+        let own = setting(number);
         self.rest_of_now().any(|happens| match happens {
             Happens::Begins(other) | Happens::NextRound(_, other, _) => {
-                own.is_some() && slice(*other) == own
+                own.is_some() && setting(*other) == own
             }
             _ => false,
         })

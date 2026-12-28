@@ -242,6 +242,16 @@ A phone that leaves and one that vanishes differ:
 Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
 it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
 
+If packets [leave earlier](scenarios.md#packets-that-leave-earlier), the PCF reports `TrafficSplit` and `TrafficJoined` with the
+number of data sessions that it tells. The SMF reports them for each data session when it asks the UPF to change. Its
+`SessionModified` says when the UPF has done so. If a data session cannot do it, it reports `TrafficNotSplit`:
+
+| `reason` of `TrafficNotSplit` | Means |
+|---|---|
+| `NotOnTheWay` | The packets of the data session do not pass this UPF |
+| `LeavesThere` | The data session ends at this UPF, so its packets leave there anyway |
+| `UnknownPlace` | The SMF knows no UPF for the place that the PCF named |
+
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.

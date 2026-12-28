@@ -7,22 +7,32 @@ use std::time::Duration;
 
 use rusty_core_amf::SmfChoice;
 use rusty_core_codec::{
+    icmp::{ICMP, ICMP_V6},
     pfcp::{self, NetworkInstance, Timestamp},
     router::address_in,
-    sbi::nudm::{Allowed, DefaultQos, SessionData},
+    sbi::{
+        npcf::{Dnai, SteeringRule},
+        nudm::{Allowed, DefaultQos, SessionData},
+    },
     session::{
         Ambr, Arp, ArpPriority, BitRate, FiveQi, Protected, Protection, SessionType, SscMode,
         TrafficProtection,
     },
+    udp::UDP,
 };
 use rusty_core_node::NodeId;
-use rusty_core_scenario::{self as scenario, IpSessionType, IpVersion, Name, UserTraffic};
+use rusty_core_scenario::{
+    self as scenario, IpSessionType, IpVersion, Name, Protocol, TrafficSplit, UserTraffic,
+};
 use rusty_core_smf::{self as smf, AddressRange, Anchor, DataNetwork, Smf, UpfChoice, Waypoint};
 use rusty_core_types::{Dnn, GnbId, SmallMap, Snssai};
 use rusty_core_ue::Host;
 use rusty_core_upf::{self as upf, Gnbs};
 
 use crate::core::{INTERNET as INTERNET_NODE, UDM, UPF, UPF_NAME};
+
+/// The number of TCP in an IP header (IETF RFC 9293).
+const TCP: u8 = 6;
 
 /// The name of the data network, for people and in signaling.
 pub(crate) const INTERNET: &str = "internet";
@@ -353,11 +363,14 @@ pub(crate) fn smf(
         };
         (upf.node, waypoint)
     });
+    // Each place has the name of its UPF.
+    let places = anchors.iter().map(|upf| (Dnai(upf.name.clone()), upf.node));
     Smf::new(smf::Config {
         name: pfcp::NodeId::Ipv4(address),
         address,
         upfs: upfs.iter().map(|upf| upf.node).collect(),
         waypoints: waypoints.collect(),
+        places: places.collect(),
         udm: UDM,
         pcf,
         networks: networks.collect(),
@@ -365,6 +378,36 @@ pub(crate) fn smf(
         epoch,
     })
     .expect("each slice and UPF has addresses of its own")
+}
+
+/// Which packets to this host a step has leave elsewhere, and where, for the PCF.
+pub(crate) fn steering_rule(split: &TrafficSplit, server: Host) -> SteeringRule {
+    let addresses: Vec<IpAddr> = match server {
+        Host::One(address) => vec![address],
+        Host::Either { ipv4, ipv6 } => vec![ipv4.into(), ipv6.into()],
+    };
+    let ports = split.ports.map(|(first, last)| {
+        if first == last {
+            format!(" {first}")
+        } else {
+            format!(" {first}-{last}")
+        }
+    });
+    let ports = ports.unwrap_or_default();
+    let flow = |address: IpAddr| {
+        let protocol = match split.protocol {
+            None => "ip".to_owned(),
+            Some(Protocol::Icmp) if address.is_ipv6() => ICMP_V6.to_string(),
+            Some(Protocol::Icmp) => ICMP.to_string(),
+            Some(Protocol::Tcp) => TCP.to_string(),
+            Some(Protocol::Udp) => UDP.to_string(),
+        };
+        format!("permit out {protocol} from {address}{ports} to assigned")
+    };
+    SteeringRule {
+        flows: addresses.into_iter().map(flow).collect(),
+        place: Dnai(split.through.to_string()),
+    }
 }
 
 /// One of so many ranges of addresses for phones, all different. They are in 10.0.0.0/9, without

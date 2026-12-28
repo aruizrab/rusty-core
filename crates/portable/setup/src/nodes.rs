@@ -201,7 +201,9 @@ impl HideKeys for Message {
                     uplink: _,
                     downlink: _,
                 })
-                | pcf::Command::EndLimit,
+                | pcf::Command::EndLimit
+                | pcf::Command::Split { slice: _, rule: _ }
+                | pcf::Command::Join { slice: _ },
             )
             | Self::GnbCommand(
                 gnb::Command::AddNeighbor {

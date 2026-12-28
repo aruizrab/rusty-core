@@ -9,6 +9,7 @@ mod protection;
 mod relay;
 mod release;
 mod router;
+mod split;
 mod suspend;
 mod updates;
 mod usage;
@@ -49,6 +50,7 @@ use modification::{Notice, Policy};
 use relay::Relay;
 use release::Release;
 use router::Router;
+use split::Splits;
 use usage::Counting;
 
 /// All data sessions of an SMF, and what they need.
@@ -68,6 +70,8 @@ pub(crate) struct DataSessions {
     calls: BTreeMap<RequestId, SmContextRef>,
     /// What sessions use, if the PCF wants to know.
     counting: Counting,
+    /// The packets that leave elsewhere, for sessions that have some.
+    splits: Splits,
     /// Names the next context or request.
     next_id: u64,
 }
@@ -251,6 +255,11 @@ impl Stage {
                 | Self::Suspended
                 | Self::Activating
         )
+    }
+
+    /// Whether nobody has to answer before the session can go on.
+    const fn is_settled(&self) -> bool {
+        matches!(self, Self::Active | Self::Suspended)
     }
 
     /// Whether a gNB may have the session.
@@ -603,6 +612,7 @@ impl Smf {
             if let Some(old) = core::mem::replace(&mut session.timer, timer) {
                 ctx.cancel_timer(old);
             }
+            self.change_split(id, ctx);
         }
     }
 
@@ -772,6 +782,7 @@ impl Smf {
             let request = |id| nudm::Message::DeregisterSmf(Request { id, operation }).into();
             self.tell(self.config.udm, request, ctx);
         }
+        self.data_sessions.splits.remove(&id);
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
             self.delete_policy(policy.reference, None, ctx);

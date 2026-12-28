@@ -105,6 +105,15 @@
 //!                                          │<─ next threshold ─│         │
 //! ```
 //!
+//! The PCF can also have some packets leave the network at a UPF that the session passes, instead of the
+//! one at its end (TS 23.501 §5.6.4.2). Only that UPF gets new rules. What goes this way is not counted.
+//!
+//! ```text
+//!                                         SMF            PCF            UPF on the way
+//!                                          │<─ UpdateNotify│              │ which packets, and where
+//!                                          │── Session Modification ─────>│
+//! ```
+//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.
@@ -167,7 +176,7 @@ use rusty_core_codec::{
         self, Body, Seid, Timestamp,
         delivery::{Arrival, Datagram, Delivery, Failure, ReplyTo},
     },
-    sbi::{Peers, RecoveryTime},
+    sbi::{Peers, RecoveryTime, npcf::Dnai},
 };
 use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{Dnn, Snssai};
@@ -176,8 +185,8 @@ use serde::{Deserialize, Serialize};
 use association::Association;
 use data_sessions::DataSessions;
 pub use interface::{
-    ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
-    Timer,
+    ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, NotSplit,
+    Operation, Timer,
 };
 pub use policy::{Anchor, DataNetwork, NoUpf, SharedAddresses, UpfChoice, UpfReason};
 pub use pool::{AddressRange, InvalidRange};
@@ -196,6 +205,9 @@ pub struct Config {
     /// The UPFs that pass packets to other UPFs, all of them among [`Config::upfs`]. Two that
     /// reach each other name each other.
     pub waypoints: BTreeMap<NodeId, Waypoint>,
+    /// What the PCF calls the places where UPFs reach a data network. Packets that it wants to leave
+    /// there do so if their session passes that UPF.
+    pub places: BTreeMap<Dnai, NodeId>,
     /// Knows what phones may do.
     pub udm: NodeId,
     /// Decides what sessions may do. Without one, that is what the subscription says.

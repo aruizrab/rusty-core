@@ -1,7 +1,7 @@
 //! What the UPF, the gNB and the phone are told about a session. It has one flow, for all
 //! packets.
 
-use alloc::{format, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 
 use rusty_core_codec::{
     icmp::ICMP_V6,
@@ -39,11 +39,14 @@ const FLOW: Qfi = match Qfi::new(1) {
 /// Precedence of the rule for the phone. The default rule must have the highest value if it
 /// matches all packets (TS 24.501 §6.2.5.1.1.2).
 const RULE_PRECEDENCE: u8 = 255;
-/// Precedence of the detection rules in the UPF. Each direction has only one for all packets, so any
-/// value does.
+/// Precedence of the detection rules in the UPF. Each direction has only one for all packets, and the
+/// others come before it.
 const PDR_PRECEDENCE: u32 = 255;
 /// What a phone asks routers comes before that.
 const QUESTIONS_PRECEDENCE: u32 = 1;
+
+/// So do packets that take a short way.
+const SPLIT_PRECEDENCE: u32 = 100;
 
 /// Packets from the phone.
 const UPLINK: (PdrId, FarId) = (PdrId(1), FarId(1));
@@ -55,6 +58,10 @@ const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
 const QUESTIONS: (PdrId, FarId) = (PdrId(4), FarId(4));
 /// The answers of the SMF, which go where all packets to the phone go.
 const ANSWERS: (PdrId, FarId) = (PdrId(5), DOWNLINK.1);
+/// Packets from the phone that leave the network here, although the session goes on to another UPF.
+const SHORT_UPLINK: (PdrId, FarId) = (PdrId(6), FarId(6));
+/// The answers to them.
+const SHORT_DOWNLINK: (PdrId, FarId) = (PdrId(7), DOWNLINK.1);
 const LIMITS: QerId = QerId(1);
 
 /// The interface identifier of every phone. Each has a prefix of its own, so no two are on the same
@@ -72,7 +79,7 @@ pub(crate) fn user_plane(
     questions: Tunnel,
     threshold: Option<u64>,
 ) -> NewSession {
-    let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
+    let data_network = data_network(dnn);
     let phone = |direction| {
         vec![PhoneTraffic {
             direction,
@@ -145,6 +152,10 @@ pub(crate) fn user_plane(
     rules
 }
 
+fn data_network(dnn: &Dnn) -> NetworkInstance {
+    NetworkInstance(dnn.as_str().as_bytes().to_vec())
+}
+
 fn pdr(
     (id, far): (PdrId, FarId),
     detection: Pdi,
@@ -207,8 +218,12 @@ fn of_router(from_phone: &Pdi, questions: Tunnel) -> ([CreatePdr; 2], CreateFar)
 /// Matches `ICMPv6` of the phone to all routers. A filter describes packets to the phone, so the two
 /// ends are swapped (TS 29.244 §5.2.1A.2A).
 fn to_all_routers() -> SdfFilter {
+    filter(format!("permit out {ICMP_V6} from {ALL_ROUTERS} to any"))
+}
+
+const fn filter(description: String) -> SdfFilter {
     SdfFilter {
-        flow_description: Some(format!("permit out {ICMP_V6} from {ALL_ROUTERS} to any")),
+        flow_description: Some(description),
         traffic_class: None,
         security_parameter_index: None,
         flow_label: None,
@@ -356,7 +371,7 @@ pub(crate) fn gnb_tunnel(
 }
 
 /// What the UPF has to do in another way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PlaneChange {
     /// Send packets for the phone to the gNB, or to the next UPF on the way there. If the second
     /// value is true, tell the gNB before that one that nothing more comes there (TS 23.501
@@ -377,6 +392,10 @@ pub(crate) enum PlaneChange {
         /// Whether the UPF has no rule for this.
         is_new: bool,
     },
+    /// Let some packets leave the network.
+    Split(Box<ShortWay>),
+    /// Send all packets of the phone on again. What comes back from the data network still gets to it.
+    EndSplit,
 }
 
 impl From<PlaneChange> for SessionModificationRequest {
@@ -391,6 +410,12 @@ impl From<PlaneChange> for SessionModificationRequest {
         };
         let keep = || far(ApplyAction::BUFF | ApplyAction::NOCP, None);
         match change {
+            PlaneChange::Split(way) => (*way).into(),
+            PlaneChange::EndSplit => Self {
+                remove_pdrs: vec![RemovePdr { id: SHORT_UPLINK.0 }],
+                remove_fars: vec![RemoveFar { id: SHORT_UPLINK.1 }],
+                ..Self::default()
+            },
             PlaneChange::Towards(gnb, ends_old) => Self {
                 update_fars: far(
                     ApplyAction::FORW,
@@ -442,7 +467,9 @@ impl From<PlaneChange> for SessionModificationRequest {
                 is_new: true,
             } => Self {
                 create_urrs: vec![count_until(octets)],
-                update_pdrs: [UPLINK, DOWNLINK].map(|(id, _)| counted(id)).into(),
+                update_pdrs: [UPLINK, DOWNLINK]
+                    .map(|(id, _)| with_rules(id, vec![MEASURE], Vec::new()))
+                    .into(),
                 ..Self::default()
             },
             PlaneChange::Count {
@@ -464,6 +491,110 @@ impl From<PlaneChange> for SessionModificationRequest {
                 }],
                 ..Self::default()
             },
+        }
+    }
+}
+
+/// How a UPF between a gNB and another UPF lets some packets leave the network.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ShortWay {
+    /// Where the packets of the phone arrive.
+    uplink: Tunnel,
+    phone: Addresses,
+    network: NetworkInstance,
+    /// Which packets, as descriptions of those to the phone.
+    flows: Vec<String>,
+    /// What the session may use, unless the UPF has rules for answers from an earlier split.
+    limits: Option<Ambr>,
+}
+
+impl ShortWay {
+    /// `None` if the UPF cannot use the tunnel.
+    pub(crate) fn new(
+        uplink: ngap::Tunnel,
+        phone: Addresses,
+        dnn: &Dnn,
+        flows: Vec<String>,
+        limits: Option<Ambr>,
+    ) -> Option<Self> {
+        Some(Self {
+            uplink: gnb_tunnel(uplink, [FLOW])?,
+            phone,
+            network: data_network(dnn),
+            flows,
+            limits,
+        })
+    }
+
+    /// Whether the UPF has no rules yet for answers.
+    pub(crate) const fn is_first(&self) -> bool {
+        self.limits.is_some()
+    }
+}
+
+/// The UPF limits the whole session then, also what it passes on (TS 23.501 §5.7.1.8).
+impl From<ShortWay> for SessionModificationRequest {
+    fn from(way: ShortWay) -> Self {
+        let ShortWay {
+            uplink,
+            phone,
+            network,
+            flows,
+            limits: ambr,
+        } = way;
+        let of_phone = |direction| {
+            vec![PhoneTraffic {
+                direction,
+                address: PhoneAddress::Given(phone),
+            }]
+        };
+        let from_phone = Pdi {
+            source: SourceInterface::Access,
+            tunnel: Some(LocalTunnel::Given(uplink)),
+            network: None,
+            phone: of_phone(Direction::Source),
+            filters: flows.into_iter().map(filter).collect(),
+            application: None,
+            flows: vec![FLOW],
+        };
+        let leaving = CreatePdr {
+            precedence: SPLIT_PRECEDENCE,
+            ..pdr(
+                SHORT_UPLINK,
+                from_phone,
+                Some(OuterHeaderRemoval::GtpUdpIpv4),
+            )
+        };
+        let to_phone = Pdi {
+            source: SourceInterface::Core,
+            tunnel: None,
+            network: Some(network.clone()),
+            phone: of_phone(Direction::Destination),
+            filters: Vec::new(),
+            application: None,
+            flows: Vec::new(),
+        };
+        let coming = ambr.map(|_| pdr(SHORT_DOWNLINK, to_phone, None));
+        let passed_on = ambr.map(|_| [UPLINK, DOWNLINK]);
+        let passed_on = passed_on.into_iter().flatten();
+        Self {
+            create_pdrs: [leaving].into_iter().chain(coming).collect(),
+            create_fars: vec![CreateFar {
+                id: SHORT_UPLINK.1,
+                action: ApplyAction::FORW,
+                forwarding: Some(ForwardingParameters {
+                    destination: DestinationInterface::Core,
+                    network: Some(network),
+                    outer_header: None,
+                    transport_level_marking: None,
+                }),
+                bar: None,
+            }],
+            create_qers: ambr.map(limits).into_iter().collect(),
+            update_pdrs: passed_on
+                .map(|(id, _)| with_rules(id, Vec::new(), vec![LIMITS]))
+                .collect(),
+            ..Self::default()
         }
     }
 }
@@ -496,16 +627,16 @@ fn count_until(octets: u64) -> CreateUrr {
     }
 }
 
-/// Has the UPF count what fits this detection rule.
-fn counted(id: PdrId) -> UpdatePdr {
+/// Has the UPF apply these rules too to what fits this detection rule.
+fn with_rules(id: PdrId, urrs: Vec<UrrId>, qers: Vec<QerId>) -> UpdatePdr {
     UpdatePdr {
         id,
         outer_header_removal: None,
         precedence: None,
         detection: None,
         far: None,
-        urrs: vec![MEASURE],
-        qers: Vec::new(),
+        urrs,
+        qers,
         activate: Vec::new(),
         deactivate: Vec::new(),
     }

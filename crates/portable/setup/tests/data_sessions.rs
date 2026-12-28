@@ -154,6 +154,7 @@ impl Network {
             address: original.addresses[&SMF],
             upfs: [UPF].into(),
             waypoints: BTreeMap::new(),
+            places: BTreeMap::new(),
             udm,
             pcf: None,
             networks: BTreeMap::from([(

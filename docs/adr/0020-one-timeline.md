@@ -104,7 +104,7 @@ three.
 | gNBs | `switch_on`, `switch_off` ([#669](https://github.com/aruizrab/rusty-core/issues/669)), `fail`, `restart`, `disconnect` ([#670](https://github.com/aruizrab/rusty-core/issues/670)), `weaken` with `by` in dB ([#671](https://github.com/aruizrab/rusty-core/issues/671)) |
 | Core functions, `internet` | `restart`, `fail`, `switch_on` ([#672](https://github.com/aruizrab/rusty-core/issues/672)). `internet` also `answer_late` with `by` ([#720](https://github.com/aruizrab/rusty-core/issues/720)) |
 | Links | `drop`, `delay`, `change`, `duplicate`, with `chance`, `skip`, `count` and `by` as today |
-| Settings, by the function that has them | `nssf`: `withdraw_slice`. `pcf`: `change_policy`, also for single [`phones`](0023-contracts.md#changes-during-a-run). More with [#184](https://github.com/aruizrab/rusty-core/issues/184) |
+| Settings, by the function that has them | `nssf`: `withdraw_slice`. `pcf`: `change_policy`, also for single [`phones`](0023-contracts.md#changes-during-a-run), and `split_traffic`. More with [#184](https://github.com/aruizrab/rusty-core/issues/184) |
 | Groups of phones or gNBs | `keep_online`, see [below](#averages) |
 | Another step | `undo`, with its name in `step` and without `who` |
 
@@ -113,7 +113,7 @@ three.
   now without the step, which can differ from what they were before. If another step has changed the same thing
   meanwhile, that one counts, and nothing is undone. Without `for`, what the step did stays. The key is for `vanish`,
   `change_traffic`, `switch_on`, `switch_off`, `fail`, `answer_late`, `disconnect`, `weaken`, the words
-  for links, `withdraw_slice`, `change_policy`, `change_contract` and `keep_online`.
+  for links, `withdraw_slice`, `change_policy`, `split_traffic`, `change_contract` and `keep_online`.
 - **`restart` and `disconnect` are over at once**, as today: a node that restarts is back at the same moment, and a
   gNB that loses its link sets it up again by itself. With `for`, `disconnect` keeps the link away for that time.
   `fail` is the word for a node that stays away.

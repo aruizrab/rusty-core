@@ -439,7 +439,7 @@ fn refuses_a_ping_to_a_server_without_a_way() {
         (
             "who: ann, do: register, server: cache",
             "cache",
-            "`server` only belongs to `ping`, and to groups",
+            "`server` only belongs to `ping` and `split_traffic`, and to groups",
         ),
         (
             "who: [ann, bob], do: ping, server: cache",

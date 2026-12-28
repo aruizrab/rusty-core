@@ -206,6 +206,17 @@ pub enum Loss {
     Failed(Failure),
 }
 
+/// Why no packets of a session leave the network where the PCF wants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum NotSplit {
+    /// The session does not pass the UPF there.
+    NotOnTheWay,
+    /// All of its packets leave there already.
+    LeavesThere,
+    /// The SMF does not know the place.
+    UnknownPlace,
+}
+
 /// Why the packets that a phone left behind in a handover do not follow it through the UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum NotForwarded {
@@ -302,6 +313,32 @@ pub enum Event {
         uplink: u64,
         /// Octets to the phone.
         downlink: u64,
+    },
+    /// Some packets of a data session should leave the network at this UPF on their way from now on, as
+    /// the PCF wants. [`Event::SessionModified`] says when the UPF does it.
+    TrafficSplit {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The UPF.
+        upf: NodeId,
+    },
+    /// All packets of a data session should take the same way again.
+    TrafficJoined {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+    },
+    /// The PCF wants some packets of a data session to leave elsewhere, but they do not.
+    TrafficNotSplit {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: NotSplit,
     },
     /// A phone does not get a data session.
     DataSessionRefused {

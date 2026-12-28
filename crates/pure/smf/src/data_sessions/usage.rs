@@ -180,7 +180,11 @@ impl Smf {
         let Some(pcf) = self.config.pcf else {
             return;
         };
-        let operation = UpdateSmPolicy { policy, used };
+        let operation = UpdateSmPolicy {
+            policy,
+            used: Some(used),
+            failed: None,
+        };
         let request = |id| npcf::Message::UpdateSmPolicy(Request { id, operation }).into();
         let id = self.tell(pcf, request, ctx);
         let counting = &mut self.data_sessions.counting;

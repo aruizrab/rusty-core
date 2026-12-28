@@ -112,6 +112,11 @@
           "const": "change_policy",
           "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
+        },
+        {
+          "const": "split_traffic",
+          "description": "The PCF lets the packets of a slice to a `server` leave the network at the UPF in `through`, if\nthey pass it, and not where the data session ends.",
+          "type": "string"
         }
       ]
     },
@@ -1028,6 +1033,11 @@
       },
       "type": "object"
     },
+    "Ports": {
+      "description": "A port such as \"443\", or all from one to another such as \"1000-1999\".",
+      "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?$",
+      "type": "string"
+    },
     "Position": {
       "additionalProperties": false,
       "description": "A place on the ground, in whole meters from an origin of your choice.",
@@ -1069,6 +1079,26 @@
         {
           "const": "not_needed",
           "description": "No gNB does it.",
+          "type": "string"
+        }
+      ]
+    },
+    "Protocol": {
+      "description": "What a packet carries.",
+      "oneOf": [
+        {
+          "const": "icmp",
+          "description": "Pings and errors, in both versions of IP.",
+          "type": "string"
+        },
+        {
+          "const": "tcp",
+          "description": "TCP.",
+          "type": "string"
+        },
+        {
+          "const": "udp",
+          "description": "UDP, which test traffic uses.",
           "type": "string"
         }
       ]
@@ -1332,6 +1362,14 @@
           "$ref": "#/$defs/PhoneRate",
           "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
         },
+        "ports": {
+          "$ref": "#/$defs/Ports",
+          "description": "`split_traffic` is only about packets to these ports of the server, if the `protocol` is `tcp`\nor `udp`. About all if absent."
+        },
+        "protocol": {
+          "$ref": "#/$defs/Protocol",
+          "description": "`split_traffic` is only about packets of this protocol. About all if absent."
+        },
         "server": {
           "$ref": "#/$defs/Name",
           "default": "internet",
@@ -1358,7 +1396,7 @@
         },
         "slice": {
           "$ref": "#/$defs/SliceText",
-          "description": "The slice of `withdraw_slice` or `change_policy`, one of the network."
+          "description": "The slice of `withdraw_slice`, `change_policy` or `split_traffic`, one of the network."
         },
         "stages": {
           "description": "They do it in these parts, one after the other. Each one says how many have done it by\nthen.",
@@ -1367,6 +1405,10 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "through": {
+          "$ref": "#/$defs/Name",
+          "description": "The UPF at which `split_traffic` lets packets leave the network. It has to be connected to\nother UPFs and reach the `server`."
         },
         "times": {
           "description": "How many rounds there are. Until the end of the run if absent.",
