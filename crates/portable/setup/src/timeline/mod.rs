@@ -79,6 +79,9 @@ pub enum StepEvent {
         stage: u32,
         /// How many do it in this stage, without those before.
         members: usize,
+        /// How long after the stage before it began, in nanoseconds, if the seed drew it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait_ns: Option<u64>,
     },
     /// It is undone. What happens because of that has this event as its cause.
     Undone(StepName),
@@ -629,6 +632,7 @@ impl Timeline {
         let own = step.stages.get(place.checked_sub(1)?)?;
         let times = own.pace.times(&nodes, now, 1, step.dice(self.seed));
         let name = step.name.clone();
+        let wait_ns = own.is_drawn.then(|| nanoseconds(own.wait));
         let next = step.stages.get(place).map(|next| now.after(next.wait));
         if let Some(next) = next.filter(|next| *next < self.stop) {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
@@ -651,6 +655,7 @@ impl Timeline {
                     step: name,
                     stage,
                     members,
+                    wait_ns,
                 }
             },
         ))

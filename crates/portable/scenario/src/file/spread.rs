@@ -6,11 +6,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
-use super::start::Window;
+use super::start::{SpanFile, Window};
 use super::timeline::{For, StepFile, place, time};
 use super::who::{check_count, check_share};
 use super::{File, Percent, Problems, Time, present, without_default};
-use crate::{Part, Repeat, Spread, Stage};
+use crate::{Part, Repeat, Span, Spread, Stage};
 
 /// One of the parts in which a step happens. It has either `share` or `count`.
 #[derive(Deserialize, JsonSchema)]
@@ -26,10 +26,10 @@ pub(super) struct StageFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u32", range(min = 1), transform = without_default)]
     count: Option<Spanned<u32>>,
-    /// How long after the stage before it begins. The first one has none.
+    /// How long after the stage before it begins, which can be a range. The first one has none.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Time", transform = without_default)]
-    wait: Option<Spanned<Time>>,
+    #[schemars(with = "SpanFile", transform = without_default)]
+    wait: Option<Spanned<SpanFile>>,
     /// Those of this stage do it one after the other, with this time in between.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Time", transform = without_default)]
@@ -74,8 +74,9 @@ impl StageFile {
         spread(self.gap.as_ref(), self.over.as_ref())
     }
 
-    fn wait(&self) -> Duration {
-        time(self.wait.as_ref()).unwrap_or_default()
+    fn wait(&self) -> Span {
+        let wait = self.wait.as_ref();
+        wait.map_or_else(Span::default, |wait| wait.value.span())
     }
 
     fn until(&self) -> Option<Part> {
@@ -114,7 +115,7 @@ impl StepFile {
         let Some(stages) = &self.stages else {
             return longest(self.spread(), most);
         };
-        let waits = stages.value.iter().map(StageFile::wait);
+        let waits = stages.value.iter().map(|stage| stage.wait().longest());
         let waits = waits.fold(Duration::ZERO, Duration::saturating_add);
         let last = stages.value.last().map(StageFile::spread);
         let numbers = stages.value.iter().rev().map(|stage| match stage.until() {
@@ -144,6 +145,15 @@ impl StepFile {
             Spread::Over(time) => time.saturating_sub(last.longest(1)),
             Spread::Together | Spread::Gap(_) => Duration::ZERO,
         }
+    }
+
+    /// How much shorter than [`length`](Self::length) it can be, because the seed decides how long
+    /// stages wait.
+    pub(super) fn slack(&self) -> Duration {
+        let stages = self.stages.as_ref().map(|stages| stages.value.iter());
+        let waits = stages.into_iter().flatten().map(StageFile::wait);
+        let slack = waits.map(|wait| wait.longest().saturating_sub(wait.from));
+        slack.fold(Duration::ZERO, Duration::saturating_add)
     }
 
     /// Whether everybody who is chosen does it.
@@ -199,12 +209,15 @@ impl StepFile {
         let mut size = None;
         for stage in &stages.value {
             check_exclusive(stage.gap.as_ref(), stage.over.as_ref(), problems);
-            for (key, found) in [
-                ("gap", &stage.gap),
-                ("over", &stage.over),
-                ("wait", &stage.wait),
-            ] {
+            for (key, found) in [("gap", &stage.gap), ("over", &stage.over)] {
                 check_more_than_zero(key, found.as_ref(), problems);
+            }
+            SpanFile::check(stage.wait.as_ref(), problems);
+            if let Some(wait) = &stage.wait
+                && wait.value.span().from.is_zero()
+            {
+                let message = "`wait` has to be more than zero".to_owned();
+                problems.add(wait.referenced, message);
             }
             check_share(stage.share.as_ref(), most, problems);
             check_count(stage.count.as_ref(), most, problems);
@@ -233,9 +246,8 @@ impl StepFile {
                 }
                 (Some(before), Some(wait)) => {
                     let is_over = longest(before.spread(), size);
-                    if is_over.is_some_and(|is_over| is_over >= wait.value.0)
-                        && !wait.value.0.is_zero()
-                    {
+                    let shortest = wait.value.span().from;
+                    if is_over.is_some_and(|is_over| is_over >= shortest) && !shortest.is_zero() {
                         let message = "the stage before is not over by then";
                         problems.add(wait.referenced, message.to_owned());
                     }
@@ -329,7 +341,7 @@ impl File {
             // This has been reported already.
             return;
         }
-        let stops = if window.is_certain() {
+        let stops = if window.is_certain() && step.slack().is_zero() {
             "the run stops before"
         } else {
             "the run can stop before"

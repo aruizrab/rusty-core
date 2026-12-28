@@ -461,7 +461,7 @@ timeline:
 | Key of a stage | Says |
 |---|---|
 | `share` or `count` | How many have done it after this stage, so it has to be more than in the one before. All stages of a step use the same key. If the last one does not reach everybody, the others never do it |
-| `wait` | How long after the stage before this one begins. Required except for the first. The stage before has to be over by then |
+| `wait` | How long after the stage before this one begins, which can be a range such as `{from: 1min, to: 5min}`. Required except for the first. The stage before has to be over by then |
 | `gap` or `over` | How this stage spreads. If absent, all of it at once |
 
 The last one has to be done before the end of the run.

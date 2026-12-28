@@ -321,7 +321,7 @@ impl File {
             let own = Self::length(step);
             let [shortest, longest] = own.unwrap_or_else(|| {
                 let of_one = step.length(Some(1)).unwrap_or_default();
-                [of_one, of_one]
+                [of_one.saturating_sub(step.slack()), of_one]
             });
             let before_it = before.filter(|_| step.each_after.is_some());
             let rest = before_it.map_or_default(|before| before.rest);
@@ -495,7 +495,7 @@ impl File {
         } else {
             step.length(Some(1))?
         };
-        Some([shortest, longest])
+        Some([shortest.saturating_sub(step.slack()), longest])
     }
 
     /// Reports an event that no node in this file can have.
