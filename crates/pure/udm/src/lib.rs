@@ -39,7 +39,7 @@ use rusty_core_codec::sbi::{
         GetAccessData, GetSessionData, RegisterAmf, RegisterSmf, SessionData,
     },
 };
-use rusty_core_node::{Ctx, Input, Node, NodeId};
+use rusty_core_node::{Ctx, Input, Node, NodeId, Time};
 use rusty_core_types::{
     Dnn, Guami, PduSessionId, Plmn, ServingNetworkName, SmallMap, Snssai, Supi,
 };
@@ -68,7 +68,7 @@ pub struct Udm {
     /// What AMFs and AUSFs told it, because a late copy would undo what came after it. A copy of
     /// a question does no harm: it changes nothing, or only skips a sequence number. What SMFs tell
     /// it is not here yet (issue #690).
-    answered: AnsweredRequests<Message>,
+    answered: AnsweredRequests<Result<(), Error>>,
     /// When these AMFs and SMFs started.
     peers: Peers,
 }
@@ -200,6 +200,23 @@ impl Udm {
     #[must_use]
     pub fn serving_smf(&self, supi: Supi, session: PduSessionId) -> Option<&ServingSmf> {
         self.serving_smfs.get(&supi)?.get(&session)
+    }
+
+    /// Does what a request says, unless it is a copy. Returns the result, also of the first one for
+    /// a copy, and the error if there is a new one to report.
+    fn once(
+        &mut self,
+        from: NodeId,
+        id: RequestId,
+        now: Time,
+        carry_out: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> (Result<(), Error>, Option<Error>) {
+        if let Arrival::Answered(result) = self.answered.receive(from, id, now) {
+            return (result, None);
+        }
+        let result = carry_out(self);
+        self.answered.answer(from, id, result);
+        (result, result.err())
     }
 
     /// Makes a challenge (TS 29.503 §5.4.2.2).
@@ -442,18 +459,6 @@ impl Node for Udm {
             Input::Message { from, message } => (from, message),
             Input::Timer(timer) => match timer {},
         };
-        let once = match &message {
-            Message::ConfirmAuth(request) => Some(request.id),
-            Message::RegisterAmf(request) => Some(request.id),
-            Message::DeregisterAmf(request) => Some(request.id),
-            _ => None,
-        };
-        if let Some(id) = once
-            && let Arrival::Answered(answer) = self.answered.receive(from, id, ctx.now())
-        {
-            ctx.send(from, answer);
-            return;
-        }
         let refused = match message {
             Message::GenerateAuthData(request) => {
                 let result = self.generate_auth_data(&request.operation, ctx);
@@ -463,25 +468,28 @@ impl Node for Udm {
                 refused
             }
             Message::ConfirmAuth(request) => {
-                let result = self.record(&request.operation, ctx);
-                let response = Message::ConfirmAuthResponse(request.respond(result));
-                self.answered.answer(from, request.id, &response);
-                ctx.send(from, response);
-                result.err()
+                let (result, refused) = self.once(from, request.id, ctx.now(), |udm| {
+                    udm.record(&request.operation, ctx)
+                });
+                let response = request.respond(result);
+                ctx.send(from, Message::ConfirmAuthResponse(response));
+                refused
             }
             Message::RegisterAmf(request) => {
-                let result = self.register_amf(from, &request, ctx);
-                let response = Message::RegisterAmfResponse(request.respond(result));
-                self.answered.answer(from, request.id, &response);
-                ctx.send(from, response);
-                result.err()
+                let (result, refused) = self.once(from, request.id, ctx.now(), |udm| {
+                    udm.register_amf(from, &request, ctx)
+                });
+                let response = request.respond(result);
+                ctx.send(from, Message::RegisterAmfResponse(response));
+                refused
             }
             Message::DeregisterAmf(request) => {
-                let result = self.deregister_amf(from, &request, ctx);
-                let response = Message::DeregisterAmfResponse(request.respond(result));
-                self.answered.answer(from, request.id, &response);
-                ctx.send(from, response);
-                result.err()
+                let (result, refused) = self.once(from, request.id, ctx.now(), |udm| {
+                    udm.deregister_amf(from, &request, ctx)
+                });
+                let response = request.respond(result);
+                ctx.send(from, Message::DeregisterAmfResponse(response));
+                refused
             }
             Message::RegisterSmf(request) => {
                 let result = self.register_smf(from, &request.operation, ctx);

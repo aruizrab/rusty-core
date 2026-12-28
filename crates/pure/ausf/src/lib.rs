@@ -48,7 +48,7 @@ use alloc::{
 use core::time::Duration;
 
 use rusty_core_codec::sbi::{
-    AnsweredRequests, Arrival, RecoveryTime, Request, RequestId, SupiOrSuci,
+    AnsweredRequests, Arrival, RecoveryTime, Request, RequestId, Response, SupiOrSuci,
     nausf::{
         self, Answer, AuthCtxId, Authenticate, Authentication, Confirm, Confirmation, ContinueEap,
         EapStep, Method,
@@ -96,7 +96,29 @@ pub struct Ausf {
     /// Authentications that wait for the phone's answer.
     contexts: Contexts,
     /// What AMFs asked, because a copy would replace an authentication or not find it any more.
-    answered: AnsweredRequests<nausf::Message>,
+    answered: AnsweredRequests<Answered>,
+}
+
+/// What an AMF was told, to say it again. It is smaller than a whole message, and there are many.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Answered {
+    Authenticate(Result<Authentication, nausf::Error>),
+    Confirm(Result<Confirmation, nausf::Error>),
+    ContinueEap(Result<EapStep, nausf::Error>),
+}
+
+impl Answered {
+    fn into_message(self, id: RequestId) -> nausf::Message {
+        match self {
+            Self::Authenticate(result) => {
+                nausf::Message::AuthenticateResponse(Response { id, result })
+            }
+            Self::Confirm(result) => nausf::Message::ConfirmResponse(Response { id, result }),
+            Self::ContinueEap(result) => {
+                nausf::Message::ContinueEapResponse(Response { id, result })
+            }
+        }
+    }
 }
 
 /// A request that waits for the UDM.
@@ -167,7 +189,7 @@ impl Ausf {
                 return;
             }
             Arrival::Answered(answer) => {
-                ctx.send(from, answer.into());
+                ctx.send(from, answer.into_message(id).into());
                 return;
             }
         }
@@ -178,8 +200,7 @@ impl Ausf {
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }
-                let response = nausf::Message::ConfirmResponse(request.respond(result));
-                self.answer(from, request.id, response, ctx);
+                self.answer(from, request.id, Answered::Confirm(result), ctx);
             }
             nausf::Message::ContinueEap(request) => {
                 if let Some(result) = self.continue_eap(from, &request, ctx) {
@@ -203,8 +224,7 @@ impl Ausf {
         if let Err(error) = result {
             ctx.emit(|| Event::Refused(error));
         }
-        let response = nausf::Message::AuthenticateResponse(request.respond(result));
-        self.answer(amf, request.id, response, ctx);
+        self.answer(amf, request.id, Answered::Authenticate(result), ctx);
     }
 
     fn respond_to_eap(
@@ -217,19 +237,12 @@ impl Ausf {
         if let Err(error) = result {
             ctx.emit(|| Event::Refused(error));
         }
-        let response = nausf::Message::ContinueEapResponse(request.respond(result));
-        self.answer(amf, request.id, response, ctx);
+        self.answer(amf, request.id, Answered::ContinueEap(result), ctx);
     }
 
-    fn answer(
-        &mut self,
-        amf: NodeId,
-        id: RequestId,
-        response: nausf::Message,
-        ctx: &mut Ctx<'_, Self>,
-    ) {
-        self.answered.answer(amf, id, &response);
-        ctx.send(amf, response.into());
+    fn answer(&mut self, amf: NodeId, id: RequestId, answer: Answered, ctx: &mut Ctx<'_, Self>) {
+        self.answered.answer(amf, id, answer.clone());
+        ctx.send(amf, answer.into_message(id).into());
     }
 
     fn receive_nudm(&mut self, from: NodeId, message: nudm::Message, ctx: &mut Ctx<'_, Self>) {

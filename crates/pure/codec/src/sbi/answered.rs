@@ -25,28 +25,28 @@ const MAX_REQUESTS: usize = 16_384;
 ///
 /// Its size has no fixed limit, but grows only with what arrives in ten seconds.
 ///
-/// `M` is the type of the answers. An operation that changes nothing, or that does no harm if it
+/// `A` is what is remembered of an answer. An operation that changes nothing, or that does no harm if it
 /// is done again, does not need this.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnsweredRequests<M> {
+pub struct AnsweredRequests<A> {
     /// The answer to each one, or `None` until there is one.
-    by_sender: BTreeMap<NodeId, BTreeMap<RequestId, Option<M>>>,
+    by_sender: BTreeMap<NodeId, BTreeMap<RequestId, Option<A>>>,
     /// When each one arrived, the oldest first.
     arrivals: VecDeque<(Time, NodeId, RequestId)>,
 }
 
 /// What a request is to the function that receives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Arrival<M> {
+pub enum Arrival<A> {
     /// It has to be carried out.
     New,
     /// It is a copy of one that has no answer yet, which will do for both.
     Open,
     /// It is a copy of one with this answer, which may have been lost.
-    Answered(M),
+    Answered(A),
 }
 
-impl<M> Default for AnsweredRequests<M> {
+impl<A> Default for AnsweredRequests<A> {
     fn default() -> Self {
         Self {
             by_sender: BTreeMap::new(),
@@ -55,9 +55,9 @@ impl<M> Default for AnsweredRequests<M> {
     }
 }
 
-impl<M: Clone> AnsweredRequests<M> {
+impl<A: Clone> AnsweredRequests<A> {
     /// Looks whether a request is a copy, and remembers it if not.
-    pub fn receive(&mut self, from: NodeId, id: RequestId, now: Time) -> Arrival<M> {
+    pub fn receive(&mut self, from: NodeId, id: RequestId, now: Time) -> Arrival<A> {
         self.forget_old(now);
         let known = self.by_sender.get(&from).and_then(|known| known.get(&id));
         if let Some(answer) = known {
@@ -69,10 +69,10 @@ impl<M: Clone> AnsweredRequests<M> {
     }
 
     /// Remembers the answer to a request, for its copies.
-    pub fn answer(&mut self, to: NodeId, id: RequestId, answer: &M) {
+    pub fn answer(&mut self, to: NodeId, id: RequestId, answer: A) {
         let of_sender = self.by_sender.get_mut(&to);
         if let Some(remembered) = of_sender.and_then(|known| known.get_mut(&id)) {
-            *remembered = Some(answer.clone());
+            *remembered = Some(answer);
         }
     }
 
@@ -117,7 +117,7 @@ mod tests {
         let mut requests = AnsweredRequests::default();
         assert_eq!(requests.receive(AMF, ID, at(0)), Arrival::New);
         assert_eq!(requests.receive(AMF, ID, at(1)), Arrival::Open);
-        requests.answer(AMF, ID, &"yes");
+        requests.answer(AMF, ID, "yes");
         let answered = Arrival::Answered("yes");
         assert_eq!(requests.receive(AMF, ID, at(59)), answered);
         assert_eq!(requests.receive(AMF, ID, at(59)), answered);
