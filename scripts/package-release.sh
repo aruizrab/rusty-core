@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the binary for a target and put what a release has for it in a directory: an
-# archive with the binary, the licenses and the scenarios, and an SBOM.
+# archive with the binary, the licenses, the scenarios and the skill for AI agents, and an SBOM.
 # The target has to run on this machine, because the binary is tried.
 # Needs cargo-about, cargo-cyclonedx and musl-gcc, and rust-std for the target.
 # Usage: scripts/package-release.sh <target> <directory>
@@ -28,6 +28,7 @@ binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "rust
 
 mkdir "$work/$name"
 cp -R "$binary" LICENSE CHANGELOG.md scenarios "$work/$name/"
+scripts/build-skill.sh --release "$work/$name/skills/rusty-core"
 cargo about generate --config .github/release/about.toml --manifest-path "$crate" --locked --fail \
   --target "$target" --output-file "$work/$name/THIRD-PARTY-CRATES.txt" .github/release/notices.hbs
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/$name/RUST-STANDARD-LIBRARY.html"
