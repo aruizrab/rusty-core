@@ -73,7 +73,12 @@ impl Phone {
         }));
         ctx.send(from, Message::Uplink(Uplink::UsesSecond { identity }));
         let code = *arrival_code(&key).as_bytes();
-        ctx.send(gnb, Message::Uplink(Uplink::Arrive { identity, code }));
+        let arrive = Uplink::Arrive {
+            identity,
+            code,
+            stays: true,
+        };
+        ctx.send(gnb, Message::Uplink(arrive));
     }
 
     /// The second gNB has these sessions from now on.

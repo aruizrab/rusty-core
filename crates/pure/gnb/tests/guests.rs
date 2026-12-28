@@ -318,6 +318,55 @@ fn a_gnb_that_cannot_serve_a_phone_says_so() {
     assert_eq!(done, refused(WRONG_STATE));
 }
 
+fn take_at_most(bench: &mut Bench, phones: u32) {
+    let gnb = bench.0.node_mut(GNB).expect("the gNB exists");
+    gnb.set_most_phones(Some(phones));
+}
+
+/// A guest needs a place in the cell as any other phone.
+#[test]
+fn a_full_cell_takes_no_guests() {
+    let mut bench = connected();
+    take_at_most(&mut bench, 0);
+    let done = xn(&mut bench, OTHER_GNB, request(vec![to_add(5)]));
+    let cause = radio(CauseRadioNetwork::NoRadioResourcesAvailable);
+    let refusal = SNodeAdditionRequestReject {
+        first_id: FIRST,
+        second_id: HERE,
+        cause: Some(cause),
+        diagnostics: None,
+    };
+    let gnb = OTHER_GNB;
+    let expected = [
+        Did::Reported(Event::Full),
+        to_first(refusal),
+        Did::Reported(Event::GuestNotTaken { gnb, cause }),
+    ];
+    assert_eq!(done, expected);
+    assert_forgotten(&mut bench);
+}
+
+#[test]
+fn a_guest_fills_the_cell_until_it_leaves() {
+    for is_here in [false, true] {
+        let mut bench = if is_here { serving() } else { expecting() };
+        take_at_most(&mut bench, 2);
+        let connects = |bench: &mut Bench, phone| {
+            let done = bench.phone(phone, connect());
+            matches!(
+                done.last(),
+                Some(Did::Reported(Event::PhoneConnected { .. }))
+            )
+        };
+        let third = NodeId::new(PHONE.group(), 99);
+        assert!(connects(&mut bench, OTHER_PHONE), "{is_here}");
+        assert!(!connects(&mut bench, third), "{is_here}");
+        let done = xn(&mut bench, OTHER_GNB, stop(None));
+        assert_eq!(done.last(), Some(&Did::Reported(Event::Free)), "{is_here}");
+        assert!(connects(&mut bench, third), "{is_here}");
+    }
+}
+
 /// TS 38.423 §8.3.1.4: the first gNB counts on the timer of the second one.
 #[test]
 fn the_gnb_does_not_wait_for_a_phone_for_ever() {

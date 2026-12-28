@@ -84,7 +84,14 @@ fn goes([first, second]: [NodeId; 2], identity: u16, key: &KGnb) -> Log {
     let code = *arrival_code(key).as_bytes();
     let sent = vec![
         (first, Uplink::UsesSecond { identity }),
-        (second, Uplink::Arrive { identity, code }),
+        (
+            second,
+            Uplink::Arrive {
+                identity,
+                code,
+                stays: true,
+            },
+        ),
     ];
     Log(sent, vec![])
 }

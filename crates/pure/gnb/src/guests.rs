@@ -109,6 +109,11 @@ impl Guests {
         self.phones.contains_key(&phone)
     }
 
+    /// How many are here.
+    pub(crate) fn here(&self) -> usize {
+        self.phones.len()
+    }
+
     /// The guest that another gNB talks about. It may not know the number from here yet.
     fn find(
         &mut self,
@@ -231,7 +236,7 @@ impl Gnb {
             refuse(WRONG_STATE, ctx);
             return;
         }
-        if self.handovers.is_full() {
+        if self.handovers.is_full() || !self.finds_room(ctx) {
             let cause = CauseRadioNetwork::NoRadioResourcesAvailable;
             refuse(Cause::RadioNetwork(cause), ctx);
             return;

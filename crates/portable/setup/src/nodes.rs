@@ -809,7 +809,15 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
             packet,
         },
         ue::Uplink::HearsBetter(gnb) => Uplink::HearsBetter(gnb),
-        ue::Uplink::Arrive { identity, code } => Uplink::Arrive { identity, code },
+        ue::Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        } => Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        },
         ue::Uplink::UsesSecond { identity } => Uplink::UsesSecond { identity },
         ue::Uplink::LostSecond { identity } => Uplink::LostSecond { identity },
         ue::Uplink::Listen(identity) => Uplink::Listen(identity),
@@ -832,7 +840,15 @@ fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
             packet,
         },
         Uplink::HearsBetter(gnb) => ue::Uplink::HearsBetter(gnb),
-        Uplink::Arrive { identity, code } => ue::Uplink::Arrive { identity, code },
+        Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        } => ue::Uplink::Arrive {
+            identity,
+            code,
+            stays,
+        },
         Uplink::UsesSecond { identity } => ue::Uplink::UsesSecond { identity },
         Uplink::LostSecond { identity } => ue::Uplink::LostSecond { identity },
         Uplink::Listen(identity) => ue::Uplink::Listen(identity),
