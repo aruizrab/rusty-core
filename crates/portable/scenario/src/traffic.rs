@@ -6,7 +6,7 @@ use rusty_core_codec::load::Burst;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::as_nanos;
+use crate::{Name, as_nanos};
 
 /// A kind of device. Each has traffic of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -24,7 +24,7 @@ pub enum Device {
 }
 
 /// The traffic of a group: each phone sends bursts of packets, and may get some back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct GroupTraffic {
     /// Time from one burst of a phone to its next, on average if the times are random.
@@ -40,6 +40,10 @@ pub struct GroupTraffic {
     /// The chance in percent of each phone to send and get every packet. For the others, one
     /// message stands for each burst.
     pub real_percent: u8,
+    /// The server that they exchange it with: one of [`Network::servers`](crate::Network::servers).
+    /// The one called `internet` if absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<Name>,
 }
 
 /// How regular the bursts of a phone are.
@@ -68,6 +72,7 @@ impl Device {
             uplink,
             downlink: Some(downlink),
             real_percent: 100,
+            server: None,
         }
     }
 }

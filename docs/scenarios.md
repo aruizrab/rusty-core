@@ -64,10 +64,11 @@ session again. A scenario cannot change what the core uses:
 
 | What | Value |
 |---|---|
-| Phones | 10.0.0.1 to 10.127.255.254, a part of it for each slice |
-| gNBs, towards the UPF | From 10.128.0.1 on |
-| SMF and UPF | 172.16.0.1 and 172.16.0.2 |
-| Host that answers pings and traffic | 198.51.100.1 |
+| Phones | 10.0.0.1 to 10.127.255.254, [a part of it](#upfs-and-servers) for each slice and UPF |
+| gNBs, towards the UPFs | From 10.128.0.1 on |
+| SMF | 172.16.0.1 |
+| UPFs | From 172.16.0.2 on, in the order of their names |
+| Hosts that answer pings and traffic | 198.51.100.1 is `internet`, then the [servers](#upfs-and-servers) in the order of their names |
 | Quality of service | 5QI 9, up to 100 Mbit/s to the phone and 50 Mbit/s from it. Nothing limits the rates yet |
 
 With a directory, the run is also [recorded](datasets.md) there.
@@ -122,7 +123,7 @@ that support JSON Schema use it for completion when the file starts with:
 |---|---|
 | `format` | Version of the file format, always 2. For older files, see [Files in format 1](#files-in-format-1) |
 | `seed` | Start of all random streams |
-| `network` | Identity of the network, its slices and how it protects signaling |
+| `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), and how it protects signaling |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
 | `phones` | Simulated phones, by name, and whether the core knows them |
@@ -139,8 +140,9 @@ Every section but `radio` and `groups` is required, and unknown keys are errors,
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone and a group cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `upf`, `internet` or
-`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`.
+phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf` or `pcf` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
 phone may use all slices of the network, at most 16, unless its group has a `slice`. The
@@ -159,6 +161,55 @@ a gNB that exists, and no step may come after the end of the run. After each
 happen, so that they can collide. A phone can open a data session only while it is
 registered. After each `open_session`, the phone and the network can each close the session
 once. The schema cannot express these rules, so use `validate` to be sure.
+
+## UPFs and servers
+
+User plane functions (UPFs) forward the packets of phones between gNBs and the data network. A network has one called
+`upf`, unless the section `network` lists others. It can also have servers besides `internet`, for example one near some
+gNBs. Try [`several-upfs.yaml`](../scenarios/several-upfs.yaml).
+
+```yaml
+network:
+  plmn: 999-70
+  slices: ["1"]
+  upfs:
+    central: {servers: [internet]}
+    edge: {gnbs: [west], servers: [cache, internet], upfs: [central]}
+  servers:
+    cache: {}
+```
+
+| Key of a UPF | Says | If absent |
+|---|---|---|
+| `gnbs` | The gNBs that it reaches (N3) | All |
+| `servers` | The servers that it reaches (N6), among them `internet`, the host in the center that is always there | All |
+| `upfs` | Other UPFs to which it is connected (N9). It is enough if one of the two says so | None |
+
+A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 servers besides `internet`.
+
+- **The core chooses the UPF when a data session opens.** It takes the nearest one, which is the one that reaches the
+  fewest gNBs, among those that reach the gNB of the phone and a server. If several reach the same number, the first
+  name wins. It takes a UPF that the SMF cannot use, for example because it does not answer, only if there is no other.
+  The core does not know which server a phone is going to use, so give a UPF near the phones all that they need.
+- **A phone reaches the servers of its UPF.** The key `server` of a `ping` or of a [group](#groups) names one, and is
+  `internet` if absent, also for a `ping` of a group that exchanges its traffic with another one. `validate` refuses it
+  if no UPF reaches both the gNB and the server, but if the core chooses another UPF than you expect, it drops the
+  packets with the reason `NoRoute`.
+- **A data session keeps its UPF.** A phone is not handed over to a gNB that none of its UPFs reach. It stays at its gNB
+  and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
+  gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
+  connection when it gets there
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+- **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. If the slices times the UPFs are at
+  most 16, that is 524,286 in each slice, and half as many each time that this product doubles. With 256 UPFs, it is
+  32,766 with one slice and 2,046 with 16. More data sessions are refused.
+- **The core does not send packets from one UPF to another yet**
+  ([#736](https://github.com/aruizrab/rusty-core/issues/736)). So `upfs` has no effect so far, and `validate` refuses
+  a gNB that would need it to get to a server.
+
+Phones at different UPFs have addresses from different ranges. [Steps](#steps), captures, tables and
+[measurements](datasets.md#measurements) have the name or the address of each UPF. A UPF that loses its state only takes the
+data sessions of its own phones along.
 
 ## Slices
 
@@ -238,14 +289,14 @@ timeline:
 
 | Key of `change_policy` | Says | If absent |
 |---|---|---|
-| `slice` | The slice whose data sessions change, one of the network | Required |
+| `slice` | The slice whose data sessions change, one of the network | Required, but see `phone_rate` below |
 | `for` | After how long the change ends | It stays |
 | `uplink` | The most that each data session may send, as a number up to 65535 with `kbps`, `Mbps`, `Gbps` or `Tbps`, and at most `4Tbps` | As before |
 | `downlink` | The most that it may receive | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change needs at least one of the last three. The changes of one slice may not overlap, but one can start when another
-ends. Without such a step, data sessions may do the same as without a PCF.
+A change of a slice needs at least one of the last three. The changes of one slice may not overlap, but one can start
+when another ends. Without such a step, data sessions may do the same as without a PCF.
 
 - A data session that opens during a change has it from the start.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
@@ -255,6 +306,22 @@ ends. Without such a step, data sessions may do the same as without a PCF.
   of its slice.
 - **Nothing enforces the rates so far.** Phone, gNB and UPF know them, but let all packets through, and treat them all
   alike.
+
+The AMF also asks the PCF about each phone that registers (TS 29.507): how much all its data sessions may use together.
+That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be less or more:
+
+```yaml
+  slow-phones: {at: 2s, for: 2s, who: pcf, do: change_policy, phone_rate: {uplink: 20Mbps, downlink: 50Mbps}}
+```
+
+`uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
+has no `slice`, and two of them may not overlap. It counts for all phones, and their gNB learns it: with the first data
+session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
+`PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
+gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
+the message. Without a PCF, the limit is always 1 Gbit/s each way. If a fault loses what the PCF tells the AMF, the
+phone keeps what it has until the next limit. If it loses the question of the AMF, the PCF does not know the phone,
+which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 [`policy-changes.yaml`](../scenarios/policy-changes.yaml) shows data sessions that open before and during a change.
 
@@ -287,7 +354,7 @@ What `do` can say depends on `who`:
 |---|---|
 | A phone, such as `phone-1`, a group, or a phone of a group, such as `sensors-7` | [What phones do](#what-phones-do) |
 | A link, such as `{interface: n2, from: amf}` | `drop`, `delay`, `change`, `duplicate`, see [Faults](#faults) |
-| A core function or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
+| A core function, such as a UPF, or a gNB | `restart`, and for a gNB `disconnect`, see [Faults](#faults) |
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
@@ -308,8 +375,8 @@ What `do` can say depends on `who`:
 | `open_session` | asks for a data session |
 | `close_session` | asks to release a data session |
 | `network_close_session` | loses a data session, because the network releases it |
-| `ping` | sends one ping to a host in the data network |
-| `replay`, `flood`, `malformed`, `wrong_keys` | [misbehaves](#misbehaving-phones) |
+| `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
+| `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
 
@@ -318,6 +385,7 @@ A step about a data session has more keys, all optional:
 | `session` | Number of the data session, from 1 to 15 | 1 |
 | `session_type` | What it carries: `ipv4`, `ipv6`, `ipv4v6`, `ethernet` or `unstructured`. Only for `open_session` | `ipv4` |
 | `dnn` | Name of the data network, such as `internet`. Only for `open_session` | The core chooses |
+| `server` | The [server](#upfs-and-servers) that has to answer. Only for `ping` | `internet` |
 
 ```yaml
 timeline:
@@ -427,6 +495,7 @@ A phone can also do what no honest one does. Try
 | `flood` | requests to be registered, each on a new connection, without ever answering |
 | `malformed` | messages with random damage or of random octets, most of them with valid protection (but then never a request to leave), and such packets if it has a data session |
 | `wrong_keys` | messages that make sense, but are protected with keys that the core does not have |
+| `take_over` | claims that it comes from another gNB, to get the connection of a phone that is [handed over](#movement) at this moment. It tries every identity that the gNB can have given such a phone, but does not have its key |
 
 | Key | Says | If absent |
 |---|---|---|
@@ -439,6 +508,11 @@ timeline:
   break: {at: 5s, who: phone-1, do: malformed, every: 20ms, times: 500}
   join-again: {at: 20s, who: phone-1, do: register}
 ```
+
+Without faults, messages take no time, so a phone that is handed over arrives in the same instant in which the gNB
+expects it. For `take_over` to meet it on its way, a fault has to delay it, as in
+[`stolen-handover.yaml`](../scenarios/stolen-handover.yaml). A gNB that refuses a claim to a connection because of the
+key reports `ArrivalRefused`.
 
 A phone can misbehave at any time, also before it registers. It stops early when it has to
 `register`, `deregister` or `switch_off`, or misbehave in another way. If it sent
@@ -529,6 +603,7 @@ timeline:
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
 | `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `server` | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
 
@@ -619,6 +694,9 @@ same gNB again after 1 second at the earliest, and after each further failure wa
 minute. So a phone can stay for up to a minute after the other gNB works again. The wait ends early if a data
 session of the phone is opened or closed.
 
+The new gNB takes the phone only if it proves that it has the right key. Both make that key on their own (TS 33.501
+§6.9.2), so a wrong one from the core makes the handover fail, and the phone connects again.
+
 <a id="xn"></a>
 
 gNBs connect to each other over Xn if a group with `mobility` uses both. To leave some of these connections
@@ -652,7 +730,7 @@ for each phone and measurement, so choose a longer `measure_every` for many phon
 ### Traffic
 
 A phone with `traffic` sends bursts of UDP packets to a host in the data network, through the
-gNB and the UPF. For each burst, the host can send one back. Try
+gNB and its UPF. The key `server` of the group says to [which one](#upfs-and-servers). For each burst, the host can send one back. Try
 [`traffic.yaml`](../scenarios/traffic.yaml).
 
 ```yaml
@@ -721,13 +799,13 @@ The output shows the name of the step with everything that it does. This can go 
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `upf`, `nssf`, `pcf` or a gNB, and for `disconnect` a gNB. If the
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, a UPF or a gNB, and for `disconnect` a gNB. If the
 AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
 
 | Key of `who` | Says | If absent |
 |---|---|---|
 | `interface` | Which messages it strikes: those on the `radio`, `n2`, `n3`, `n4`, `n6` or `xn`, or between the core functions (`sbi`) | Required |
-| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function or `internet` | Any node |
+| `from` | Only messages from this node: a gNB, a phone, also one of a group, a core function, such as a UPF, or a server, such as `internet` | Any node |
 | `to` | Only messages to this node | Any node |
 
 These four also have more keys of their own:
@@ -742,7 +820,8 @@ These four also have more keys of their own:
 
 A few things to know:
 
-- `change` does not work on `sbi`, because these messages have no octets yet.
+- `change` does not work on `sbi`, because these messages have no octets yet. On `radio` it changes only the messages
+  between phones and the core (NAS) and IP packets, not what a phone and a gNB say to each other.
 - A changed message is what the receiver would get if checksums of the network missed the
   change. It can have lasting effects, as on a real network. For example, the AMF can accept a gNB
   under a wrong identity, or refuse it for good.
@@ -757,9 +836,9 @@ A few things to know:
   does not change that, unless they change which messages there are. A message that another
   fault dropped counts, but nothing more happens to it.
 - A restarted function has the configuration and subscribers that it started with.
-  The NSSF also remembers which slices are away. The PCF also remembers the changes and which data sessions are open. Messages that
-  were on their way still reach it, except on an association that is lost. A phone only learns that its gNB restarted when it uses its
-  connection the next time.
+  The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
+  which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
+  phone only learns that its gNB restarted when it uses its connection the next time.
 
 - A step with `fault: false` does the same, but the event tables take it for a part of the plan: nothing gets its label. So
   a link that is always slow, or a restart for maintenance, does not look like something to find. A `withdraw_slice` or

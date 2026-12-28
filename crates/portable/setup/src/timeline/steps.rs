@@ -1,13 +1,13 @@
 //! The steps of a scenario in the form in which a run keeps them.
 
-use std::time::Duration;
+use std::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_node::{NodeId, Time};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PolicyChange, Repeat, Scenario,
-    Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
+    Scenario, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -21,7 +21,6 @@ use crate::{
     Message, SetupError,
     core::{AMF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
-    user_plane::HOST,
 };
 
 /// The data session of the phones in a group.
@@ -92,6 +91,8 @@ pub(crate) enum Order {
 pub(super) struct Habit {
     /// After how long it opens its data session.
     pub(super) wait: Duration,
+    /// The host with which it exchanges traffic.
+    to: Ipv4Addr,
     /// What it sends then, and which share of the phones sends every packet.
     traffic: Option<(ue::Traffic, u8)>,
     /// Until when.
@@ -113,7 +114,9 @@ impl Planned {
         };
         let choice = |who| Choice::new(who, directory, number);
         let (who, does) = match &step.what {
-            What::Phones { who, action } => (choice(who)?, Does::Tell(Order::new(action))),
+            What::Phones { who, action } => {
+                (choice(who)?, Does::Tell(Order::new(action, directory)?))
+            }
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
@@ -147,12 +150,25 @@ impl Planned {
                 let revert = pcf::Command::Revert { slice };
                 (Choice::only(PCF), Does::ChangePolicy(change, revert))
             }
+            What::ChangePhoneRate(PhoneRate {
+                uplink, downlink, ..
+            }) => {
+                let change = pcf::Command::LimitPhones(pcf::Limit {
+                    uplink: *uplink,
+                    downlink: *downlink,
+                });
+                let revert = pcf::Command::EndLimit;
+                (Choice::only(PCF), Does::ChangePolicy(change, revert))
+            }
         };
         let asks = |other: &Step| match &other.what {
             What::Phones { who, .. } | What::Restart(who) | What::Disconnect(who) => {
                 who.step.as_ref() == Some(name) || who.except.as_ref() == Some(name)
             }
-            What::Messages(_) | What::WithdrawSlice(_) | What::ChangePolicy(_) => false,
+            What::Messages(_)
+            | What::WithdrawSlice(_)
+            | What::ChangePolicy(_)
+            | What::ChangePhoneRate(_) => false,
         };
         let stages = step.stages.iter().map(|stage| Stage {
             until: stage.until,
@@ -244,32 +260,35 @@ impl Pace {
 }
 
 impl Order {
-    fn new(action: &Action) -> Self {
-        Self::Phone(match action {
+    fn new(action: &Action, directory: &Directory) -> Result<Self, SetupError> {
+        Ok(Self::Phone(match action {
             Action::Register => Command::Register,
             Action::Deregister => Command::Deregister,
             Action::SwitchOff => Command::SwitchOff,
             Action::OpenSession(open) => open_session(open),
             Action::CloseSession(session) => Command::CloseSession(*session),
-            Action::Ping(session) => {
-                let (session, to) = (*session, HOST);
-                Command::Ping { session, to }
+            Action::Ping(ping) => Command::Ping {
+                session: ping.session,
+                to: directory.host(ping.server.as_ref())?,
+            },
+            Action::NetworkDeregister => return Ok(Self::NetworkDeregister),
+            Action::NetworkCloseSession(session) => {
+                return Ok(Self::NetworkCloseSession(*session));
             }
-            Action::NetworkDeregister => return Self::NetworkDeregister,
-            Action::NetworkCloseSession(session) => return Self::NetworkCloseSession(*session),
             Action::Misbehave(misbehavior) => {
-                return Self::Misbehave {
+                return Ok(Self::Misbehave {
                     how: match misbehavior.how {
                         MisbehaviorKind::Replay => ue::Misbehavior::Replay,
                         MisbehaviorKind::Flood => ue::Misbehavior::Flood,
                         MisbehaviorKind::Malformed => ue::Misbehavior::Malformed,
                         MisbehaviorKind::WrongKeys => ue::Misbehavior::WrongKeys,
+                        MisbehaviorKind::TakeOver => ue::Misbehavior::TakeOver,
                     },
                     times: misbehavior.times,
                     every: misbehavior.every,
-                };
+                });
             }
-        })
+        }))
     }
 
     /// Whether a phone that is registering or registered begins anew or leaves with this.
@@ -317,7 +336,12 @@ fn rounds(left: Duration, every: Duration) -> u32 {
 }
 
 impl Habit {
-    pub(super) fn new(wait: Duration, traffic: Option<GroupTraffic>, until: Duration) -> Self {
+    pub(super) fn new(
+        wait: Duration,
+        traffic: Option<&GroupTraffic>,
+        to: Ipv4Addr,
+        until: Duration,
+    ) -> Self {
         let traffic = traffic.map(|traffic| {
             let of_phone = ue::Traffic {
                 every: traffic.every,
@@ -333,6 +357,7 @@ impl Habit {
         });
         Self {
             wait,
+            to,
             traffic,
             until: Time::ZERO.after(until),
         }
@@ -351,7 +376,7 @@ impl Habit {
             let bits = chance::bits("real packets", seed, &Identity(phone));
             Command::StartTraffic {
                 session: SESSION_OF_GROUP,
-                to: HOST,
+                to: self.to,
                 traffic: ue::Traffic {
                     real: chance::is_in_share(*real_percent, bits),
                     ..*traffic

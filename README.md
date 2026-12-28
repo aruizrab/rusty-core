@@ -10,7 +10,7 @@
 [![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](Cargo.toml)
 [![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](LICENSE)
 
-[Quick start](docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -45,16 +45,18 @@ base stations (gNBs), for research, for testing, and for data to train AI and ma
 | On `main` | Planned, not there yet |
 |---|---|
 | AMF, SMF, UPF, AUSF, UDM, NSSF and PCF | [AI agents that operate the core](docs/goals.md#ai-agents-operate-the-core) |
-| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [A web console for saved runs](docs/goals.md#a-saved-run-opens-in-the-browser) |
-| IPv4 data sessions with traffic | [A live core in the browser](docs/goals.md#a-live-core-runs-in-the-browser) |
+| Registration with 5G-AKA or EAP-AKA', and encrypted identities | [The web console for a core on your machine](docs/goals.md#a-live-core-runs-in-the-browser) |
+| IPv4 data sessions with traffic | [Networks that you draw instead of write](https://github.com/aruizrab/rusty-core/issues/555) |
 | Phones that move, with handovers over Xn and N2 | [Flows with a guaranteed rate](https://github.com/aruizrab/rusty-core/issues/143) |
+| Recorded runs, and a core in your browser, in a [web console](docs/console.md) | [Comparing a run with a fork of it](https://github.com/aruizrab/rusty-core/issues/66) |
 | Outside simulators, which [connect to the core](docs/run.md) and whose phones can reach [real networks](docs/run.md#real-networks) | [One container for each function, on Kubernetes](docs/goals.md#the-core-runs-on-a-kubernetes-cluster) |
 
 The [roadmap](ROADMAP.md) has the rest.
 
 ## Try it
 
-You need Git, [rustup](https://rustup.rs) and a C linker. Rustup installs the right version of Rust on first use.
+[Without installing anything](https://aruizrab.github.io/rusty-core/), it runs in your browser. On your machine, you
+need Git, [rustup](https://rustup.rs) and a C linker. Rustup installs the right version of Rust on first use.
 
 ```sh
 git clone https://github.com/aruizrab/rusty-core.git
@@ -80,7 +82,8 @@ it as a table and adds a fault.
 
 You can also run Rusty Core without building it. Each
 [release](https://github.com/aruizrab/rusty-core/releases) has a static binary for Linux on x86-64
-and ARM64, packed with the example scenarios.
+and ARM64, packed with the example scenarios. Releases after v0.3.0 also
+have a [skill for AI agents](docs/ai-agents.md).
 
 Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
@@ -112,6 +115,7 @@ The [documentation](docs/README.md) is in this repository, so each release has t
 | Try it | [Quick start](docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
+| Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |
 | Control runs from your own programs | [Control API](docs/control-api.md) |
 | Know how it is built | [Architecture](docs/architecture.md) |
 | See where it goes | [Goals](docs/goals.md) and [roadmap](ROADMAP.md) |

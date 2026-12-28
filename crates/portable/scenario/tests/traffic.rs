@@ -23,7 +23,7 @@ fn parse(yaml: &str) -> Scenario {
 }
 
 fn traffic(scenario: &Scenario, group: &str) -> Option<GroupTraffic> {
-    scenario.groups[group].traffic
+    scenario.groups[group].traffic.clone()
 }
 
 /// Expects one problem, at the line that starts like this and with this in its message.

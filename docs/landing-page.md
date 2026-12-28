@@ -28,7 +28,8 @@ tests all of it.
 
 - **Nothing depends on the 3D scene.** Without WebGL 2, the page has a picture at the top, and the parts of the
   network are buttons in a row. The same happens if the device takes the graphics card away for more than three
-  seconds. It draws only while something of it can be seen, and not while it measures how fast the core is.
+  seconds, but the page then keeps its length, with empty space where the scene was, so that visitors keep their
+  place. It draws only while something of it can be seen, and not while it measures how fast the core is.
 - **The core starts by itself**, but not if the browser asks to save data. Then it starts with the first press of play.
 
 | File | Does |
@@ -55,3 +56,10 @@ The workflow [`pages.yml`](../.github/workflows/pages.yml) publishes the page an
 <https://aruizrab.github.io/rusty-core/>. It does nothing until the maintainer turns GitHub Pages on: in the settings of the
 repository, under Pages, choose *GitHub Actions* as the source. Then start the workflow once by hand, or wait for the
 next change.
+
+After that, the workflow opens the published page and the console in a browser, on a screen as small as a phone's, and fails if the core does not
+run there. Its run has the pictures as an artifact. To do that with a page that you serve yourself:
+
+```sh
+node site/tests/published.mjs http://127.0.0.1:8123/ "$(git rev-parse HEAD)" target/pictures # Needs Node.js 22.
+```

@@ -363,7 +363,11 @@ fn check(yaml: &str, limits: &Limits) -> Result<Scenario, Error> {
             size.phone_steps,
             limits.phone_steps,
         ),
-        ("gNBs in lists", count(size.listed_gnbs), limits.listed_gnbs),
+        (
+            "entries in the lists of gNBs, groups and UPFs",
+            count(size.listed_gnbs),
+            limits.listed_gnbs,
+        ),
         ("points on a path", count(size.points), limits.points),
         ("turns on the way of a phone", size.turns, limits.turns),
     ] {

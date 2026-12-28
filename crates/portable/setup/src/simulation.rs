@@ -18,7 +18,6 @@ use rusty_core_sim::{DuplicateNode, Sim};
 use rusty_core_types::{GnbId, InvalidIdentifier, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
-use rusty_core_upf::Gnbs;
 
 use crate::{
     AnyNode, Between, Expected, Faults, SimKeys,
@@ -27,7 +26,7 @@ use crate::{
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{ByPhone, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
-    user_plane::{EPOCH, UPF_ADDRESS, n4_address_of_smf},
+    user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
 
 /// Why the network removes a phone. The phone then stays away until it is told to register
@@ -72,12 +71,23 @@ impl Simulation {
         let mut simulation = Self {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
-            addresses: BTreeMap::from([(SMF, n4_address_of_smf(UPF_ADDRESS)), (UPF, UPF_ADDRESS)]),
+            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
             steps: scenario.named_steps(),
         };
 
         let home_network_key = home_network_key(scenario);
         let concealment_key = home_network_key.as_ref().map(concealment_key);
+        let gnbs = scenario.gnbs.iter().zip(0..).map(|((name, gnb), number)| {
+            let place = (gnb_node(gnb.id), gnb.id, gnb_address(number));
+            (name, place)
+        });
+        let servers = user_plane::servers(network);
+        let hosts = servers.iter().map(|it| (it.name.clone(), it.address));
+        let hosts = hosts.collect();
+        let upfs = user_plane::upfs(network, &servers, &gnbs.collect());
+        let addresses = upfs.iter().map(|upf| (upf.node, upf.address));
+        simulation.addresses.extend(addresses);
+        let mut reached = user_plane::reached_by_gnbs(&upfs);
         let core = Core {
             plmn: network.plmn,
             slices: &network.slices,
@@ -89,13 +99,14 @@ impl Simulation {
             home_network_keys: home_network_key.into_iter().collect(),
             allowed_gnbs: None,
             limits: None,
-            gnbs: addresses_of_gnbs(scenario),
             checks_senders: false,
-            upf_address: UPF_ADDRESS,
+            upfs,
+            servers,
+            smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
         };
         for (id, name, node) in core.nodes()? {
-            simulation.add(id, name, node)?;
+            simulation.add(id, &name, node)?;
         }
 
         for ((name, gnb), number) in scenario.gnbs.iter().zip(0..) {
@@ -120,7 +131,7 @@ impl Simulation {
                 tracking_area: gnb.tracking_area,
                 slices: network.slices.clone(),
                 n3_address: gnb_address(number),
-                upfs: BTreeMap::from([(UPF_ADDRESS, UPF)]),
+                upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
                 neighbors: neighbors.collect(),
             })?;
@@ -128,7 +139,7 @@ impl Simulation {
             simulation.add(id, name.as_str(), AnyNode::Gnb(Box::new(node)))?;
             simulation.addresses.insert(id, gnb_address(number));
         }
-        let directory = directory(scenario, &simulation.names);
+        let directory = directory(scenario, &simulation.names, hosts);
         let timeline = Timeline::new(scenario, &directory, &simulation.sim)?;
         let misbehaving = timeline.may_misbehave();
         let mut movements = Movements::new(scenario);
@@ -151,6 +162,7 @@ impl Simulation {
             faults: Faults::new(scenario, |name| directory.node(name))?,
             measurements: Measurements::new(
                 &network.slices,
+                (simulation.names.keys().copied()).filter(|node| node.group() == UPF.group()),
                 scenario.capture.measure_every,
                 Some(scenario.stop.at),
             ),
@@ -173,7 +185,11 @@ impl Simulation {
 
 /// Where everybody is whom a step can name. Phones of a group follow each other. `names` has
 /// all other nodes.
-fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory {
+fn directory(
+    scenario: &Scenario,
+    names: &BTreeMap<NodeId, String>,
+    hosts: BTreeMap<String, Ipv4Addr>,
+) -> Directory {
     let phones = scenario.phones.iter();
     let phones = phones.map(|(name, phone)| (name, Row::one(phone_node(phone.supi))));
     let groups = scenario.groups.iter().map(|(name, group)| {
@@ -189,6 +205,7 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
+        hosts,
     }
 }
 
@@ -215,14 +232,19 @@ pub fn signaling_address(node: NodeId) -> Ipv6Addr {
     Ipv6Addr::from_bits(PREFIX | u128::from(node.as_u64()))
 }
 
-/// What the keys of phones depend on. Cells are numbered in the order of the gNBs.
+/// The physical cell identity of each gNB, in their order.
+fn cell_identities(gnbs: &BTreeMap<Name, GnbSection>) -> impl Iterator<Item = u16> {
+    /// How many there are (TS 38.331 §6.3.2).
+    const IDENTITIES: u16 = 1008;
+    (0..IDENTITIES).cycle().take(gnbs.len())
+}
+
+/// What the keys of phones depend on.
 fn cell(scenario: &Scenario, gnb: &Name) -> gnb::Cell {
-    /// How many identities there are (TS 38.331 §6.3.2).
-    const IDENTITIES: usize = 1008;
-    let number = scenario.gnbs.keys().position(|other| other == gnb);
-    let pci = number.unwrap_or_default() % IDENTITIES;
+    let mut cells = scenario.gnbs.keys().zip(cell_identities(&scenario.gnbs));
+    let cell = cells.find(|(other, _)| *other == gnb);
     gnb::Cell {
-        pci: u16::try_from(pci).unwrap_or_default(),
+        pci: cell.map_or(0, |(_, identity)| identity),
         // Without a radio model, no phone moves.
         arfcn: scenario.radio.as_ref().map_or(0, |radio| radio.channel),
     }
@@ -326,6 +348,7 @@ impl<'a> Movements<'a> {
                 map: map.clone(),
                 gnbs: gnbs.collect(),
                 areas: areas.collect(),
+                identities: cell_identities(self.gnbs).collect(),
             })
         });
         Some(ue::Movement {
@@ -443,11 +466,4 @@ impl From<DuplicateNode> for SetupError {
     fn from(error: DuplicateNode) -> Self {
         Self::Duplicate(error)
     }
-}
-
-/// Where the UPF finds each gNB.
-fn addresses_of_gnbs(scenario: &Scenario) -> Gnbs {
-    let gnbs = scenario.gnbs.values().zip(0..);
-    let gnbs = gnbs.map(|(gnb, number)| (gnb_address(number), gnb_node(gnb.id)));
-    Gnbs::Listed(gnbs.collect())
 }

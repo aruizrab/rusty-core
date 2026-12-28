@@ -137,7 +137,8 @@ message Limits {
   uint32 points = 7;
   // Messages and timers of one run that wait for their time. A run with more fails.
   uint32 waiting = 8;
-  // Entries in all lists of gNBs, those of groups and those for Xn.
+  // Entries in the lists of gNBs of groups and for Xn, and in the lists of UPFs. If a UPF does not
+  // list its gNBs or servers, all of them count.
   uint32 listed_gnbs = 9;
   // How often a phone turns on its way in a whole run, roughly.
   uint32 turns = 10;

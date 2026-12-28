@@ -8,6 +8,7 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -17,10 +18,27 @@ says how a new section is made.
   phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
   again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
   moment, so a scenario can give another run than before.
+- A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
+  command line. It is in `skills/rusty-core`, and in the archive of each release.
 - **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
   undone, and it is the cause of what nodes do then. The `timeline` has no `started` row and no timers any more. In
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
+- A network can have [several UPFs and servers](docs/scenarios.md#upfs-and-servers), with the new keys `upfs` and `servers` in
+  the section `network`. Each phone uses a UPF that reaches its gNB, and `server` of a `ping` or a group says which
+  server it is for. In the events of a run with `upfs`, the message `CreateSmContext` also names the `gnb`.
+- `sim` names the UPF that the SMF lost or cannot use, and says why.
+- A phone proves to its new gNB after a handover that it has the right key, so a mistake of the core with these keys
+  shows. A new way to [misbehave](docs/scenarios.md#misbehaving-phones), `take_over`, tries to get the connection of
+  another phone. In the events of a run, `HandOver` has a `command`, `Arrive` has a `code`, and the message `NewKey` on
+  the radio is new. A gNB reports `ArrivalRefused` for a phone without the key.
+- The PCF can also limit how much all data sessions of a phone may use together, with
+  [`phone_rate`](docs/scenarios.md#policies-that-change) in a step with `change_policy`. In the events of a run,
+  `PhonesLimited` and `LimitEnded` of the PCF, `PhoneLimited` of a gNB, and `LimitChanged`, `LimitNotChanged` and
+  `NoPolicy` of the AMF are new.
+- The core tells gNBs that all data sessions of a phone together may use 1 Gbit/s each way, in every scenario and with
+  the command `run`. Before, it told them nothing, which a gNB of another vendor may refuse, and after that a handover
+  said 4 Tbit/s.
 
 ## [0.3.0] - 2026-12-28
 

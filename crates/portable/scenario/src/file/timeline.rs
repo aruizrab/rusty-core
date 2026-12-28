@@ -10,6 +10,7 @@ use serde_saphyr::{Location, Spanned};
 
 use super::order;
 use super::spread::{StageFile, check_more_than_zero};
+use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, TacText};
 use super::who::{Link, WhoFile};
 use super::{
@@ -18,7 +19,7 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, MessageEffect, MessageFault, Misbehavior, MisbehaviorKind, Name,
-    OpenSession, PolicyChange, SessionType, Step, What, Withdrawal,
+    OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Step, What, Withdrawal,
     faults::{DATA_NETWORK, FUNCTIONS, NSSF, PCF},
 };
 
@@ -77,6 +78,10 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
+    /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
+    server: Option<Spanned<Name>>,
     /// What the session of `open_session` should carry. `ipv4` if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "SessionType", extend("default" = SessionType::default()))]
@@ -130,6 +135,26 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "FiveQiNumber", transform = without_default)]
     five_qi: Option<Spanned<FiveQiNumber>>,
+    /// The most that all data sessions of a phone may use together after `change_policy`, for
+    /// all phones. In a step without `slice`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "PhoneRateFile", transform = without_default)]
+    phone_rate: Option<Spanned<PhoneRateFile>>,
+}
+
+/// What a phone may use in both directions. At least one of them.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "PhoneRate")]
+struct PhoneRateFile {
+    /// The most that it may send. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    uplink: Option<Rate>,
+    /// The most that it may receive. As before if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Rate", transform = without_default)]
+    downlink: Option<Rate>,
 }
 
 /// What a step does.
@@ -152,7 +177,7 @@ pub(super) enum ActionWord {
     CloseSession,
     /// The network releases a data session (TS 24.501 §6.3.3).
     NetworkCloseSession,
-    /// The phone sends one ping to a host in the data network of a session.
+    /// The phone sends one ping to a server in the data network of a session.
     Ping,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
@@ -163,6 +188,9 @@ pub(super) enum ActionWord {
     Malformed,
     /// The phone misbehaves: it protects messages with keys that the core does not have.
     WrongKeys,
+    /// The phone misbehaves: it says that it comes from another gNB, to take over the connection of
+    /// a phone that does.
+    TakeOver,
     /// Messages on the link do not arrive.
     Drop,
     /// Messages on the link arrive later. Others can overtake them.
@@ -178,7 +206,8 @@ pub(super) enum ActionWord {
     /// The NSSF says that a slice is not there.
     WithdrawSlice,
     /// The PCF lets the data sessions of a slice do more or less, or treats them in another way.
-    /// Needs at least one of `uplink`, `downlink` and `five_qi`.
+    /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
+    /// or less, with `phone_rate`.
     ChangePolicy,
 }
 
@@ -206,7 +235,8 @@ impl ActionWord {
             | Self::Replay
             | Self::Flood
             | Self::Malformed
-            | Self::WrongKeys => For::Phones,
+            | Self::WrongKeys
+            | Self::TakeOver => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
             Self::Disconnect => For::Gnbs,
@@ -221,6 +251,7 @@ impl ActionWord {
             Self::Flood => MisbehaviorKind::Flood,
             Self::Malformed => MisbehaviorKind::Malformed,
             Self::WrongKeys => MisbehaviorKind::WrongKeys,
+            Self::TakeOver => MisbehaviorKind::TakeOver,
             _ => return None,
         })
     }
@@ -241,20 +272,22 @@ impl ActionWord {
 pub(super) enum Kind {
     Phone,
     Gnb,
+    Upf,
+    Server,
     /// By its name.
     Other(&'static str),
 }
 
 /// Between which nodes an interface is. On the SBI, everyone talks to everyone.
 fn ends(interface: FaultInterface) -> &'static [Kind] {
-    use Kind::{Gnb, Other, Phone};
+    use Kind::{Gnb, Other, Phone, Server, Upf};
     match interface {
         FaultInterface::Radio => &[Phone, Gnb],
         FaultInterface::N2 => &[Gnb, Other("amf")],
-        FaultInterface::N3 => &[Gnb, Other("upf")],
+        FaultInterface::N3 => &[Gnb, Upf],
         FaultInterface::Xn => &[Gnb],
-        FaultInterface::N4 => &[Other("smf"), Other("upf")],
-        FaultInterface::N6 => &[Other("upf"), Other(DATA_NETWORK)],
+        FaultInterface::N4 => &[Other("smf"), Upf],
+        FaultInterface::N6 => &[Upf, Server],
         FaultInterface::Sbi => &[
             Other("amf"),
             Other("ausf"),
@@ -317,6 +350,7 @@ impl StepFile {
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let ending = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
         let slices = "`withdraw_slice` and `change_policy`";
+        let policy = "`change_policy`";
         for (key, found, allowed, only) in [
             ("for", place(self.lasts.as_ref()), word.can_end(), ending),
             ("gap", place(self.gap.as_ref()), many, of_many),
@@ -327,6 +361,12 @@ impl StepFile {
                 place(self.session.as_ref()),
                 opens || uses,
                 of_sessions,
+            ),
+            (
+                "server",
+                place(self.server.as_ref()),
+                word == ActionWord::Ping,
+                "`ping`, and to groups",
             ),
             (
                 "session_type",
@@ -356,23 +396,14 @@ impl StepFile {
                 withdraws,
                 "`withdraw_slice`",
             ),
+            ("uplink", place(self.uplink.as_ref()), changes, policy),
+            ("downlink", place(self.downlink.as_ref()), changes, policy),
+            ("five_qi", place(self.five_qi.as_ref()), changes, policy),
             (
-                "uplink",
-                place(self.uplink.as_ref()),
+                "phone_rate",
+                place(self.phone_rate.as_ref()),
                 changes,
-                "`change_policy`",
-            ),
-            (
-                "downlink",
-                place(self.downlink.as_ref()),
-                changes,
-                "`change_policy`",
-            ),
-            (
-                "five_qi",
-                place(self.five_qi.as_ref()),
-                changes,
-                "`change_policy`",
+                policy,
             ),
         ] {
             if let Some(at) = found
@@ -386,20 +417,38 @@ impl StepFile {
 
     /// Reports keys that need another one, or exclude it.
     fn check_combinations(&self, problems: &mut Problems) {
+        self.check_spreading_keys(problems);
         let word = self.word();
         let changes = word == ActionWord::ChangePolicy;
         let at = self.action.referenced;
         if word == ActionWord::Delay && self.by.is_none() {
             problems.add(at, "this step needs the key `by`".to_owned());
         }
-        if (changes || word == ActionWord::WithdrawSlice) && self.slice.is_none() {
+        let rates = self.uplink.is_some() || self.downlink.is_some();
+        let for_sessions = rates || self.five_qi.is_some();
+        if let Some(rate) = self.phone_rate.as_ref().filter(|_| changes) {
+            if self.slice.is_some() || for_sessions {
+                let message = "`phone_rate` is about all data sessions of a phone, so it needs a \
+                               step without `slice`, `uplink`, `downlink` and `five_qi`";
+                problems.add(rate.referenced, message.to_owned());
+            }
+            if rate.value.uplink.is_none() && rate.value.downlink.is_none() {
+                let message = "this changes nothing, so add `uplink` or `downlink`";
+                problems.add(rate.referenced, message.to_owned());
+            }
+            return;
+        }
+        if word == ActionWord::WithdrawSlice && self.slice.is_none() {
             problems.add(at, "this step needs the key `slice`".to_owned());
         }
-        if changes && self.uplink.is_none() && self.downlink.is_none() && self.five_qi.is_none() {
+        if changes && self.slice.is_none() {
+            let message = "this step needs the key `slice`, or `phone_rate` for whole phones";
+            problems.add(at, message.to_owned());
+        }
+        if changes && !for_sessions {
             let message = "this changes nothing, so add `uplink`, `downlink` or `five_qi`";
             problems.add(at, message.to_owned());
         }
-        self.check_spreading_keys(problems);
     }
 
     /// Reports numbers with which the step, or the key itself, would never do anything.
@@ -464,7 +513,10 @@ impl StepFile {
             }
             ActionWord::CloseSession => Action::CloseSession(self.session()),
             ActionWord::NetworkCloseSession => Action::NetworkCloseSession(self.session()),
-            ActionWord::Ping => Action::Ping(self.session()),
+            ActionWord::Ping => Action::Ping(Ping {
+                session: self.session(),
+                server: chosen_server(self.server.clone()),
+            }),
             word => word.misbehavior().map_or(Action::Register, misbehave),
         }
     }
@@ -514,12 +566,18 @@ impl StepFile {
                     areas.collect()
                 }),
             }),
-            For::Function(_) => What::ChangePolicy(PolicyChange {
-                slice: slice?,
-                uplink: self.uplink.map(|rate| rate.value.0),
-                downlink: self.downlink.map(|rate| rate.value.0),
-                five_qi: self.five_qi.map(|number| number.value.0),
-            }),
+            For::Function(_) => match self.phone_rate {
+                Some(rate) => What::ChangePhoneRate(PhoneRate {
+                    uplink: rate.value.uplink.map(|Rate(rate)| rate),
+                    downlink: rate.value.downlink.map(|Rate(rate)| rate),
+                }),
+                None => What::ChangePolicy(PolicyChange {
+                    slice: slice?,
+                    uplink: self.uplink.map(|rate| rate.value.0),
+                    downlink: self.downlink.map(|rate| rate.value.0),
+                    five_qi: self.five_qi.map(|number| number.value.0),
+                }),
+            },
         };
         Some(Step {
             at,
@@ -536,6 +594,7 @@ impl StepFile {
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
         let first_registrations = self.first_registrations();
+        let mut known = BTreeMap::new();
         for (name, step) in &self.timeline {
             if step.at.value.0 >= self.stop.at.0 {
                 problems.add(
@@ -551,10 +610,81 @@ impl File {
             }
             self.check_areas(step, problems);
             self.check_spread(step, problems);
+            self.check_ping(step, &mut known, problems);
             self.check_waits(step, &first_registrations, problems);
         }
         self.check_slices_taken_twice(problems);
+        self.check_phone_rates(problems);
         order::check(self, problems);
+    }
+
+    /// Reports a ping to a server to which there is no way. If the step is for some of many, that
+    /// is so only if none of them has one.
+    ///
+    /// Many steps can name the same large group, so `known` keeps what was found for the phones and
+    /// servers of the steps before.
+    fn check_ping<'a>(
+        &'a self,
+        step: &'a StepFile,
+        known: &mut BTreeMap<(&'a Name, &'a str, bool), Option<String>>,
+        problems: &mut Problems,
+    ) {
+        if step.word() != ActionWord::Ping {
+            return;
+        }
+        let server = step.server.as_ref();
+        let at = server.map_or(step.action.referenced, |server| server.referenced);
+        let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
+        // Whoever is there when the step begins uses one of these.
+        let there = Gnbs::Any(step.chosen_gnbs());
+        if let Some(message) = self.why_no_server(server, &there) {
+            problems.add(at, message);
+            return;
+        }
+        let members = self.members(step);
+        if !members.is_named {
+            return;
+        }
+        let is_sure = members.is_sure;
+        let mut why_not = members.of.into_iter().map(|who| {
+            let who = self.moving_group_of(who).unwrap_or(who);
+            let why_not = known.entry((who, server, is_sure)).or_insert_with(|| {
+                // Phones that do not exist are reported elsewhere.
+                let gnbs = match self.gnbs_of(who)? {
+                    Gnbs::Each(gnbs) if !is_sure => Gnbs::Any(gnbs),
+                    gnbs => gnbs,
+                };
+                self.why_no_server(server, &gnbs)
+            });
+            why_not.clone()
+        });
+        let message = if is_sure {
+            why_not.find_map(|why_not| why_not)
+        } else {
+            let first = why_not.next().flatten();
+            first.filter(|_| why_not.all(|why_not| why_not.is_some()))
+        };
+        if let Some(message) = message {
+            problems.add(at, message);
+        }
+    }
+
+    /// The group of this phone if it moves. All phones of such a group use the same gNBs.
+    fn moving_group_of(&self, who: &Name) -> Option<&Name> {
+        let (name, group) = self.groups.get_key_value(&self.group_of(who)?)?;
+        group.mobility.is_some().then_some(name)
+    }
+
+    /// The gNBs that this phone or group uses, if it exists.
+    fn gnbs_of(&self, who: &Name) -> Option<Gnbs<'_>> {
+        if let Some(phone) = self.phones.get(who) {
+            return Some(Gnbs::Each(vec![&phone.gnb.value]));
+        }
+        if let Some(group) = self.groups.get(who) {
+            return Some(group.used_gnbs(None));
+        }
+        let (group, number) = who.as_phone_of_group()?;
+        Some(self.groups.get(&group)?.used_gnbs(Some(number)))
     }
 
     /// When each phone or group is told to register for the first time. A step that may leave out
@@ -650,9 +780,25 @@ impl File {
             let message = "no message goes from such a node to another one here".to_owned();
             problems.add(at, message);
         }
+        // Which gNBs and servers a UPF reaches is up to the file.
+        if let (Some(from), Some(to)) = (&link.from, &link.to)
+            && let [(_, one), (at, other)] = found[..]
+            && matches!(interface, FaultInterface::N3 | FaultInterface::N6)
+            && one != other
+        {
+            let (upf, end) = if one == Kind::Upf {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            if !self.is_connected(&upf.value, &end.value) {
+                let message = format!("{} does not reach {}", upf.value, end.value);
+                problems.add(at, message);
+            }
+        }
     }
 
-    /// The names of the functions in this run.
+    /// The names of the functions in this run, without the UPFs.
     pub(super) fn functions(&self) -> impl Iterator<Item = &'static str> {
         let nssf = self.network.nssf.as_ref().map(|_| NSSF);
         let pcf = self.network.pcf.as_ref().map(|_| PCF);
@@ -666,8 +812,13 @@ impl File {
         if self.phones.contains_key(name) || self.group_of(name).is_some() {
             return Some(Kind::Phone);
         }
-        let mut others = self.functions().chain([DATA_NETWORK]);
-        others
+        if self.is_upf(name.as_str()) {
+            return Some(Kind::Upf);
+        }
+        if self.is_server(name.as_str()) {
+            return Some(Kind::Server);
+        }
+        self.functions()
             .find(|other| *other == name.as_str())
             .map(Kind::Other)
     }
@@ -732,6 +883,28 @@ impl File {
                     )
                 };
                 problems.add(slice.referenced, message);
+            }
+        }
+    }
+
+    /// Reports steps that change what phones may use at the same time.
+    fn check_phone_rates(&self, problems: &mut Problems) {
+        let steps = self.timeline.values();
+        let mut rates: Vec<_> = steps
+            .filter(|step| step.word() == ActionWord::ChangePolicy)
+            .filter_map(|step| Some((step, step.phone_rate.as_ref()?.referenced)))
+            .collect();
+        rates.sort_by_key(|(_, at)| (at.line(), at.column()));
+        for (number, (step, at)) in rates.iter().enumerate() {
+            let mut earlier = rates.iter().take(number);
+            if let Some((_, other)) =
+                earlier.find(|(other, _)| other.overlaps(step, self.stop.at.0))
+            {
+                let line = other.line();
+                let message = format!(
+                    "phones have another `phone_rate` at that time already, on line {line}"
+                );
+                problems.add(*at, message);
             }
         }
     }

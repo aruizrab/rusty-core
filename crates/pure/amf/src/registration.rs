@@ -524,6 +524,7 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
+                        self.keep_subscribed_limit(id, data.ue_ambr);
                         let slices = data.slices;
                         if let Some(nssf) = self.config.nssf {
                             return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
@@ -743,6 +744,7 @@ impl Amf {
         }
         self.phones.begin_registration(id);
         ctx.emit(|| Event::RegistrationAccepted(id));
+        self.ask_policy(id, &registration.allowed_slices, ctx);
         let step = Step::Accepted {
             request,
             registration,

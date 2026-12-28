@@ -10,7 +10,7 @@ use serde_saphyr::{Location, Spanned};
 
 use super::timeline::{ActionWord, For, Kind, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
-use crate::{FaultInterface, Name, Part, Who, faults::DATA_NETWORK};
+use crate::{FaultInterface, Name, Part, Who};
 
 /// Who does a step.
 #[derive(JsonSchema)]
@@ -76,8 +76,8 @@ pub(super) struct Link {
     /// The interface that they are on.
     #[schemars(with = "FaultInterface")]
     pub(super) interface: Spanned<Word<FaultInterface>>,
-    /// Only messages that this node sends: a gNB, a phone, `amf`, `ausf`, `udm`, `smf`, `upf`,
-    /// `nssf`, `pcf` or `internet`. Any if absent.
+    /// Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,
+    /// `smf`, `nssf` or `pcf`. Any if absent.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", transform = without_default)]
     pub(super) from: Option<Spanned<Name>>,
@@ -247,6 +247,14 @@ impl StepFile {
             WhoFile::Named(_) | WhoFile::Link(_) => None,
         }
     }
+
+    /// The gNBs at which it looks for phones, if it does.
+    pub(super) fn chosen_gnbs(&self) -> Vec<&Name> {
+        match &self.who.value {
+            WhoFile::Choice(choice) => choice.at_gnb.as_ref().map_or_default(|of| of.value.all()),
+            WhoFile::Named(_) | WhoFile::Link(_) => Vec::new(),
+        }
+    }
 }
 
 impl File {
@@ -407,10 +415,9 @@ impl File {
         let is_group = self.groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
-            (For::Phones, Some(Kind::Phone)) | (For::Nodes | For::Gnbs, Some(Kind::Gnb)) => {
-                return None;
-            }
-            (For::Nodes, Some(Kind::Other(other))) if other != DATA_NETWORK => return None,
+            (For::Phones, Some(Kind::Phone))
+            | (For::Gnbs, Some(Kind::Gnb))
+            | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
             }

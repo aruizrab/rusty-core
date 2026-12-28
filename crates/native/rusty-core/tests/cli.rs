@@ -1041,3 +1041,19 @@ fn output_that_cannot_be_written_does_not_lose_the_recording() {
     assert_eq!(status.unwrap().code(), Some(1));
     assert!(std::path::Path::new(&path("recorded/manifest.json")).exists());
 }
+
+/// The skill for AI agents carries this page, so they rely on it.
+#[test]
+#[cfg(target_os = "linux")] // Elsewhere the program lacks `run`.
+fn the_documentation_has_the_help() {
+    let page = include_str!("../../../../docs/command-line.md");
+    let output = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        page.contains(&format!("```text\n{help}```\n")),
+        "docs/command-line.md needs this:\n{help}"
+    );
+}

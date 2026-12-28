@@ -25,6 +25,7 @@ mod radio;
 mod server;
 mod timeline;
 mod traffic;
+mod user_plane;
 
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use groups::Group;
@@ -35,9 +36,10 @@ pub use live::{
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
 pub use timeline::{
-    NamedStep, Part, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
+    NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };
 pub use traffic::{Device, GroupTraffic, Timing};
+pub use user_plane::Upf;
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -93,6 +95,13 @@ pub struct Network {
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pcf: Option<Pcf>,
+    /// The functions that forward packets, by name. If empty, there is one called `upf`, which
+    /// reaches every gNB and server.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub upfs: BTreeMap<Name, Upf>,
+    /// The names of the servers in the data network, besides `internet`, which is always there.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub servers: BTreeSet<Name>,
     /// How signaling is protected.
     pub security: Security,
 }
@@ -297,8 +306,8 @@ pub enum Action {
     CloseSession(PduSessionId),
     /// The network releases this data session (TS 24.501 §6.3.3).
     NetworkCloseSession(PduSessionId),
-    /// The phone sends one ping in this data session.
-    Ping(PduSessionId),
+    /// The phone sends one ping.
+    Ping(Ping),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -330,6 +339,30 @@ pub enum MisbehaviorKind {
     Malformed,
     /// It sends messages protected with keys that the core does not have.
     WrongKeys,
+    /// It says that it comes from another gNB, to take over the connection of a phone that does.
+    TakeOver,
+}
+
+/// A ping of a phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Ping {
+    /// The data session that it uses.
+    pub session: PduSessionId,
+    /// The server that has to answer: one of [`Network::servers`]. The one called `internet` if
+    /// absent.
+    pub server: Option<Name>,
+}
+
+/// Only the number of the session if there is no server, so that files without one keep their hash.
+impl Serialize for Ping {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { session, server } = self;
+        match server {
+            None => session.serialize(serializer),
+            Some(server) => (session, server).serialize(serializer),
+        }
+    }
 }
 
 /// The data session that a phone asks for.
@@ -372,9 +405,9 @@ pub enum Interface {
     N1,
     /// Between gNB and AMF.
     N2,
-    /// Between gNB and UPF.
+    /// Between a gNB and a UPF.
     N3,
-    /// Between SMF and UPF.
+    /// Between the SMF and a UPF.
     N4,
     /// Between two gNBs.
     Xn,
@@ -391,7 +424,8 @@ pub struct Size {
     pub faults: usize,
     /// What phones are told to do, one by one, and each round of steps for others that repeat.
     pub phone_steps: u64,
-    /// All entries in the lists of gNBs that groups and gNBs have.
+    /// All entries in the lists of gNBs that groups and gNBs have, and in the lists of UPFs. A list
+    /// that a UPF leaves out counts with all that it stands for.
     pub listed_gnbs: usize,
     /// The most points that a phone passes on its way.
     pub points: usize,
@@ -432,7 +466,7 @@ fn is_only_parquet(tables: &[TableFormat]) -> bool {
     tables == TableFormat::DEFAULT
 }
 
-/// Name of a gNB, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.
+/// Name of a gNB, a UPF, a server, a phone, a group or a step: 1 to 63 lowercase letters, digits and hyphens.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(!try_from)]
