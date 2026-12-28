@@ -150,6 +150,12 @@ fn recordings(directory: &Path) -> Vec<(String, Vec<String>)> {
 #[test]
 fn runs_are_recorded_where_the_configuration_says() {
     let mut core = Core::start_with("call-record", "recordings: {directory: runs/all}\n");
+    let hello = core.call(&["hello"]);
+    assert!(hello.contains("recording_octets: 1073741824"), "{hello}");
+    assert!(
+        hello.contains("all_recordings_octets: 10737418240"),
+        "{hello}"
+    );
     let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scenarios/traffic.yaml");
     let scenario = scenario.to_str().unwrap();
     let (status, _, errors) = core.run(&["sim", scenario, "expected"], "");
