@@ -2512,13 +2512,36 @@ fn a_session_does_not_wait_forever_for_its_tunnel() {
     assert_suspended(&core);
     assert_eq!(core.sent(), []);
     // The answer comes after all.
-    let (late, sent) = core.gnb_says(context, gnb_is_ready());
-    assert_eq!(late.unwrap_err().error, nsmf::Error::SystemFailure);
-    assert_eq!(sent, []);
+    assert_eq!(core.gnb_says(context, gnb_is_ready()), (DONE, vec![]));
+    assert_tunnel(&core, GNB);
+}
+
+/// A call for the phone was late, and the AMF had the gNB make another tunnel. The one that the SMF
+/// knows is gone.
+#[test]
+fn what_the_gnb_did_last_counts() {
+    let tunnel = |last| set_up(TunnelAddress::V4(Ipv4Addr::new(192, 0, 2, last)), 1);
+    let mut core = Core::new();
+    let context = core.opened(1);
+    assert_eq!(core.gnb_says(context, tunnel(2)), (DONE, vec![]));
+    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 2));
+    assert_eq!(core.gnb_says(context, gnb_failed()), (DONE, vec![]));
+    assert_suspended(&core);
+
+    // The UPF is slow.
     core.activate(context);
-    assert_eq!(core.updated().0, Ok(again(&transfer)));
-    core.gnb_says(context, gnb_is_ready()).0.unwrap();
-    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 1));
+    core.updated().0.unwrap();
+    core.update_from(AMF, context, None, Some(tunnel(3)));
+    core.update_from(AMF, context, None, Some(tunnel(4)));
+    core.update_from(AMF, context, None, Some(tunnel(5)));
+    let answers = core.all_updated();
+    assert_eq!(answers.len(), 3);
+    assert_eq!(answers.iter().filter(|it| **it == DONE).count(), 2);
+    assert_tunnel(&core, Ipv4Addr::new(192, 0, 2, 5));
+    core.update_from(AMF, context, None, Some(tunnel(6)));
+    core.update_from(AMF, context, None, Some(gnb_failed()));
+    assert_eq!(core.all_updated(), [DONE, DONE]);
+    assert_suspended(&core);
 }
 
 /// The AMF does not wait for the UPF between its requests.
@@ -2703,6 +2726,27 @@ fn a_phone_is_called_for_packets_that_wait() {
     not_reached(&mut core, AMF, context);
     core.sent();
     assert_tunnel(&core, GNB);
+}
+
+/// The phone came back and sleeps again, and other packets wait for it.
+#[test]
+fn a_late_word_that_a_phone_does_not_answer_drops_nothing() {
+    let (mut core, context, _) = suspended();
+    core.last += 100;
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.suspend(context);
+    core.updated().0.unwrap();
+    data_arrives(&mut core);
+    core.transfer();
+    core.last -= 50;
+    not_reached(&mut core, AMF, context);
+    let (_, sent) = core.sent_one();
+    let Message::Namf(namf::Message::NotifyTransferFailureResponse(answer)) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(answer.result, Err(namf::Error::TimedOutRequest));
+    assert_eq!(dropped(&core.network.settle().1), 0);
 }
 
 /// Step 4a: the phone has a connection, only not for this session.

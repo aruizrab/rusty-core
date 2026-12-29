@@ -66,6 +66,8 @@ pub(super) struct Notice {
 /// A change that is under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Modification {
+    /// The latest request of the AMF when it began. Only a later one can say what became of it.
+    since: Option<RequestId>,
     /// What the session will be like.
     terms: Terms,
     /// Whether the phone still has to say that it is done.
@@ -269,6 +271,7 @@ impl Smf {
             return;
         }
         let modification = Modification {
+            since: self.data_sessions.requested.newest(session.amf),
             terms: policy.wanted,
             phone: true,
             gnb: true,
@@ -281,6 +284,13 @@ impl Smf {
         let session = self.data_sessions.contexts.get(&id)?;
         let policy = session.policy.as_deref()?;
         (session.stage == Stage::Active).then_some((session, policy))
+    }
+
+    /// Whether this can be about the change that is under way. If it is late, it is about one that
+    /// ended.
+    fn is_about_change(&self, id: SmContextRef, update: Asker) -> bool {
+        let modification = self.modification(id);
+        modification.is_some_and(|it| it.since < Some(update.request))
     }
 
     /// The change that is under way.
@@ -339,6 +349,9 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.answer_update(update, Ok(Updated::default()), ctx);
+        if !self.is_about_change(id, update) {
+            return;
+        }
         let response = ModifyResponseTransfer::decode(&transfer.0).ok();
         if response.is_some_and(|response| response.failed_flows.is_empty()) {
             return self.changed_by(id, |modification| modification.gnb = false, ctx);
@@ -356,20 +369,25 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.answer_update(update, Ok(Updated::default()), ctx);
+        if !self.is_about_change(id, update) {
+            return;
+        }
         let failure = SetupFailureTransfer::decode(&transfer.0).ok();
         let cause = failure.map(|failure| failure.cause);
-        let is_moving = matches!(
+        let is_elsewhere = matches!(
             cause,
             Some(Cause::RadioNetwork(
                 CauseRadioNetwork::NgIntraSystemHandoverTriggered
                     | CauseRadioNetwork::XnHandoverTriggered
+                    | CauseRadioNetwork::UnknownPduSessionId
             ))
         );
         let Some(modification) = self.modification(id) else {
             return;
         };
-        if is_moving {
-            // The change starts again at the new gNB, or once the phone stays.
+        if is_elsewhere {
+            // The change starts again at the new gNB, or once the phone stays or comes back. The
+            // AMF may have said already that this gNB does not have the session any more.
             return self.stop_change(id, ctx);
         }
         // An earlier command may have reached the phone.
@@ -400,9 +418,9 @@ impl Smf {
         self.keep_terms(id, ChangeFailure::Phone(cause), true, ctx);
     }
 
-    /// Whether the phone was told to change the session and has not answered.
-    pub(super) fn is_changing(&self, id: SmContextRef) -> bool {
-        self.modification(id).is_some_and(|it| it.phone)
+    /// Whether the phone was told to change the session and can answer that with this.
+    pub(super) fn is_changing(&self, id: SmContextRef, update: Asker) -> bool {
+        self.is_about_change(id, update) && self.modification(id).is_some_and(|it| it.phone)
     }
 
     /// Goes on once both are done (steps 12 and 13).

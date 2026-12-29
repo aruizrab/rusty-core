@@ -146,9 +146,9 @@ enum Stage {
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
         then_activate: Option<Asker>,
-        /// The phone has moved on, so that packets have to go through this tunnel after that. Then
-        /// nothing else waits.
-        then_switch: Option<Box<(Asker, Tunnel)>>,
+        /// The phone has moved on, or its gNB has made another tunnel, so that packets have to go
+        /// through this one after that. Then nothing else waits.
+        then_connect: Option<Box<(Asker, Tunnel, Way)>>,
     },
     /// Packets can go both ways.
     Active,
@@ -170,7 +170,7 @@ enum Stage {
 }
 
 /// Why packets for a phone go to a gNB from now on.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Way {
     /// It has set the session up, for the first time or again. They went nowhere before.
     SetUp,
@@ -189,10 +189,10 @@ impl Stage {
                 is_switch: _,
                 then_suspend,
                 then_activate,
-                ref then_switch,
+                ref then_connect,
             } => {
-                let then_switch = then_switch.as_ref().map(|switch| switch.0);
-                [Some(update), then_suspend, then_activate, then_switch]
+                let then_connect = then_connect.as_ref().map(|next| next.0);
+                [Some(update), then_suspend, then_activate, then_connect]
             }
             Self::Suspending {
                 update,
@@ -435,11 +435,17 @@ impl Smf {
             }
             namf::Message::NotifyTransferFailure(request) => {
                 let id = request.operation.context;
-                let result = if self.is_known_to(from, id) {
-                    self.phone_not_reached(id, ctx);
-                    Ok(())
-                } else {
-                    Err(namf::Error::ContextNotFound)
+                let session = self.data_sessions.contexts.get(&id);
+                let result = match session.filter(|session| session.amf == from) {
+                    None => Err(namf::Error::ContextNotFound),
+                    // The phone has come back since, and packets may wait for it again.
+                    Some(session) if session.newest > request.id => {
+                        Err(namf::Error::TimedOutRequest)
+                    }
+                    Some(_) => {
+                        self.phone_not_reached(id, ctx);
+                        Ok(())
+                    }
                 };
                 let response = request.respond(result);
                 let response = namf::Message::NotifyTransferFailureResponse(response);

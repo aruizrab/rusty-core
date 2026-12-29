@@ -572,15 +572,26 @@ impl Smf {
         response: Option<&SetupResponseTransfer>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        self.gnb_was_asked(id, ctx);
-        let session = self.data_sessions.contexts.get(&id);
-        match session.map(|session| (&session.stage, session.user_plane)) {
-            Some((Stage::Offering(_) | Stage::Activating, Some(seid))) => {
+        let session = self.data_sessions.contexts.get_mut(&id);
+        match session.map(|session| (&mut session.stage, session.user_plane)) {
+            // A call for the phone can arrive when it has come back by itself. Then the AMF has the
+            // gNB make another tunnel, and the one that the SMF knows is gone.
+            Some((
+                stage @ (Stage::Offering(_)
+                | Stage::Activating
+                | Stage::Active
+                | Stage::Suspended
+                | Stage::Connecting { .. }),
+                Some(seid),
+            )) => {
                 let Some(tunnel) = response.and_then(rules::downlink_tunnel) else {
                     let error = nsmf::Error::N2SmError;
                     self.answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
                 };
+                if matches!(stage, Stage::Connecting { .. }) {
+                    return self.connect_next(id, (update, tunnel, Way::SetUp), ctx);
+                }
                 self.connect(id, seid, tunnel, (update, Way::SetUp), ctx);
             }
             // It crossed a release, which the gNB answers too.
@@ -605,7 +616,7 @@ impl Smf {
             is_switch: way == Way::Switched,
             then_suspend: None,
             then_activate: None,
-            then_switch: None,
+            then_connect: None,
         };
         self.enter(id, stage, None, ctx);
         let ends_old = way != Way::SetUp && self.sends_end_markers(seid);
@@ -633,6 +644,8 @@ impl Smf {
             Stage::Activating => {
                 self.give_up_activating(id, Some(update), ctx);
             }
+            // The tunnel that the SMF knows is gone, see `set_up`.
+            Stage::Active | Stage::Connecting { .. } => self.suspend(id, update, ctx),
             Stage::Releasing(_) => self.gnb_released(id, update, ctx),
             _ => self.answer_update(update, Err(update_error(nsmf::Error::SystemFailure)), ctx),
         }

@@ -102,6 +102,13 @@ impl<A: Clone> AnsweredRequests<A> {
         }
     }
 
+    /// The latest request of a sender that arrived, whatever arrived after it.
+    #[must_use]
+    pub fn newest(&self, from: NodeId) -> Option<RequestId> {
+        let (_, requests) = self.by_sender.iter().find(|(sender, _)| *sender == from)?;
+        requests.back().map(|it| it.id)
+    }
+
     /// Remembers the answer to a request, for its copies.
     pub fn answer(&mut self, to: NodeId, id: RequestId, answer: A) {
         let sender = self.by_sender.iter_mut().find(|(sender, _)| *sender == to);

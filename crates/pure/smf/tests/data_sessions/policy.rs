@@ -923,3 +923,59 @@ fn a_release_ends_a_change() {
     assert_eq!(sent.iter().filter(|message| deletes(message)).count(), 1);
     assert_eq!(core.reported(), [released(1)]);
 }
+
+/// The phone moved while the session changed, and the change began again at the new gNB. Then an answer
+/// from before arrives, which must neither stop nor finish it.
+#[test]
+fn a_late_answer_is_not_about_the_next_change() {
+    let moving = CauseRadioNetwork::XnHandoverTriggered;
+    let reject = || {
+        let cause = SmCause::RequestRejectedUnspecified;
+        message(None, ModificationCommandReject { cause })
+    };
+    for (nas, gnb) in [
+        (None, Some(gnb_did_not(moving))),
+        (None, Some(gnb_did_not(CauseRadioNetwork::Unspecified))),
+        (None, Some(gnb_changed())),
+        (Some(message(None, ModificationComplete)), None),
+        (Some(reject()), None),
+    ] {
+        let (mut core, context) = Core::opened_by_policy();
+        let sent = core.want(context, rule(20, 9));
+        assert_eq!(sent.len(), 1);
+        core.last += 100;
+        let (answer, mut sent) = core.gnb_says(context, has_moved(1));
+        answer.unwrap();
+        assert_eq!(offers(sent.remove(0)), both(rule(20, 9)));
+        assert_eq!(sent, []);
+        let before = core.last;
+        core.last -= 50;
+        core.update_from(AMF, context, nas, gnb);
+        assert_eq!(core.updated().1, []);
+        assert_eq!(core.reported(), []);
+        core.last = before;
+        assert_eq!(core.gnb_answers(context, gnb_changed()), []);
+        assert_eq!(core.reported(), []);
+        assert_eq!(limit(&core), 100);
+        assert_eq!(core.phone_changed(context), []);
+        assert_eq!(core.reported(), [changed(20, 9)]);
+        assert_eq!(limit(&core), 20);
+    }
+}
+
+/// The phone lost its connection, and the word of that is slower than the answer of its gNB.
+#[test]
+fn a_gnb_without_the_session_does_not_refuse_the_change() {
+    let (mut core, context) = Core::opened_by_policy();
+    core.want(context, rule(20, 9));
+    let unknown = gnb_did_not(CauseRadioNetwork::UnknownPduSessionId);
+    assert_eq!(core.gnb_answers(context, unknown), []);
+    assert_eq!(core.reported(), []);
+    core.suspend(context);
+    core.updated().0.unwrap();
+    core.activate(context);
+    core.updated().0.unwrap();
+    let (answer, mut sent) = core.gnb_says(context, gnb_is_ready());
+    assert_eq!(answer, DONE);
+    assert_eq!(offers(sent.remove(0)), both(rule(20, 9)));
+}

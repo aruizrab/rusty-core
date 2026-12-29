@@ -13,9 +13,9 @@ use std::{
     time::Duration,
 };
 
-use rusty_core_node::Time;
+use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 use rusty_core_types::{PduSessionId, Supi};
 
 const FUNCTIONS: [&str; 7] = ["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf"];
@@ -321,8 +321,11 @@ fn stays_consistent(seed: u64, xn: &str, faults: &str) -> usize {
         }
         // Its session works, if both sides have it.
         let has_session = sessions.iter().any(|(other, _)| *other == supi);
-        if has_session && run.phone(&name).data_sessions().next().is_some() {
+        if has_session && let Some((_, session)) = run.phone(&name).data_sessions().next() {
             assert_eq!(run.phone(&name).answered_pings(), 1, "{context}: {name}");
+            // It has the same limits as one that is new.
+            let (_, new) = run.phone("last").data_sessions().next().unwrap();
+            assert_eq!(session.ambr, new.ambr, "{context}: {name}");
         }
     }
     sessions.len()
@@ -541,6 +544,27 @@ fn slow_messages_undo_nothing() {
     }
 }
 
+/// The same while the limits of the sessions change.
+#[test]
+fn slow_messages_leave_no_old_limits() {
+    let change = "who: pcf, do: change_policy, slice: \"1\", uplink: 2Mbps, downlink: 7Mbps";
+    for (seed, xn, by) in [
+        (2, XN[0], "4s"),
+        (6, XN[1], "4s"),
+        (8, XN[1], "17s"),
+        (16, XN[1], "4s"),
+    ] {
+        let who = "{interface: sbi, from: amf, to: smf}";
+        let steps = format!(
+            "  slow: {{at: 5s, for: 60s, who: {who}, do: delay, by: {by}, chance: \"20%\"}}
+  first: {{at: 9s, for: 11s, {change}}}
+  second: {{at: 31s, for: 9s, {change}}}
+"
+        );
+        stays_consistent(seed, xn, &steps);
+    }
+}
+
 /// The first change of a policy arrives when the SMF has gone back to what was before.
 #[test]
 fn a_late_change_of_a_policy_does_not_bring_old_limits_back() {
@@ -597,6 +621,86 @@ timeline:
         let before = received(&run);
         run.until(60_000);
         assert_eq!(received(&run) - before, 100, "{by}");
+    }
+}
+
+/// The AMF hears that packets wait for a phone when it is back already and has its tunnel. The phone
+/// goes on to send, so nothing repairs its tunnel by itself.
+#[test]
+fn a_late_call_does_not_cut_a_phone_off() {
+    let mut phone = vec![(1000, "register"), (2000, "open_session"), (3000, "ping")];
+    phone.push((30_100, "ping"));
+    phone.extend((32..62).step_by(2).map(|at| (at * 1000, "ping")));
+    let timeline = in_order(steps("p1", &phone));
+    for by in ["150ms", "200ms", "1s", "5s"] {
+        // The answer to the first ping comes while the phone sleeps.
+        let faults = format!(
+            "  slow: {{at: 2500ms, for: 1s, who: {{interface: n6, to: upf}}, do: delay, by: 27s}}
+  late: {{at: 29900ms, for: 200ms, who: {{interface: sbi, from: smf, to: amf}}, count: 1, do: delay, by: {by}}}
+"
+        );
+        let mut run = Run::new(&["p1"], &timeline, &faults, 70);
+        run.until(70_000);
+        // The first one took too long, and the call can cost the next one.
+        assert!(run.pings()["p1"] >= 15, "{by}: {:?}", run.pings());
+        assert_eq!(run.all_agree(by).len(), 1, "{by}");
+    }
+}
+
+/// Counts how often the SMF changed a session.
+#[derive(Default)]
+struct Changes(usize);
+
+impl Observer<AnyNode> for Changes {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let changed = matches!(
+            event.kind,
+            EventKind::Reported(Event::Smf(rusty_core_smf::Event::DataSessionChanged { .. }))
+        );
+        self.0 += usize::from(changed);
+    }
+}
+
+/// The old gNB refused a change because the phone was leaving, and the SMF hears of it when it has
+/// begun the change again at the new one.
+#[test]
+fn a_late_refusal_does_not_stop_the_next_change() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"], pcf: {}}
+radio: {environment: urban_macro, measure_every: 100ms}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    traffic: {every: 200ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 100}}
+    mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 36km/h}
+timeline:
+  go: {at: 1s, who: bus, do: register}
+  slower: {at: 31700ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps, downlink: 5Mbps}
+  sbi: {at: 20s, for: 40s, who: {interface: sbi}, do: delay, by: 10ms}
+  amf: {at: 20s, for: 40s, who: {interface: n2, from: amf}, do: delay, by: 10ms}
+  west-n2: {at: 20s, for: 40s, who: {interface: n2, from: west}, do: delay, by: 10ms}
+  east-n2: {at: 20s, for: 40s, who: {interface: n2, from: east}, do: delay, by: 50ms}
+  xn: {at: 20s, for: 40s, who: {interface: xn}, do: delay, by: 10ms}
+";
+    let end = "capture: {interfaces: []}\nstop: {at: 80s}\n";
+    for by in ["50ms", "70ms", "90ms"] {
+        let late = format!(
+            "  late: {{at: 31735ms, for: 10ms, who: {{interface: sbi, from: amf, to: smf}}, count: 1, do: delay, by: {by}}}\n"
+        );
+        let scenario = Scenario::parse(&format!("{yaml}{late}{end}")).unwrap();
+        let mut simulation = Simulation::new(&scenario).unwrap();
+        let mut changes = Changes::default();
+        let end = Time::ZERO.after(Duration::from_secs(80));
+        simulation.sim.run_until(end, &mut changes);
+        assert_eq!(changes.0, 1, "{by}");
     }
 }
 

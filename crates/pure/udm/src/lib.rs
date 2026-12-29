@@ -65,9 +65,8 @@ pub struct Udm {
     /// The SMF that serves each data session of a phone. A phone that never had any has no
     /// entry.
     serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, Serving<ServingSmf>>>,
-    /// What AMFs and AUSFs told it, because a late copy would undo what came after it. A copy of
-    /// a question does no harm: it changes nothing, or only skips a sequence number. What SMFs tell
-    /// it is not here yet (issue #690).
+    /// What AMFs, AUSFs and SMFs told it, because a late copy would undo what came after it. A copy
+    /// of a question does no harm: it changes nothing, or only skips a sequence number.
     answered: AnsweredRequests<Result<(), Error>>,
     /// When these AMFs and SMFs started.
     peers: Peers,

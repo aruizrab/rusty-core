@@ -108,8 +108,8 @@ impl Smf {
     /// undo that, and the AMF does not expect it any more (TS 29.500 §6.11.2). Otherwise this is the
     /// newest.
     ///
-    /// The order does not matter for the rest: it ends the session, or it answers something and
-    /// names that.
+    /// The rest does not need this. What ends the session holds, whenever it arrives, and what
+    /// answers a change is compared with the beginning of that change.
     fn is_overtaken(
         &mut self,
         id: SmContextRef,
@@ -170,8 +170,9 @@ impl Smf {
                 return self.answer_update(update, unreadable(nas), ctx);
             }
             Err(error) => {
-                let nas =
-                    answer_unreadable(error, |procedure, of| self.is_under_way(id, procedure, of));
+                let nas = answer_unreadable(error, |procedure, of| {
+                    self.is_under_way((id, update), procedure, of)
+                });
                 return self.answer_update(update, unreadable(nas), ctx);
             }
         };
@@ -204,7 +205,7 @@ impl Smf {
             }
             // TS 24.501 §7.3.1 a, also for one that comes too late.
             sm::Body::ModificationComplete(_) | sm::Body::ModificationCommandReject(_)
-                if !self.is_under_way(id, sm::Procedure::Modification, transaction) =>
+                if !self.is_under_way((id, update), sm::Procedure::Modification, transaction) =>
             {
                 SmCause::PtiMismatch
             }
@@ -228,13 +229,13 @@ impl Smf {
     /// Whether the phone can end this procedure with an answer in this transaction.
     fn is_under_way(
         &self,
-        id: SmContextRef,
+        (id, update): (SmContextRef, Asker),
         procedure: sm::Procedure,
         transaction: Option<Transaction>,
     ) -> bool {
         match procedure {
             sm::Procedure::Release => self.is_releasing(id, transaction),
-            sm::Procedure::Modification => transaction.is_none() && self.is_changing(id),
+            sm::Procedure::Modification => transaction.is_none() && self.is_changing(id, update),
             sm::Procedure::Establishment => true,
         }
     }
@@ -276,7 +277,11 @@ impl Smf {
             // It did not understand that the session changes.
             Stage::Active
                 if ends_procedure
-                    && self.is_under_way(id, sm::Procedure::Modification, transaction) =>
+                    && self.is_under_way(
+                        (id, update),
+                        sm::Procedure::Modification,
+                        transaction,
+                    ) =>
             {
                 self.phone_not_modified(id, update, cause, ctx);
             }
