@@ -41,9 +41,9 @@ These find them:
 
 - **Compile and test after each merge of `main`**, also if Git finds no conflict. A new field or variant on one side and a new use on the
   other merge cleanly and do not build.
-- **Look where your changelog entry is after a merge.** If a release came out meanwhile, Git can put it into the section of that
-  release without a conflict. Write a new entry between others and not at the end, where everybody adds theirs, because a
-  conflict costs [another review](review.md#after-the-review).
+- **Write a changelog entry into [a file of its own](../changelog/README.md).** In `CHANGELOG.md` it conflicts with others, which
+  costs [another review](review.md#after-the-review). If yours is still there, look where it is after a merge: if a release came out
+  meanwhile, Git can put it into the section of that release without a conflict.
 - **Move a branch that stands on another one** with `git rebase --onto origin/main OLD_BASE` once the other is merged. It is
   squashed on `main`, so a merge would conflict with its own commits.
 - **If the check `pr-policy` was cancelled**, because the description changed right after a push, run it again.

@@ -236,12 +236,27 @@ expect "the entries for the next release can go into the changelog" "" "$(script
 mkdir -p "$specs/scripts" "$specs/changelog"
 cp scripts/changelog-entries.sh "$specs/scripts/"
 touch "$specs/changelog/README.md"
+unreleased() { printf '%s\n' '## [Unreleased]' "$@" >"$specs/CHANGELOG.md"; }
+unreleased '' '- Old' '' '## [0.1.0]' '- First'
 entry() { # name, text
   printf '%b' "$2" >"$specs/changelog/$1"
   "$specs/scripts/changelog-entries.sh" 2>/dev/null || echo refused
   rm "$specs/changelog/$1"
 }
-expect "an entry is a list" changelog/1.md "$(entry 1.md '- One\n  goes on\n\n  - with more\n- Two')"
+expect "without entries, the changelog stays as it is" "" \
+  "$("$specs/scripts/changelog-entries.sh" | diff - "$specs/CHANGELOG.md")"
+expect "an entry is a list, and comes after what is not released" $'## [Unreleased]\n
+- Old\n- One\n  goes on\n\n  - with more\n- Two\n\n## [0.1.0]\n- First' \
+  "$(entry 1.md '- One\n  goes on\n\n  - with more\n- Two')"
+unreleased '## [0.1.0]'
+expect "it gets its empty lines" $'## [Unreleased]\n\n- One\n\n## [0.1.0]' "$(entry 1.md '- One\n')"
+unreleased '' '[Unreleased]: https://example.org'
+expect "it can be the first" $'## [Unreleased]\n\n- One\n\n[Unreleased]: https://example.org' "$(entry 1.md '- One\n')"
+unreleased
+expect "also in a changelog that has nothing else" $'## [Unreleased]\n\n- One' "$(entry 1.md '- One\n')"
+echo '# Changelog' >"$specs/CHANGELOG.md"
+expect "a changelog without a place for it is refused" refused "$(entry 1.md '- One\n' | tail -n 1)"
+unreleased
 for text in '' '\n- After a line' 'Text\n' '  - Too far in\n' '- One\n## Heading\n' '- One\n[a]: b\n' '- One\nText\n' '-One\n' '- \n'; do
   expect "an entry like $text is refused" refused "$(entry 1.md "$text")"
 done

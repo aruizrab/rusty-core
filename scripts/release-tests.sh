@@ -105,7 +105,6 @@ git fetch -q origin
 release=$(git rev-parse origin/automation/release)
 git show "$release:CHANGELOG.md" >"$work/changelog"
 expect "it has the text and the commits in the changelog" "Text.
-
 - Entry of 9.
 - Another.
 - Entry of 10, which goes on.
@@ -152,6 +151,14 @@ expect "a change under it is noticed" fail "$(
   scripts/check-prepared.sh HEAD >/dev/null 2>&1 || echo "not even prepared"
   policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release
   git checkout -q main)"
+expect "the skill of a pull request has the entries, so their links are checked" "- See [a](docs/a.md)., then
+refused" "$(
+  echo '- See [a](docs/a.md).' >changelog/12.md
+  scripts/build-skill.sh "$work/skill/rusty-core"
+  echo "$(grep See "$work/skill/rusty-core/references/CHANGELOG.md"), then"
+  echo '- See [a](../docs/a.md).' >changelog/12.md
+  scripts/build-skill.sh "$work/skill/other" 2>/dev/null || echo refused
+  rm changelog/12.md)"
 expect "an entry that would break the changelog stops it" "refused, and nothing changed" "$(
   git checkout -q --detach
   echo '## [0.1.0] - 2027-01-01' >changelog/11.md
