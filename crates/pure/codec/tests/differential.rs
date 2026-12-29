@@ -1112,6 +1112,20 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             CriticalityDiagnostics(diagnostics()),
         ),
         build_ngap!(
+            PDUSessionResourceNotify,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceReleasedListNot(PDUSessionResourceReleasedListNot(vec![
+                PDUSessionResourceReleasedItemNot {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_notify_released_transfer: release_command_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            UserLocationInformation(location()),
+        ),
+        build_ngap!(
             NGReset,
             Cause(Cause::misc(CauseMisc::hardware_failure)),
             ResetType(ResetType::nG_Interface(ResetAll::reset_all)),
@@ -1383,5 +1397,7 @@ proptest! {
         check!(command, HandoverCommandTransfer);
         let command = ours::ReleaseCommandTransfer { cause };
         check!(command, PDUSessionResourceReleaseCommandTransfer);
+        // It has the same fields.
+        check!(command, PDUSessionResourceNotifyReleasedTransfer);
     }
 }

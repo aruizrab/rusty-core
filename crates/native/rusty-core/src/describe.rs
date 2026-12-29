@@ -94,9 +94,11 @@ pub(crate) fn describe(
 
 fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
     let direction = |limit| match limit {
-        Limit::Downlink => "to",
         Limit::Uplink => "from",
+        _ => "to",
     };
+    // A cell has many phones at its other end.
+    let whom = |peer: Option<NodeId>| peer.map_or("phones".to_owned(), |peer| name(names, peer));
     Some(match event {
         LimitEvent::Dropped {
             limit,
@@ -112,8 +114,16 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             let (direction, peer) = (direction(*limit), name(names, *peer));
             format!("had not sent something {direction} {peer}, which is gone")
         }
-        LimitEvent::Full { limit } => format!("is full {} phones", direction(*limit)),
-        LimitEvent::Free { limit } => format!("has room again {} phones", direction(*limit)),
+        LimitEvent::SentAgain { peer, at, .. } => {
+            let peer = name(names, *peer);
+            format!("has no room for a message to {peer} and sends it again at {at}")
+        }
+        LimitEvent::Full { limit, peer } => {
+            format!("is full {} {}", direction(*limit), whom(*peer))
+        }
+        LimitEvent::Free { limit, peer } => {
+            format!("has room again {} {}", direction(*limit), whom(*peer))
+        }
         // As for measurements, there are many.
         LimitEvent::Waited { .. } => return None,
     })
@@ -739,7 +749,7 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("learned that session {session} of a phone is gone")
         }
         amf::Event::Unreadable(error) => format!("got a message it cannot read: {error}"),
-        amf::Event::Ignored => "ignored a message that it does not handle yet".to_owned(),
+        amf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
         amf::Event::NotSent(error) => format!("could not send a message: {error}"),
         amf::Event::Paged { attempt: 1, .. } => "calls a phone that is not connected".to_owned(),
         amf::Event::Paged { attempt, .. } => {

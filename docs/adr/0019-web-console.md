@@ -29,8 +29,10 @@ each event.
 - **Everything on the screen comes from one store of events, and the view has a place of its own in it.** A saved run
   fills the store once, and a live core goes on filling it. The view can then stop, go back and step while the core
   runs on, also with a core in real time. Pausing the core itself is another action, which only a simulation offers.
-- **A worker holds the events**, as typed arrays with one column each. It reads Parquet with
-  [hyparquet](https://github.com/hyparam/hyparquet) if the dataset has it, and JSONL otherwise. Octets and `data` of a
+- **A worker holds the events**, as typed arrays with one column each. It reads Parquet if
+  the dataset has it, and JSONL otherwise. At first [hyparquet](https://github.com/hyparam/hyparquet) did this. Since
+  [#886](https://github.com/aruizrab/rusty-core/pull/886) it is our own code, because hyparquet takes gigabytes of
+  memory when a small file says that it needs them, and such files can come from strangers. Octets and `data` of a
   saved run are read from the file when an event is chosen. For JSONL, the worker remembers where each line starts.
   Of a live run, it keeps them itself, packed one after the other. The columns of a saved run go to the page once they are
   complete, because it filters them faster than it could ask the worker.

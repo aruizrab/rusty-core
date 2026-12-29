@@ -108,6 +108,47 @@ describe("a capture file", () => {
     });
   }
 
+  test("says how far it is, or the page would stop a long one", async () => {
+    const all = <T>(what: T) => new Array<T>(50_000).fill(what);
+    const many = {
+      places: all(0),
+      times: all(0),
+      ids: all(0),
+      from: all(0),
+      to: all(1),
+      interfaces: all("n2"),
+      nodes: ["gnb", "amf"],
+    };
+    const shares: number[] = [];
+    await capture({ octets: async (places) => places.map(() => new Uint8Array(4)) }, many, (share) =>
+      shares.push(share),
+    );
+    assert.deepEqual(shares, [0.4, 0.8, 1]);
+  });
+
+  test("does not fill the disk", async () => {
+    const run = (await load((await open({ name: "a", jsonl })).source, {}, () => {})).run;
+    const messages = messagesOf(run, sent(run));
+    const source = { octets: async (places: number[]) => places.map(() => new Uint8Array(4)) };
+    const { file } = await capture(source, messages);
+    const { size } = (await capture(source, { ...messages, places: [] })).file;
+    // What stands before the packets does not count.
+    await capture(source, messages, undefined, file.size - size);
+    await assert.rejects(capture(source, messages, undefined, file.size - size - 1), /need more than 4 GB/);
+  });
+
+  test("keeps only the start of a message that is too long for Wireshark", async () => {
+    const octets = async () => [new Uint8Array(1_000_000).fill(7)];
+    const one = { places: [0], times: [5], ids: [1], from: [0], to: [1], interfaces: ["n2"], nodes: ["gnb", "amf"] };
+    const { file } = await capture({ octets }, one);
+    const view = new DataView(await file.arrayBuffer());
+    let at = 0;
+    while (view.getUint32(at, true) !== 6) at += view.getUint32(at + 4, true);
+    const [kept, whole] = [view.getUint32(at + 20, true), view.getUint32(at + 24, true)];
+    assert.equal(kept, 262_144);
+    assert.ok(whole > 1_000_000);
+  });
+
   test("says how many messages it has when some have no octets", async () => {
     const octets = async (places: number[]) => places.map((place) => (place === 1 ? Uint8Array.of(7) : undefined));
     const { messages } = await capture(

@@ -1,10 +1,8 @@
 // Where phones and gNBs of a run are at any time, on a map of their own scale, and which phones are being handed over.
-import type { Handover, Measurements, Position, Site } from "../run/radio.ts";
+import { type Handover, type Measurements, MOST_SITES, type Position, type Site } from "../run/radio.ts";
 import { NONE, type Run } from "../run/run.ts";
 import type { Network } from "./network.ts";
 
-/** With more gNBs than this, their marks would cover each other. */
-export const MOST_SITES = 40;
 /** The room for the map on the canvas, whose right edge is next to the core. */
 const RIGHT = 335;
 const MIDDLE = 215;
