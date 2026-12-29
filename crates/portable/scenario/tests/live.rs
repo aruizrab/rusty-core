@@ -54,6 +54,7 @@ fn a_small_configuration_serves_only_this_machine() {
     assert_eq!(found.n6, N6::default());
     assert_eq!(found.n6.access, Access::Simulated);
     assert_eq!(found.gnbs, None);
+    assert!(!found.protected_links);
     assert_eq!(found.metrics, None);
     assert_eq!(found.capture.interfaces, []);
     assert_eq!(found.capture.measure_every, Duration::from_secs(1));
@@ -75,6 +76,7 @@ n6: {access: sockets, allow: [192.168.1.0/24, 10.0.0.1]}
 gnbs:
   - {id: 000001/24, addresses: [192.0.2.10, '2001:db8::10', '::ffff:192.0.2.11']}
   - {id: 000001/22, addresses: [192.0.2.10]}
+protected_links: true
 capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_identities: true, size_limit_mib: 3, allow_gaps: true}
 ";
     let found = Configuration::parse(yaml).unwrap();
@@ -103,6 +105,7 @@ capture: {interfaces: [n4, n2, n3], tables: [parquet], measure_every: 10s, real_
     let packets = yaml.replace("real_identities", "user_packets");
     let found_packets = Configuration::parse(&packets).unwrap().capture;
     assert!(found_packets.user_packets && !found_packets.real_identities);
+    assert!(found.protected_links);
     let gnbs = found.gnbs.unwrap();
     let gnbs = gnbs.iter().map(|(id, addresses)| {
         let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();
