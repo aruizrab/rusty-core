@@ -49,8 +49,14 @@ const UNTIL: [Until & string, string][] = [
   ["end", "the end"],
 ];
 
-/** `widen` shows the whole network if the playback only follows a part of it, such as a phone. */
-export function Player({ play, widen }: { play: Play; widen?: (() => void) | undefined }) {
+/** How the playback can show more than now, if it shows only a part: what the search says that has found nothing, and its offer. */
+export interface More {
+  problem: string;
+  offer: string;
+  show: () => void;
+}
+
+export function Player({ play, more }: { play: Play; more?: More | undefined }) {
   useClock(play);
   const { run } = play;
   const steps = play.steps.value;
@@ -154,17 +160,17 @@ export function Player({ play, widen }: { play: Play; widen?: (() => void) | und
         <span class="mono">{row === NONE ? "" : `${seconds(run.time[row] as number)} s`}</span>{" "}
         {play.missing.value === until.value && (
           <>
-            {widen ? "Nothing like that comes for this phone any more. " : "Nothing like that comes after this. "}
-            {widen && (
+            {more?.problem ?? "Nothing like that comes after this."}{" "}
+            {more && (
               <button
                 type="button"
                 class="link"
                 onClick={() => {
-                  widen();
+                  more.show();
                   play.runUntil(until.value);
                 }}
               >
-                Look in the whole network
+                {more.offer}
               </button>
             )}{" "}
           </>
