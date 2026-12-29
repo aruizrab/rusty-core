@@ -43,6 +43,11 @@ printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
 { package rusty-core 0.2.0-dev; package rusty 0.2.0-dev; } >Cargo.lock
 { package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
 printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
+# Entries in files of their own, one without an end of its last line.
+mkdir changelog
+echo 'How to write them.' >changelog/README.md
+printf '%s\n' '- Entry of 10,' '  which goes on.' >changelog/10.md
+printf '%s\n' '- Entry of 9.' '- Another.' | head -c -1 >changelog/9.md
 # Pages that say how to get the newest release, and one link to another version that stays.
 mkdir -p docs site
 printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
@@ -101,6 +106,10 @@ release=$(git rev-parse origin/automation/release)
 git show "$release:CHANGELOG.md" >"$work/changelog"
 expect "it has the text and the commits in the changelog" "Text.
 
+- Entry of 9.
+- Another.
+- Entry of 10, which goes on.
+
 ### Features
 
 - **amf:** add a ([#1](https://github.com/aruizrab/rusty-core/pull/1))
@@ -108,6 +117,7 @@ expect "it has the text and the commits in the changelog" "Text.
 ### Fixes
 
 - mend b ([#2](https://github.com/aruizrab/rusty-core/pull/2))" "$(scripts/release-notes.sh 0.2.0 "$work/changelog")"
+expect "it removes the files with entries" changelog/README.md "$(git ls-tree -r --name-only "$release" changelog/)"
 expect "it sets the version of our crates only" "0.2.0 0.2.0-dev 0.2.0 0.0.0" \
   "$({ git show "$release:Cargo.lock"; git show "$release:fuzz/Cargo.lock"; } | versions)"
 expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one.
@@ -142,6 +152,13 @@ expect "a change under it is noticed" fail "$(
   scripts/check-prepared.sh HEAD >/dev/null 2>&1 || echo "not even prepared"
   policy "$(git rev-parse HEAD)" 'github-actions[bot]' automation/release
   git checkout -q main)"
+expect "an entry that would break the changelog stops it" "refused, and nothing changed" "$(
+  git checkout -q --detach
+  echo '## [0.1.0] - 2027-01-01' >changelog/11.md
+  git add changelog
+  git commit -q -m 'docs: break it'
+  scripts/prepare-release.sh 0.2.0 2027-01-01 >/dev/null 2>&1 || echo "refused, and $(git diff --quiet && echo nothing) changed"
+  git checkout -qf main)"
 expect "a change in it is noticed" fail "$(policy "$changed" 'github-actions[bot]' automation/release)"
 
 edited=$(

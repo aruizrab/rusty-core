@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Set a version in Cargo.toml, both lock files and the pages that say how to get it, and write
-# its section of the changelog: the text under Unreleased, then the commits since the last release.
+# its section of the changelog: the text under Unreleased, the files in changelog/, which it removes,
+# then the commits since the last release.
 # Then make the skill for AI agents in skills/rusty-core again, from the documentation of this commit.
 # The result depends only on the commit, its tags and the arguments.
 # Usage: scripts/prepare-release.sh <version> <YYYY-MM-DD>
@@ -21,13 +22,20 @@ fi
 commits=$(scripts/release-commits.sh)
 section=$(mktemp)
 trap 'rm -f "$section"' EXIT
+list=$(scripts/changelog-entries.sh)
+if [[ -n $list ]]; then
+  mapfile -t entries <<<"$list"
+  awk 1 "${entries[@]}" >"$section" # Also ends a last line that has no end.
+  echo >>"$section"
+  rm "${entries[@]}"
+fi
 while IFS=: read -r kind heading; do
-  entries=$(sed -n "s/^$kind\t//p" <<<"$commits")
-  [[ -n $entries ]] || continue
+  titles=$(sed -n "s/^$kind\t//p" <<<"$commits")
+  [[ -n $titles ]] || continue
   printf '### %s\n\n' "$heading"
-  sed -E 's,\(#([0-9]+)\)$,([#\1](https://github.com/aruizrab/rusty-core/pull/\1)),; s/^/- /' <<<"$entries"
+  sed -E 's,\(#([0-9]+)\)$,([#\1](https://github.com/aruizrab/rusty-core/pull/\1)),; s/^/- /' <<<"$titles"
   echo
-done >"$section" <<'KINDS'
+done >>"$section" <<'KINDS'
 breaking:Breaking changes
 feat:Features
 fix:Fixes
