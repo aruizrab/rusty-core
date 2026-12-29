@@ -11,11 +11,12 @@ use rusty_core_ausf::{self as ausf, Ausf};
 use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network::{self as data_network, DataNetwork};
+use rusty_core_eir::{self as eir, Eir};
 use rusty_core_node::NodeId;
 use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::{AmfId, GnbId, Guami, Plmn, Snssai, Supi};
+use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;
 
@@ -40,6 +41,8 @@ pub const INTERNET: NodeId = NodeId::new(6, 0);
 pub(crate) const NSSF: NodeId = NodeId::new(7, 0);
 /// Not every core has it.
 pub(crate) const PCF: NodeId = NodeId::new(8, 0);
+/// Not every core has it.
+pub(crate) const EIR: NodeId = NodeId::new(9, 0);
 
 pub(crate) const AMF_NAME: &str = "amf";
 pub(crate) const AUSF_NAME: &str = "ausf";
@@ -48,6 +51,7 @@ pub(crate) const SMF_NAME: &str = "smf";
 pub(crate) const UPF_NAME: &str = "upf";
 pub(crate) const NSSF_NAME: &str = "nssf";
 pub(crate) const PCF_NAME: &str = "pcf";
+pub(crate) const EIR_NAME: &str = "eir";
 
 /// What differs between the cores of two runs.
 pub(crate) struct Core<'a> {
@@ -57,6 +61,8 @@ pub(crate) struct Core<'a> {
     pub(crate) has_nssf: bool,
     /// Whether a PCF decides what data sessions may do.
     pub(crate) has_pcf: bool,
+    /// The devices that may not use the network, if there is a register that knows them.
+    pub(crate) prohibited_devices: Option<BTreeSet<Imei>>,
     pub(crate) ciphering: NasAlgorithm,
     /// How often phones say that they are still there, if not as often as usual.
     pub(crate) periodic_update: Option<Duration>,
@@ -88,6 +94,7 @@ impl Core<'_> {
             slices,
             has_nssf,
             has_pcf,
+            prohibited_devices,
             ciphering,
             periodic_update,
             subscribers,
@@ -114,6 +121,7 @@ impl Core<'_> {
             ausf: AUSF,
             udm: UDM,
             nssf: has_nssf.then_some(NSSF),
+            eir: prohibited_devices.is_some().then_some(EIR),
             pcf: has_pcf.then_some(PCF),
             smfs: user_plane::smf_choices(slices, SMF, &upfs),
             limits,
@@ -165,6 +173,10 @@ impl Core<'_> {
         if has_pcf {
             let pcf = AnyNode::Pcf(Box::new(Pcf::new()));
             nodes.push((PCF, PCF_NAME.to_owned(), pcf));
+        }
+        if let Some(prohibited) = prohibited_devices {
+            let eir = Eir::new(eir::Config { prohibited });
+            nodes.push((EIR, EIR_NAME.to_owned(), AnyNode::Eir(Box::new(eir))));
         }
         Ok(nodes)
     }

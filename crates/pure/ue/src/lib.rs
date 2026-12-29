@@ -102,8 +102,8 @@
 //! - It cannot tell the flow of a packet if a rule of the network looks into packets.
 //! - It does not know the command of the network to authenticate a session, and answers with
 //!   5GSM STATUS, cause 97 (TS 24.501 §7.4).
-//! - It does not send its IMEISV, although a Security Mode Command can ask for it
-//!   (TS 24.501 §5.4.2.3).
+//! - It does not put its IMEISV in a Security Mode Complete, although a Security Mode Command
+//!   can ask for it (TS 24.501 §5.4.2.3). It says it in an Identity Response.
 
 #![no_std]
 
@@ -150,7 +150,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key::{K, Opc};
 use rusty_core_node::{Input, Node, NodeId, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Plmn, STmsi, Snssai, Supi};
+use rusty_core_types::{Guti, Imeisv, PduSessionId, Plmn, STmsi, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use data_session::{DataSessions, Wanted};
@@ -182,6 +182,8 @@ pub struct Config {
     pub supi: Supi,
     /// Its home network, which is also the one it registers with.
     pub network: Plmn,
+    /// The identity of its device, which it says when the network asks (TS 23.003 §6.2).
+    pub device: Imeisv,
     /// The permanent key in its SIM.
     pub k: K,
     /// The operator's part of Milenage in its SIM.
@@ -215,6 +217,7 @@ pub struct Phone {
     gnb: NodeId,
     supi: Supi,
     identity: Identity,
+    device: Imeisv,
     network: Plmn,
     sim: SimCard,
     /// How many registrations in a row failed, the registration attempt counter.
@@ -353,6 +356,7 @@ impl Phone {
             gnb,
             supi,
             network,
+            device,
             k,
             opc,
             concealment_key,
@@ -362,6 +366,7 @@ impl Phone {
         Ok(Self {
             gnb,
             supi,
+            device,
             identity: Identity::new(supi, network, concealment_key).ok_or(WrongNetwork)?,
             network,
             sim: SimCard::new(k, opc),
@@ -930,6 +935,8 @@ impl Phone {
                 let identity = match identity {
                     IdentityType::Suci => Some(MobileIdentity::Suci(self.identity.suci(ctx))),
                     IdentityType::Guti => guti.map(MobileIdentity::Guti),
+                    IdentityType::Imei => Some(MobileIdentity::Imei(self.device.imei())),
+                    IdentityType::Imeisv => Some(MobileIdentity::Imeisv(self.device)),
                     _ => None,
                 };
                 self.send(IdentityResponse { identity }, session, ctx);
