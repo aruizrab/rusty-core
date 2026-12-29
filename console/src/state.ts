@@ -1,7 +1,7 @@
 // What the page knows, in one place. Everything on the screen follows from these signals.
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
 import type { Open } from "./canvas/between.ts";
-import { nextToFollow, Play } from "./canvas/play.ts";
+import { comesAfter, nextToFollow, Play } from "./canvas/play.ts";
 import type { More } from "./canvas/player.tsx";
 import { browserCore } from "./core/browser.ts";
 import { Live } from "./core/live.ts";
@@ -269,17 +269,28 @@ export function follow(node: number | undefined): void {
   procedure.value = undefined;
 }
 
-/** What a search that has found nothing can leave out: first the filters, and then the phone. */
-export function moreToShow(): More | undefined {
+/** What a search that has found nothing can leave out: the filters if they hide something like that, and otherwise the phone. */
+export const moreToShow = computed<More | undefined>(() => {
   const now = screen.value;
-  if (now.is !== "run") return undefined;
+  const player = play.value;
+  const until = player?.missing.value;
+  if (now.is !== "run" || !player || until === undefined) return undefined;
   const whole = spanOf(now.run);
-  if (
+  // Without filters, the search has gone through all of this already.
+  const isFiltered =
     groups.value.size > 0 ||
     procedure.value !== undefined ||
     span.value.from > whole.start ||
-    span.value.to < whole.end
-  ) {
+    span.value.to < whole.end;
+  const free = {
+    phone: phone.value,
+    groups: new Set<Group>(),
+    procedure: undefined,
+    from: whole.start,
+    to: whole.end,
+    routine: routine.value,
+  };
+  if (isFiltered && comesAfter(now.run, show(now.run, free).lines, player.row.value, until)) {
     return {
       problem: "The filters let nothing like that through any more.",
       offer: "Look without filters",
@@ -297,7 +308,7 @@ export function moreToShow(): More | undefined {
     offer: "Look in the whole network",
     show: () => follow(undefined),
   };
-}
+});
 
 /** Goes to an event of a phone and shows only what belongs to the same procedure. */
 export function showProcedure(row: number): void {

@@ -211,29 +211,34 @@ function handoversOf(
   return handovers;
 }
 
-/** What a phone heard when it said that another gNB is better: hundredths of dBm at the old gNB, and then at the new one. */
+/** Why a phone was to go to another gNB, with hundredths of dBm. */
 export interface Better {
   from: number;
   to: number;
+  /** How strong the old gNB was when the phone said that it hears the other one better. */
   before?: number;
-  after?: number;
+  /** The first time that the phone measured the new one. It is later, because a phone only says how strong its own gNB is. */
+  after?: { rsrp: number; time: number };
 }
 
-/** What is behind this row if a phone said in it that it hears another gNB better, and a handover followed. */
+/** What is behind this row if a phone said in it that it hears another gNB better, and its gNB tried to hand it over. */
 export function betterAt({ radio, time }: Run, row: number): Better | undefined {
   const handover = radio?.handovers.find(({ reason }) => reason === row);
   if (!radio || !handover) return undefined;
-  const { phone, from, to } = handover;
+  const { phone, from, to, end, isDone } = handover;
   const { measured } = radio;
   const found: Better = { from, to };
   for (let at = 0; at < measured.row.length; at++) {
     if (measured.node[at] !== phone) continue;
-    const gnb = measured.gnb[at];
+    const [then, rsrp] = [measured.row[at] as number, measured.rsrp[at] as number];
     // The phone measures at the same moment, but says it afterwards.
-    if ((time[measured.row[at] as number] as number) <= (time[row] as number)) {
-      if (gnb === from) found.before = measured.rsrp[at] as number;
-    } else if (gnb === to) return { ...found, after: measured.rsrp[at] as number };
-    else if (gnb !== from) break;
+    if ((time[then] as number) <= (time[row] as number)) {
+      if (measured.gnb[at] === from) found.before = rsrp;
+    } else if (!isDone) break;
+    else if (then > end) {
+      if (measured.gnb[at] === to) found.after = { rsrp, time: time[then] as number };
+      break;
+    }
   }
   return found;
 }
