@@ -257,7 +257,8 @@ fn rejects_changes_that_make_no_sense() {
     let on = |who: &str, rest: &str| format!("at: 1s, who: {who}, do: change_limits{rest}");
     let no_gnb = |name: &str| {
         format!(
-            "{name} is no gNB, and only a cell or a link such as `{{interface: n3}}` has limits"
+            "{name} is no gNB or core function, and besides them only links such as `{{interface: n3}}` have \
+             limits"
         )
     };
     for (step, word, message) in [
@@ -270,7 +271,7 @@ fn rejects_changes_that_make_no_sense() {
         (
             format!("{CELL}, rate: 1Mbps"),
             "1Mbps",
-            "a cell has `downlink` and `uplink` instead of `rate`".to_owned(),
+            "a cell only has `downlink`, `uplink`, `delay`, `queue` and `phones`".to_owned(),
         ),
         (
             format!("{CELL}, uplink: \"0%\""),
@@ -284,12 +285,12 @@ fn rejects_changes_that_make_no_sense() {
             "\"50%\"",
             "the cell of town usually has no `phones`, so there is no share of it".to_owned(),
         ),
-        (on("amf", ", delay: 1ms"), "amf", no_gnb("amf")),
+        (on("internet", ", delay: 1ms"), "internet", no_gnb("internet")),
         (
             on("[village, town]", ", delay: 1ms"),
             "[village",
-            "this step is for one cell or for links, so write the name of a gNB here, or a link \
-             such as `{interface: n3}`"
+            "this step is for one cell, one core function or for links, so write the name of a gNB or \
+             function here, or a link such as `{interface: n3}`"
                 .to_owned(),
         ),
         (

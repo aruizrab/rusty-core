@@ -247,6 +247,7 @@ impl Scenario {
         let mut limits = own.chain([&self.limits.all]);
         let mut steps = self.timeline.values();
         limits.any(|limits| !limits.is_empty())
+            || !self.limits.functions.is_empty()
             || steps.any(|step| matches!(step.what, What::ChangeLimits(_)))
     }
 

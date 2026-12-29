@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A core that needs time for every message. After a power cut, everybody comes back in the same moment. The AMF
+# has more to do than it can, so messages wait there, some find no room, and phones have to try again. Later a
+# neighbor on the same computer makes the UPF slow, and user packets wait there.
+# All numbers are examples. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+limits:
+  functions:
+    # One message after the other. The first one of each phone takes longer than the others.
+    amf: {at_once: 1, time: 4ms, times: {InitialUeMessage: 10ms}, queue: 80}
+    # As many as there are, each for a millisecond.
+    udm: {at_once: none, time: 1ms}
+    upf: {time: 1ms, user_plane: {packets: 20000, rate: 1Gbps, queue: 2MB}}
+
+gnbs:
+  town:
+    id: 000001/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  people:
+    count: 100
+    first_supi: imsi-999700000000001
+    gnbs: [town]
+    open_session_after: 1s
+    traffic:
+      every: 1s
+      timing: random
+      uplink: {packets: 5, octets: 200}
+      downlink: {packets: 50, octets: 1300}
+    real_packets: "10%"
+
+timeline:
+  power-is-back: {at: 1s, who: people, do: register, over: 500ms}
+  noisy-neighbor:
+    at: 30s
+    for: 5s
+    who: upf
+    do: change_limits
+    user_plane: {packets: "20%"}
+    fault: true
+
+capture:
+  interfaces: [n1, n2]
+
+stop:
+  at: 45s

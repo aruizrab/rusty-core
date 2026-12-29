@@ -123,6 +123,9 @@ impl Planned {
             What::ChangeLimits(LimitChange::Cell { gnb, .. }) => {
                 (Choice::only(directory.node(gnb)?), Does::ChangeLimits)
             }
+            What::ChangeLimits(LimitChange::Function { function, .. }) => {
+                (Choice::only(directory.node(function)?), Does::ChangeLimits)
+            }
             What::WithdrawSlice(Withdrawal {
                 slice,
                 tracking_areas: areas,

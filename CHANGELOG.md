@@ -28,7 +28,8 @@ says how a new section is made.
 - A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
   the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
 - Cells and links can have [limits](docs/scenarios.md#limits): how much they carry, how long it takes, how much can wait
-  and how many phones fit. Steps change them during a run. Without them, networks have no limits, as before.
+  and how many phones fit. Core functions can need time for messages, and a UPF for user packets, so that they wait or
+  get lost there. Steps change them during a run. Without them, networks have no limits, as before.
 - Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.

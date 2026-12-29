@@ -88,7 +88,8 @@ impl Simulation {
             simulation.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         }
         let refused = refused(scenario, &directory)?;
-        let mut limits = Limits::new(&network_limits(scenario), scenario.limits.full_after);
+        let usual = network_limits(scenario, |name| directory.node(name))?;
+        let mut limits = Limits::new(&usual, scenario.limits.full_after);
         limits.add(Changes::new(scenario, 0, |name| directory.node(name))?);
         *simulation.sim.hook_mut() = Between {
             expected: Expected::new(scenario, refused),
