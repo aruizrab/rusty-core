@@ -44,12 +44,13 @@ printf '[workspace.package]\nversion = "0.2.0-dev"\n' >Cargo.toml
 { package rusty-core-types 0.2.0-dev; package rusty-core-fuzz 0.0.0; } >fuzz/Cargo.lock
 printf '%s\n' '# Changelog' '' '## [Unreleased]' '' 'Text.' '' '[Unreleased]: https://example.com' >CHANGELOG.md
 # Pages that say how to get the newest release, and one link to another version that stays.
-mkdir -p docs site
+mkdir -p docs site deploy/batch
 printf '%s\n' 'tag=v0.1.0 # That one.' '[a](https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md)' \
   '[b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)' >README.md
 echo 'tag=v0.1.0-rc.3' >docs/quick-start.md
 echo 'Pull ghcr.io/aruizrab/rusty-core:v0.1.0, or latest.' >docs/container.md
 echo '<a href="https://github.com/aruizrab/rusty-core/blob/v0.1.0/docs/a.md">' >site/index.html
+echo 'image: ghcr.io/aruizrab/rusty-core:v0.1.0' >deploy/batch/job.yaml
 # What the skill for AI agents is made of.
 mkdir -p docs skills scenarios crates/portable/control/proto/rusty_core/control/v1alpha1
 touch LICENSE scenarios/a.yaml crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto
@@ -115,8 +116,9 @@ expect "it names itself where people learn how to get it" 'tag=v0.2.0 # That one
 [b](https://github.com/aruizrab/rusty-core/blob/v0.1.0/README.md)
 tag=v0.2.0
 Pull ghcr.io/aruizrab/rusty-core:v0.2.0, or latest.
-<a href="https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md">' \
-  "$(for file in README.md docs/quick-start.md docs/container.md site/index.html; do git show "$release:$file"; done)"
+<a href="https://github.com/aruizrab/rusty-core/blob/v0.2.0/docs/a.md">
+image: ghcr.io/aruizrab/rusty-core:v0.2.0' \
+  "$(for file in README.md docs/quick-start.md docs/container.md site/index.html deploy/batch/job.yaml; do git show "$release:$file"; done)"
 expect "it has the skill for its version" "For 0.2.0." "$(git show "$release:skills/rusty-core/SKILL.md")"
 expect "with the pages for users only" "docs/README.md docs/a.md" \
   "$(git ls-tree -r --name-only "$release:skills/rusty-core/references" docs/ | paste -sd ' ')"
