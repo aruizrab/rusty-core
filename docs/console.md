@@ -34,7 +34,8 @@ a note above the run says so.
 
 ## Play a run
 
-The network is above, and the same events are below it as a list. At first both follow one phone. *Network* and *Messages* at the top give one of
+The network is above, and the same events are below it as a list. At first both follow one phone. If something goes wrong, it is
+the first that a fault strikes, or the whole network if no phone is struck. *Network* and *Messages* at the top give one of
 the two all the room.
 
 - **Play** (or the space bar) shows one message after the other. In a simulation, they all take no time, so the console gives each
@@ -43,7 +44,7 @@ the two all the room.
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
 - **Run until** goes straight to what is chosen next to it, such as a fault, a lost message or a handover, and plays only that. Choose
-  a mark on the canvas to run until its next message.
+  a mark on the canvas to run until its next message. If nothing like that comes for the phone, one click looks in the whole network.
 - **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
@@ -82,7 +83,7 @@ The canvas plays what the filters let through, and nothing else.
 - **Phones** are on the left, with their messages and, after ⚡, the faults that struck these. Choose *Whole network* to see everything,
   also what is about no phone.
 - **Each line** is an event. For a message, an arrow goes from its sender to its receiver. Arrows are dashed on `radio`, `xn` and `n6`, which share
-  the color of `n1`, `n2` and `n3`. A lost message ends in a cross halfway. An arrow stands for the arrival too, unless
+  the color of `n1`, `n2` and `n3`. A lost message ends in a cross right before its receiver, and the rest of its way is faint. An arrow stands for the arrival too, unless
   the message arrives later, more than once or never.
 - **An unreadable message** on `n1` is one that the table gives no name: usually because its header calls it encrypted, and
   otherwise because it is broken.
