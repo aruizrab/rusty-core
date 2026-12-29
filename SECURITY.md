@@ -25,11 +25,17 @@ Tell us as well if this implementation is affected.
 
 Until its advisory is published, the fix is made in the
 [temporary private fork](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-repository-security-vulnerability)
-of the draft advisory. The maintainer creates it and decides who works there. No checks run in it, so run those of
-[CONTRIBUTING.md](CONTRIBUTING.md) on your own machine.
+of the draft advisory. The maintainer creates it and decides who works there.
 
-The maintainer also decides when the fix is merged into `main`, which makes it public. The release and the advisory
-should follow right after that, because everybody can read the fix from then on.
+No checks run in it, and the rules that protect `main` do not hold for a merge from it. So before the merge:
+
+- the checks of [CONTRIBUTING.md](CONTRIBUTING.md) pass on your own machine, on the newest `main`;
+- a fresh agent reviews the fix as [docs/review.md](docs/review.md) says, but gets the pull request of the fork, and its
+  review stays there.
+
+The maintainer merges it. That makes the fix public, so it is best to do it only when there is time for an
+[official release](docs/releasing.md#official-release) right after it, which takes about an hour, and while no other pull
+request lands. The advisory is published with the release.
 
 ## Supported versions
 
