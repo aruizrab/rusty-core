@@ -387,6 +387,9 @@ pub struct Needed {
     missing: Option<EventId>,
     /// Whether a fault struck, which can change a message on its way.
     has_faults: bool,
+    /// The events that cause arrivals although limits did something to the message, and how many more parts of it are
+    /// under way than one. Only the first part of a message finds the name that was remembered.
+    limited: BTreeMap<EventId, u32>,
 }
 
 impl Needed {
@@ -394,7 +397,12 @@ impl Needed {
     pub fn message(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         match event.kind {
             EventKind::Input(Input::Message { .. }) | EventKind::Lost(Input::Message { .. }) => {
-                self.has_faults || event.cause <= self.missing
+                let was_limited = event.cause.is_some_and(|cause| self.has_come(cause));
+                self.has_faults || event.cause <= self.missing || was_limited
+            }
+            EventKind::Reported(Event::Limit(limit)) => {
+                self.learn(event.id, event.cause, limit);
+                true
             }
             EventKind::Fault { .. } => {
                 self.has_faults = true;
@@ -402,6 +410,33 @@ impl Needed {
             }
             _ => true,
         }
+    }
+
+    fn learn(&mut self, id: EventId, cause: Option<EventId>, limit: &LimitEvent) {
+        match limit {
+            LimitEvent::Waited { more: true, .. } => {
+                if let Some(cause) = cause {
+                    *self.limited.entry(cause).or_default() += 1;
+                }
+            }
+            LimitEvent::Dropped { rest: Some(_), .. }
+            | LimitEvent::SentAgain { .. }
+            | LimitEvent::Returned { .. } => _ = self.limited.insert(id, 0),
+            LimitEvent::Dropped { rest: None, .. }
+            | LimitEvent::Waited { .. }
+            | LimitEvent::Full { .. }
+            | LimitEvent::Free { .. } => {}
+        }
+    }
+
+    /// A message with this cause arrives, or a part of it. The answer is whether a limit did something to it.
+    fn has_come(&mut self, cause: EventId) -> bool {
+        match self.limited.get_mut(&cause) {
+            Some(0) => _ = self.limited.remove(&cause),
+            Some(parts) => *parts -= 1,
+            None => return false,
+        }
+        true
     }
 
     /// Events up to this one are missing, so nobody knows what was sent in them.
