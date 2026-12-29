@@ -188,6 +188,21 @@ describe("a table with too much in it", () => {
     assert.throws(() => add(100_000), /more than 100,000 different names/);
   });
 
+  test("has something else than a number for the event that led to another", async () => {
+    for (const wrong of [{ cause: "1" }, { label: [[1]] }])
+      await assert.rejects(
+        read({ jsonl: jsonl({ ...event, ...wrong }) }),
+        /something else where the number of another/,
+      );
+  });
+
+  test("has one text that is longer than those of a browser", async () => {
+    const long = table({ node: { values: ["n".repeat(600), "amf"] } });
+    const names = (most: number) => openParquet(long, most).then((source) => load(source, {}, () => {}));
+    assert.equal((await names(2000)).run.count, 2);
+    await assert.rejects(names(1100), /a text in it is too long/);
+  });
+
   test("has a long text where the console says what is wrong", async () => {
     const long = "A".repeat(2_000_000);
     await assert.rejects(read({ jsonl: jsonl({ ...event, id: long }) }), /^Error: An event has no number\.$/);

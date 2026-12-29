@@ -2,7 +2,7 @@
 // and gets the time that passes from outside.
 import { batch, computed, type ReadonlySignal, type Signal, signal } from "@preact/signals";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
-import { neverArrived } from "../run/view.ts";
+import { firstToFollow, neverArrived } from "../run/view.ts";
 import { beginOf } from "./where.ts";
 
 /** How long a message takes to cross the canvas at normal speed, in milliseconds, and how long any other event stays. */
@@ -233,6 +233,18 @@ export class Play {
     if (!this.isAtEnd.value) this.#begin(this.at.value + 1);
     else if (!this.isLive) this.isPlaying.value = false;
   }
+}
+
+/**
+ * Whom to show once a live run has more events, if nobody chose yet: whom the first fault strikes, as in a recording of it.
+ * This is only for those who have seen nothing yet or look for faults, because it would surprise anybody else.
+ */
+export function nextToFollow(before: Run, run: Run, player: Pick<Play, "row" | "moving" | "wanted">) {
+  const hasBegun = player.row.peek() !== NONE || player.moving.peek() !== undefined;
+  const wanted = player.wanted.peek();
+  const looks = typeof wanted === "object" && wanted.until === "trouble";
+  const isNew = !before.kind.includes(kinds.fault) && run.kind.includes(kinds.fault);
+  return isNew && (looks || !hasBegun) ? { node: firstToFollow(run) } : undefined;
 }
 
 /** The last step before a row, or `NONE`. */
