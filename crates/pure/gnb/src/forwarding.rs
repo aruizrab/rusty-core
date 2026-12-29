@@ -15,7 +15,7 @@ use core::time::Duration;
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{HandoverCommandTransfer, RanUeNgapId, SessionItem, Tunnel, TunnelAddress},
-    traffic::{Amount, TunnelDatagram, amount_of},
+    traffic::{Amount, Example, TunnelDatagram, amount_of},
     xnap::{AdmittedSession, Forwarding},
 };
 use rusty_core_node::{NodeId, TimerId};
@@ -258,9 +258,12 @@ impl Gnb {
     pub(crate) fn keep(
         &mut self,
         (sender, downlink): (Sender, Teid),
-        waiting: Waiting,
+        mut waiting: Waiting,
         ctx: &mut Ctx<'_>,
     ) {
+        // Its packets go on together.
+        let example = &mut waiting.2.stands_for;
+        *example = example.map(Example::at_once);
         let is_coming = self.is_coming(downlink);
         let Some(here) = self.forwards.here.get_mut(&downlink) else {
             return;

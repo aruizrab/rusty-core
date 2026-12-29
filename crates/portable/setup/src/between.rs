@@ -73,6 +73,15 @@ impl Hook<AnyNode> for Between {
         self.limits.restarted(now, node, reports)
     }
 
+    fn give_up(
+        &mut self,
+        now: Time,
+        between: [NodeId; 2],
+        reports: &mut Reports<'_, Event>,
+    ) -> Vec<Carried<Message>> {
+        self.limits.give_up(now, between, reports)
+    }
+
     fn last_kept(&self, now: Time, node: NodeId, peer: NodeId) -> Option<Time> {
         self.limits.last_kept(now, node, peer)
     }

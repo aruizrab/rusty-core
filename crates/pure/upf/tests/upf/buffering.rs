@@ -11,7 +11,7 @@ use rusty_core_codec::{
         ReportType, Seid, SessionDeletionRequest, SessionModificationRequest, SessionReportRequest,
         SessionReportResponse, UpdateBar, UpdateFar, UpdateQer, delivery::Datagram,
     },
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_node::{Input, NodeId};
 use rusty_core_types::Qfi;
@@ -160,7 +160,10 @@ fn packets_wait_and_go_out_in_their_order() {
     };
     let example = IpPacket {
         octets: packet(3),
-        stands_for: Some(amount.into()),
+        stands_for: Some(Example {
+            over_ns: 1000,
+            ..amount.into()
+        }),
     };
     let message = Message::N6(example);
     let from = INTERNET;
@@ -172,6 +175,7 @@ fn packets_wait_and_go_out_in_their_order() {
     let [_, _, (GNB, Message::N3(last))] = &sent[..] else {
         panic!("{sent:?}");
     };
+    // Its packets came one after the other, and go on together.
     assert_eq!(last.stands_for, Some(amount.into()));
     assert_eq!(upf.bench.events, []);
     let traffic = upf.traffic();

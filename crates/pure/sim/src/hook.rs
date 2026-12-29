@@ -77,7 +77,12 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
 
     /// Gives up the messages between two nodes that it keeps, in either direction, because their
     /// connection is lost. They have to be in the order in which they were sent.
-    fn give_up(&mut self, _between: [NodeId; 2]) -> Vec<Carried<N::Message>> {
+    fn give_up(
+        &mut self,
+        _now: Time,
+        _between: [NodeId; 2],
+        _reports: &mut Reports<'_, N::Event>,
+    ) -> Vec<Carried<N::Message>> {
         Vec::new()
     }
 

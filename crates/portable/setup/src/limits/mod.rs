@@ -1,20 +1,30 @@
-//! What can get full between the nodes (ADR 22). So far, these are the cells.
+//! What can get full between the nodes (ADR 22): the cells, and the links behind them.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    mem,
     num::NonZeroU64,
     time::Duration,
 };
 
 use rusty_core_codec::traffic::{Amount, Example, IpPacket};
 use rusty_core_gnb::{Downlink, Uplink};
-use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal, Size};
+use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_sim::{Carried, Released, Report, Reports};
 use serde::{Deserialize, Serialize};
 
+use self::{
+    fullness::{Fullness, Where},
+    links::Links,
+    load::{Load, cut, packet, sent_over},
+};
 use crate::{Event, Message};
+
+mod fullness;
+mod links;
+mod load;
 
 /// Signaling goes before everything else, and is never dropped.
 const SIGNALING: u8 = 0;
@@ -22,7 +32,7 @@ const SIGNALING: u8 = 0;
 const DATA: u8 = 1;
 
 /// What one cell can carry. What is absent has no limit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellLimits {
     /// Bits per second to phones that hear it as well as possible.
     pub downlink: Option<NonZeroU64>,
@@ -37,6 +47,51 @@ pub struct CellLimits {
     pub phones: Option<u32>,
 }
 
+/// What one link can carry in each direction, apart from the other one. What is absent has no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkLimits {
+    /// Bits per second. They count the IP packets on N3, N6 and N9 and in the tunnels between gNBs, with the
+    /// headers of tunnels, and the messages themselves on N2, N4 and Xn.
+    pub rate: Option<NonZeroU64>,
+    /// How long everything takes from when it is sent until it arrives.
+    pub delay: Duration,
+    /// How many octets can be there that are not sent yet, if there is a rate. It should have room for the
+    /// longest message on N2 and Xn, or that one goes only once nothing else is there.
+    pub queue: Option<u64>,
+}
+
+/// Which links between the nodes there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LinkKind {
+    /// Between a gNB and the AMF.
+    N2,
+    /// Between a gNB and the UPF.
+    N3,
+    /// Between the SMF and the UPF.
+    N4,
+    /// Between the UPF and a data network.
+    N6,
+    /// Between two UPFs.
+    N9,
+    /// Between two gNBs, for signaling and packets.
+    Xn,
+    /// Between two core functions that call each other. Such messages have no size here, so only a delay means
+    /// something.
+    Sbi,
+}
+
+/// What a network can carry. What is absent has no limit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkLimits {
+    /// The cell of each gNB.
+    pub cells: BTreeMap<NodeId, CellLimits>,
+    /// Each link of a kind.
+    pub links: BTreeMap<LinkKind, LinkLimits>,
+    /// The links of single gNBs, instead of what holds for all of a kind: N2, N3, and what they send on Xn. A kind that
+    /// is absent has no limits there.
+    pub of_gnbs: BTreeMap<NodeId, BTreeMap<LinkKind, LinkLimits>>,
+}
+
 /// Something that can get full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Limit {
@@ -44,9 +99,23 @@ pub enum Limit {
     Downlink,
     /// What it carries from them.
     Uplink,
+    /// One direction of a link between a gNB and the AMF.
+    N2,
+    /// One direction of a link between a gNB and the UPF.
+    N3,
+    /// One direction of a link between the SMF and the UPF.
+    N4,
+    /// One direction of a link between the UPF and a data network.
+    N6,
+    /// One direction of a link between two UPFs.
+    N9,
+    /// One direction of a link between two gNBs.
+    Xn,
+    /// One direction between two core functions. It never gets full.
+    Sbi,
 }
 
-/// What a limit did. The node of the event is where the limit is, such as the gNB of a cell.
+/// What a limit did. The node of the event is where the limit is: the gNB of a cell, or the sender on a link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum LimitEvent {
     /// A message, or a part of it, found no room.
@@ -61,15 +130,28 @@ pub enum LimitEvent {
         /// is then the cause of its arrival.
         rest: Option<Amount>,
     },
+    /// A message on N2 or Xn found no room. SCTP sends it again, and what comes after it waits until then.
+    SentAgain {
+        /// The limit.
+        limit: Limit,
+        /// The other end.
+        peer: NodeId,
+        /// When.
+        at: Time,
+    },
     /// The limit became full.
     Full {
         /// The limit.
         limit: Limit,
+        /// The other end of a link. A cell has many.
+        peer: Option<NodeId>,
     },
     /// The limit is no longer full.
     Free {
         /// The limit.
         limit: Limit,
+        /// The other end of a link.
+        peer: Option<NodeId>,
     },
     /// A message, or a part of it, was not sent yet when the phone left the cell.
     Returned {
@@ -86,6 +168,8 @@ pub enum LimitEvent {
     Waited {
         /// The limit.
         limit: Limit,
+        /// The other end, if this is a link.
+        peer: Option<NodeId>,
         /// For how long, in nanoseconds.
         nanos: u64,
         /// Which part of the message this is, if it is not all of it.
@@ -95,10 +179,37 @@ pub enum LimitEvent {
     },
 }
 
+impl LimitEvent {
+    /// The limit.
+    #[must_use]
+    pub const fn limit(&self) -> Limit {
+        match *self {
+            Self::Dropped { limit, .. }
+            | Self::SentAgain { limit, .. }
+            | Self::Full { limit, .. }
+            | Self::Free { limit, .. }
+            | Self::Returned { limit, .. }
+            | Self::Waited { limit, .. } => limit,
+        }
+    }
+
+    /// The other end. The events of a cell that are not about a single phone have none.
+    #[must_use]
+    pub const fn peer(&self) -> Option<NodeId> {
+        match *self {
+            Self::Dropped { peer, .. }
+            | Self::SentAgain { peer, .. }
+            | Self::Returned { peer, .. } => Some(peer),
+            Self::Full { peer, .. } | Self::Free { peer, .. } | Self::Waited { peer, .. } => peer,
+        }
+    }
+}
+
 /// The limits of a run, and what waits at them.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Limits {
     cells: BTreeMap<NodeId, CellState>,
+    links: Links,
     /// When which cell has to act next.
     wakes: BTreeSet<(Time, NodeId, Direction)>,
     /// What a fault delays before it leaves, and until when. In the order of the times and causes.
@@ -121,8 +232,7 @@ pub(crate) struct Limits {
 struct CellState {
     down: Option<Side>,
     up: Option<Side>,
-    delay: Duration,
-    queue: Option<u64>,
+    limits: CellLimits,
     /// When the last message to each phone was sent completely.
     last_sent: BTreeMap<NodeId, Time>,
 }
@@ -131,11 +241,7 @@ struct CellState {
 #[derive(Clone, Serialize, Deserialize)]
 struct Side {
     cell: Cell<NodeId, Waiting>,
-    /// When each message that is there has waited for so long that the cell is full.
-    too_long: BTreeSet<(Time, EventId)>,
-    /// How many messages are there.
-    count: usize,
-    is_full: bool,
+    fullness: Fullness,
     /// Its entry in the wakes.
     wake: Option<Time>,
 }
@@ -149,19 +255,12 @@ struct Waiting {
 }
 
 impl Limits {
-    pub(crate) fn new(cells: &BTreeMap<NodeId, CellLimits>, full_after: Duration) -> Self {
-        let cells = cells.iter().map(|(&gnb, limits)| {
-            let state = CellState {
-                down: limits.downlink.map(Side::new),
-                up: limits.uplink.map(Side::new),
-                delay: limits.delay,
-                queue: limits.queue,
-                last_sent: BTreeMap::new(),
-            };
-            (gnb, state)
-        });
+    pub(crate) fn new(limits: &NetworkLimits, full_after: Duration) -> Self {
+        let cells = limits.cells.iter();
+        let cells = cells.map(|(&gnb, &limits)| (gnb, CellState::new(limits)));
         Self {
             cells: cells.collect(),
+            links: Links::new(limits),
             full_after,
             ..Self::default()
         }
@@ -181,8 +280,8 @@ impl Limits {
     /// How many messages it holds.
     pub(crate) fn keeps(&self) -> usize {
         let sides = self.cells.values().flat_map(|cell| [&cell.up, &cell.down]);
-        let in_cells: usize = sides.flatten().map(|side| side.count).sum();
-        in_cells + self.delayed.len() + self.left.len()
+        let in_cells: usize = sides.flatten().map(|side| side.fullness.count()).sum();
+        in_cells + self.links.keeps() + self.delayed.len() + self.left.len()
     }
 
     /// A phone has measured how well it hears its cell.
@@ -230,13 +329,26 @@ impl Limits {
             return None;
         }
         let Some((gnb, phone, direction)) = place(&carried) else {
-            return Some((at, carried));
+            let Some((place, limits)) = self.links.of(&carried) else {
+                return Some((at, carried));
+            };
+            let Some(rate) = limits.rate else {
+                return Some((at.after(limits.delay), carried));
+            };
+            if at > now {
+                self.delay(at, carried);
+            } else {
+                let full_after = self.full_after;
+                self.links
+                    .push(now, place, (rate, limits), full_after, carried, reports);
+            }
+            return None;
         };
         let Some(state) = self.cells.get_mut(&gnb) else {
             return Some((at, carried));
         };
         if state.side(direction).is_none() {
-            return Some((at.after(state.delay), carried));
+            return Some((at.after(state.limits.delay), carried));
         }
         if at > now {
             self.delay(at, carried);
@@ -246,7 +358,7 @@ impl Limits {
             self.connecting.insert((gnb, phone));
         }
         let signal = signal(&self.signals, phone, direction);
-        let queue = state.queue;
+        let queue = state.limits.queue;
         let side = state.side(direction)?;
         side.push(
             now,
@@ -270,9 +382,10 @@ impl Limits {
         let wake = self.wakes.first().map(|&(time, ..)| time);
         let delayed = self.delayed.front().map(|&(time, _)| time);
         let left = self.left.front().map(|&(since, _)| since);
+        let link = self.links.next_time();
         let let_go = self.let_go.first().map(|&(since, ..)| since);
-        let first = wake.into_iter().chain(delayed);
-        first.chain(left).chain(let_go).min()
+        let first = wake.into_iter().chain(delayed).chain(left);
+        first.chain(link).chain(let_go).min()
     }
 
     pub(crate) fn release(
@@ -288,9 +401,16 @@ impl Limits {
             let left = self.leave(now, now, carried, reports);
             return left.map(|(at, carried)| Released::Left(at, carried));
         }
-        let &(_, gnb, direction) = self.wakes.first()?;
+        let wake = self.wakes.first().copied();
+        if let Some(time) = self.links.next_time()
+            && wake.is_none_or(|(of_cell, ..)| time < of_cell)
+        {
+            let (delay, carried) = self.links.act(now, self.full_after, reports)?;
+            return Some(Released::Left(now.after(delay), carried));
+        }
+        let (_, gnb, direction) = wake?;
         let state = self.cells.get_mut(&gnb)?;
-        let delay = state.delay;
+        let delay = state.limits.delay;
         let signals = &self.signals;
         let passed = state
             .side(direction)?
@@ -312,31 +432,50 @@ impl Limits {
         Some(Released::Left(now.after(delay), carried))
     }
 
-    /// A gNB that restarts forgets what it had not sent yet. What waits in a phone stays there.
+    /// A node that restarts forgets what it had not sent yet: what a gNB had for phones, and what SCTP wanted to send
+    /// again. What waits in a phone stays there, and what is on a link arrives.
     pub(crate) fn restarted(
         &mut self,
         now: Time,
         node: NodeId,
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
+        let mut lost = self.links.restarted(node, reports);
         let Some(state) = self.cells.get_mut(&node) else {
-            return Vec::new();
+            return lost;
         };
         state.last_sent.clear();
         let Some(side) = &mut state.down else {
-            return Vec::new();
+            return lost;
         };
-        let lost = side.cell.remove_all(now).into_iter();
-        let lost = lost.map(|Removed { before, item }| {
+        for Removed { before, item } in side.cell.remove_all(now) {
+            side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
-            cut(&mut carried.message, before, u64::MAX);
-            carried
-        });
-        side.too_long.clear();
-        side.count = 0;
-        side.free(node, Direction::Down, reports);
+            cut(&mut carried.message, 0, before, u64::MAX);
+            lost.push(carried);
+        }
+        let at = of_cell(node, Direction::Down);
+        side.fullness.free(at, reports);
         self.wake_later(node, Direction::Down);
-        lost.collect()
+        lost
+    }
+
+    /// Two nodes lost their connection, and with it all that waits between them.
+    pub(crate) fn give_up(
+        &mut self,
+        now: Time,
+        ends: [NodeId; 2],
+        reports: &mut Reports<'_, Event>,
+    ) -> Vec<Carried<Message>> {
+        let mut lost = self.links.give_up(now, ends, reports);
+        for (until, carried) in mem::take(&mut self.delayed) {
+            if links::is_between(ends, [carried.from, carried.to]) {
+                lost.push(carried);
+            } else {
+                self.delayed.push_back((until, carried));
+            }
+        }
+        lost
     }
 
     /// If a phone says with this message that it left a cell, takes back what waits for or from it there.
@@ -389,10 +528,12 @@ impl Limits {
         let signals = &self.signals;
         let signal_of = |phone| signal(signals, phone, direction);
         for Removed { before, item } in side.cell.remove(now, phone, signal_of) {
-            side.too_long.remove(&(item.too_long, item.carried.cause));
-            side.count -= 1;
+            side.fullness.leaves(item.too_long, item.carried.cause);
             let mut carried = item.carried;
-            let amount = cut(&mut carried.message, before, u64::MAX);
+            cut(&mut carried.message, 0, before, u64::MAX);
+            // Its packets go on together.
+            sent_over(&mut carried.message, Duration::ZERO);
+            let amount = packet(&carried.message).map(IpPacket::amount);
             let mut back = returned(carried);
             back.cause = reports.add(Report {
                 node: gnb,
@@ -405,7 +546,7 @@ impl Limits {
             });
             self.left.push_back((now, back));
         }
-        side.free(gnb, direction, reports);
+        side.fullness.free(of_cell(gnb, direction), reports);
         self.wake_later(gnb, direction);
     }
 
@@ -436,22 +577,31 @@ impl CellState {
             Direction::Up => self.up.as_mut(),
         }
     }
+
+    fn new(limits: CellLimits) -> Self {
+        // What comes from the core has often waited on a link before.
+        let down = |rate| Side::new(Cell::that_remembers(rate, DATA));
+        Self {
+            down: limits.downlink.map(down),
+            up: limits.uplink.map(|rate| Side::new(Cell::new(rate))),
+            limits,
+            last_sent: BTreeMap::new(),
+        }
+    }
 }
 
 impl Side {
-    const fn new(rate: NonZeroU64) -> Self {
+    fn new(cell: Cell<NodeId, Waiting>) -> Self {
         Self {
-            cell: Cell::new(rate),
-            too_long: BTreeSet::new(),
-            count: 0,
-            is_full: false,
+            cell,
+            fullness: Fullness::default(),
             wake: None,
         }
     }
 
     /// When something is through, or has waited for too long.
     fn next_time(&self) -> Option<Time> {
-        let too_long = self.too_long.first().map(|&(time, _)| time);
+        let too_long = self.fullness.next_time();
         self.cell.next_time().into_iter().chain(too_long).min()
     }
 
@@ -459,58 +609,36 @@ impl Side {
         &mut self,
         now: Time,
         (gnb, phone, direction): (NodeId, NodeId, Direction),
-        mut carried: Carried<Message>,
+        carried: Carried<Message>,
         (queue, signal, full_after): (Option<u64>, Signal, Duration),
         reports: &mut Reports<'_, Event>,
     ) {
-        // Those that come together wait for each other, so the last one counts.
-        let (level, size, of_one) = if let Some(packet) = packet(&mut carried.message) {
-            let amount = packet.amount();
-            let there = self.cell.octets_of(now, phone);
-            let room = queue.map_or(u64::MAX, |queue| queue.saturating_sub(there));
-            let rest = fitting(amount, room);
-            if rest != Some(amount) {
-                let kept = rest.unwrap_or_default();
-                let cause = Some(carried.cause);
-                carried.cause = reports.add(Report {
-                    node: gnb,
-                    cause,
-                    event: Event::Limit(LimitEvent::Dropped {
-                        limit: direction.into(),
-                        peer: phone,
-                        amount: Amount {
-                            packets: amount.packets.saturating_sub(kept.packets),
-                            octets: amount.octets.saturating_sub(kept.octets),
-                        },
-                        rest,
-                    }),
-                });
-                self.fill(gnb, direction, reports);
-                if rest.is_none() {
-                    // Nothing else may be there.
-                    self.free(gnb, direction, reports);
-                    return;
-                }
-                let before = packet.stands_for.map_or(0, |example| example.before);
-                packet.stands_for = rest.map(|amount| Example { amount, before });
-            }
-            let rest = rest.unwrap_or_default();
-            let each = octets_of_one(rest);
-            (DATA, Size::burst(rest.octets, each), each)
+        let load = Load::of(&carried.message);
+        let (level, queue) = if packet(&carried.message).is_some() {
+            (DATA, queue)
         } else {
-            let octets = signaling_octets(&carried.message);
-            (SIGNALING, octets.into(), octets)
+            (SIGNALING, None)
         };
-        let alone = self.cell.time_alone(of_one, signal);
+        // Those that come together wait for each other, so the last one counts.
+        let alone = self.cell.time_alone(load.of_one(), signal);
         let too_long = now.after(alone).after(full_after);
-        self.too_long.insert((too_long, carried.cause));
-        self.count += 1;
-        let waiting = Waiting {
-            carried,
-            alone,
-            too_long,
-        };
-        self.cell.push(now, (phone, level), size, signal, waiting);
+        let fullness = &mut self.fullness;
+        let to = (phone, level);
+        self.cell
+            .push_if_fits(now, to, load.arrival(), signal, queue, |room| {
+                let at = of_cell(gnb, direction);
+                let (octets, carried) =
+                    fullness.admit((at, phone), carried, load, room, reports)?;
+                fullness.enters(too_long, carried.cause);
+                let waiting = Waiting {
+                    carried,
+                    alone,
+                    too_long,
+                };
+                Some((octets, waiting))
+            });
+        // If nothing found room, nothing else may be there.
+        fullness.free(of_cell(gnb, direction), reports);
     }
 
     /// Something is through, or has waited for too long.
@@ -521,12 +649,10 @@ impl Side {
         signals: &BTreeMap<NodeId, i8>,
         reports: &mut Reports<'_, Event>,
     ) -> Option<Carried<Message>> {
+        let at = of_cell(gnb, direction);
         let signal_of = |phone| signal(signals, phone, direction);
         let Some(passed) = self.cell.pop(now, signal_of) else {
-            if self.too_long.first().is_some_and(|&(time, _)| time <= now) {
-                self.too_long.pop_first();
-                self.fill(gnb, direction, reports);
-            }
+            self.fullness.wait_too_long(now, at, reports);
             return None;
         };
         let Passed {
@@ -534,6 +660,7 @@ impl Side {
             before,
             octets,
             after,
+            over,
             item,
             ..
         } = passed;
@@ -544,46 +671,24 @@ impl Side {
         } = item;
         let more = after > 0;
         if !more {
-            self.too_long.remove(&(too_long, carried.cause));
-            self.count -= 1;
+            self.fullness.leaves(too_long, carried.cause);
         }
-        let waited = now.since(since).saturating_sub(alone);
-        let mut part = None;
         if more || before > 0 {
-            cut(&mut carried.message, before, octets);
-            part = packet(&mut carried.message).and_then(|packet| packet.stands_for);
+            cut(&mut carried.message, 0, before, octets);
         }
-        if part.is_some() || !waited.is_zero() {
-            reports.add(Report {
-                node: gnb,
-                cause: Some(carried.cause),
-                event: Event::Limit(LimitEvent::Waited {
-                    limit: direction.into(),
-                    nanos: u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX),
-                    part,
-                    more,
-                }),
-            });
-        }
-        self.free(gnb, direction, reports);
+        sent_over(&mut carried.message, over);
+        let waited = now.since(since).saturating_sub(alone);
+        fullness::went_on(at, &carried, waited, (before, more), reports);
+        self.fullness.free(at, reports);
         Some(carried)
     }
+}
 
-    fn fill(&mut self, gnb: NodeId, direction: Direction, reports: &mut Reports<'_, Event>) {
-        if !self.is_full {
-            self.is_full = true;
-            let limit = direction.into();
-            reports.add(report(gnb, LimitEvent::Full { limit }));
-        }
-    }
-
-    /// Says that it is not full any more, once it is empty.
-    fn free(&mut self, gnb: NodeId, direction: Direction, reports: &mut Reports<'_, Event>) {
-        if self.is_full && self.count == 0 {
-            self.is_full = false;
-            let limit = direction.into();
-            reports.add(report(gnb, LimitEvent::Free { limit }));
-        }
+fn of_cell(gnb: NodeId, direction: Direction) -> Where {
+    Where {
+        node: gnb,
+        peer: None,
+        limit: direction.into(),
     }
 }
 
@@ -593,14 +698,6 @@ impl From<Direction> for Limit {
             Direction::Down => Self::Downlink,
             Direction::Up => Self::Uplink,
         }
-    }
-}
-
-const fn report(node: NodeId, event: LimitEvent) -> Report<Event> {
-    Report {
-        node,
-        cause: None,
-        event: Event::Limit(event),
     }
 }
 
@@ -627,34 +724,6 @@ fn returned(
     }
 }
 
-/// Changes a message for a burst to one for a part of it: so many octets, after so many others. The answer is
-/// how much that is, or `None` for signaling.
-fn cut(message: &mut Message, before: u64, octets: u64) -> Option<Amount> {
-    let packet = packet(message)?;
-    let all = packet.amount();
-    let octets = octets.min(all.octets - before);
-    if octets < all.octets {
-        let each = octets_of_one(all);
-        let packets_before = before / each;
-        let packets = if before + octets < all.octets {
-            octets / each
-        } else {
-            all.packets.saturating_sub(packets_before)
-        };
-        let gone = packet.stands_for.map_or(0, |example| example.before);
-        packet.stands_for = Some(Example {
-            amount: Amount { packets, octets },
-            before: gone.saturating_add(packets_before),
-        });
-    }
-    Some(packet.amount())
-}
-
-/// The octets of each packet but the last, which can be smaller.
-fn octets_of_one(amount: Amount) -> u64 {
-    amount.octets.div_ceil(amount.packets.max(1)).max(1)
-}
-
 /// If a phone leaves cells with this message, whether that of a gNB is one of them. The second gNB is the
 /// receiver.
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
@@ -677,23 +746,6 @@ const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)
     }
 }
 
-const fn packet(message: &mut Message) -> Option<&mut IpPacket> {
-    match message {
-        Message::Uplink(Uplink::Data { packet, .. })
-        | Message::Downlink(Downlink::Data { packet, .. }) => Some(packet),
-        _ => None,
-    }
-}
-
-/// Only NAS messages are encoded on the radio, so nothing else has a size.
-fn signaling_octets(message: &Message) -> u64 {
-    match message {
-        Message::Uplink(Uplink::Connect { nas, .. } | Uplink::Nas(nas))
-        | Message::Downlink(Downlink::Nas(nas)) => nas.0.len() as u64,
-        _ => 0,
-    }
-}
-
 /// The signal of a phone. One that does not move measures nothing, and has the best.
 fn signal(signals: &BTreeMap<NodeId, i8>, phone: NodeId, direction: Direction) -> Signal {
     signals
@@ -704,19 +756,6 @@ fn signal(signals: &BTreeMap<NodeId, i8>, phone: NodeId, direction: Direction) -
 fn whole_db(level: Level) -> i8 {
     let db = level.hundredths().div_euclid(100);
     i8::try_from(db).unwrap_or(if db < 0 { i8::MIN } else { i8::MAX })
-}
-
-/// As many of these packets as have room, from the first one on.
-fn fitting(amount: Amount, room: u64) -> Option<Amount> {
-    if amount.octets <= room {
-        return Some(amount);
-    }
-    let each = octets_of_one(amount);
-    let packets = room / each;
-    (packets > 0).then_some(Amount {
-        packets,
-        octets: packets * each,
-    })
 }
 
 #[cfg(test)]
@@ -756,6 +795,8 @@ mod tests {
                     }
                     Message::DownlinkNotSent(Downlink::Data { packet, .. }) => {
                         let packets = packet.amount().packets;
+                        // They go on together.
+                        assert_eq!(packet.stands_for.map_or(0, |it| it.over_ns), 0);
                         format!("{packets} packets, not sent{}", after(packet))
                     }
                     _ => "signaling".to_owned(),
@@ -763,6 +804,9 @@ mod tests {
                 EventKind::Reported(Event::Limit(event)) => match event {
                     LimitEvent::Dropped { amount, .. } => {
                         format!("dropped {} of {}", amount.packets, amount.octets)
+                    }
+                    LimitEvent::SentAgain { at, .. } => {
+                        format!("sent again at {}", at.as_nanos() / 1000)
                     }
                     LimitEvent::Full { .. } => "full".to_owned(),
                     LimitEvent::Free { .. } => "free".to_owned(),
@@ -786,7 +830,11 @@ mod tests {
 
     fn sim() -> Sim<AnyNode, Between> {
         let cells = BTreeMap::from([(GNB, LIMITS)]);
-        let limits = Limits::new(&cells, Duration::from_millis(5));
+        let limits = NetworkLimits {
+            cells,
+            ..NetworkLimits::default()
+        };
+        let limits = Limits::new(&limits, Duration::from_millis(5));
         let between = Between {
             limits,
             ..Between::default()
@@ -904,7 +952,7 @@ mod tests {
     #[test]
     fn an_empty_cell_that_drops_something_is_free_at_once() {
         let mut whole = data(1);
-        if let Some(packet) = packet(&mut whole) {
+        if let Message::Downlink(Downlink::Data { packet, .. }) = &mut whole {
             *packet = IpPacket {
                 octets: vec![0; 1001],
                 stands_for: None,
@@ -957,7 +1005,10 @@ mod tests {
     fn who_leaves_takes_nothing_more() {
         let [one, other] = PHONES;
         let mut sim = sim();
-        sim.send(GNB, one, data(5), &mut ());
+        // Its packets came one after the other.
+        let mut burst = data(5);
+        sent_over(&mut burst, Duration::from_millis(5));
+        sim.send(GNB, one, burst, &mut ());
         sim.send(GNB, other, data(1), &mut ());
         // Nothing is through until then, although three and a half packets are sent.
         let mut seen = Log::default();
@@ -985,7 +1036,11 @@ mod tests {
         };
         let cells = BTreeMap::from([(GNB, limits)]);
         let mut sim = sim();
-        sim.hook_mut().limits = Limits::new(&cells, Duration::from_millis(5));
+        let limits = NetworkLimits {
+            cells,
+            ..NetworkLimits::default()
+        };
+        sim.hook_mut().limits = Limits::new(&limits, Duration::from_millis(5));
         let mut seen = Log::default();
         // Ten milliseconds are enough for 12 packets.
         sim.send(GNB, one, data(30), &mut seen);
@@ -1057,7 +1112,7 @@ mod tests {
     /// The phone is there until its message leaves, whatever has a limit.
     #[test]
     fn who_leaves_later_takes_everything_then() {
-        let example = include_str!("../../../../scenarios/traffic.yaml");
+        let example = include_str!("../../../../../scenarios/traffic.yaml");
         let faults = "timeline:\n  late: {at: 1ms, do: delay, by: 1ms, who: {interface: radio}}";
         let scenario = Scenario::parse(&example.replace("timeline:", faults)).unwrap();
         let late = scenario

@@ -11,7 +11,7 @@ use core::time::Duration;
 use rusty_core_codec::{
     gtpu::{PduSessionContainer, Uplink},
     pfcp::Seid,
-    traffic::IpPacket,
+    traffic::{Example, IpPacket},
 };
 use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{Qfi, Teid};
@@ -75,7 +75,7 @@ impl Upf {
             flow,
             packet: IpPacket {
                 octets: packet.octets.to_vec(),
-                stands_for: packet.stands_for,
+                stands_for: packet.stands_for.map(Example::at_once),
             },
         });
         let amount = packet.amount();
