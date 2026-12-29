@@ -84,6 +84,11 @@ struct Serving<T> {
 }
 
 impl<T> Serving<T> {
+    /// This request says that nobody does.
+    const fn nobody(said_by: (NodeId, RequestId)) -> Self {
+        Self { by: None, said_by }
+    }
+
     /// The numbers of different functions say nothing about their order.
     fn is_newer_than(&self, (sender, request): (NodeId, RequestId)) -> bool {
         self.said_by.0 == sender && self.said_by.1 > request
@@ -350,20 +355,25 @@ impl Udm {
             // The one that serves the phone now may be the same AMF, after its restart.
             Life::Former => return Err(Error::ContextNotFound),
         }
-        let known = (self.serving_amfs.get_mut(&supi)).ok_or(Error::ContextNotFound)?;
-        let by = known.by.ok_or(Error::ContextNotFound)?;
+        let said_by = (amf, request.id);
+        let known = self.serving_amfs.entry(supi);
+        let known = known.or_insert(Serving::nobody(said_by));
+        let Some(by) = known.by else {
+            // The registration can still be on its way.
+            if !known.is_newer_than(said_by) {
+                *known = Serving::nobody(said_by);
+            }
+            return Err(Error::ContextNotFound);
+        };
         let set = |guami: Guami| (guami.plmn, guami.amf.region(), guami.amf.set());
         if set(by) != set(guami) {
             return Err(Error::InvalidGuami);
         }
-        if known.is_newer_than((amf, request.id)) {
+        if known.is_newer_than(said_by) {
             // The phone has registered again since.
             return Err(Error::ContextNotFound);
         }
-        *known = Serving {
-            by: None,
-            said_by: (amf, request.id),
-        };
+        *known = Serving::nobody(said_by);
         ctx.emit(|| Event::AmfDeregistered(supi));
         Ok(())
     }
@@ -432,15 +442,20 @@ impl Udm {
             Life::New => self.forget_former_smf(smf, ctx),
             Life::Former => return Err(Error::ContextNotFound),
         }
-        let of_phone = (self.serving_smfs.get_mut(&supi)).ok_or(Error::ContextNotFound)?;
-        let known = of_phone.get_mut(&session);
-        let known = known.filter(|known| known.by.is_some() && known.said_by.0 == smf);
-        // Otherwise the session with this number is a newer one.
-        let known = known.filter(|known| !known.is_newer_than((smf, request.id)));
-        *known.ok_or(Error::ContextNotFound)? = Serving {
-            by: None,
-            said_by: (smf, request.id),
+        let said_by = (smf, request.id);
+        let of_phone = self.serving_smfs.entry(supi).or_default();
+        let is_served = match of_phone.get(&session) {
+            Some(known) if known.is_newer_than(said_by) => return Err(Error::ContextNotFound),
+            Some(Serving { by: Some(by), .. }) if by.smf != smf => {
+                return Err(Error::ContextNotFound);
+            }
+            known => known.is_some_and(|known| known.by.is_some()),
         };
+        // Also if there is nothing to end, because the registration can still be on its way.
+        of_phone.insert(session, Serving::nobody(said_by));
+        if !is_served {
+            return Err(Error::ContextNotFound);
+        }
         ctx.emit(|| Event::SmfDeregistered { supi, session });
         Ok(())
     }

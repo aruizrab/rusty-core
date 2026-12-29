@@ -599,3 +599,31 @@ timeline:
         assert_eq!(received(&run) - before, 100, "{by}");
     }
 }
+
+/// The registration at the UDM arrives when what it was for is over.
+#[test]
+fn a_late_registration_at_the_udm_leaves_nothing_there() {
+    let closes = [
+        (1000, "register"),
+        (2000, "open_session"),
+        (4000, "close_session"),
+    ];
+    let leaves = [(1000, "register"), (1200, "switch_off")];
+    let late = |from: &str, at: u32, skip: &str| {
+        on_sbi(from, "udm", at, &format!("{skip}do: delay, by: 8s"))
+    };
+    for (phone, fault) in [
+        (&closes[..], late("smf", 2000, "skip: 1, ")),
+        (&leaves[..], late("amf", 1000, "")),
+    ] {
+        let mut run = Run::new(&["p1"], &in_order(steps("p1", phone)), &fault, 30);
+        run.until(30_000);
+        assert_eq!(run.all_agree(&fault), []);
+        let AnyNode::Udm(udm) = run.node("udm") else {
+            panic!("no UDM");
+        };
+        let is_registered = run.phone("p1").is_registered();
+        let is_served = udm.serving_amf(run.supi("p1")).is_some();
+        assert_eq!(is_served, is_registered, "{fault}");
+    }
+}
