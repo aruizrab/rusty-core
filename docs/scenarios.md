@@ -712,7 +712,7 @@ timeline:
   join-again: {at: 20s, who: phone-1, do: register}
 ```
 
-Without faults, messages take no time, so a phone that is handed over arrives in the same instant in which the gNB
+Without [limits](#limits) and faults, messages take no time, so a phone that is handed over arrives in the same instant in which the gNB
 expects it. For `take_over` to meet it on its way, a fault has to delay it, as in
 [`stolen-handover.yaml`](../scenarios/stolen-handover.yaml). A gNB that refuses a claim to a connection because of the
 key reports `ArrivalRefused`.
@@ -1026,7 +1026,7 @@ holds for every link of this kind, and each direction has all of it for itself:
 - **Each number can be there alone.** `limits: {links: {n2: {delay: 5ms}}}` only makes messages on N2 take time.
 - **A gNB can have `limits` of its own**, for its cell and its links on `n2`, `n3` and `xn`. On `xn`, that is what it
   sends. Each number that it does not have is that of the section, and `none` takes a limit away.
-- **A queue needs a rate**, because nothing waits without one. A rate without a queue loses nothing, but the longer it is
+- **A queue needs a rate**, because nothing waits without one. For a step, another step can set it. A rate without a queue loses nothing, but the longer it is
   too much, the longer everything waits.
 - **Signaling goes before user packets** in cells and on links.
 - **`full_after`** in `limits` says after how long something that waits makes a limit [count as

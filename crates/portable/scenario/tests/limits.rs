@@ -337,6 +337,11 @@ fn steps_can_change_the_same_number_at_the_same_time() {
         &first,
         &format!("after: s1, for: {{from: 1s, to: 2s}}, {change}: 2Mbps"),
     ]));
+    // The queue is useful while another step sets the rate.
+    let n6 = "at: 1s, who: {interface: n6}, do: change_limits";
+    let queue = format!("{n6}, queue: 10kB");
+    parse(&steps(&[&format!("{n6}, rate: 1Mbps"), &queue]));
+    Scenario::parse(&steps(&[&queue])).unwrap_err();
 }
 
 #[test]

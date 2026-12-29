@@ -106,8 +106,12 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             rest: _,
         } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
-            let plural = if *packets == 1 { "" } else { "s" };
-            format!("has no room for {packets} packet{plural} {direction} {peer}, which are lost")
+            let (plural, are) = if *packets == 1 {
+                ("", "is")
+            } else {
+                ("s", "are")
+            };
+            format!("has no room for {packets} packet{plural} {direction} {peer}, which {are} lost")
         }
         LimitEvent::Returned { limit, peer, .. } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
@@ -226,7 +230,8 @@ fn message_name(message: &Message) -> String {
             format!("command to end session {session} of a phone: {cause:?}")
         }
         Message::GnbCommand(gnb::Command::TakePhones(Some(most))) => {
-            format!("command to take at most {most} phones")
+            let plural = if *most == 1 { "" } else { "s" };
+            format!("command to take at most {most} phone{plural}")
         }
         Message::GnbCommand(gnb::Command::TakePhones(None)) => {
             "command to take any number of phones".to_owned()

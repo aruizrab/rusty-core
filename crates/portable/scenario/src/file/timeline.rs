@@ -1030,12 +1030,17 @@ impl File {
                 continue;
             };
             let limits = step.limits();
+            let mut others = self.timeline.values();
+            let may_get_rate = others.any(|other| {
+                let is_like = other.limited().is_some_and(|other| other.is_like(&place));
+                is_like && other.limits().has_rate()
+            });
             limits.check_keys(place, step.action.referenced, problems);
             match place {
                 Place::Cell(name) => {
                     if let Some(own) = own.get(name) {
                         let of = format!("the cell of {name}");
-                        limits.check_values(&of, Usual::Cell(&own.cell), problems);
+                        limits.check_values(&of, Usual::Cell(&own.cell), may_get_rate, problems);
                     }
                 }
                 Place::Links {
@@ -1048,7 +1053,12 @@ impl File {
                         FaultInterface::Xn => [from, None],
                         _ => {
                             let usual = usual.links.get(&interface).unwrap_or(&none);
-                            limits.check_values("this link", Usual::Link(usual), problems);
+                            limits.check_values(
+                                "this link",
+                                Usual::Link(usual),
+                                may_get_rate,
+                                problems,
+                            );
                             [None; 2]
                         }
                     };
@@ -1066,7 +1076,7 @@ impl File {
                         // What is wrong for one is wrong for the step.
                         let mut found = Problems::default();
                         let of = format!("this link of {name}");
-                        limits.check_values(&of, Usual::Link(own), &mut found);
+                        limits.check_values(&of, Usual::Link(own), may_get_rate, &mut found);
                         if !found.is_empty() {
                             problems.append(found);
                             break;

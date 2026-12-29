@@ -588,6 +588,22 @@ fn new<T: Value>(written: Option<&Spanned<Changed<T>>>) -> Option<NewLimit<T::Nu
     written.map(|written| written.value.into_limit())
 }
 
+impl Place<'_> {
+    /// Whether both are about the same cell, or about links of the same kind.
+    pub(super) fn is_like(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Cell(gnb), Self::Cell(other)) => gnb == other,
+            (
+                Self::Links { interface, .. },
+                Self::Links {
+                    interface: other, ..
+                },
+            ) => interface == other,
+            _ => false,
+        }
+    }
+}
+
 impl ChangeFile<'_> {
     pub(super) fn of_cell(&self) -> CellChange {
         CellChange {
@@ -649,8 +665,20 @@ impl ChangeFile<'_> {
         }
     }
 
-    /// Reports what makes no sense for a cell or link that has these limits without the step. `of` names it.
-    pub(super) fn check_values(&self, of: &str, usual: Usual<'_>, problems: &mut Problems) {
+    /// Whether it sets a rate, for which messages can wait.
+    pub(super) const fn has_rate(&self) -> bool {
+        self.downlink.is_some() || self.uplink.is_some() || self.rate.is_some()
+    }
+
+    /// Reports what makes no sense for a cell or link that has these limits without the step. `of` names it. Another
+    /// step may give it a rate.
+    pub(super) fn check_values(
+        &self,
+        of: &str,
+        usual: Usual<'_>,
+        may_get_rate: bool,
+        problems: &mut Problems,
+    ) {
         let (has, queue, has_rate): (Vec<_>, _, _) = match usual {
             Usual::Cell(usual) => {
                 let new = usual.changed(&self.of_cell());
@@ -703,7 +731,7 @@ impl ChangeFile<'_> {
         if queue.is_some_and(|queue| queue < MIN_QUEUE) {
             problems.add(at, short_queue());
         }
-        if queue.is_some() && !has_rate {
+        if queue.is_some() && !has_rate && !may_get_rate {
             let rate = match usual {
                 Usual::Cell(_) => "`downlink` or `uplink`",
                 Usual::Link(_) => "`rate`",
