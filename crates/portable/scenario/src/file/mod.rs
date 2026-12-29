@@ -809,10 +809,17 @@ impl File {
             |name, place| format!("{name} is already listed {place}"),
         );
         for name in names {
-            if !self.phones.contains_key(&name.value) && !self.groups.contains_key(&name.value) {
-                let message = format!("there is no phone or group called {}", name.value);
-                problems.add(name.referenced, message);
+            let value = &name.value;
+            if self.phones.contains_key(value) || self.groups.contains_key(value) {
+                continue;
             }
+            let message = match self.group_of(value) {
+                Some(group) => format!(
+                    "{value} is a phone of the group {group}, of which only all phones can be listed"
+                ),
+                None => format!("there is no phone or group called {value}"),
+            };
+            problems.add(name.referenced, message);
         }
     }
 

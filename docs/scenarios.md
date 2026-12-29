@@ -454,7 +454,8 @@ which then keeps the 1 Gbit/s of its subscription until it registers again.
 
 A network can check the device of a phone and not only its subscription, for example to keep stolen ones out. With
 `eir` in the section `network`, it has an equipment identity register (5G-EIR, TS 29.511). `prohibited` lists the phones
-and groups whose devices the register does not allow:
+and groups whose devices the register does not allow. One phone of a group cannot be listed by itself, and a group that
+a live run adds, also as a copy of a listed one, is not on the list:
 
 ```yaml
 network:
