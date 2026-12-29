@@ -4,7 +4,20 @@ import { beforeEach, describe, test } from "node:test";
 import { load, open } from "./run/load.ts";
 import { NONE } from "./run/run.ts";
 import { spanOf } from "./run/view.ts";
-import { choose, chosen, current, follow, phone, play, screen, span, trail } from "./state.ts";
+import {
+  choose,
+  chosen,
+  current,
+  follow,
+  groups,
+  moreToShow,
+  phone,
+  play,
+  procedure,
+  screen,
+  span,
+  trail,
+} from "./state.ts";
 
 const parquet = new File([await readFile(new URL("../example/events.parquet", import.meta.url))], "events.parquet");
 const { source, about } = await open({ name: "example", parquet });
@@ -99,4 +112,36 @@ describe("the place in the run", () => {
     follow(run.nodes.indexOf("phone-1"));
     assert.deepEqual(places(), [row, undefined, undefined]);
   });
+});
+
+test("a search that finds nothing offers to look without the filters first, and then in the whole network", () => {
+  const whole = { from: spanOf(run).start, to: spanOf(run).end };
+  const bus = run.nodes.indexOf("bus-1");
+  screen.value = { is: "run", about, part: {}, ...loaded };
+  follow(bus);
+  span.value = whole;
+  const filters = [
+    () => {
+      groups.value = new Set(["Commands"]);
+    },
+    () => {
+      procedure.value = 0;
+    },
+    () => {
+      span.value = { ...whole, from: whole.from + 1 };
+    },
+    () => {
+      span.value = { ...whole, to: whole.to - 1 };
+    },
+  ];
+  for (const set of filters) {
+    set();
+    assert.equal(moreToShow()?.offer, "Look without filters");
+    moreToShow()?.show();
+    assert.deepEqual([groups.value.size, procedure.value, span.value, phone.value], [0, undefined, whole, bus]);
+  }
+  assert.equal(moreToShow()?.offer, "Look in the whole network");
+  moreToShow()?.show();
+  assert.equal(phone.value, undefined);
+  assert.equal(moreToShow(), undefined);
 });

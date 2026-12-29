@@ -2,6 +2,7 @@
 import { batch, computed, effect, signal, untracked } from "@preact/signals";
 import type { Open } from "./canvas/between.ts";
 import { nextToFollow, Play } from "./canvas/play.ts";
+import type { More } from "./canvas/player.tsx";
 import { browserCore } from "./core/browser.ts";
 import { Live } from "./core/live.ts";
 import type { Dataset } from "./run/files.ts";
@@ -266,6 +267,36 @@ export function follow(node: number | undefined): void {
   // The new phone may have nothing that these let through.
   groups.value = new Set();
   procedure.value = undefined;
+}
+
+/** What a search that has found nothing can leave out: first the filters, and then the phone. */
+export function moreToShow(): More | undefined {
+  const now = screen.value;
+  if (now.is !== "run") return undefined;
+  const whole = spanOf(now.run);
+  if (
+    groups.value.size > 0 ||
+    procedure.value !== undefined ||
+    span.value.from > whole.start ||
+    span.value.to < whole.end
+  ) {
+    return {
+      problem: "The filters let nothing like that through any more.",
+      offer: "Look without filters",
+      show: () =>
+        batch(() => {
+          groups.value = new Set();
+          procedure.value = undefined;
+          span.value = { from: whole.start, to: whole.end };
+        }),
+    };
+  }
+  if (phone.value === undefined) return undefined;
+  return {
+    problem: "Nothing like that comes for this phone any more.",
+    offer: "Look in the whole network",
+    show: () => follow(undefined),
+  };
 }
 
 /** Goes to an event of a phone and shows only what belongs to the same procedure. */

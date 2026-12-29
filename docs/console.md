@@ -35,8 +35,9 @@ a note above the run says so.
 ## Play a run
 
 The network is above, and the same events are below it as a list. At first both follow one phone. If something goes wrong, it is
-the first that a fault strikes, or the whole network if no phone is struck. *Network* and *Messages* at the top give one of
-the two all the room.
+the first that a fault strikes, or the whole network if no phone is struck.
+A live run that meets its first fault later goes there when you look for a fault, unless you chose a phone yourself.
+*Network* and *Messages* at the top give one of the two all the room.
 
 - **Play** (or the space bar) shows one message after the other. In a simulation, they all take no time, so the console gives each
   the same time to be seen. If nothing happens for 0.1 seconds or more, it names the length and goes on.
@@ -44,7 +45,8 @@ the two all the room.
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
 - **Run until** goes straight to what is chosen next to it, such as a fault, a lost message or a handover, and plays only that. Choose
-  a mark on the canvas to run until its next message. If nothing like that comes for the phone, one click looks in the whole network.
+  a mark on the canvas to run until its next message. If nothing like that comes, one click looks without the filters, or else in the
+  whole network.
 - **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
