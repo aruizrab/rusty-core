@@ -1,6 +1,6 @@
 name: Landing page
 
-# Publishes the landing page of main, once GitHub Pages is turned on for the repository.
+# Publishes the landing page and the web console of main, once GitHub Pages is turned on for the repository.
 on:
   push:
     branches: [main]
@@ -60,6 +60,8 @@ jobs:
     if: needs.build.outputs.is-on == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      page: ${{ steps.publish.outputs.page_url }}
     permissions:
       id-token: write # Proves to Pages that this workflow made the page.
       pages: write
@@ -69,3 +71,25 @@ jobs:
     steps:
       - id: publish
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # Whoever visits the page gets what the servers of Pages send, which no check before can see.
+  try:
+    name: Open the published page
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node site/tests/published.mjs "$PAGE" "$GITHUB_SHA" target/pictures
+        env:
+          PAGE: ${{ needs.publish.outputs.page }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures-of-the-page
+          path: target/pictures
+          if-no-files-found: ignore

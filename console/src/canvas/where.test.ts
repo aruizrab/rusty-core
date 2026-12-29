@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { load, open } from "../run/load.ts";
-import type { Radio } from "../run/radio.ts";
+import { MOST_SITES, type Radio } from "../run/radio.ts";
 import { NONE, type Run } from "../run/run.ts";
 import { linesNow, linksOfPhones } from "./lines.ts";
 import { network, plan } from "./network.ts";
 import { changesOf, Past, placeOfFault, statusOfNode } from "./past.ts";
 import { Play } from "./play.ts";
-import { MOST_SITES, phonesOnMap, plotOf, scaleOf, Where } from "./where.ts";
+import { phonesOnMap, plotOf, scaleOf, Where } from "./where.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
 const { source } = await open({ name: "example", parquet });
@@ -33,6 +33,13 @@ describe("the map", () => {
     assert.equal(a[1], b[1]);
     assert.ok(plot.at({ x: 0, y: 3000 })[1] < a[1]);
     assert.ok(plot.right <= 335 && plot.left >= 335 - 700, "it ends before the core");
+    const none = new Int32Array();
+    const measured = { row: none, node: none, x: none, y: none, gnb: none, rsrp: none, sinr: none };
+    const early = plotOf(other({ measured }));
+    assert.ok(early);
+    const room = 0.2 * 60_000 * early.scale - 1e-6;
+    const [x, y] = early.at(early.sites.find(({ node }) => node === west) as Radio["sites"][0]);
+    assert.ok(x - early.left >= room && y - early.top >= room, "there is room before phones say where they are");
   });
 
   test("is there only if the place of every gNB is known, and not for too many", () => {
@@ -61,6 +68,7 @@ describe("the map", () => {
         ...other({ sites: across.map((x, at) => ({ ...site, node: at, x: x * 100, y: 0 })), measured }),
         nodes: across.map((_, at) => `gnb-${at}`),
         roles: across.map(() => "gnb" as const),
+        gnbs: across.map((_, at) => at),
         phones: [],
       };
       const plot = plotOf(many);

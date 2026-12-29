@@ -4,14 +4,16 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
 };
+use core::net::Ipv4Addr;
 
 use rusty_core_codec::{
     ngap::{
-        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics,
+        Cause, CauseRadioNetwork, CauseTransport, CriticalityDiagnostics, PduSessionResourceNotify,
         PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
         PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, QosFlow, RanUeNgapId,
-        ReleaseResponseTransfer, SessionItem, SessionToSetUp, SetupFailureTransfer,
-        SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel, TunnelAddress,
+        ReleaseCommandTransfer, ReleaseResponseTransfer, SessionItem, SessionToSetUp,
+        SetupFailureTransfer, SetupRequestTransfer, SetupResponseTransfer, Transfer, Tunnel,
+        TunnelAddress,
     },
     session::{Ambr, SessionType},
 };
@@ -19,7 +21,7 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, SmallMap, Snssai, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Downlink, Event, Gnb, Message, forwarding::Forwards};
+use crate::{Ctx, Downlink, Event, Gnb, Message, connections::Connection, forwarding::Forwards};
 
 /// What a gNB knows about a data session of a connected phone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +76,25 @@ impl DataSessions {
     /// The phone and the session that packets in this tunnel are for.
     pub(crate) fn of_tunnel(&self, tunnel: Teid) -> Option<(RanUeNgapId, PduSessionId)> {
         self.tunnels.get(&tunnel).copied()
+    }
+
+    /// The phone and the session whose packets go to this tunnel of a UPF. It looks through all,
+    /// because that is rare: only a UPF that lost a session asks for it.
+    pub(crate) fn of_uplink(
+        &self,
+        address: Ipv4Addr,
+        tunnel: Teid,
+    ) -> Option<(RanUeNgapId, PduSessionId)> {
+        let is_it = |uplink: &Tunnel| {
+            uplink.teid == tunnel
+                && matches!(uplink.address, TunnelAddress::V4(there) | TunnelAddress::Both(there, _) if there == address)
+        };
+        self.by_phone.iter().find_map(|(phone, sessions)| {
+            let (id, _) = sessions
+                .iter()
+                .find(|(_, session)| is_it(&session.uplink))?;
+            Some((*phone, *id))
+        })
     }
 
     pub(crate) fn get(&self, phone: RanUeNgapId, id: PduSessionId) -> Option<&DataSession> {
@@ -180,16 +201,20 @@ pub(crate) const fn failure(cause: CauseRadioNetwork) -> SetupFailureTransfer {
     }
 }
 
+/// The gNB cannot send to the UPF.
+const fn no_way() -> SetupFailureTransfer {
+    SetupFailureTransfer {
+        cause: Cause::Transport(CauseTransport::TransportResourceUnavailable),
+        diagnostics: None,
+    }
+}
+
 /// Checks whether the gNB can do what the SMF asks (§8.2.1.4). The clause leaves the
 /// causes to us.
 fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer> {
     if matches!(request.uplink.address, TunnelAddress::V6(_)) {
         // This gNB only has an IPv4 address.
-        let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
-        return Err(SetupFailureTransfer {
-            cause,
-            diagnostics: None,
-        });
+        return Err(no_way());
     }
     let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
     if ids.len() < request.flows.len() {
@@ -197,7 +222,9 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));
     }
     let (flows, failed_flows) = without_rates(&request.flows);
-    if flows.is_empty() || request.ambr.is_none() {
+    // Only flows without a guaranteed rate need to know how much they may use together (§8.2.1.4).
+    let needs_ambr = flows.iter().any(|flow| flow.rates.is_none());
+    if flows.is_empty() || (needs_ambr && request.ambr.is_none()) {
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
     Ok(Accepted {
@@ -207,12 +234,17 @@ fn check(request: SetupRequestTransfer) -> Result<Accepted, SetupFailureTransfer
     })
 }
 
+/// Whether a flow does not say its guaranteed rate, although it has one.
+const fn lacks_rate(flow: &QosFlow) -> bool {
+    flow.five_qi.has_guaranteed_rate() && flow.rates.is_none()
+}
+
 /// Splits flows into those that the gNB can serve, and those that it cannot and why. A flow
 /// with a guaranteed rate that does not say which cannot be served (§8.2.1.4 and §8.2.3.4).
-/// The codec does not understand those that say it.
 pub(crate) fn without_rates(flows: &[QosFlow]) -> (Vec<QosFlow>, Vec<(Qfi, Cause)>) {
-    let (failed, flows): (Vec<_>, Vec<_>) =
-        (flows.iter().copied()).partition(|flow| flow.five_qi.has_guaranteed_rate());
+    let (failed, mut flows): (Vec<_>, Vec<_>) = (flows.iter().copied()).partition(lacks_rate);
+    // The gNB keeps them for each phone. Most have one, and a vector makes room for four.
+    flows.shrink_to_fit();
     let cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosCombination);
     (flows, failed.iter().map(|flow| (flow.id, cause)).collect())
 }
@@ -235,10 +267,8 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
-        if let (Some(ambr), Some(context)) =
-            (request.ue_ambr, self.handovers.contexts.get_mut(&ran_ue_id))
-        {
-            context.ambr = Some(ambr);
+        if let Some(limit) = request.ue_ambr {
+            self.connections.set_limit(ran_ue_id, limit);
         }
         // The phone gets this one also if no session can be set up.
         if let (Some(phone), Some(nas)) = (connection.phone, request.nas) {
@@ -337,6 +367,7 @@ impl Gnb {
             flows,
             failed_flows,
         } = check(wanted)?;
+        self.upf_at(request.uplink.address).ok_or_else(no_way)?;
         let downlink = self.sessions.new_tunnel(&self.forwards);
         let admitted = Admitted {
             downlink: Tunnel {
@@ -358,6 +389,37 @@ impl Gnb {
         Ok(admitted)
     }
 
+    /// Lets a session go that is of no use any more, and tells the phone and the core (§8.2.4.2).
+    pub(crate) fn let_go(
+        &mut self,
+        connection: Connection,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        // Otherwise the phone is gone or not there yet.
+        let (Some(phone), Some(amf_ue_id)) = (connection.phone, connection.amf_id) else {
+            return;
+        };
+        self.sessions_change(connection, ctx);
+        self.remove_session(connection.ran_id, session, ctx);
+        ctx.emit(|| Event::SessionReleased { phone, session });
+        let released = Downlink::SessionReleased { session };
+        ctx.send(phone, Message::Downlink(released));
+        let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
+        match (ReleaseCommandTransfer { cause }).encode() {
+            Ok(transfer) => {
+                let notify = PduSessionResourceNotify {
+                    amf_ue_id,
+                    ran_ue_id: connection.ran_id,
+                    released: listed([SessionItem { session, transfer }].into()),
+                    location: Some(self.config.location()),
+                };
+                self.send_n2(notify, ctx);
+            }
+            Err(error) => ctx.emit(|| Event::Unsendable(error)),
+        }
+    }
+
     /// Releases sessions (§8.2.2.2). It confirms those that it does not have as well,
     /// because the clause has no other answer and the outcome is the same.
     pub(crate) fn release_sessions(
@@ -371,6 +433,7 @@ impl Gnb {
             return;
         };
         self.sessions_change(connection, ctx);
+        let is_told = command.nas.is_some();
         if let (Some(phone), Some(nas)) = (connection.phone, command.nas) {
             ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
         }
@@ -384,6 +447,10 @@ impl Gnb {
             let was_there = self.remove_session(ran_ue_id, session, ctx);
             if let (true, Some(phone)) = (was_there, connection.phone) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
+                if !is_told {
+                    let released = Downlink::SessionReleased { session };
+                    ctx.send(phone, Message::Downlink(released));
+                }
             }
             match ReleaseResponseTransfer.encode() {
                 Ok(transfer) => released.push(SessionItem { session, transfer }),

@@ -32,20 +32,26 @@ Chrome, and Firefox 162 was tried by hand. Safari and the oldest versions were n
 ## Use it
 
 ```js
-import { Core, CoreError } from "./core.js";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { ControlService } from "./generated/rusty_core/control/v1alpha1/control_pb.js";
+import { Core } from "./core.js";
+
+const { createRun, play, streamEvents } = ControlService.method;
+const encode = (method, request) => toBinary(method.input, create(method.input, request));
 
 const core = new Core();
-const run = Run.decode(await core.call("CreateRun", CreateRunRequest.encode({ scenario }).finish()));
-await core.call("Play", PlayRequest.encode({ run: run.run, speed: 1 }).finish());
-for await (const answer of core.stream("StreamEvents", StreamEventsRequest.encode({ run: run.run }).finish())) {
-  show(StreamEventsResponse.decode(answer).events);
+const { run } = fromBinary(createRun.output, await core.call(createRun.name, encode(createRun, { scenario })));
+await core.call(play.name, encode(play, { run, speed: 1 }));
+for await (const answer of core.stream(streamEvents.name, encode(streamEvents, { run }))) {
+  show(fromBinary(streamEvents.output, answer).events);
 }
 ```
 
 - **It is the [control API](../crates/portable/control/proto/rusty_core/control/v1alpha1/control.proto)**, the same as
   for a core on one's own machine. `call` is for methods with one answer, and `stream` for `StreamEvents`. Both take
   and give octets of protobuf. The page brings the code for the messages, which every generator for JavaScript can
-  make from the definition. Here it is that of ts-proto.
+  make from the definition. Here it is that of [Protobuf-ES](https://github.com/bufbuild/protobuf-es), as in the
+  [console](../console/src/core).
 - **Errors** are a `CoreError`, whose `code` is the number of a
   [gRPC status](https://grpc.io/docs/guides/status-codes/). The core goes on afterwards. If it cannot, because its
   memory is full or it has a bug, every call fails from then on, with a message that says how much memory it used.
@@ -67,6 +73,8 @@ link.download = "dataset.tar";
 
 `file` is a tar archive with the files that [Datasets](datasets.md) describes, except `host.json`. `checksum` is the one
 that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
+The snapshot of a run that somebody changed while it was running cannot be recorded yet, because a dataset has one
+scenario from its start to its end.
 
 If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
 control API never returns them.
@@ -76,21 +84,21 @@ WebAssembly or the storage of the browser is full, so be careful with scenarios 
 
 ## How large a run can be
 
-Measured on 27 December 2026 in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
+Measured on 28 December 2026, and the recording without JSONL a day earlier, in headless Chromium, in a virtual machine with 4 cores, with phones that all open a data session
 and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download, compressed with Brotli | 1.6 MB | 1.7 MB |
+| Download, compressed with Brotli | 1.55 MB | 1.7 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.06 s | 0.3 s |
 | Longest time in which the page could do nothing | 0.02 s | 0.15 s |
 | Recording the same run, 0.6 GB | 11 s | None |
-| The same with [JSONL](datasets.md#events) too, about 4 GB | 34 s | 120 s |
-| 60 seconds of 10,000 phones, as fast as possible | 59 s | None |
+| The same with [JSONL](datasets.md#events) too, about 4 GB | 31 s | 120 s |
+| 60 seconds of 10,000 phones, as fast as possible | 48 to 61 s | None |
 
-So 10,000 phones, the most that the control API accepts, are just about possible in real time. Recorded for 60 seconds,
+So 10,000 phones, the most that the control API accepts, are only just possible in real time, depending on the machine. Recorded for 60 seconds,
 so many busy phones give 3 GB, and 19 GB with JSONL too, for which 2,000 are a practical limit. WebAssembly can use 4 GB of memory. Files of a dataset leave it while they
 grow, and the browser keeps them, on the disk if they are large.
 

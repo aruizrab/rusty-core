@@ -10,14 +10,14 @@ use rusty_core_codec::{
         IdentityRequest, IdentityType, KeySet, MobileIdentity, RegistrationComplete,
         RegistrationReject, RegistrationRequest, SecurityContext, SecurityModeComplete,
     },
-    ngap::{Cause, CauseNas, CauseRadioNetwork, ErrorIndication, UeContextReleaseRequest},
+    ngap::{self, Cause, CauseNas, CauseRadioNetwork, ErrorIndication, UeContextReleaseRequest},
     sbi::{
         Resynchronization, SupiOrSuci,
         nausf::{self, Answer, Confirmation},
         nudm,
     },
 };
-use rusty_core_crypto::NasAlgorithm;
+use rusty_core_crypto::{NasAlgorithm, key::KGnb};
 use rusty_core_sim::Sim;
 use rusty_core_types::Guti;
 
@@ -276,6 +276,53 @@ fn a_slow_phone_can_register() {
     network.wait(4 * PHONE_TIMEOUT);
     network.uplink(protected(&mut phone, RegistrationComplete));
     assert!(network.amf().registration(supi()).is_some());
+}
+
+/// The question or the answer may be lost, so the AMF repeats the question every 2 s, and gives
+/// up after 10 s.
+#[test]
+fn asks_another_function_four_more_times() {
+    let mut network = Network::new();
+    let asked = network.connect(request());
+    for _ in 0..4 {
+        network.wait(Duration::from_millis(1999)).assert_silent();
+        let log = network.wait(MOMENT);
+        assert_eq!(log.ausf, asked.ausf);
+        assert_eq!(log.n2, []);
+        assert_eq!(log.reported, []);
+    }
+    network.wait(Duration::from_millis(1999)).assert_silent();
+    let log = network.wait(MOMENT);
+    assert_eq!(log.ausf, []);
+    assert_eq!(log.release_cause(), REPLACED);
+}
+
+/// Each question is repeated with its own number, and the first answer to it counts.
+#[test]
+fn a_repeated_question_needs_one_answer() {
+    let mut network = Network::new();
+    let first = network.connect(request());
+    let again = network.wait(Duration::from_secs(4));
+    assert_eq!(again.ausf, [&first.ausf[..], &first.ausf[..]].concat());
+    network.give_challenge(&first);
+    let first = network.respond();
+    let again = network.wait(Duration::from_secs(2));
+    assert!(matches!(first.ausf[..], [nausf::Message::Confirm(_)]));
+    assert_eq!(again.ausf, first.ausf);
+
+    let (mut network, mut phone) = Network::secured();
+    let asked = network.uplink(protected(&mut phone, SecurityModeComplete::default()));
+    let again = network.wait(Duration::from_secs(2));
+    assert!(matches!(asked.udm[..], [nudm::Message::RegisterAmf(_)]));
+    assert_eq!(again.udm, asked.udm);
+    let next = network.answer_registration(&asked, Ok(()));
+    let late = network.answer_registration(&asked, Ok(()));
+    assert_eq!(late.reported, [Event::Ignored]);
+    let again = network.wait(Duration::from_secs(2));
+    assert!(matches!(next.udm[..], [nudm::Message::GetAccessData(_)]));
+    assert_eq!(again.udm, next.udm);
+    let log = network.answer_access_data(&next);
+    open_accept(&mut phone, &log);
 }
 
 #[test]
@@ -573,8 +620,8 @@ fn a_gnb_can_ask_to_let_a_phone_go() {
     assert!(is_recognized(&log));
 }
 
-/// Plays the phone from a new challenge to the use of the new keys, which are the same
-/// as before here, but with new counters.
+/// Plays the phone from a new challenge to the use of the new keys, which follow from
+/// [`new_k_amf`] and have new counters.
 fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (SecurityContext, Log) {
     let mut new = offer_new_keys(network, old, asked);
     let complete = protected(&mut new, SecurityModeComplete::default());
@@ -601,8 +648,8 @@ pub(crate) fn offer_new_keys(
     }
     let answer = nas::AuthenticationResponse::ResStar(RES_STAR);
     let asked = network.uplink(protected(old, answer));
-    let log = network.confirm(&asked, Ok(genuine()));
-    let mut new = phone(NasAlgorithm::Aes);
+    let log = network.confirm(&asked, Ok(genuine_again()));
+    let mut new = phone_with(&new_k_amf(), NasAlgorithm::Aes);
     new.open(log.nas()).unwrap();
     new
 }
@@ -638,7 +685,8 @@ fn a_phone_stays_registered_if_it_gets_no_new_keys() {
     age(&mut network, &mut phone, (1 << 24) - 1000);
     network.uplink(protected(&mut phone, RegistrationComplete));
     let log = network.wait(FOREVER);
-    log.assert_silent();
+    assert_eq!(log.ausf.len(), 4, "the AUSF is asked again");
+    assert_eq!(log.n2, []);
     assert_eq!(log.reported, []);
     assert!(network.amf().registration(supi()).is_some());
 }
@@ -655,6 +703,12 @@ fn a_returning_phone_gets_new_keys_before_its_counters_wrap_around() {
     let asked = network.answer_registration(&asked, Ok(()));
     let log = network.answer_access_data(&asked);
     open_accept(&mut new, &log);
+    let [ngap::Message::InitialContextSetupRequest(setup)] = &log.n2[..] else {
+        panic!("unexpected {:?}", log.n2);
+    };
+    // The new Security Mode Complete had the count 0.
+    let k_gnb = KGnb::derive(&new_k_amf(), 0);
+    assert_eq!(setup.key.as_bytes(), k_gnb.as_bytes());
 }
 
 /// TS 24.501 §4.4.3.5: nothing can be sent any more, so the connection ends and the

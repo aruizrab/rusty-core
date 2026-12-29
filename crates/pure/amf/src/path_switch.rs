@@ -117,6 +117,8 @@ impl Amf {
         self.stop_handover(id, NOT_NOW, ctx);
         // It can have moved on before the SMFs answered, and nobody waits for the answers any more.
         self.end_switch(id, ctx);
+        self.drop_not_delivered(id, ctx);
+        self.phones.keep_not_delivered(id);
         let profile = self.phones.profile(id);
         let stored = profile.map(|profile| (&profile.capability).into());
         let has_wrong_capabilities = request.security_capabilities != stored;
@@ -124,11 +126,11 @@ impl Amf {
             ctx.emit(|| Event::WrongCapabilities(id));
         }
         let sessions: Vec<_> = request.sessions.iter().map(|item| item.session).collect();
-        let mut left = self.phones.change_gnb(id, connection, &sessions);
+        let mut left = self.phones.change_gnb(id, connection, &sessions, ctx.now());
         for SessionItem { session, transfer } in request.failed.into_iter().flatten() {
             if !sessions.contains(&session) {
                 left.retain(|other| *other != session);
-                self.report_switch(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
+                self.report_from_gnb(supi, session, FromGnb::NoPathSwitch(transfer), ctx);
             }
         }
         for session in left {
@@ -144,12 +146,15 @@ impl Amf {
         };
         let mut unknown = Vec::new();
         for SessionItem { session, transfer } in request.sessions {
-            match self.report_switch(supi, session, FromGnb::PathSwitch(transfer), ctx) {
+            match self.report_from_gnb(supi, session, FromGnb::PathSwitch(transfer), ctx) {
                 Some(question) => switch.questions.push((question, session)),
                 None => unknown.push(session),
             }
         }
         self.phones.begin_switch(id, switch);
+        if let Some(told) = self.phones.told_limit(id) {
+            told.moved();
+        }
         for session in unknown {
             self.not_switched(id, supi, session, None, ctx);
         }
@@ -235,6 +240,7 @@ impl Amf {
             ..
         } = switch;
         let profile = self.phones.profile(id);
+        let allowed_slices = self.slices_for_next_gnb(id);
         if let (false, Some(profile), Some((security_context, has_new_key))) = (
             switched.is_empty(),
             profile,
@@ -249,7 +255,7 @@ impl Amf {
                 has_new_key,
                 switched: Some(switched),
                 released: (!released.is_empty()).then_some(released),
-                allowed_slices: profile.registration.allowed_slices,
+                allowed_slices,
                 diagnostics: ignored,
             };
             send_ngap(gnb, &answer.into(), ctx);

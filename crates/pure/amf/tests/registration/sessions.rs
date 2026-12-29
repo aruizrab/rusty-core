@@ -11,7 +11,7 @@ use rusty_core_codec::{
         SessionToModify, SessionToSetUp, Transfer, UeContextReleaseRequest,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, Error, N1N2MessageTransfer, Transferred},
         nausf,
         nsmf::{self, NotifySmContextStatus, ToGnb},
@@ -66,6 +66,7 @@ fn with_nas(gnb: impl Into<Option<ToGnb>>) -> N1N2MessageTransfer {
         gnb: gnb.into(),
         skip_if_idle: false,
         notify: None,
+        recovery_time: RecoveryTime::ZERO,
     }
 }
 
@@ -447,7 +448,9 @@ fn an_ausf_that_fails_does_not_cost_the_last_counts() {
         network.send(AUSF, Sent::Nausf(error))
     }
     fn never_answers(network: &mut Network, _: &Log) -> Log {
-        network.wait(Duration::from_secs(11))
+        // It is asked again meanwhile.
+        network.wait(Duration::from_millis(9999));
+        network.wait(Duration::from_secs(1))
     }
     for fail in [answers_with_error, never_answers] {
         let (mut network, mut old, mut asked) = needing_new_keys();

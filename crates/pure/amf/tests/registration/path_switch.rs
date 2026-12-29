@@ -5,14 +5,17 @@ use std::time::Duration;
 
 use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
-    nas::{Message, RegistrationComplete, SecurityContext, SecurityModeComplete, ServiceRequest},
+    nas::{
+        AuthenticationResponse, Message, RegistrationComplete, SecurityContext,
+        SecurityModeComplete, ServiceRequest,
+    },
     ngap::{
-        self, Cause, CauseRadioNetwork, HandoverRequest, PathNotSwitchedTransfer,
+        self, Cause, CauseRadioNetwork, HandoverRequest, NasPdu, PathNotSwitchedTransfer,
         PathSwitchRequest, PathSwitchRequestAcknowledge, SessionItem, Transfer,
-        UeSecurityCapabilities,
+        UeSecurityCapabilities, UplinkNasTransport,
     },
     sbi::{
-        Request,
+        RecoveryTime, Request,
         namf::Transferred,
         nsmf::{
             Error, FromGnb, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
@@ -20,13 +23,19 @@ use rusty_core_codec::{
         },
     },
 };
-use rusty_core_crypto::key::{KGnb, NextHop};
+use rusty_core_crypto::{
+    NasAlgorithm,
+    key::{KGnb, NextHop},
+};
 
 use crate::{
     data_sessions::{
         FIRST, SECOND, answer_update, items, later, open, session, transfer, transferred, update,
     },
-    handover::{NEW_RAN_ID, answer_all, for_gnb, prepare, required, updates, with_sessions},
+    handover::{
+        NEW_RAN_ID, answer_all, for_gnb, not_delivered, prepare, repeated, required, updates,
+        with_sessions,
+    },
     network::*,
     recovery::{age, offer_new_keys, protected},
     service,
@@ -81,6 +90,7 @@ const fn failed(gnb: Option<ToGnb>) -> Result<Updated, UpdateError> {
         error: Error::SystemFailure,
         nas: None,
         gnb,
+        recovery_time: RecoveryTime::ZERO,
     })
 }
 
@@ -348,7 +358,7 @@ fn a_phone_with_new_keys_gets_a_key_from_them() {
     let mut new = offer_new_keys(&mut network, &mut old, &asked);
     network.uplink(protected(&mut new, SecurityModeComplete::default()));
 
-    let k_gnb = KGnb::derive(&k_amf(), 0);
+    let k_gnb = KGnb::derive(&new_k_amf(), 0);
     let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
     let log = answer_all(&mut network, &log, [done(1), done(2)]);
     let answer = acknowledged(&log);
@@ -364,6 +374,11 @@ fn a_phone_with_new_keys_gets_a_key_from_them() {
     let answer = acknowledged(&log);
     assert!(!answer.has_new_key);
     assert_eq!(answer.security_context.chaining_count.get(), 2);
+    let next_hop = NextHop::first(&new_k_amf(), &k_gnb).next(&new_k_amf());
+    assert_eq!(
+        answer.security_context.next_hop.as_bytes(),
+        next_hop.as_bytes()
+    );
 }
 
 /// What an SMF has for the phone waits until the new gNB has its answer.
@@ -384,6 +399,110 @@ fn what_an_smf_has_waits_for_the_path_switch() {
     let ids = (command.amf_ue_id, command.ran_ue_id);
     assert_eq!(ids, (network.id, NEW_RAN_ID));
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+}
+
+/// The old gNB says so before the new one has the phone, or later.
+#[test]
+fn a_message_that_missed_the_phone_is_sent_again_after_the_path_switch() {
+    let (mut network, mut phone) = with_sessions();
+    let told = [1, 2, 3, 4].map(|octet| not_delivered(&mut network, octet));
+    let [first, early, meanwhile, late] = told;
+    network.n2(early).assert_silent();
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    assert_eq!(repeated(&mut phone, &log), []);
+    network.n2(meanwhile).assert_silent();
+    let log = answer_all(&mut network, &log, [done(1), done(2)]);
+    let expected = [(NEW_RAN_ID, 2), (NEW_RAN_ID, 3)];
+    assert_eq!(repeated(&mut phone, &log), expected);
+    // The phone has got later ones since.
+    for (told, octet) in [(late, 4), (first, 1)] {
+        let log = network.n2(told.clone());
+        assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, octet)]);
+        // The gNB cannot have it sent again and again.
+        let log = network.n2(told);
+        assert_eq!(log.reported, [Event::NotRepeated(network.id)]);
+        assert_eq!(log.n2, []);
+    }
+}
+
+/// By then the AMF has sent again whatever needs an answer.
+#[test]
+fn a_message_that_missed_the_phone_long_ago_is_not_sent_again() {
+    let (mut network, mut phone) = with_sessions();
+    let [early, late] = [1, 2].map(|octet| not_delivered(&mut network, octet));
+    network.n2(early).assert_silent();
+    network.wait(Duration::from_millis(6001));
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    let log = answer_all(&mut network, &log, [done(1), done(2)]);
+    assert_eq!(repeated(&mut phone, &log), []);
+    network.wait(Duration::from_millis(6001));
+    // The old gNB should not know the phone any more.
+    let log = network.n2(late);
+    assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
+}
+
+/// The SMFs can take their time after the phone has moved soon enough.
+#[test]
+fn a_message_that_missed_the_phone_waits_for_the_end_of_the_path_switch() {
+    let (mut network, mut phone) = with_sessions();
+    let told = not_delivered(&mut network, 1);
+    network.n2(told).assert_silent();
+    network.wait(Duration::from_millis(5500));
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    network.wait(Duration::from_millis(900));
+    let log = answer_all(&mut network, &log, [done(1), done(2)]);
+    assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+}
+
+/// The old gNB is the phone's gNB again, but means the time before.
+#[test]
+fn a_phone_that_comes_back_gets_what_missed_it() {
+    let (mut network, mut phone) = with_sessions();
+    let late = not_delivered(&mut network, 1);
+    let there = moved(&network, &[5, 6], &[]);
+    let log = network.n2_from(OTHER_GNB, there.clone());
+    answer_all(&mut network, &log, [done(1), done(2)]);
+    let log = network.n2(there);
+    answer_all(&mut network, &log, [done(1), done(2)]);
+    let log = network.n2(late);
+    assert_eq!(repeated(&mut phone, &log), [(NEW_RAN_ID, 1)]);
+}
+
+/// The phone reads nothing with the old keys once it was told to use new ones (TS 24.501 §5.4.2.3).
+#[test]
+fn a_message_that_missed_the_phone_is_not_sent_again_while_it_changes_its_keys() {
+    let (mut network, mut old) = with_sessions();
+    // Two messages are left before the AMF asks for new keys.
+    let count = (1 << 24) - SecurityContext::RENEW_AT - 2;
+    age(&mut network, &mut old, count);
+    let late = not_delivered(&mut network, 1);
+    let log = network.n2_from(OTHER_GNB, moved(&network, &[5, 6], &[]));
+    answer_all(&mut network, &log, [done(1), done(2)]);
+    let says = |network: &mut Network, nas| {
+        let transport = UplinkNasTransport {
+            amf_ue_id: network.id,
+            ran_ue_id: NEW_RAN_ID,
+            nas: NasPdu(nas),
+            location: Some(location(1)),
+        };
+        network.n2_from(OTHER_GNB, transport)
+    };
+    says(&mut network, protected(&mut old, RegistrationComplete)).assert_silent();
+    let asked = says(&mut network, protected(&mut old, RegistrationComplete));
+    network.give_challenge(&asked);
+    let answer = AuthenticationResponse::ResStar(RES_STAR);
+    let asked = says(&mut network, protected(&mut old, answer));
+    let log = network.confirm(&asked, Ok(genuine_again()));
+    let mut new = phone_with(&new_k_amf(), NasAlgorithm::Aes);
+    let told = new.open(log.nas());
+    assert!(
+        matches!(told, Ok(Message::SecurityModeCommand(_))),
+        "{told:?}"
+    );
+
+    let log = network.n2(late);
+    assert_eq!(log.reported, [Event::NotRepeated(network.id)]);
+    assert_eq!(log.n2, []);
 }
 
 /// The phone asks at its new gNB for the user plane of a session that did not move with it. That

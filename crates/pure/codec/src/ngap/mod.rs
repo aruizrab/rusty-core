@@ -71,13 +71,14 @@ pub use messages::{
     HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
     HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
     InitialContextSetupFailure, InitialContextSetupRequest, InitialContextSetupResponse,
-    InitialUeMessage, Message, NgReset, NgResetAcknowledge, NgSetupFailure, NgSetupRequest,
-    NgSetupResponse, Paging, PathSwitchRequest, PathSwitchRequestAcknowledge,
-    PathSwitchRequestFailure, PduSessionResourceModifyRequest, PduSessionResourceModifyResponse,
-    PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-    PduSessionResourceSetupRequest, PduSessionResourceSetupResponse, Received,
-    UeContextReleaseCommand, UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport,
-    UplinkRanStatusTransfer,
+    InitialUeMessage, Message, NasNonDeliveryIndication, NgReset, NgResetAcknowledge,
+    NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
+    PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
+    PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
+    PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
+    PduSessionResourceSetupResponse, Received, UeContextModificationFailure,
+    UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
+    UeContextReleaseComplete, UeContextReleaseRequest, UplinkNasTransport, UplinkRanStatusTransfer,
 };
 pub use modification::{ModifyRequestTransfer, ModifyResponseTransfer, SessionToModify};
 pub use path_switch::{PathNotSwitchedTransfer, PathSwitchTransfer, PathSwitchedTransfer};

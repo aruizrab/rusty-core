@@ -22,6 +22,19 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
 20 MiB larger because some of it is written only at the end, and the core goes on and says so.
 
+If the machine has more than one processor, a thread of its own writes the recording, so the core slows down much
+less. [How much](performance.md#recording-in-real-time) depends on the traffic and on what is recorded. Up to about
+60 MiB of events can wait for the thread, for example while the disk is busy. If more come, `allow_gaps` in the
+configuration decides:
+
+- `false`: the core waits, so the recording is complete, but phones notice the wait.
+- `true`: the core goes on, and events are missing in the recording. The program says so once, and
+  [`missing`](datasets.md#repeat-a-run) in the manifest says which. Measurements are never missing. The core still waits
+  if what it prints goes to a file on a disk that is busy.
+
+With one processor, or if the system does not let the program start this thread, the core records by itself. Then it
+always waits. Its sockets need threads too, and without those it does not start.
+
 The program prints at most 100 lines in a second about each function of the core, 100 about the sockets of each
 interface, 100 about what all gNBs send on N2 and 100 about all who send packets on N3. So a flood on N3 does not hide
 what gNBs do. After the second, or when the program ends, a line says how many more there would have been. A recording
@@ -77,6 +90,7 @@ capture:
   real_identities: false     # Record who the phones are, and not others in their place.
   user_packets: false        # Record what the phones send and receive, and not zeros.
   size_limit_mib: 10240      # The recording ends when its files have this size.
+  allow_gaps: false          # If recording is too slow, leave out events, and do not let the core wait.
 ```
 
 The values are the defaults, except for the second slice, `n6`, the gNBs, `metrics` and the interfaces. With them, the core can only be reached
@@ -86,6 +100,9 @@ gNBs are told the addresses, so each has to be one that the machine has, and "an
 use one that others can reach, read [who may attach](#who-may-attach).
 
 There is one data network, `internet`. Phones get an IPv4 address there.
+
+The core tells the phone and its gNB that each data session may receive 100 Mbit/s and send 50 Mbit/s, and tells the gNB
+that all those of a phone together may use 1 Gbit/s each way. It does not enforce that itself, but a gNB or phone may.
 
 ## Real networks
 

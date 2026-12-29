@@ -19,6 +19,7 @@ on:
     paths:
       - .github/duckdb.txt
       - .github/workflows/check-published.yml
+      - install.sh
       - scripts/check-published.sh
       - scripts/check-quick-start.sh
 
@@ -41,7 +42,7 @@ jobs:
         with:
           fetch-depth: 0 # With all tags.
           persist-credentials: false
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+      - run: scripts/apt-get.sh install tshark
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-published.sh "${TAG:-$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" --jq '.[0].tag_name')}"
         env:

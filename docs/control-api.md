@@ -3,8 +3,8 @@
 `rusty-core serve` offers simulated runs to programs: scripts, agents and, later, the web console. They create runs,
 let them play and pause, and read the state of each node and every event while it happens. The API is the same over gRPC and REST.
 
-**It can still change with every release.** So far, it plays, pauses, saves, forks and shows runs. Changing them
-[comes next](goals.md#a-live-core-runs-in-the-browser).
+**It can still change with every release.** What it will do in the end is in the
+[goals](goals.md#a-live-core-runs-in-the-browser).
 
 ## Try it
 
@@ -49,7 +49,8 @@ comment for each call and field.
 | `DeleteRun` | `DELETE /v1alpha1/runs/{run}` | Ends a run and forgets it |
 | `Play` | `POST /v1alpha1/runs/{run}:play` | Lets it go on, at the `speed` that you want and until the time that you want |
 | `Pause` | `POST /v1alpha1/runs/{run}:pause` | Stops its time |
-| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps`, to the `next_message` or to an `event`, and pauses there |
+| `Step` | `POST /v1alpha1/runs/{run}:step` | Goes on by some `steps` or `messages`, to the `next_message` or to an `event`, and pauses there |
+| `ChangeRun` | `POST /v1alpha1/runs/{run}:change` | Adds phones and steps, such as faults, to a run |
 | `ForkRun` | `POST /v1alpha1/runs/{run}:fork` | Makes a copy of a run in the same place, which goes its own way |
 | `SaveRun` | `GET /v1alpha1/runs/{run}/snapshot` | Returns the content of a file from which the run can go on later |
 | `RestoreRun` | `POST /v1alpha1/runs:restore` | Makes a run from such a file |
@@ -59,7 +60,40 @@ comment for each call and field.
 An event has the columns of the [event tables](datasets.md) of a recording, with the same content. `Step` takes the `id` of
 an event. That is not the `events` of a run, which only counts them, because some numbers belong to nothing that is shown.
 
-**Saving.** The file holds the scenario and a place in its run ([ADR 17](adr/0017-snapshots.md)). To restore it, the core
+**Changing.** A change is a piece of a [scenario](scenarios.md) with at least one of the sections `phones`, `groups` and
+`timeline`, or `copies`, which only a change can have. All its times count from now. It works while the run plays, too:
+
+```sh
+cat >change.yaml <<'END'
+phones:
+  late: {supi: imsi-999700000000901, gnb: gnb-1}
+timeline:
+  late-joins: {at: 0s, who: late, do: register}
+  one-more-ping: {at: 1s, who: phone-1, do: ping}
+  slow-n2: {at: 0s, for: 2s, who: {interface: n2}, do: delay, by: 50ms}
+END
+jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq .event
+```
+
+- Every [step](scenarios.md#steps) of a scenario works here: what phones do, faults, slices that go away and policies that
+  change. gNBs, the network and the end of the run cannot change. But if new phones move between gNBs where nobody did
+  before, those gNBs get to know each other.
+- `copies: {visitors: {of: people, count: 20}}` adds 20 phones like those of the group `people`, as a new group with the
+  phones `visitors-1` to `visitors-20`. The group can come from the scenario or from an earlier change. Their identities
+  follow the highest one of the run, unless `first_supi` says where they begin.
+- New phones do nothing by themselves, also those of a copy. They need a step such as
+  `visitors-arrive: {at: 0s, who: visitors, do: register, over: 10s}`, in the same change or a later one.
+- Names of steps are new, too: the run cannot have a step with that name already. Steps at the same moment begin in the
+  order of their names, but those of the run come first, and then those of each change.
+- Steps can be about every phone and group of the run, and [choose people](scenarios.md#who-does-a-step) by a step of the
+  run, also one that is over. They are not checked for sense, because nobody knows which state the phone will be in. So a
+  phone that is not registered may be told to open a session.
+- The answer has the number of the event that stands for the change. Whatever follows from it goes back to it by its
+  `cause`: the registration of a new phone, the restart of a function. A fault in messages is a row with the name of its step.
+- If anything is wrong in it, nothing changes, and the error says in which line of the change, counted from 1.
+- Changes are recorded. Saving and restoring the run repeats them at the same place, with the same events.
+
+**Saving.** The file holds the scenario, what was added and a place in its run ([ADR 17](adr/0017-snapshots.md)). To restore it, the core
 plays the scenario again up to there, so the new run has all its events from the start. Until it is there, its state is
 `RUN_STATE_RESTORING`, and it can only be shown and deleted. Only the same version of the program can restore a file.
 Some damage only shows at the end. Then the state is `RUN_STATE_FAILED`, `problem` says why, and the run counts for the limit
@@ -71,7 +105,7 @@ call --json @saved.json "$api/runs:restore"
 ```
 
 `jq -j .snapshot saved.json >run.json` gives the same file as `save` in [`play`](playing.md#save-and-restore), so
-`rusty-core restore run.json` can go on with it, too. The `parent` of a fork is the name of
+`rusty-core restore run.json` can go on with it, too, unless something was added to the run. The `parent` of a fork is the name of
 the run that it comes from. A file knows no names, so in the file of a fork, `parent` has the hash of a snapshot of that run.
 
 **Streams.** The core keeps the newest events of each run, up to a limit of memory. A stream starts with the oldest, and each answer
@@ -82,6 +116,41 @@ A run without a `speed` waits up to 10 ms in each turn for those who read its ev
 usually miss nothing. That is no promise: with many readers, or a slow one, the run goes on without them. If you need every
 event, play in steps with `until_ns`, and after each read on from the last `cursor`, with `stop_at_newest=true`. Or record the run with
 [`sim`](datasets.md).
+
+### Command line
+
+`rusty-core call` makes any of these calls, on any core that you have the token of. It knows them from the definition, so
+`rusty-core call --help` lists them all, and `rusty-core call step --help` explains one with its fields:
+
+```sh
+(umask 077 && cat >token)      # Paste the token here, then Enter and Ctrl+D. Or use a token_file, see below.
+export RUSTY_CORE_TOKEN_FILE=token
+rusty-core call create-run scenario=@scenarios/one-ping.yaml    # With @, the content of a file.
+rusty-core call play run=run-1 speed=2
+rusty-core call change-run run=run-1 change=@change.yaml        # The file from "Changing" above.
+rusty-core call list-nodes run=run-1 kinds=NODE_KIND_PHONE
+rusty-core call stream-events run=run-1 stop_at_newest=true filter.kinds=sent filter.interfaces=n1
+rusty-core call --json get-run run=run-1 | jq -r .state
+rusty-core call save-run run=run-1 --to run.json                # The same file as `save` in `play` writes.
+```
+
+- `--core https://core.example.org:5117 --certificates ca.pem` reaches a core on another machine. The file has the certificate of
+  the authority behind that of the core. If the core has a self-signed one, the file has that, and it must not be one of an
+  authority itself (`CA:FALSE`). A core without TLS works on this machine only, because others could read the
+  token on its way. `RUSTY_CORE_ADDRESS` and `RUSTY_CORE_CERTIFICATES` are for those who use the same core all the time.
+- **There is no option for the token itself**, because everybody on a machine can see the options of a program.
+- Without `--json`, an answer has one field on each line, without the empty ones, and a stream one event. With it, answers are those of REST,
+  one on each line.
+- If a call fails, the reason is on standard error, and the exit code is 1. It is 2 if the options name no such call or field, or
+  if a field is missing or there twice.
+
+Without a call, it is a prompt. In a terminal, a mistake does not end it, and Enter ends a stream that has run for a
+second. Any other call is finished before the next line, so several lines can be pasted at once. From a file or another program, it
+stops at the first call that fails, and says in which line it is:
+
+```sh
+printf 'step run=run-1 steps=5\nget-run run=run-1\n' | rusty-core call
+```
 
 ### REST
 
@@ -150,9 +219,12 @@ Files are found from the directory of the configuration. Both kinds of files wit
   a saved run contains. So never use
   them for anything else.
 
-The core refuses more than 8 runs, 256 streams or 512 connections at the same time, and scenarios with more than 10,000
-phones, 200 gNBs or 50 faults. A run in which more than 200,000 messages and timers wait fails, and `problem` says so.
-`Hello` lists all limits of runs.
+The core refuses more than 8 runs, 256 streams or 512 connections at the same time, scenarios with more than 10,000
+phones, 200 gNBs, 50 steps that interfere with messages or nodes, or 200,000 things for phones to do, and more than 1000
+changes of a run. What changes add counts too. Each round of a step that [repeats](scenarios.md#steps-that-repeat)
+counts, also if it is not for phones. A run in which more than 200,000 messages and timers wait fails, and `problem` says
+so. `Hello` lists all limits of runs. What one phone does again and again by itself, such as a `flood` with many `times`,
+counts once: it takes time, but the run can be paused and deleted meanwhile.
 All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
 them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.

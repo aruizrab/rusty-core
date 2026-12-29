@@ -23,7 +23,7 @@ use rusty_core_codec::{
 use rusty_core_node::{Ctx, NodeId, Time};
 use serde::{Deserialize, Serialize};
 
-use super::{Asker, DataSession, Stage, answer_update};
+use super::{Asker, DataSession, Stage};
 use crate::{
     ChangeFailure, Event, Smf, Timer,
     policy::{Refusal, Terms},
@@ -119,6 +119,7 @@ impl Smf {
             },
             notify: id,
             originated: ctx.now().since(Time::ZERO),
+            recovery_time: self.recovery_time,
         };
         let request = |id| npcf::Message::CreateSmPolicy(Request { id, operation }).into();
         self.ask(id, pcf, request, ctx);
@@ -157,7 +158,13 @@ impl Smf {
             npcf::Message::DeleteSmPolicyResponse(_) => {}
             npcf::Message::CreateSmPolicy(_)
             | npcf::Message::UpdateNotifyResponse(_)
-            | npcf::Message::DeleteSmPolicy(_) => ctx.emit(|| Event::Ignored),
+            | npcf::Message::DeleteSmPolicy(_)
+            | npcf::Message::CreateAmPolicy(_)
+            | npcf::Message::CreateAmPolicyResponse(_)
+            | npcf::Message::UpdateAmPolicy(_)
+            | npcf::Message::UpdateAmPolicyResponse(_)
+            | npcf::Message::DeleteAmPolicy(_)
+            | npcf::Message::DeleteAmPolicyResponse(_) => ctx.emit(|| Event::Ignored),
         }
     }
 
@@ -313,6 +320,7 @@ impl Smf {
             // It gets the change when it comes back.
             skip_if_idle: true,
             notify: None,
+            recovery_time: self.recovery_time,
         };
         let amf = session.amf;
         // If the AMF cannot pass it on, the timer has the SMF try again, or the AMF says that the
@@ -329,7 +337,7 @@ impl Smf {
         transfer: &Transfer,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        answer_update(update, Ok(Updated::default()), ctx);
+        self.answer_update(update, Ok(Updated::default()), ctx);
         let response = ModifyResponseTransfer::decode(&transfer.0).ok();
         if response.is_some_and(|response| response.failed_flows.is_empty()) {
             return self.changed_by(id, |modification| modification.gnb = false, ctx);
@@ -346,7 +354,7 @@ impl Smf {
         transfer: &Transfer,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        answer_update(update, Ok(Updated::default()), ctx);
+        self.answer_update(update, Ok(Updated::default()), ctx);
         let failure = SetupFailureTransfer::decode(&transfer.0).ok();
         let cause = failure.map(|failure| failure.cause);
         let is_moving = matches!(
@@ -375,7 +383,7 @@ impl Smf {
         update: Asker,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        answer_update(update, Ok(Updated::default()), ctx);
+        self.answer_update(update, Ok(Updated::default()), ctx);
         self.changed_by(id, |modification| modification.phone = false, ctx);
     }
 
@@ -387,7 +395,7 @@ impl Smf {
         cause: SmCause,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        answer_update(update, Ok(Updated::default()), ctx);
+        self.answer_update(update, Ok(Updated::default()), ctx);
         self.keep_terms(id, ChangeFailure::Phone(cause), true, ctx);
     }
 

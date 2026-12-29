@@ -12,16 +12,17 @@ use rusty_core_codec::{
     },
     ngap::{
         self, Cause, CauseNas, CauseRadioNetwork, NasPdu, PduSessionResourceModifyResponse,
-        PduSessionResourceReleaseCommand, PduSessionResourceReleaseResponse,
-        PduSessionResourceSetupResponse, ReleaseCommandTransfer, SessionItem, Transfer,
-        UeContextReleaseRequest,
+        PduSessionResourceNotify, PduSessionResourceReleaseCommand,
+        PduSessionResourceReleaseResponse, PduSessionResourceSetupResponse, ReleaseCommandTransfer,
+        SessionItem, Transfer, UeContextReleaseRequest,
     },
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, Transferred},
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, NotifySmContextStatus, ReleaseSmContext,
-            SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated, UserPlaneState,
+            SmContextCreated, SmContextRef, ToGnb, UpdateError, UpdateSmContext, Updated,
+            UserPlaneState,
         },
     },
 };
@@ -45,7 +46,7 @@ pub(crate) fn session(number: u8) -> PduSessionId {
 /// After this time, the AMF takes an answer of the gNB for lost.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn container(octet: u8) -> NasContainer {
+pub(crate) fn container(octet: u8) -> NasContainer {
     NasContainer(vec![0x2E, octet])
 }
 
@@ -75,7 +76,7 @@ fn registered() -> (Network, SecurityContext) {
 }
 
 /// The same with only some of the slices.
-fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
+pub(crate) fn registered_in(names: &[&str]) -> (Network, SecurityContext) {
     let (mut network, mut phone) = Network::secured();
     let complete = whole_request(slices(names));
     let log = network.finish(&mut phone, complete);
@@ -129,6 +130,10 @@ pub(crate) fn answer_creation(
     request: &Request<CreateSmContext>,
     result: Result<SmContextRef, CreateError>,
 ) -> Log {
+    let result = result.map(|context| SmContextCreated {
+        context,
+        recovery_time: RecoveryTime::ZERO,
+    });
     let response = nsmf::Message::CreateSmContextResponse(request.respond(result));
     network.send(smf, Sent::Nsmf(response))
 }
@@ -166,10 +171,29 @@ pub(crate) fn transfer(network: &mut Network, smf: NodeId, number: u8, gnb: ToGn
         gnb: Some(gnb),
         skip_if_idle: false,
         notify: None,
+        recovery_time: RecoveryTime::ZERO,
     };
     let id = RequestId(7);
     let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
     network.send(smf, Sent::Namf(message))
+}
+
+/// The AMF sends a message of an SMF to the phone. This is what its gNB gets.
+pub(crate) fn sent_to_phone(network: &mut Network, octet: u8) -> NasPdu {
+    let operation = N1N2MessageTransfer {
+        supi: supi(),
+        session: session(5),
+        slice: "1".parse().unwrap(),
+        nas: Some(container(octet)),
+        gnb: None,
+        skip_if_idle: false,
+        notify: None,
+        recovery_time: RecoveryTime::ZERO,
+    };
+    let id = RequestId(7);
+    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
+    let log = network.send(SMF, Sent::Namf(message));
+    NasPdu(log.nas().to_vec())
 }
 
 pub(crate) fn transferred(result: Result<Transferred, namf::Error>) -> [Sent; 1] {
@@ -229,7 +253,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
 }
 
 /// The AMF has the gNB release a session on its own.
-fn own_release(network: &Network, number: u8) -> ngap::Message {
+pub(crate) fn own_release(network: &Network, number: u8) -> ngap::Message {
     let cause = Cause::Nas(CauseNas::NormalRelease);
     let command = PduSessionResourceReleaseCommand {
         amf_ue_id: network.id,
@@ -243,7 +267,7 @@ fn own_release(network: &Network, number: u8) -> ngap::Message {
     command.into()
 }
 
-fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport {
+pub(crate) fn read(phone: &mut SecurityContext, NasPdu(octets): &NasPdu) -> DlNasTransport {
     match phone.open(octets) {
         Ok(nas::Message::DlNasTransport(transport)) => transport,
         other => panic!("unexpected {other:?}"),
@@ -288,6 +312,8 @@ fn passes_messages_between_phone_gnb_and_smf() {
         slice: "1".parse().unwrap(),
         dnn: "internet".parse().unwrap(),
         nas: container(0xC1),
+        gnb: Some("000001/24".parse().unwrap()),
+        recovery_time: RecoveryTime::ZERO,
     };
     assert_eq!(request.operation, expected);
     answer_creation(&mut network, SMF, request, Ok(FIRST)).assert_silent();
@@ -359,8 +385,11 @@ fn chooses_the_smf_by_slice() {
         let CreateSmContext {
             slice: sent_slice,
             dnn: sent_dnn,
+            gnb,
             ..
         } = &creation(asked).operation;
+        // Only an SMF that chooses between UPFs learns the gNB.
+        assert_eq!(gnb.is_some(), smf == SMF);
         assert_eq!(*sent_slice, slice.parse().unwrap());
         assert_eq!(*sent_dnn, dnn.parse().unwrap());
     }
@@ -438,6 +467,7 @@ fn a_session_that_the_smf_refuses_is_gone() {
         let error = CreateError {
             error: nsmf::Error::DnnDenied,
             nas: nas.clone(),
+            recovery_time: RecoveryTime::ZERO,
         };
         let log = answer_creation(&mut network, SMF, creation(&asked.smf), Err(error));
         assert_eq!(log.smf, []);
@@ -975,6 +1005,7 @@ fn a_failed_update_can_have_content_too() {
         error,
         nas,
         gnb: None,
+        recovery_time: RecoveryTime::ZERO,
     };
     let asked = say(&mut network, &mut phone, later(5, 0xFF));
     let status = failure(nsmf::Error::N1SmError, Some(container(0xD6)));
@@ -1251,6 +1282,7 @@ const REFUSED: Result<Updated, UpdateError> = Err(UpdateError {
     error: nsmf::Error::SystemFailure,
     nas: None,
     gnb: None,
+    recovery_time: RecoveryTime::ZERO,
 });
 
 /// A phone that is back on a new connection and waits for the answers to these requests.
@@ -1519,4 +1551,126 @@ fn new_keys_wait_until_the_user_planes_are_back() {
     let log = answer_update(&mut network, &asked[1], Ok(activated(6)));
     assert_eq!(answer(&mut phone, &log), accept(&[9]));
     assert_eq!(log.ausf.len(), 1);
+}
+
+/// The gNB of the phone let sessions go by itself.
+fn let_go(network: &Network, sessions: &[u8]) -> ngap::Message {
+    let notify = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        released: items(sessions),
+        location: None,
+    };
+    notify.into()
+}
+
+/// TS 38.413 §8.2.4.2.
+#[test]
+fn an_smf_learns_which_sessions_a_gnb_let_go() {
+    let (mut network, _) = with_sessions();
+    // The gNB has not answered about 6 yet, has never heard of 7, and nobody has 8.
+    let log = network.n2(let_go(&network, &[5, 6, 7, 8]));
+    let told: Vec<_> = (log.smf.iter())
+        .map(|sent| update(std::slice::from_ref(sent)).operation.clone())
+        .collect();
+    let said = |number| FromGnb::LetGo(Transfer(vec![number]));
+    assert_eq!(told, [from_gnb(FIRST, said(5)), from_gnb(SECOND, said(6))]);
+    assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
+    assert_eq!(log.n2, []);
+    // Only once, also when the connection ends.
+    let log = network.n2(let_go(&network, &[5, 6]));
+    let twice = vec![Event::Ignored, Event::Ignored];
+    assert_eq!((log.smf, log.reported), (vec![], twice));
+    assert_eq!(suspended(&network.disconnect().smf), []);
+    let nothing = PduSessionResourceNotify {
+        amf_ue_id: network.id,
+        ran_ue_id: network.ran_id(),
+        released: None,
+        location: None,
+    };
+    assert_eq!(network.n2(nothing).smf, []);
+}
+
+/// The two cross. The SMF gets the answer that it waits for.
+#[test]
+fn a_gnb_can_let_a_session_go_that_it_has_to_release() {
+    let (mut network, _) = with_sessions();
+    let release = ToGnb::Release(Transfer(vec![2]));
+    transfer(&mut network, SMF, 5, release);
+    let log = network.n2(let_go(&network, &[5]));
+    assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+    let log = gnb_released(&mut network, &[5]);
+    let expected = from_gnb(FIRST, FromGnb::Released(Transfer(vec![5])));
+    assert_eq!(update(&log.smf).operation, expected);
+    // Nothing of it is left.
+    assert_eq!(network.n2(let_go(&network, &[5])).smf, []);
+
+    // The same if the session comes back after the release.
+    let set_up = |network: &mut Network| transfer(network, SMF, 6, ToGnb::SetUp(Transfer(vec![6])));
+    assert_eq!(set_up(&mut network).n2, [own_release(&network, 6)]);
+    let log = network.n2(let_go(&network, &[6]));
+    assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
+    let log = gnb_released(&mut network, &[6]);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+
+    // One that is set up again counts again when the connection ends.
+    gnb_set_up(&mut network, &[6], &[]);
+    network.n2(let_go(&network, &[6]));
+    set_up(&mut network);
+    assert_eq!(suspended(&network.disconnect().smf), [SECOND]);
+}
+
+#[test]
+fn a_gnb_cannot_let_sessions_of_another_gnb_go() {
+    let (mut network, _) = with_sessions();
+    let log = network.n2_from(OTHER_GNB, let_go(&network, &[5]));
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::UnknownLocalUeNgapId);
+    assert_eq!(
+        (log.smf, log.reported),
+        (vec![], vec![Event::WrongPhone(cause)])
+    );
+    assert!(matches!(log.n2[..], [ngap::Message::ErrorIndication(_)]));
+}
+
+/// A copy that comes too late is about an earlier session with the same number.
+#[test]
+fn a_gnb_that_still_has_a_session_that_it_let_go_gets_it_anew() {
+    let (mut network, _) = with_sessions();
+    let set_up = |network: &mut Network| transfer(network, SMF, 5, ToGnb::SetUp(Transfer(vec![5])));
+    gnb_set_up(&mut network, &[5, 6], &[]);
+    network.n2(let_go(&network, &[5]));
+    // The AMF believes it at first.
+    let log = set_up(&mut network);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+    let log = gnb_set_up(&mut network, &[], &[5]);
+    let failed = FromGnb::NotSetUp(Transfer(vec![5]));
+    assert_eq!(update(&log.smf).operation, from_gnb(FIRST, failed));
+
+    let log = set_up(&mut network);
+    assert_eq!(log.n2, [own_release(&network, 5)]);
+    let log = gnb_released(&mut network, &[5]);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
+    let log = gnb_set_up(&mut network, &[5], &[]);
+    assert_eq!(
+        update(&log.smf).operation,
+        from_gnb(FIRST, FromGnb::SetUp(Transfer(vec![5])))
+    );
+    // Both know that it is gone, so what was said before does not count any more.
+    set_up(&mut network);
+    gnb_released(&mut network, &[5]);
+    gnb_set_up(&mut network, &[], &[5]);
+    let log = set_up(&mut network);
+    assert!(matches!(
+        log.n2[..],
+        [ngap::Message::PduSessionResourceSetupRequest(_)]
+    ));
 }

@@ -1,10 +1,8 @@
 // Where phones and gNBs of a run are at any time, on a map of their own scale, and which phones are being handed over.
-import type { Handover, Measurements, Position, Site } from "../run/radio.ts";
+import { type Handover, type Measurements, MOST_SITES, type Position, type Site } from "../run/radio.ts";
 import { NONE, type Run } from "../run/run.ts";
 import type { Network } from "./network.ts";
 
-/** With more gNBs than this, their marks would cover each other. */
-export const MOST_SITES = 40;
 /** The room for the map on the canvas, whose right edge is next to the core. */
 const RIGHT = 335;
 const MIDDLE = 215;
@@ -12,6 +10,8 @@ const WIDE = 700;
 const HIGH = 460;
 /** A map shows at least 100 m, in centimeters. */
 const SMALLEST = 10_000;
+/** How much of the length of a row of gNBs there is at least on each side of it, and at its ends. */
+const BESIDE = 0.2;
 
 /** How places in the run become places on the canvas. North is up. */
 export interface Plot {
@@ -43,6 +43,10 @@ export function plotOf(run: Run): Plot | undefined {
     north = Math.max(north, y);
   };
   for (const { x, y } of radio.sites) reach(x, y);
+  // gNBs along a street have phones all around them. With room for them, a map that grows with its run rarely changes.
+  const beside = Math.max(east - west, north - south) * BESIDE;
+  reach(west - beside, south - beside);
+  reach(east + beside, north + beside);
   const { x, y } = radio.measured;
   for (let at = 0; at < x.length; at++) reach(x[at] as number, y[at] as number);
   const scale = Math.min(WIDE / Math.max(east - west, SMALLEST), HIGH / Math.max(north - south, SMALLEST));

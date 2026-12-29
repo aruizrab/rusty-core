@@ -10,8 +10,8 @@ use rusty_core_types::{Dnn, PduSessionId, Snssai};
 use wire::GsmMessage as Wire;
 
 use super::{
-    DecodeError, EncodeError, Fault, FlowChange, FlowDescription, IntegrityRates, PduAddress,
-    QosRule, SmCause, SscModes, Transaction,
+    DecodeError, EncodeError, Fault, FlowChange, FlowDescription, IntegrityRates, NotChanged,
+    PduAddress, QosRule, SmCause, SscModes, Transaction,
     elements::{
         address_from_wire, address_to_wire, ambr_from_wire, ambr_to_wire, back_off_from_wire,
         back_off_to_wire, rates_from_wire, rates_to_wire, session_type_from_wire,
@@ -408,19 +408,20 @@ impl ModificationCommand {
     /// The descriptions that a session has after the change, if it had these rules and
     /// `flows` before.
     ///
-    /// A phone that has a session of unstructured data refuses a flow besides the default one.
-    /// By §6.3.2.4 a, case 16, it should accept it and then ask to delete it, but it cannot
-    /// ask for a change yet (issue #158).
+    /// The phone refuses two commands that it should accept, and then ask to delete a flow,
+    /// because it cannot ask for a change yet (issue #158): one with a flow besides the default one
+    /// in a session of unstructured data (§6.3.2.4 a, case 16), and one with a flow that lacks a
+    /// rate next to a valid description (§6.3.2.4 b, case 8).
     ///
     /// # Errors
     ///
-    /// If the phone has to refuse the command (§6.3.2.4), with the cause for that.
+    /// If the phone has to refuse the command or to release the session (§6.3.2.4).
     pub fn change(
         &self,
         rules: &[QosRule],
         flows: &[FlowDescription],
         session_type: SessionType,
-    ) -> Result<Vec<FlowDescription>, SmCause> {
+    ) -> Result<Vec<FlowDescription>, NotChanged> {
         change_flows(&self.flows, rules, flows, session_type)
     }
 }

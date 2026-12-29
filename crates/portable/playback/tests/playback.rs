@@ -64,15 +64,18 @@ fn restore(snapshot: &Snapshot, observer: &mut impl Observer<AnyNode>) -> Playba
     playback
 }
 
-/// Records a run while `play` plays it.
-fn record(playback: &Playback, play: impl FnOnce(&mut dyn Observer<AnyNode>)) -> Dataset<Vec<u8>> {
+/// Records a run while `play` plays it, which returns where it got to.
+fn record(
+    playback: &Playback,
+    play: impl FnOnce(&mut dyn Observer<AnyNode>) -> Playback,
+) -> Dataset<Vec<u8>> {
     let names: BTreeMap<_, _> = playback.simulation().names.clone();
     let addresses = playback.simulation().addresses.clone();
     let create = |_: &str| Ok(Vec::new());
     let (scenario, yaml) = (playback.scenario(), playback.yaml());
-    let mut recorder = Recorder::new(scenario, yaml, &names, &addresses, create).unwrap();
-    play(&mut recorder);
-    recorder.finish().unwrap()
+    let mut recorder = Recorder::new(scenario, yaml, names, addresses, create).unwrap();
+    let end = play(&mut recorder);
+    recorder.finish(Some(end.simulation())).unwrap()
 }
 
 #[test]
@@ -81,6 +84,7 @@ fn pausing_anywhere_changes_nothing() {
         let mut whole = start(yaml);
         let expected = record(&whole.clone(), |mut recorder| {
             to_the_end(&mut whole, &mut recorder);
+            whole.clone()
         });
         let state = whole.snapshot().unwrap();
 
@@ -98,6 +102,7 @@ fn pausing_anywhere_changes_nothing() {
                     break;
                 }
             }
+            paused.clone()
         });
 
         assert_eq!(paused.snapshot().unwrap(), state);
@@ -112,6 +117,7 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
         let mut whole = start(yaml);
         let expected = record(&whole.clone(), |mut recorder| {
             to_the_end(&mut whole, &mut recorder);
+            whole.clone()
         });
 
         let steps = whole.place().steps;
@@ -129,6 +135,7 @@ fn a_restored_run_gives_the_same_dataset_as_one_that_never_stopped() {
                 assert_eq!(restored.place(), original.place());
                 assert_eq!(restored.snapshot().unwrap(), snapshot);
                 to_the_end(&mut restored, &mut recorder);
+                restored
             });
 
             assert_eq!(dataset.checksum, expected.checksum, "saved at step {at}");
@@ -356,10 +363,10 @@ fn says_how_an_advance_ended() {
 
 #[test]
 fn names_what_is_wrong_with_a_scenario() {
-    let error = Playback::new("format: 1\n").err().unwrap();
-    assert!(matches!(error, StartError::Scenario(_)), "{error}");
-    let error = Playback::new(&PING.replace("gnb-1", "amf")).err().unwrap();
-    assert!(matches!(error, StartError::Setup(_)), "{error}");
+    for scenario in ["format: 2\n", &PING.replace("gnb-1", "amf")] {
+        let error = Playback::new(scenario).err().unwrap();
+        assert!(matches!(error, StartError::Scenario(_)), "{error}");
+    }
 }
 
 /// The snapshot of a run that has made some steps, as a file.
@@ -395,11 +402,11 @@ fn refuses_files_that_are_not_a_snapshot() {
 #[test]
 fn refuses_another_format_or_version() {
     let mut other = file();
-    other["format"] = 2.into();
+    other["format"] = 1.into();
     // Its content can be anything.
     other["place"] = "elsewhere".into();
     let refused = error(other.to_string().as_bytes());
-    assert!(matches!(refused, RestoreError::Format(2)), "{refused}");
+    assert!(matches!(refused, RestoreError::Format(1)), "{refused}");
 
     let mut other = file();
     other["version"] = "0.0.1".into();
@@ -449,7 +456,7 @@ fn refuses_a_changed_snapshot() {
     }
 
     let mut changed = original;
-    changed["scenario"] = "format: 1".into();
+    changed["scenario"] = "format: 2".into();
     let refused = error(changed.to_string().as_bytes());
     assert!(matches!(refused, RestoreError::Start(_)), "{refused}");
 }

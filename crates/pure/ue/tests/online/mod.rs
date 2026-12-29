@@ -57,6 +57,7 @@ pub(crate) fn accept() -> EstablishmentAccept {
         flows: vec![FlowDescription {
             flow,
             five_qi: FiveQi::new(9).unwrap(),
+            rates: None,
         }],
         dnn: None,
     }
@@ -104,6 +105,7 @@ impl Bench {
     pub(crate) fn packet(&mut self, session: u8, octets: Vec<u8>) -> Vec<Did> {
         self.radio(Downlink::Data {
             session: id(session),
+            flow: Qfi::new(1).unwrap(),
             packet: IpPacket {
                 octets,
                 stands_for: None,

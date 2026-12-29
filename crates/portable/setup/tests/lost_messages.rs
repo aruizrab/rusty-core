@@ -120,16 +120,14 @@ impl Run {
                 _ if id == gnb => to_gnb.clone(),
                 _ => Loss::Numbers(0..0),
             };
-            // The test tells the phone what to do.
-            if !matches!(node, AnyNode::Timeline(_)) {
-                let node = Lossy {
-                    node: node.clone(),
-                    loss,
-                    from_start,
-                    count: 0,
-                };
-                sim.insert(id, node, Time::ZERO).unwrap();
-            }
+            let node = Lossy {
+                node: node.clone(),
+                loss,
+                from_start,
+                count: 0,
+            };
+            // Without the hook, only the test tells the phone what to do.
+            sim.insert(id, node, Time::ZERO).unwrap();
         }
         Self {
             sim,

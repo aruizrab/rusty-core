@@ -41,8 +41,9 @@ struct Network {
 impl Network {
     /// One phone that does these things, each after a number of milliseconds.
     fn new(steps: &[(u64, &str)]) -> Self {
-        let steps = steps.iter().map(|(millis, action)| {
-            format!("  - {{at: {millis}ms, phone: phone-1, do: {action}}}\n")
+        let numbers = 100..;
+        let steps = numbers.zip(steps).map(|(number, (millis, action))| {
+            format!("  s{number}: {{at: {millis}ms, who: phone-1, do: {action}}}\n")
         });
         let (start, _) = ONE_REGISTRATION.split_once("timeline:").unwrap();
         let (_, end) = ONE_REGISTRATION.split_once("capture:").unwrap();
@@ -121,10 +122,7 @@ impl Network {
                     let sessions = gnb.data_sessions(self.node("phone-1")).count();
                     assert!(is_registered || sessions == 0);
                 }
-                AnyNode::Nssf(_)
-                | AnyNode::Pcf(_)
-                | AnyNode::DataNetwork(_)
-                | AnyNode::Timeline(_) => {}
+                AnyNode::Nssf(_) | AnyNode::Pcf(_) | AnyNode::DataNetwork(_) => {}
             }
         }
         [of_phone, of_smf, of_upf]
@@ -133,7 +131,6 @@ impl Network {
     /// The state of every node, without what only counts up or is random.
     fn state(&self) -> String {
         let nodes = self.simulation.sim.nodes();
-        let nodes = nodes.filter(|(_, node)| !matches!(node, AnyNode::Timeline(_)));
         let mut state = serde_json::to_string(&Vec::from_iter(nodes)).unwrap();
         state.retain(|character| !character.is_ascii_hexdigit());
         state
@@ -173,8 +170,6 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
         ]);
     }
     let mut network = Network::new(&steps);
-    assert_eq!(network.simulation.registered_at_end, [].into());
-    assert_eq!(network.simulation.sessions_at_end, [].into());
     let mut states = [const { Vec::new() }; 3];
     for (way, number) in ways.iter().zip(1..) {
         let at = number * 10_000;
@@ -199,9 +194,13 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
         let position = WAYS_TO_LEAVE.iter().position(|other| other == way);
         states[position.unwrap()].push(network.state());
     }
-    // The first round is different, because nobody has registered before.
+    let expected = network.simulation.expected();
+    assert_eq!(expected.registered, [].into());
+    assert_eq!(expected.sessions, [].into());
+    // The first two rounds are different: nobody has registered before, and the core remembers
+    // the requests of a minute.
     for states in &mut states {
-        states.remove(0);
+        states.drain(..2);
         states.dedup();
         assert_eq!(states.len(), 1);
     }
@@ -250,7 +249,7 @@ fn a_phone_without_a_connection_can_be_removed() {
     assert_eq!(network.sessions(true), [0, 0, 0]);
     let session = PduSessionId::new(1).unwrap();
     assert_eq!(
-        network.simulation.sessions_at_end,
+        network.simulation.expected().sessions,
         [(phone, session)].into()
     );
 }
@@ -293,8 +292,8 @@ fn a_registration_wins_over_a_removal_at_the_same_time() {
             steps.extend(ways.map(|way| (2000, way)));
             let mut network = Network::new(&steps);
             network.run_until(60_000);
-            assert!(!network.simulation.registered_at_end.is_empty());
-            assert_eq!(network.simulation.sessions_at_end, [].into());
+            assert!(!network.simulation.expected().registered.is_empty());
+            assert_eq!(network.simulation.expected().sessions, [].into());
             assert_eq!(network.sessions(true), [0, 0, 0]);
         }
     }

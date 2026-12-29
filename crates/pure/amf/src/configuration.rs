@@ -25,8 +25,9 @@ use crate::{
 /// if there is an NSSF, because only that changes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Entitlement {
-    /// Those that the phone asked for last.
-    pub requested: Vec<Snssai>,
+    /// Those that the phone wants: what it asks for, and what it cannot ask for at the moment. At
+    /// most [`SubscribedSlices::MAX_ALLOWED`].
+    pub wanted: Vec<Snssai>,
     /// Those that it may use.
     pub subscribed: SubscribedSlices,
     /// Its registration area, as the network told it last.
@@ -34,6 +35,37 @@ pub(crate) struct Entitlement {
     /// Whether the phone may have other slices or another area than it was told last, because it
     /// has not confirmed them.
     pub is_in_doubt: bool,
+}
+
+impl Entitlement {
+    /// The phone asks for these slices, and had others until now.
+    ///
+    /// It leaves out what it was refused where it was (TS 24.501 §4.6.2.2), and still wants that. If
+    /// it did not confirm its slices, nobody knows what it was refused.
+    pub(crate) fn ask(&mut self, requested: &[Snssai], had: &[Snssai], of_network: &[Snssai]) {
+        let in_network = slices::in_network(&self.subscribed, of_network);
+        let could_ask = |slice: &Snssai| had.contains(slice) && !self.is_in_doubt;
+        let could_not_ask = |slice: &Snssai| in_network.contains(slice) && !could_ask(slice);
+        let is_default = |slice: &Snssai| self.subscribed.default().contains(slice);
+        // A phone that was refused all that it wants asks for the default slices that it got instead.
+        // If it asks for nothing, it wants the default ones.
+        if !requested.is_empty()
+            && requested.iter().all(is_default)
+            && self.wanted.iter().any(could_not_ask)
+            && !self.wanted.iter().any(could_ask)
+        {
+            return;
+        }
+        let mut wanted = requested.to_vec();
+        if !requested.is_empty() {
+            let others = self.wanted.iter().copied().filter(could_not_ask);
+            let others = others.filter(|slice| !requested.contains(slice));
+            wanted.extend(others);
+            wanted.truncate(SubscribedSlices::MAX_ALLOWED);
+            wanted.shrink_to_fit();
+        }
+        self.wanted = wanted;
+    }
 }
 
 /// Other slices for a phone.
@@ -98,7 +130,7 @@ impl Amf {
         let Some(slices) = self.new_slices(id) else {
             return;
         };
-        self.send(id, slices.command(), ctx);
+        self.send_with_slices(id, slices.command(), &slices.allowed, ctx);
         // Without a count for that, the connection ends.
         if self.phones.is_released(id) {
             return;
@@ -132,16 +164,16 @@ impl Amf {
         let in_network = &self.config.slices;
         let entitlement = self.phones.entitlement(id)?;
         let Entitlement {
-            requested,
+            wanted,
             subscribed,
             area: known_area,
             is_in_doubt,
         } = entitlement;
         let is_in_doubt = *is_in_doubt;
         let names_area = is_in_doubt || *known_area != area;
-        let allowed = subscribed.select(requested, &available);
+        let allowed = subscribed.select(wanted, &available);
         let refused = slices::refused(
-            requested,
+            wanted,
             &slices::in_network(subscribed, in_network),
             &available,
         );
@@ -170,7 +202,7 @@ impl Amf {
         change.expiries += 1;
         if change.expiries >= LAST_EXPIRY {
             // What the phone has now is not certain. It is told again after the next change, or once
-            // it comes back.
+            // the AMF hears from it.
             if let Some(entitlement) = self.phones.entitlement(id) {
                 entitlement.is_in_doubt = true;
             }
@@ -178,11 +210,30 @@ impl Amf {
             return self.take_lost_slices(id, &change.slices.allowed, ctx);
         }
         change.timer = start_timer(id, ctx);
-        let command = change.slices.command();
+        let (command, allowed) = (change.slices.command(), change.slices.allowed.clone());
         *slot = Some(change);
         if can_be_told {
-            self.send(id, command, ctx);
+            self.send_with_slices(id, command, &allowed, ctx);
         }
+    }
+
+    /// A phone sent something. If it did not confirm its slices before, it may be able to do so now.
+    pub(crate) fn remind_of_slices(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+        let entitlement = self.phones.entitlement(id);
+        if entitlement.is_some_and(|entitlement| entitlement.is_in_doubt) {
+            self.update_slices(id, ctx);
+        }
+    }
+
+    /// The slices of a phone for the gNB that it moves to. If it was told of others and has not
+    /// confirmed them yet, it can do that there, and nothing would tell the new gNB of them.
+    pub(crate) fn slices_for_next_gnb(&mut self, id: AmfUeNgapId) -> Vec<Snssai> {
+        let change = self.phones.slice_change(id).and_then(|it| it.as_ref());
+        let new = change.map(|change| change.slices.allowed.clone());
+        new.filter(|slices| !slices.is_empty()).unwrap_or_else(|| {
+            let registration = self.phones.registration_at(id);
+            registration.map_or_default(|it| it.allowed_slices.clone())
+        })
     }
 
     /// The phone has another number since a handover. What it was told still counts, and it gets
@@ -305,4 +356,71 @@ impl Amf {
 /// Starts T3555.
 fn start_timer(id: AmfUeNgapId, ctx: &mut Ctx<'_, Amf>) -> TimerId {
     ctx.set_timer(PHONE_TIMEOUT, Timer::Configuration(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slices(types: &[u8]) -> Vec<Snssai> {
+        types.iter().map(|sst| Snssai::new(*sst, None)).collect()
+    }
+
+    /// What a phone wants after it asks for `requested`. It wanted `wanted` and had `had` before. Slice
+    /// 1 is its default one, and the network does not have slice 10.
+    fn wants(requested: &[u8], wanted: &[u8], had: &[u8], is_in_doubt: bool) -> Vec<Snssai> {
+        let others = slices(&[2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        let mut entitlement = Entitlement {
+            wanted: slices(wanted),
+            subscribed: SubscribedSlices::new(slices(&[1]), others).unwrap(),
+            area: "999-70-000001".parse().unwrap(),
+            is_in_doubt,
+        };
+        let of_network = slices(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        entitlement.ask(&slices(requested), &slices(had), &of_network);
+        entitlement.wanted
+    }
+
+    #[test]
+    fn a_phone_still_wants_what_it_cannot_ask_for() {
+        for (requested, wanted, had, is_in_doubt, expected) in [
+            (&[2, 3][..], &[][..], &[][..], false, &[2, 3][..]),
+            (&[3], &[2, 3], &[3], false, &[3, 2]),
+            (&[3, 2], &[2, 3, 4], &[3], false, &[3, 2, 4]),
+            (&[3], &[2, 3], &[2, 3], true, &[3, 2]),
+            // It could ask for slice 2, or may not have it anywhere.
+            (&[3], &[2, 3], &[2, 3], false, &[3]),
+            (&[3], &[10, 3], &[3], false, &[3]),
+            // Without a request, it wants the default ones.
+            (&[], &[2], &[1], false, &[]),
+            // At most eight.
+            (
+                &[1, 2, 3, 4, 5, 6, 7],
+                &[8, 9],
+                &[1],
+                false,
+                &[1, 2, 3, 4, 5, 6, 7, 8],
+            ),
+        ] {
+            let result = wants(requested, wanted, had, is_in_doubt);
+            assert_eq!(result, slices(expected), "{requested:?} after {wanted:?}");
+        }
+    }
+
+    #[test]
+    fn a_phone_does_not_want_the_default_slice_that_it_got_instead() {
+        for (requested, wanted, had, is_in_doubt, expected) in [
+            (&[1][..], &[2, 3][..], &[1][..], false, &[2, 3][..]),
+            (&[1], &[2], &[2], true, &[2]),
+            // Here it wants it.
+            (&[1], &[1, 2], &[1], false, &[1, 2]),
+            (&[1], &[2], &[2], false, &[1]),
+            (&[1], &[2, 3], &[3], false, &[1, 2]),
+            (&[1], &[10], &[1], false, &[1]),
+            (&[1, 4], &[2], &[1], false, &[1, 4, 2]),
+        ] {
+            let result = wants(requested, wanted, had, is_in_doubt);
+            assert_eq!(result, slices(expected), "{requested:?} after {wanted:?}");
+        }
+    }
 }

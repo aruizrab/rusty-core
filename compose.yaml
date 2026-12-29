@@ -37,7 +37,14 @@ services:
   gnb:
     <<: *ueransim
     profiles: [ueransim]
-    command: [nr-gnb, -c, /etc/ueransim/gnb.yaml]
+    # The radio tries only once to reach the core, and stays without it if that does not listen yet.
+    command:
+      - bash
+      - -c
+      - |
+        trap 'exit 143' TERM # Otherwise it could not be stopped while it waits.
+        until socat -u OPEN:/dev/null SCTP-CONNECT:10.200.53.11:38412,connect-timeout=2; do sleep 1; done
+        exec nr-gnb -c /etc/ueransim/gnb.yaml
     depends_on: [core-for-simulators]
     restart: on-failure # It ends when it loses the core.
     networks: {radio: {ipv4_address: 10.200.53.20}}

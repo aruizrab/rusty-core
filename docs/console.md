@@ -1,10 +1,11 @@
 # Web console
 
-The console is a page that plays a [recorded run](datasets.md) on a drawing of its network, message by message, and shows
-what happened to one phone and why. It reads the files from your disk in the page itself and sends them nowhere. Later it will also
-[show a live core](goals.md#a-live-core-runs-in-the-browser).
+The console is a page that plays a run on a drawing of its network, message by message, and shows what happened to one phone and why.
+The run comes from a core in the page itself, or from the files of a [recorded one](datasets.md) on your disk. Neither
+leaves your computer.
 
-It is not published yet. To use it, you need [Node.js](https://nodejs.org) 22.18 or newer:
+It is part of the [website](https://aruizrab.github.io/rusty-core/console/). To build that yourself, see
+[Landing page](landing-page.md#build-and-open-it). For recorded runs alone, [Node.js](https://nodejs.org) 22.18 or newer is enough:
 
 ```sh
 cd console
@@ -12,8 +13,24 @@ npm ci
 npm run dev       # Serves it on http://127.0.0.1:8123/
 ```
 
-Then choose the directory of a run, or drop it on the page. It takes `events.parquet` if it is there, which is several times
-faster, and otherwise `events.jsonl`. A small example comes with the page.
+## Open a run
+
+- **On a core in the browser:** choose one of the ready scenarios, write your own, or choose a [scenario file](scenarios.md). The address
+  can name a ready one, by its file in [`scenarios`](../scenarios): `console/?run=moving-phones` starts it at once, and again after a reload.
+- **A recorded one:** choose its directory, or drop it on the page. It takes `events.parquet` if it is there, which is several times
+  faster, and otherwise `events.jsonl`. A small example comes with the page.
+
+A core in the browser runs only a little ahead of what you see, and waits when you pause. If the filters hide what it does, it goes on
+until something happens that they show. *Run until* lets it run until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
+run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
+end. The core has its own [limits](browser.md) for the size of a scenario.
+
+A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
+core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
+characters, no part of a Parquet file more than 4 million rows, no run more than a million nodes or 100,000
+different names of events, nothing that
+is read at once more than a billion octets of text, and nothing may keep the browser busy for 60 seconds without getting further. If the table of events does not have the size that `manifest.json` says,
+a note above the run says so.
 
 ## Play a run
 
@@ -42,13 +59,21 @@ the two all the room.
   the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
   goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something
   now have the dashed line.
+- **Choose a line** to open a window with the messages that went over it until now. A finger may land up to 22 px beside a line or the middle of a mark. It goes on with the playback. With a phone that you
+  follow, it starts with the messages of that phone only, and *Only* and its name at the bottom shows those of all. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
+  window keeps the later ones in gray. Up to eight windows can be open, and one more closes the oldest. If you scroll up in one, it stays there until
+  you scroll back to the end. On a phone, a window takes half of the screen.
+- **Save a window** with the button next to its name, to open its messages in [Wireshark](https://www.wireshark.org), up to 4 GB. What core functions ask
+  each other is not encoded, so there is nothing to save. The addresses in the file are made up, because the table has none, but each has the name
+  of its node. For whole interfaces as they would look on a network, ask the run for a [capture](datasets.md#capture).
 - **⚡ on a line or a mark** says that faults struck there until now. Choose it to see the last one.
   If they struck at more than 64 places, those on lines are counted at the gNB.
 - **A large network** can have more lines than anybody can read. Then those of the core stay, those of the most phones come next,
   and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
 - **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do two fingers and the buttons at the right.
-  The last of them puts everything back.
+  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Tab leads to the lines
+  of the network, and the arrow keys from one to the next.
 
 The canvas plays what the filters let through, and nothing else.
 
@@ -69,6 +94,9 @@ The canvas plays what the filters let through, and nothing else.
   line to the next.
 - **About this run** has the hash of the scenario, the seed and the version, to [repeat the run](datasets.md#repeat-a-run).
 
+If a recording of `run` has [gaps](run.md), the console does not say so yet
+([#658](https://github.com/aruizrab/rusty-core/issues/658)). A message whose arrival is in a gap looks like a lost one.
+
 ## What the console works out by itself
 
 The table does not say two things, so the console derives them from the causes. They can be wrong where the table says too little. For example, the AMF
@@ -84,7 +112,7 @@ If radios outside took part, as with [`run`](run.md), the table does not name th
 
 ## Large runs
 
-Up to 4 million events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
+Up to 4 million recorded events open at once. In a test, a run of 3.7 million took 4 seconds from Parquet and 13 from JSONL. For a larger one, the
 console first asks for a part of it: a span of time, or some phones over the whole run. Both show
 what the whole run would, also which phone and procedure an event belongs to. Some phones come with the causes of their events and what these
 led to directly. Where something is outside of the open part, such as the arrival of a message, the details of an event say so.

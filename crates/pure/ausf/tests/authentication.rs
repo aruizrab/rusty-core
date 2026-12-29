@@ -261,6 +261,13 @@ fn network(plmn: &str) -> ServingNetworkName {
     plmn.parse::<Plmn>().unwrap().into()
 }
 
+fn ausf() -> Ausf {
+    Ausf::new(Config {
+        udm: UDM,
+        serving_networks: BTreeSet::from([network("999-70"), network("001-01")]),
+    })
+}
+
 struct Core {
     sim: Sim<Home>,
     last_request: u64,
@@ -287,6 +294,7 @@ impl Core {
                 sqn: SequenceNumber::default(),
             },
             slices: SubscribedSlices::new(["1".parse().unwrap()], []).unwrap(),
+            ue_ambr: None,
             data_networks: SmallMap::new(),
         };
         let key = HomeNetworkKey {
@@ -303,11 +311,7 @@ impl Core {
 
     fn without_udm() -> Self {
         let mut sim = Sim::new(1);
-        let ausf = Ausf::new(Config {
-            udm: UDM,
-            serving_networks: BTreeSet::from([network("999-70"), network("001-01")]),
-        });
-        sim.insert(AUSF, Home::Ausf(ausf), Time::ZERO).unwrap();
+        sim.insert(AUSF, Home::Ausf(ausf()), Time::ZERO).unwrap();
         Self {
             sim,
             last_request: 100,
@@ -597,7 +601,9 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     let log = core.send(AMF, nausf::Message::Authenticate(request));
     assert_eq!(log.received, []);
 
-    let log = core.wait(Duration::from_secs(5));
+    let log = core.wait(Duration::from_millis(4999));
+    assert_eq!(log.received, []);
+    let log = core.wait(Duration::from_millis(1));
     let result = Err(Error::UpstreamServerError);
     let expected = nausf::Message::AuthenticateResponse(Response { id, result });
     assert_eq!(log.received, [expected]);
@@ -611,6 +617,108 @@ fn gives_up_on_a_udm_that_does_not_answer() {
     let log = core.send(UDM, late);
     assert_eq!(log.received, []);
     assert_eq!(log.reported, [Event::Ignored]);
+}
+
+#[test]
+fn asks_a_udm_again_that_did_not_answer() {
+    let mut core = Core::without_udm();
+    let request = core.request(Authenticate {
+        identity: suci(),
+        serving_network: network("999-70"),
+        resynchronization: None,
+    });
+    let log = core.send(AMF, nausf::Message::Authenticate(request));
+    assert_eq!(log.received, []);
+    let udm = Home::Udm(Core::new().udm().clone());
+    core.sim.insert(UDM, udm, core.sim.now()).unwrap();
+
+    let log = core.wait(Duration::from_secs(1));
+
+    let [nausf::Message::AuthenticateResponse(response)] = &log.received[..] else {
+        panic!("{:?}", log.received);
+    };
+    let answered = Phone::new(1).answer(response.result.as_ref().unwrap(), NAME);
+    assert!(answered.is_some());
+    // It does not ask a third time.
+    let log = core.wait(Duration::from_secs(10));
+    assert_eq!(log.received, []);
+    assert_eq!(log.reported, []);
+}
+
+/// The AMF asks again if no answer comes, and faults can copy a message. A copy gets the same
+/// answer, and does not replace the authentication or look for one that is over.
+#[test]
+fn a_copy_of_a_request_gets_the_same_answer() {
+    for mut core in [Core::new(), Core::with_eap()] {
+        let mut phone = Phone::new(1);
+        let request = core.request(Authenticate {
+            identity: suci(),
+            serving_network: network("999-70"),
+            resynchronization: None,
+        });
+        let question = nausf::Message::Authenticate(request);
+        // The UDM has not answered yet when the second one arrives.
+        let first = core.send_all(AMF, [question.clone(), question.clone()]);
+        assert!(first.reported.contains(&Event::Ignored));
+        core.wait(Duration::from_secs(2));
+        let again = core.send(AMF, question);
+        assert_eq!(first.received.len(), 1);
+        assert_eq!(again.received, first.received);
+        assert_eq!(again.reported, []);
+
+        let nausf::Message::AuthenticateResponse(response) = &first.received[0] else {
+            panic!("{:?}", first.received);
+        };
+        let started = response.result.clone().unwrap();
+        let context = started.context;
+        let question = if let Method::Eap(packet) = &started.method {
+            let packet = Some(phone.answer_eap(packet).unwrap().response);
+            nausf::Message::ContinueEap(core.request(ContinueEap { context, packet }))
+        } else {
+            let answer = Answer::ResStar(phone.answer(&started, NAME).unwrap().res_star);
+            nausf::Message::Confirm(core.request(Confirm { context, answer }))
+        };
+        let first = core.send(AMF, question.clone());
+        assert_eq!(first.reported, [Event::Authenticated(context)]);
+        let again = core.send(AMF, question);
+        assert_eq!(first.received.len(), 1);
+        assert_eq!(again.received, first.received);
+        assert_eq!(again.reported, []);
+        assert!(core.ausf().is_idle());
+    }
+}
+
+/// An AMF can repeat what it asked for a registration that the phone has given up. The phone
+/// answers the challenge of the newer one, which stays valid. What another AMF asks has numbers of
+/// its own, so there the last one to arrive counts.
+#[test]
+fn an_older_request_does_not_replace_a_newer_authentication() {
+    let mut core = Core::new();
+    let ask = |core: &mut Core| {
+        nausf::Message::Authenticate(core.request(Authenticate {
+            identity: suci(),
+            serving_network: network("999-70"),
+            resynchronization: None,
+        }))
+    };
+    let (older, other) = (ask(&mut core), ask(&mut core));
+    let newer = core.start(suci(), "999-70").unwrap();
+
+    let late = core.send(AMF, older);
+
+    let [nausf::Message::AuthenticateResponse(response)] = &late.received[..] else {
+        panic!("{:?}", late.received);
+    };
+    assert_eq!(response.result, Err(Error::ContextNotFound));
+    assert_eq!(late.reported, [Event::Refused(Error::ContextNotFound)]);
+
+    let elsewhere = core.send(NodeId::new(9, 0), other);
+
+    assert!(
+        elsewhere
+            .reported
+            .contains(&Event::Abandoned(newer.context))
+    );
 }
 
 #[test]
@@ -1031,4 +1139,23 @@ fn another_request_gives_the_phone_the_whole_time_again() {
     // The failure was reported already.
     assert_eq!(core.wait(Duration::from_secs(1)).reported, []);
     assert!(core.ausf().is_idle());
+}
+
+/// The AMF can still ask about an authentication of before. That must not count for another phone.
+#[test]
+fn an_ausf_that_restarted_uses_no_number_again() {
+    let mut core = Core::new();
+    let before = core.start(suci(), "999-70").unwrap().context;
+    let udm = core.udm().clone();
+    core.sim = Sim::new(1);
+    let restart = Time::ZERO.after(Duration::from_nanos(1));
+    for (id, node) in [(AUSF, Home::Ausf(ausf())), (UDM, Home::Udm(udm))] {
+        core.sim.insert(id, node, restart).unwrap();
+    }
+    core.wait(Duration::from_nanos(1));
+    let after = core.start(suci(), "999-70").unwrap().context;
+    assert_ne!(after, before);
+    let answer = Answer::ResStar(ResStar::from_bytes([0; 16]));
+    assert_eq!(core.confirm(before, answer), Err(Error::ContextNotFound));
+    assert!(!core.ausf().is_idle());
 }

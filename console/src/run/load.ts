@@ -1,14 +1,19 @@
 // Opens a dataset. This runs in a worker, so that the page stays usable meanwhile.
 import { derive, Glimpses, unclearReports } from "./derive.ts";
 import type { Dataset } from "./files.ts";
-import { members } from "./json.ts";
+import { copied, members } from "./json.ts";
 import { openJsonl } from "./jsonl.ts";
 import { type Manifest, readManifest, SCHEMA } from "./manifest.ts";
 import { only } from "./only.ts";
 import { openParquet } from "./parquet.ts";
-import { type Numbers, radioOf, type Site, siteOf } from "./radio.ts";
+import { MOST_SITES, type Numbers, radioOf, type Site, siteOf } from "./radio.ts";
 import { kindNumber, LIMIT, type Run, SEARCHED, TableBuilder } from "./run.ts";
 import type { Source, Span } from "./source.ts";
+
+/** One of a real run has a few thousand octets. */
+const LARGEST_MANIFEST = 1 << 20;
+/** What the console says itself is much shorter. */
+const LONGEST_MESSAGE = 500;
 
 /** What part of a run to open. */
 export interface Part {
@@ -25,6 +30,8 @@ export interface About {
   isExact: boolean;
   end: number;
   manifest?: Manifest;
+  /** Where the core of a live run is, such as "in this browser". */
+  place?: string;
   /** What is wrong with the dataset, in sentences for the user. */
   notes: string[];
 }
@@ -37,10 +44,16 @@ export async function open(dataset: Dataset): Promise<{ about: About; source: So
   let manifest: Manifest | undefined;
   if (dataset.manifest) {
     try {
+      if (dataset.manifest.size > LARGEST_MANIFEST) throw new Error("It is too large.");
       manifest = readManifest(await dataset.manifest.text());
     } catch {
       notes.push("manifest.json cannot be read, so the recording was probably cut short.");
     }
+  }
+  const table = format === "Parquet" ? "parquet" : "jsonl";
+  const octets = manifest?.octets?.[table];
+  if (octets !== undefined && octets !== dataset[table]?.size) {
+    notes.push("The table of events does not have the size that manifest.json says, so it was cut short or changed.");
   }
   if (manifest?.isNewer || (source.schema ?? 0) > SCHEMA) {
     notes.push("A newer version of Rusty Core wrote this, so what the console shows can be wrong.");
@@ -59,7 +72,7 @@ async function openTable({ parquet, jsonl }: Dataset, notes: string[]): Promise<
     try {
       return await openParquet(parquet);
     } catch (error) {
-      if (!jsonl) throw new Error(`${parquet.name} is damaged or was cut short (${messageOf(error)}).`);
+      if (!jsonl) throw error;
       // A recording that was cut short has no end, where Parquet keeps what is needed to read it.
       notes.push(`${parquet.name} cannot be read, so this comes from ${jsonl.name}.`);
     }
@@ -160,9 +173,13 @@ async function read(
     },
     progress,
   );
-  if (table.count === 0) throw new Error(NOTHING);
+  if (table.count === 0) throw new Error(span ? NOTHING : "There is no event in this run.");
   const notes = isCutShort ? ["The last line of the table is not complete, so the recording was cut short there."] : [];
-  const run = derive(table.finish(), earlier, isCut || (span !== undefined && span.to < source.end));
+  const run = derive(
+    table.finish(),
+    earlier,
+    isCut || source.goesOn === true || (span !== undefined && span.to < source.end),
+  );
   const { numbers, sites } = await startsOf(run, source, earlier);
   await nameByNumber(run, source, numbers);
   return { run, isCut, notes, numbers, sites };
@@ -198,11 +215,13 @@ async function startsOf(run: Run, source: Source, earlier: Glimpses): Promise<Pi
   for (const [at, data] of (await source.data(places)).entries()) {
     const node = starts.get(places[at] as number) as number;
     const number = data && members(data).get("number");
-    if (number) numbers.set(number, node);
+    // No number of 64 bits is longer.
+    if (number && number.length <= 20) numbers.set(copied(number), node);
     const site = data && run.roles[node] === "gnb" && siteOf(node, data);
     if (site) sites.set(node, site);
   }
-  return { numbers, sites: [...sites.values()] };
+  // There is no map of more, and a million of them would stop the page that gets them.
+  return { numbers, sites: sites.size > MOST_SITES ? [] : [...sites.values()] };
 }
 
 /** Finds the phone of reports that only say it by its number. */
@@ -217,5 +236,7 @@ async function nameByNumber(run: Run, source: Source, numbers: Numbers): Promise
 }
 
 export function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  // It can quote the file, and the page would need minutes for a word with millions of characters.
+  return message.length > LONGEST_MESSAGE ? `${copied(message.slice(0, LONGEST_MESSAGE))}…` : message;
 }

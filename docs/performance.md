@@ -20,7 +20,7 @@ The other two targets are measured without recording:
 
 Measured on 25 December 2026, the memory a day later, on a shared cloud machine with an Intel Xeon at 2.3 GHz. What else
 runs there can make a run half as long again, so the short times are those that say what the
-program needs, and a slower or busy machine can miss 60 s. A run uses one thread. It ends as
+program needs, and a slower or busy machine can miss 60 s. A run uses one thread, and a second one if it is [recorded](#a-thread-for-the-recording). It ends as
 soon as it can and does not wait for the 60 seconds of virtual time.
 
 ## Repeat it
@@ -95,8 +95,9 @@ without `mobility`, this took:
 | Nothing recorded | 121 to 127 s | 1.2 to 1.3 ms | 1.03 GiB |
 | Everything recorded | 170 s | 1.7 ms | 1.07 GiB, and 13 GB of files |
 
-**Phones that move miss the targets of time and memory**, which are about phones that register and open a data
-session. [#409](https://github.com/aruizrab/rusty-core/issues/409) has the rest of the work. A longer
+**The targets of time and memory do not have to hold for phones that move.** They are about phones that register and
+open a data session. The maintainer accepted about 2 minutes for 100,000 moving phones on 28 December 2026
+([#409](https://github.com/aruizrab/rusty-core/issues/409)), until large runs of this kind matter more. A longer
 `measure_every` makes a run faster nearly in proportion.
 
 About half of the added time goes into the levels of the cells, although the map of the radio works out all obstacles
@@ -147,6 +148,9 @@ So four processors do three and a half times the work of one, and the memory gro
 here by about 35 MiB for each recorded one. With the allocator of [a release](#per-phone), the 24 runs took 2.9 s on four processors. With
 that of musl they took 15.5 s, more than on one.
 
+Since then, `batch` also waits until each recording is on the disk, so that it survives a power failure. That adds
+0.1 to 1.6 s to the 12 recorded runs on four processors, as the disk allows.
+
 Measured on 27 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.1 GHz. To
 repeat it:
 
@@ -155,6 +159,25 @@ cargo build --release
 target/release/rusty-core batch --seeds 1-24 --jobs 4 scenarios/first-dataset.yaml | tail -n 1
 target/release/rusty-core batch --seeds 1-12 --jobs 4 --record runs/many scenarios/first-dataset.yaml | tail -n 1
 ```
+
+## A thread for the recording
+
+If there is a second processor, `sim`, `play` and `run` write the recording on a thread of its own, and
+[`batch`](#many-runs-at-once) does so if there are two processors for each run that goes on at the same time. The files are the same. The numbers
+above and in the next section are for one thread. These are for the whole program `sim`, on the same machine before and after:
+
+| Recorded run | One thread | Two threads | Memory |
+|---|---|---|---|
+| 100,000 phones as above, everything recorded | 52 s | 33 s | 995 and 1,001 MiB |
+| [`first-dataset.yaml`](../scenarios/first-dataset.yaml) | 0.9 s | 0.7 s | 42 and 60 MiB |
+| 200 cameras as below, Parquet | 6.0 to 6.7 s | 4.2 to 5.0 s | 46 and 69 MiB |
+| 200 cameras as below, Parquet, N2, N3 and N4 | 7.9 to 8.2 s | 5.4 to 5.5 s | 46 and 68 MiB |
+
+With much traffic, the recording takes longer than the run, which then waits for it. Copying the packets for the other
+thread also costs something: both together need up to a third more processor time. With one processor there is no second thread.
+
+Measured on 28 December 2026 on a shared cloud machine with 4 processors, an Intel Xeon at 2.3 GHz, the first line once and
+the others twice. To get the numbers for one thread, start the program with `taskset -c 0`.
 
 ## Recording traffic
 
@@ -176,8 +199,8 @@ of N3, too.
 
 Measured on 27 December 2026 in two runs of each kind, on a shared cloud machine with 4 processors. To repeat it, change
 [`traffic.yaml`](../scenarios/traffic.yaml): four gNBs, and as its only group `count: 200`, all four in `gnbs`,
-`arrival: {start: 0s, pattern: random, within: 1s}`, `open_session_after: 500ms`, `device: camera` and
-`real_packets: "100%"`.
+`open_session_after: 500ms`, `device: camera` and
+`real_packets: "100%"`. Its phones register at `0s` with `over: 1s`.
 
 ## Messages
 
@@ -258,14 +281,57 @@ To repeat it, on a machine whose kernel has no SCTP loaded:
 
 ```sh
 cargo test --release -p rusty-core --test speed --no-run     # Prints the name of the program.
-sudo target/release/build/.../speed-... --ignored --nocapture
+sudo target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
+
+# Also with a recording, and phones that register:
+sudo RECORD=yes CAPTURE="capture: {interfaces: [n2, n3, n4]}" target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
+sudo RECORD=yes PHONES=10000 WITHIN=0 target/release/build/.../speed-... --ignored --nocapture many_phones
 
 # With a TUN device, and a host at an address of this machine:
 sudo ip tuntap add rusty0 mode tun
 sudo ip link set rusty0 up
 sudo ip route add 10.0.0.0/9 dev rusty0
 sudo ip address add 192.0.2.9/32 dev lo
-sudo ACCESS="access: tun, device: rusty0" HOST=192.0.2.9 target/release/build/.../speed-... --ignored --nocapture
+sudo ACCESS="access: tun, device: rusty0" HOST=192.0.2.9 target/release/build/.../speed-... --ignored --nocapture tcp_of_a_phone
 sudo ip link delete rusty0
 sudo ip address delete 192.0.2.9/32 dev lo
 ```
+
+### Recording in real time
+
+The same connection with ordinary sockets, on another machine than above:
+
+| Recorded | From the phone | To the phone | Events that are missing |
+|---|---|---|---|
+| Nothing | 2.3 to 2.6 Gbit/s | 2.3 to 2.6 Gbit/s | |
+| The events | 1.8 to 1.9 Gbit/s | 1.8 to 2.0 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.9 to 2.0 Gbit/s | 1.9 to 2.0 Gbit/s | None to 13% |
+| The events, N2, N3 and N4 | 1.3 to 1.6 Gbit/s | 1.3 to 1.6 Gbit/s | None |
+| The same with `allow_gaps: true` | 1.7 to 1.9 Gbit/s | 1.6 to 2.1 Gbit/s | 10 to 30% |
+| The events on the thread of the core, as with one processor | 1.1 Gbit/s | 1.1 Gbit/s | None |
+| The same on that thread with N2, N3 and N4 | 0.9 to 1.0 Gbit/s | 0.9 Gbit/s | None |
+
+So at the highest speed, writing the recording takes longer than what the core does. The core then waits, or [events are
+missing](run.md) with `allow_gaps: true`. That gains little with the events alone, and about a quarter with the captures. More than half of the
+time of the second thread goes to the Parquet file.
+
+Tried with an earlier version: with the allocator of [a release](#per-phone) and `allow_gaps: true`, up to 7% of the events were missing, and
+about 30% with the captures. When the disk stopped for three seconds, also with `allow_gaps: true`, the connection kept its speed, and what
+happened then was missing. Without the second thread, it fell to a quarter.
+
+### Phones that register
+
+These phones conceal their identity with `profile_b`, register and open a data session. All of them are at one gNB, over our own SCTP:
+
+| Phones | Recorded | All have a session after | One phone needs (median, 99%) |
+|---|---|---|---|
+| 10,000 at once | Nothing | 3.5 to 3.6 s | 0.07 s, 0.09 s |
+| 10,000 at once | The events, N2, N3 and N4 | 3.4 to 3.7 s | 0.07 s, 0.08 to 0.09 s |
+| 10,000 at once | The same on the thread of the core | 3.5 s | 0.09 to 0.10 s, 0.19 to 0.22 s |
+| 1,000 in each second | Nothing, or the events, N2, N3 and N4 | | 0.01 s, 0.01 s |
+
+"At once" is as fast as the simulated radio of the test can: about 2,800 phones in a second. So it sets the limit here. The thread
+with the functions of the core needs 0.23 ms for a phone, with or without a recording beside it, and 0.34 ms if it also writes it. So
+it would be busy all the time at about 4,300 and 3,000 phones in a second. On slower machines, the core comes to its limit earlier.
+
+Measured on 28 December 2026, mostly in two runs of each kind, on a shared cloud machine with 4 processors, an Intel Xeon at 2.3 GHz.

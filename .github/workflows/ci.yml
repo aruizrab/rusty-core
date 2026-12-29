@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -9,8 +10,10 @@ on:
 
 permissions: {}
 
+# The run of a draft has a group of its own. Otherwise the run that starts when it is ready would
+# cancel it, which leaves a failed check, and wait until the last job of the draft has a machine.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -19,7 +22,10 @@ env:
   # are built, such as a profile or a feature, it restores builds that Cargo cannot use, in
   # every run until something else changes its key. So set RUST_CACHE_GENERATION: 1 here in
   # the same pull request, or raise it: names that start with RUST are part of the key.
+  RUST_CACHE_GENERATION: 2
 
+# A draft cannot be merged. So it gets only the quick jobs, and all of them once it is ready for
+# review, because all branches together share 20 machines.
 jobs:
   rust:
     name: Format, lint, test, docs
@@ -44,10 +50,12 @@ jobs:
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
       - run: cargo run --locked -- sim scenarios/two-groups.yaml
+      - run: cargo run --locked -- sim scenarios/crowd.yaml
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
+      - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/faults.yaml
       - run: cargo run --locked -- sim scenarios/misbehaving-phones.yaml
@@ -57,6 +65,7 @@ jobs:
 
   codec:
     name: Wireshark, DuckDB, Prometheus and fuzzing
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -72,12 +81,13 @@ jobs:
             .
             fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+      - run: scripts/apt-get.sh install tshark
       - run: scripts/check-wireshark.sh
       - run: scripts/check-capture.sh
       - run: pip3 install --break-system-packages --require-hashes --requirement .github/duckdb.txt
       - run: scripts/check-tables.sh
       - run: scripts/check-quick-start.sh
+      - run: scripts/check-skill.sh
       - name: Install promtool
         env:
           VERSION: 3.10.0
@@ -96,6 +106,7 @@ jobs:
 
   sctp:
     name: Our SCTP against that of the Linux kernel
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -108,18 +119,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            busybox-static cpio gcc-multilib qemu-system-x86 zstd
-      # Lengths have 32 bits in a browser. An overflow shows only there.
-      - run: rustup target add i686-unknown-linux-gnu
-      - run: cargo test --locked --target i686-unknown-linux-gnu -p rusty-core-sctp
+      - run: scripts/apt-get.sh install busybox-static cpio qemu-system-x86 zstd
+      # Lengths have 32 bits in a browser. An overflow shows only there. This target brings what it
+      # links with, while one with glibc needs 130 MB of packages.
+      - run: rustup target add i686-unknown-linux-musl
+      - run: cargo test --locked --target i686-unknown-linux-musl -p rusty-core-sctp
       - run: sudo chmod a+rw /dev/kvm # Without it the virtual machines are slow.
       - run: scripts/check-sctp.sh
 
   repeatable:
     name: Same bytes on every run
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -141,6 +151,7 @@ jobs:
 
   browser:
     name: The core in a browser
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -184,6 +195,7 @@ jobs:
 
   scale:
     name: Speed and memory with 100,000 phones
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -216,7 +228,7 @@ jobs:
             gh api "repos/$REPOSITORY/actions/artifacts/$id/zip" >history.zip
             unzip -o -q history.zip scale.jsonl -d history
           fi
-      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends valgrind
+      - run: scripts/apt-get.sh install valgrind
       - run: scripts/measure-scale.sh >>history/scale.jsonl
       - name: Show the results
         if: ${{ !cancelled() }}
@@ -231,6 +243,7 @@ jobs:
 
   container:
     name: Container image, also with outside simulators
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -265,6 +278,7 @@ jobs:
 
   unused:
     name: Architecture rules, unused dependencies and files
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -309,11 +323,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck scripts/*.sh deploy/core-in-vm/{init,start}
+      - run: shellcheck install.sh scripts/*.sh deploy/core-in-vm/{init,start}
       - run: scripts/tests.sh
       - run: scripts/release-tests.sh
+      - run: scripts/install-tests.sh dash "busybox sh" bash
       - run: |
-          sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          scripts/apt-get.sh install bubblewrap
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 # Ubuntu would refuse it to all but root.
       - run: rustup toolchain install # Reads rust-toolchain.toml.
       - run: scripts/isolated-tests.sh
@@ -328,9 +343,10 @@ jobs:
         with:
           advanced-security: false
 
-  # The one check that branch protection requires, so jobs can change freely.
+  # The one check that branch protection requires, so jobs can change freely. A draft skips jobs,
+  # so its check has another name, and "ci" is missing until it is ready and all of them ran.
   ci:
-    name: ci
+    name: ${{ github.event.pull_request.draft && 'quick checks of a draft' || 'ci' }}
     if: always()
     needs: [rust, codec, sctp, repeatable, browser, console, scale, container, unused, dependencies, workflows]
     runs-on: ubuntu-24.04
@@ -339,7 +355,7 @@ jobs:
     steps:
       - name: Fail unless every job succeeded
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || (contains(needs.*.result, 'skipped') && !github.event.pull_request.draft) }}
         run: test "$FAILED" = false
 
   release:

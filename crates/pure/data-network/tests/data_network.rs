@@ -10,7 +10,7 @@ use std::net::Ipv4Addr;
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
     load::{Burst, LoadPacket},
-    traffic::{Amount, IpPacket},
+    traffic::{Amount, Example, IpPacket},
 };
 use rusty_core_data_network::{Config, DataNetwork, Event, Timer};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
@@ -18,6 +18,7 @@ use rusty_core_sim::Sim;
 
 const NETWORK: NodeId = NodeId::new(1, 0);
 const UPF: NodeId = NodeId::new(2, 0);
+const OTHER_UPF: NodeId = NodeId::new(2, 1);
 const OTHER: NodeId = NodeId::new(3, 0);
 const HOST: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 const PHONE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
@@ -48,13 +49,14 @@ impl Observer<DataNetwork> for Log {
 }
 
 fn packet(octets: Vec<u8>, stands_for: Option<Amount>) -> IpPacket {
+    let stands_for = stands_for.map(Into::into);
     IpPacket { octets, stands_for }
 }
 
 /// What the data network does with a packet from this node.
 fn after(from: NodeId, packet: IpPacket) -> Log {
     let network = DataNetwork::new(Config {
-        upf: UPF,
+        upfs: [UPF, OTHER_UPF].into(),
         host: HOST,
     });
     let mut sim = Sim::new(1);
@@ -66,13 +68,13 @@ fn after(from: NodeId, packet: IpPacket) -> Log {
 }
 
 #[test]
-fn a_ping_is_answered_through_the_upf() {
+fn a_ping_is_answered_through_the_upf_that_it_came_from() {
     let many = Some(Amount {
         packets: 1000,
         octets: 32_000,
     });
-    for stands_for in [None, many] {
-        let log = after(UPF, packet(PING.encode().unwrap(), stands_for));
+    for (upf, stands_for) in [(UPF, None), (UPF, many), (OTHER_UPF, None)] {
+        let log = after(upf, packet(PING.encode().unwrap(), stands_for));
 
         let reply = Echo {
             kind: EchoKind::Reply,
@@ -81,7 +83,7 @@ fn a_ping_is_answered_through_the_upf() {
             ..PING
         };
         let reply = packet(reply.encode().unwrap(), stands_for);
-        assert_eq!(log.sent, [(UPF, reply)]);
+        assert_eq!(log.sent, [(upf, reply)]);
         assert_eq!(log.reports, [Event::PingAnswered { from: PHONE }]);
     }
 }
@@ -101,6 +103,34 @@ fn load(packet: LoadPacket, real: bool) -> IpPacket {
 }
 
 #[test]
+fn only_the_first_part_of_a_burst_is_answered() {
+    let asking = LoadPacket {
+        wanted: Some(burst(3, 200)),
+        ..LOAD
+    };
+    for (before, answers) in [(0, 1), (2, 0)] {
+        let mut part = load(asking, false);
+        let amount = Amount {
+            packets: 2,
+            octets: 200,
+        };
+        part.stands_for = Some(Example {
+            amount,
+            before,
+            over_ns: 0,
+        });
+        let log = after(UPF, part);
+        assert_eq!(log.sent.len(), answers);
+        let received = Event::TrafficReceived {
+            from: PHONE,
+            amount,
+        };
+        assert_eq!(log.reports[0], received);
+        assert_eq!(log.reports.len(), 1 + answers);
+    }
+}
+
+#[test]
 fn traffic_is_answered_with_what_it_asks_for() {
     let wanted = burst(3, 200);
     let asking = LoadPacket {
@@ -112,9 +142,11 @@ fn traffic_is_answered_with_what_it_asks_for() {
         destination: PHONE,
         wanted: None,
     };
-    for (real, received, messages) in [(true, (1, 100), 3), (false, (5, 500), 1)] {
-        let log = after(UPF, load(asking, real));
-        let answers: Vec<_> = (wanted.send(answer, real).map(|packet| (UPF, packet))).collect();
+    for (upf, real, received, messages) in
+        [(UPF, true, (1, 100), 3), (OTHER_UPF, false, (5, 500), 1)]
+    {
+        let log = after(upf, load(asking, real));
+        let answers: Vec<_> = (wanted.send(answer, real).map(|packet| (upf, packet))).collect();
         assert_eq!(answers.len(), messages);
         assert_eq!(log.sent, answers);
         let (packets, octets) = received;

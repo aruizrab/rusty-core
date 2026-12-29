@@ -10,9 +10,10 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     sbi::{
-        Request, RequestId, Response,
+        RecoveryTime, Request, RequestId, Response,
         npcf::{
-            self, CreateSmPolicy, DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef,
+            self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, CreateSmPolicy, DeleteAmPolicy,
+            DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateAmPolicy,
             UpdateNotify,
         },
         nsmf::SmContextRef,
@@ -21,7 +22,7 @@ use rusty_core_codec::{
     session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_pcf::{Change, Command, Event, Message, Pcf, Timer};
+use rusty_core_pcf::{Change, Command, Event, Limit, Message, Pcf, Timer};
 use rusty_core_sim::Sim;
 use rusty_core_types::{PduSessionId, Snssai, Supi};
 
@@ -123,6 +124,16 @@ impl Network {
         sst: u8,
         second: u64,
     ) -> (Result<SmPolicy, Error>, Vec<Event>) {
+        self.ask_in_life(RecoveryTime::ZERO, (smf, phone, number, sst), second)
+    }
+
+    /// The same from an SMF that started then.
+    fn ask_in_life(
+        &mut self,
+        recovery_time: RecoveryTime,
+        (smf, phone, number, sst): (NodeId, u32, u8, u8),
+        second: u64,
+    ) -> (Result<SmPolicy, Error>, Vec<Event>) {
         let operation = CreateSmPolicy {
             supi: supi(phone),
             session: session(number),
@@ -133,6 +144,7 @@ impl Network {
             subscribed: subscribed(),
             notify: context(phone, number),
             originated: Duration::from_secs(second),
+            recovery_time,
         };
         let request = npcf::Message::CreateSmPolicy(Request { id: ID, operation });
         let log = self.send(smf, request);
@@ -340,11 +352,9 @@ fn keeps_nothing_about_sessions_that_are_gone() {
     let state = |network: &Network| {
         let pcf = network.0.node(PCF).unwrap();
         let mut state = serde_json::to_value(pcf).unwrap();
-        // How many there were.
-        state
-            .as_object_mut()
-            .unwrap()
-            .retain(|key, _| !key.starts_with("next"));
+        // How many there were, and when their SMF started.
+        let state_of = state.as_object_mut().unwrap();
+        state_of.retain(|key, _| !key.starts_with("next") && key != "peers");
         state
     };
     let empty = state(&Network::new());
@@ -407,6 +417,24 @@ fn drops_what_only_a_pcf_can_say() {
             id: ID,
             result: Ok(()),
         }),
+        npcf::Message::CreateAmPolicyResponse(Response {
+            id: ID,
+            result: Err(AmError::UserUnknown),
+        }),
+        npcf::Message::UpdateAmPolicy(Request {
+            id: ID,
+            operation: UpdateAmPolicy {
+                policy: AmPolicyRef {
+                    supi: supi(1),
+                    number: 1,
+                },
+                ue_ambr: None,
+            },
+        }),
+        npcf::Message::DeleteAmPolicyResponse(Response {
+            id: ID,
+            result: Ok(()),
+        }),
     ];
     for message in messages {
         let log = network.send(SMF, message);
@@ -466,4 +494,324 @@ fn the_same_request_again_gets_the_same_answer() {
     // A phone that comes to another SMF has a new session.
     let other = network.create_from(OTHER_SMF, 1, 1, 1);
     assert_ne!(other.reference, first.reference);
+}
+
+/// TS 29.512 §4.2.2.16.
+#[test]
+fn an_smf_that_restarted_loses_its_policies() {
+    let started = |second| RecoveryTime(Duration::from_secs(second));
+    let mut network = Network::new();
+    let ask = |network: &mut Network, life, smf, phone, number| {
+        network.ask_in_life(started(life), (smf, phone, number, 1), life)
+    };
+    for (phone, number) in [(1, 1), (1, 2), (2, 1)] {
+        assert_eq!(ask(&mut network, 5, SMF, phone, number).1, []);
+    }
+    let other = ask(&mut network, 5, OTHER_SMF, 2, 2).0.unwrap();
+    // It has not answered these two when it restarts.
+    let open = network.change(1, SLOW);
+    assert_eq!(open.len(), 4);
+
+    let (policy, reported) = ask(&mut network, 9, SMF, 3, 1);
+    let policy = policy.unwrap();
+    assert_eq!(reported, [Event::PeerRestarted(SMF)]);
+    assert_eq!(network.sessions(), 2);
+    // It waits only for the answer of the other one.
+    let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
+    assert_eq!(state["notices"].as_object().unwrap().len(), 1, "{state}");
+    let told = network.revert(1);
+    let told: Vec<_> = told
+        .iter()
+        .map(|(_, asked)| asked.operation.policy)
+        .collect();
+    assert_eq!(told, [other.reference, policy.reference]);
+    // A request that it sent before it restarted, and one from after that.
+    let error = Error::LateOverlappingRequest;
+    let refused = (Err(error), vec![Event::Refused(error)]);
+    assert_eq!(ask(&mut network, 5, SMF, 1, 1), refused);
+    assert_eq!(network.sessions(), 2);
+    assert_eq!(ask(&mut network, 9, SMF, 1, 1).1, []);
+    assert_eq!(network.sessions(), 3);
+}
+
+/// What the PCF decides about whole phones (TS 29.507 §4.2).
+mod phones {
+    use super::*;
+
+    const AMF: NodeId = NodeId::new(4, 0);
+    const OTHER_AMF: NodeId = NodeId::new(4, 1);
+
+    fn ambr(uplink: u64, downlink: u64) -> Ambr {
+        rule(uplink, downlink, 9).ambr
+    }
+
+    fn slow() -> Limit {
+        Limit {
+            uplink: None,
+            downlink: BitRate::new(2000),
+        }
+    }
+
+    fn create(network: &mut Network, amf: NodeId, phone: u32, ue_ambr: Option<Ambr>) -> AmPolicy {
+        let (result, reported) = ask(network, amf, phone, ue_ambr, 0);
+        assert_eq!(reported, []);
+        result.unwrap()
+    }
+
+    /// The AMF asked at this second.
+    fn ask(
+        network: &mut Network,
+        amf: NodeId,
+        phone: u32,
+        ue_ambr: Option<Ambr>,
+        second: u64,
+    ) -> (Result<AmPolicy, AmError>, Vec<Event>) {
+        ask_in_life(network, 0, amf, (phone, ue_ambr), second)
+    }
+
+    /// An AMF that started at the second `life`.
+    fn ask_in_life(
+        network: &mut Network,
+        life: u64,
+        amf: NodeId,
+        (phone, ue_ambr): (u32, Option<Ambr>),
+        second: u64,
+    ) -> (Result<AmPolicy, AmError>, Vec<Event>) {
+        let operation = CreateAmPolicy {
+            supi: supi(phone),
+            plmn: "999-70".parse().unwrap(),
+            guami: "999-70-010041".parse().unwrap(),
+            allowed_slices: vec![slice(1)],
+            ue_ambr,
+            originated: Duration::from_secs(second),
+            recovery_time: RecoveryTime(Duration::from_secs(life)),
+        };
+        let request = npcf::Message::CreateAmPolicy(Request { id: ID, operation });
+        let log = network.send(amf, request);
+        match &log.sent[..] {
+            [(to, npcf::Message::CreateAmPolicyResponse(response))] => {
+                assert_eq!((*to, response.id), (amf, ID));
+                (response.result, log.reported)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn delete(network: &mut Network, policy: AmPolicyRef) -> Result<(), AmError> {
+        let operation = DeleteAmPolicy { policy };
+        let request = npcf::Message::DeleteAmPolicy(Request { id: ID, operation });
+        let log = network.send(AMF, request);
+        let [(AMF, npcf::Message::DeleteAmPolicyResponse(response))] = &log.sent[..] else {
+            panic!("unexpected {:?}", log.sent);
+        };
+        assert_eq!(response.id, ID);
+        let refused = response.result.err().map(Event::AmfRefused);
+        assert_eq!(log.reported, Vec::from_iter(refused));
+        response.result
+    }
+
+    fn told(log: Log) -> Vec<(NodeId, Request<UpdateAmPolicy>)> {
+        let notices = log.sent.into_iter().map(|(to, message)| match message {
+            npcf::Message::UpdateAmPolicy(request) => (to, request),
+            other => panic!("unexpected {other:?}"),
+        });
+        notices.collect()
+    }
+
+    fn limit(network: &mut Network, limit: Limit) -> Vec<(NodeId, Request<UpdateAmPolicy>)> {
+        let log = network.send(OPERATOR, Command::LimitPhones(limit));
+        let phones = u32::try_from(log.sent.len()).unwrap();
+        assert_eq!(log.reported, [Event::PhonesLimited { limit, phones }]);
+        told(log)
+    }
+
+    fn end(network: &mut Network) -> Vec<(NodeId, Request<UpdateAmPolicy>)> {
+        let log = network.send(OPERATOR, Command::EndLimit);
+        let phones = u32::try_from(log.sent.len()).unwrap();
+        assert_eq!(log.reported, [Event::LimitEnded { phones }]);
+        told(log)
+    }
+
+    fn count(network: &Network) -> usize {
+        network.0.node(PCF).unwrap().phones()
+    }
+
+    #[test]
+    fn registered_phones_follow_the_limit() {
+        let mut network = Network::new();
+        let subscribed = ambr(5000, 9000);
+        let first = create(&mut network, AMF, 1, Some(subscribed));
+        assert_eq!(first.ue_ambr, Some(subscribed));
+        let second = create(&mut network, OTHER_AMF, 2, Some(ambr(6000, 2000)));
+        // Nothing to limit.
+        assert_eq!(create(&mut network, AMF, 3, None).ue_ambr, None);
+        assert_eq!(count(&network), 3);
+
+        let notice = |policy: AmPolicy, ue_ambr| UpdateAmPolicy {
+            policy: policy.reference,
+            ue_ambr: Some(ue_ambr),
+        };
+        let notices = |all: Vec<(NodeId, Request<UpdateAmPolicy>)>| {
+            let all = all.into_iter().map(|(to, request)| (to, request.operation));
+            all.collect::<Vec<_>>()
+        };
+        // The second one has no more than that anyway.
+        let sent = notices(limit(&mut network, slow()));
+        assert_eq!(sent, [(AMF, notice(first, ambr(5000, 2000)))]);
+        let fourth = create(&mut network, AMF, 4, Some(subscribed));
+        assert_eq!(fourth.ue_ambr, Some(ambr(5000, 2000)));
+
+        let both = Limit {
+            uplink: BitRate::new(1000),
+            downlink: BitRate::new(2000),
+        };
+        let sent = notices(limit(&mut network, both));
+        let expected = [
+            (AMF, notice(first, ambr(1000, 2000))),
+            (OTHER_AMF, notice(second, ambr(1000, 2000))),
+            (AMF, notice(fourth, ambr(1000, 2000))),
+        ];
+        assert_eq!(sent, expected);
+
+        let sent = notices(end(&mut network));
+        let expected = [
+            (AMF, notice(first, subscribed)),
+            (OTHER_AMF, notice(second, ambr(6000, 2000))),
+            (AMF, notice(fourth, subscribed)),
+        ];
+        assert_eq!(sent, expected);
+        assert_eq!(end(&mut network), []);
+    }
+
+    #[test]
+    fn keeps_nothing_about_phones_that_are_gone() {
+        let mut network = Network::new();
+        let policy = create(&mut network, AMF, 1, Some(ambr(5000, 9000))).reference;
+        limit(&mut network, slow());
+        let not_found = Err(AmError::PolicyAssociationNotFound);
+        let other = AmPolicyRef {
+            number: policy.number + 1,
+            ..policy
+        };
+        assert_eq!(delete(&mut network, other), not_found);
+        assert_eq!(count(&network), 1);
+        assert_eq!(delete(&mut network, policy), Ok(()));
+        assert_eq!(count(&network), 0);
+        assert_eq!(delete(&mut network, policy), not_found);
+        assert_eq!(end(&mut network), []);
+        let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
+        assert_eq!(state["phones"]["known"], serde_json::json!({}));
+        assert_eq!(state["phones"]["notices"], serde_json::json!({}));
+    }
+
+    /// The answer may have been lost. A phone that is at another AMF has a new policy.
+    #[test]
+    fn the_same_request_again_gets_the_same_number() {
+        let mut network = Network::new();
+        let subscribed = Some(ambr(5000, 9000));
+        let first = create(&mut network, AMF, 1, subscribed);
+        assert_eq!(create(&mut network, AMF, 1, subscribed), first);
+        let moved = create(&mut network, OTHER_AMF, 1, subscribed);
+        assert_ne!(moved.reference, first.reference);
+        assert_eq!(count(&network), 1);
+        let sent = limit(&mut network, slow());
+        assert_eq!((sent.len(), sent[0].0), (1, OTHER_AMF));
+    }
+
+    /// The phone left and came back, and the messages of its last registration are late.
+    #[test]
+    fn late_messages_about_an_older_registration_change_nothing() {
+        let mut network = Network::new();
+        let (old, new) = (Some(ambr(3000, 3000)), Some(ambr(5000, 9000)));
+        let before = ask(&mut network, AMF, 1, old, 1).0.unwrap();
+        let now = ask(&mut network, AMF, 1, new, 2).0.unwrap();
+        assert_ne!(now.reference, before.reference);
+
+        let error = AmError::LateOverlappingRequest;
+        let refused = (Err(error), vec![Event::AmfRefused(error)]);
+        for amf in [AMF, OTHER_AMF] {
+            assert_eq!(ask(&mut network, amf, 1, old, 1), refused);
+        }
+        // It says nothing about other phones.
+        ask(&mut network, AMF, 2, None, 1).0.unwrap();
+        let not_found = Err(AmError::PolicyAssociationNotFound);
+        assert_eq!(delete(&mut network, before.reference), not_found);
+
+        let sent = limit(&mut network, slow());
+        assert_eq!(sent.len(), 1);
+        let expected = UpdateAmPolicy {
+            policy: now.reference,
+            ue_ambr: Some(ambr(5000, 2000)),
+        };
+        assert_eq!(sent[0].1.operation, expected);
+    }
+
+    /// TS 23.527 §6.4.2.
+    #[test]
+    fn an_amf_that_restarted_loses_its_phones() {
+        let mut network = Network::new();
+        let subscribed = Some(ambr(5000, 9000));
+        for phone in [1, 2] {
+            ask(&mut network, AMF, phone, subscribed, 1).0.unwrap();
+        }
+        let other = ask(&mut network, OTHER_AMF, 3, subscribed, 1).0.unwrap();
+        // Nobody has answered these when it restarts.
+        assert_eq!(limit(&mut network, slow()).len(), 3);
+
+        let (policy, reported) = ask_in_life(&mut network, 5, AMF, (4, subscribed), 6);
+        assert_eq!(reported, [Event::PeerRestarted(AMF)]);
+        assert_eq!(count(&network), 2);
+        let state = serde_json::to_value(network.0.node(PCF).unwrap()).unwrap();
+        let open = state["phones"]["notices"].as_object().unwrap().len();
+        assert_eq!(open, 1, "{state}");
+        let told = end(&mut network);
+        let told: Vec<_> = told.iter().map(|(_, it)| it.operation.policy).collect();
+        assert_eq!(told, [other.reference, policy.unwrap().reference]);
+
+        // A request that it sent before it restarted, and one from after that.
+        let error = AmError::LateOverlappingRequest;
+        let refused = (Err(error), vec![Event::AmfRefused(error)]);
+        assert_eq!(ask(&mut network, AMF, 5, subscribed, 4), refused);
+        assert_eq!(count(&network), 2);
+        let (policy, reported) = ask_in_life(&mut network, 5, AMF, (1, subscribed), 7);
+        assert!(policy.is_ok());
+        assert_eq!(reported, []);
+        assert_eq!(count(&network), 3);
+    }
+
+    #[test]
+    fn an_amf_can_refuse_a_limit() {
+        let mut network = Network::new();
+        create(&mut network, AMF, 1, Some(ambr(5000, 9000)));
+        let answer = |network: &mut Network, amf, id, result| {
+            let response = Response { id, result };
+            let log = network.send(amf, npcf::Message::UpdateAmPolicyResponse(response));
+            assert_eq!(log.sent, []);
+            log.reported
+        };
+        let refused = |error| Event::LimitRefused {
+            supi: supi(1),
+            error,
+        };
+        let old = limit(&mut network, slow()).remove(0).1.id;
+        let new = end(&mut network).remove(0).1.id;
+        let error = AmError::ErrorRequestParameters;
+        // Another one has replaced it, or it is not from the AMF of the phone.
+        assert_eq!(answer(&mut network, AMF, old, Err(error)), []);
+        let ignored = answer(&mut network, OTHER_AMF, new, Err(error));
+        assert_eq!(ignored, [Event::Ignored]);
+        assert_eq!(answer(&mut network, AMF, new, Err(error)), [refused(error)]);
+        assert_eq!(answer(&mut network, AMF, new, Err(error)), []);
+
+        let last = limit(&mut network, slow()).remove(0).1.id;
+        assert_eq!(answer(&mut network, AMF, last, Ok(())), []);
+        assert_eq!(count(&network), 1);
+
+        // The AMF does not have the phone any more.
+        let last = end(&mut network).remove(0).1.id;
+        let error = AmError::ResourceContextNotFound;
+        let reported = answer(&mut network, AMF, last, Err(error));
+        assert_eq!(reported, [refused(error)]);
+        assert_eq!(count(&network), 0);
+    }
 }

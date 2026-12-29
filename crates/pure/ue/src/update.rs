@@ -149,6 +149,15 @@ impl Registered {
         }
     }
 
+    /// The gNB had no room for the update, so the phone still has to make it.
+    pub(crate) fn postpone_update(&mut self, ctx: &mut Ctx<'_>) {
+        if self.is_updating()
+            && let Some(update) = self.update.replace(Box::new(Update::Needed))
+        {
+            update.stop(ctx);
+        }
+    }
+
     /// Keeps T3510 in step with an authentication during the update: it stops while the phone
     /// waits for another challenge, and then starts again (§5.4.1.3.7).
     pub(crate) fn wait_for_update(&mut self, waits: bool, ctx: &mut Ctx<'_>) {
@@ -189,7 +198,11 @@ impl Phone {
             Some(Update::AfterRelease) => (!registered.connected, false),
             _ => (false, true),
         };
-        if !is_needed || registered.is_asking() || registered.may_not_update() {
+        if !is_needed
+            || registered.is_asking()
+            || registered.may_not_update()
+            || !registered.connected && self.has_to_wait_for_room(ctx)
+        {
             return State::Registered(registered);
         }
         // In another area than before, this is no periodic update, also if T3512 is why the phone
@@ -228,6 +241,9 @@ impl Phone {
             let Some(octets) = protected else {
                 return self.registers_anew(registered, ctx);
             };
+            if let Some(keys) = registered.session.keys() {
+                self.connects_with(&keys.context);
+            }
             let connect = Uplink::Connect {
                 cause: RrcEstablishmentCause::MoSignalling,
                 s_tmsi: may_name_amf.then(|| guti.s_tmsi()),

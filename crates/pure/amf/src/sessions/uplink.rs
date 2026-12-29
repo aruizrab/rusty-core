@@ -1,5 +1,7 @@
 //! What phones and gNBs say about sessions, on the way to the SMF.
 
+use alloc::vec::Vec;
+
 use rusty_core_codec::{
     nas::{GmmCause, NasContainer, RequestType, UlNasTransport},
     ngap::{
@@ -16,14 +18,16 @@ use rusty_core_codec::{
     },
 };
 use rusty_core_node::{Ctx, NodeId};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_types::{GnbId, PduSessionId, Supi};
 
 use super::{
     Delivery,
     contexts::{Owner, Question, Route, State},
     radio::{Client, Task},
 };
-use crate::{Amf, Event, Message, SmfChoice, n2::send_ngap, phones::Registration};
+use crate::{
+    Amf, Event, Message, SmfChoice, handover::NOT_NOW, n2::send_ngap, phones::Registration,
+};
 
 /// The AMF could not pass a message of a phone on. TS 24.501 §5.4.5.3.2 e) has #91 for
 /// the case that the subscription or the slice does not have the data network, but here
@@ -62,9 +66,14 @@ impl Amf {
                 // The phone may not know yet that the slice went away.
                 let is_there = is_allowed && !self.is_slice_away(id, slice);
                 let choice = self.config.smfs.get(&slice).filter(|_| is_there);
-                let Some(SmfChoice { smf, default_dnn }) = choice.cloned() else {
+                let Some(choice) = choice.cloned() else {
                     return self.send_back(id, supi, session, payload, ctx);
                 };
+                let SmfChoice {
+                    smf,
+                    default_dnn,
+                    needs_gnb,
+                } = choice;
                 let operation = CreateSmContext {
                     supi,
                     guami: self.config.guami,
@@ -72,6 +81,8 @@ impl Amf {
                     slice,
                     dnn: dnn.unwrap_or(default_dnn),
                     nas: payload,
+                    gnb: self.gnb_of(id).filter(|_| needs_gnb),
+                    recovery_time: self.recovery_time,
                 };
                 let question = Question {
                     smf,
@@ -97,6 +108,12 @@ impl Amf {
             // one over several accesses, or an emergency.
             _ => self.send_back(id, supi, session, payload, ctx),
         }
+    }
+
+    /// The gNB that a phone is connected to.
+    fn gnb_of(&self, id: AmfUeNgapId) -> Option<GnbId> {
+        let connection = self.phones.connection(id)?;
+        self.gnb(connection.gnb).map(|gnb| gnb.id)
     }
 
     /// Returns a message to the phone that no SMF got (TS 24.501 §5.4.5.3.1 e).
@@ -159,6 +176,37 @@ impl Amf {
         }
     }
 
+    /// The gNB let sessions go by itself (TS 38.413 §8.2.4.2). The SMFs decide what becomes of them.
+    pub(crate) fn sessions_let_go(
+        &mut self,
+        id: AmfUeNgapId,
+        released: Vec<SessionItem>,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(supi) = self.phones.supi(id) else {
+            return;
+        };
+        let is_news = self
+            .phones
+            .radio(id)
+            .is_some_and(|radio| (released.iter()).any(|item| radio.can_let_go(item.session)));
+        if is_news && self.phones.handover(id).is_some() {
+            // What was prepared at the other gNB would have the session.
+            self.cancel_handover(id, NOT_NOW, ctx);
+        }
+        for SessionItem { session, transfer } in released {
+            let is_news = self
+                .phones
+                .radio(id)
+                .is_some_and(|radio| radio.let_go(session));
+            if is_news {
+                self.report_from_gnb(supi, session, FromGnb::LetGo(transfer), ctx);
+            } else {
+                ctx.emit(|| Event::Ignored);
+            }
+        }
+    }
+
     /// Passes on what the gNB said, unless the session is gone since.
     fn gnb_answered(
         &mut self,
@@ -177,7 +225,8 @@ impl Amf {
             | FromGnb::HandoverAccepted(_)
             | FromGnb::HandoverRefused(_)
             | FromGnb::PathSwitch(_)
-            | FromGnb::NoPathSwitch(_) => return,
+            | FromGnb::NoPathSwitch(_)
+            | FromGnb::LetGo(_) => return,
         };
         let radio = self.phones.radio(id);
         let client = radio.and_then(|radio| radio.answered(session, task, succeeded));
@@ -222,9 +271,9 @@ impl Amf {
         self.send_update(owner.smf, supi, session, operation, ctx)
     }
 
-    /// Tells the SMF of a session whether the new gNB of the phone has it. Returns the number of
-    /// the question, if there is such a session.
-    pub(crate) fn report_switch(
+    /// Tells the SMF of a session what the gNB of the phone said without being asked, such as whether
+    /// a new gNB has the session. Returns the number of the question, if there is such a session.
+    pub(crate) fn report_from_gnb(
         &mut self,
         supi: Supi,
         session: PduSessionId,
@@ -238,16 +287,21 @@ impl Amf {
     /// Has the SMFs take down the user plane of a phone whose connection ends (TS 23.502
     /// §4.2.6, step 5). The sessions stay. The AMF goes by what it told the gNB, so it does
     /// not matter which sessions the gNB lists.
-    pub(crate) fn suspend_sessions(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
+    pub(crate) fn suspend_sessions(
+        &mut self,
+        id: AmfUeNgapId,
+        held: &[Delivery],
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let (Some(supi), Some(radio)) = (self.phones.supi(id), self.phones.radio(id)) else {
             return;
         };
         let mut sessions = radio.take();
         let activation = self.phones.activation(id).and_then(Option::take);
-        for session in activation
+        let activated = activation
             .iter()
-            .flat_map(|activation| activation.waiting())
-        {
+            .flat_map(|activation| activation.waiting());
+        for session in activated.chain(held.iter().filter_map(Delivery::follows_release)) {
             if !sessions.contains(&session) {
                 sessions.push(session);
             }

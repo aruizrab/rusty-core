@@ -72,8 +72,13 @@ fn session(number: u8) -> PduSessionId {
 
 fn addresses_in(first: [u8; 4], last: [u8; 4]) -> smf::DataNetwork {
     smf::DataNetwork {
-        upf: UPF,
-        addresses: AddressRange::new(first.into(), last.into()).unwrap(),
+        anchors: vec![smf::Anchor {
+            upf: UPF,
+            gnbs: None,
+            weight: 1,
+            addresses: AddressRange::new(first.into(), last.into()).unwrap(),
+        }],
+        choice: smf::UpfChoice::Nearest,
         default_qos: DefaultQos {
             five_qi: FiveQi::new(9).unwrap(),
             arp: Arp {
@@ -119,12 +124,14 @@ impl Network {
     /// Takes the nodes of a scenario. The SMF, the UPF and the UDM also know the second
     /// data network.
     fn new() -> Self {
-        Self::with_faults("")
+        Self::with_steps("")
     }
 
     /// The same with what goes wrong on purpose, as in a scenario.
-    fn with_faults(faults: &str) -> Self {
-        let scenario = format!("{ONE_REGISTRATION}{faults}").replace("at: 2s", "at: 1000s");
+    fn with_steps(steps: &str) -> Self {
+        let scenario = ONE_REGISTRATION
+            .replacen("timeline:", &format!("timeline:{steps}"), 1)
+            .replace("at: 2s", "at: 1000s");
         let scenario = Scenario::parse(&scenario).unwrap();
         let original = Simulation::new(&scenario).unwrap();
         let node = |name: &str| {
@@ -156,6 +163,7 @@ impl Network {
             epoch: EPOCH,
         })
         .unwrap();
+        let whole = |name: &[u8]| upf::DataNetwork::whole(NetworkInstance(name.into()));
         let upf = Upf::new(upf::Config {
             name: pfcp::NodeId::Name("upf.example".into()),
             n4_address: original.addresses[&UPF],
@@ -164,8 +172,8 @@ impl Network {
             gnbs: Gnbs::Listed([(original.addresses[&gnb], gnb)].into()),
             checks_senders: false,
             data_networks: BTreeMap::from([
-                (INTERNET, NetworkInstance(b"internet".into())),
-                (COMPANY, NetworkInstance(b"company".into())),
+                (INTERNET, whole(b"internet")),
+                (COMPANY, whole(b"company")),
             ]),
             silence_after_start: Duration::ZERO,
             epoch: EPOCH,
@@ -187,10 +195,11 @@ impl Network {
             let node = replaced.remove(&id).unwrap_or_else(|| node.clone());
             sim.insert(id, node, Time::ZERO).unwrap();
         }
-        let company = AnyNode::DataNetwork(DataNetwork::new(data_network::Config {
-            upf: UPF,
+        let company = DataNetwork::new(data_network::Config {
+            upfs: [UPF].into(),
             host: HOST_OF_COMPANY,
-        }));
+        });
+        let company = AnyNode::DataNetwork(Box::new(company));
         sim.insert(COMPANY, company, Time::ZERO).unwrap();
         let mut network = Self {
             sim,
@@ -772,8 +781,8 @@ fn a_quiet_phone_can_ask_when_it_is_let_go() {
 /// The phone drops the session in the end, and says so once the network answers again.
 #[test]
 fn everybody_forgets_a_session_that_the_phone_dropped() {
-    let mut network = Network::with_faults(
-        "\nfaults: {silence: {at: 10s, for: 70s, do: drop, interface: n2, from: gnb-1, to: amf}}\n",
+    let mut network = Network::with_steps(
+        "\n  silence: {at: 10s, for: 70s, do: drop, who: {interface: n2, from: gnb-1, to: amf}}",
     );
     network.open(1, None);
     network.open(2, None);

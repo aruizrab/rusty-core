@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# Two UPFs forward the packets of phones. The one called edge stands near the gNB in the west and
+# the server called cache. The other one is in the center and serves the gNB in the east. For five
+# seconds, the west has no way to its UPF, which only the phones there notice.
+# The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+  upfs:
+    central:
+      servers: [internet]
+    edge:
+      gnbs: [west]
+      servers: [cache, internet]
+      upfs: [central] # They are connected, but the core does not use that yet.
+  servers:
+    cache: {}
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+
+phones: {}
+
+groups:
+  viewers:
+    count: 5
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    open_session_after: 500ms
+    traffic: # Videos come from the server nearby.
+      every: 2s
+      uplink: {packets: 2, octets: 100}
+      downlink: {packets: 20, octets: 1358}
+    server: cache
+  sensors:
+    count: 10
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    device: sensor
+
+timeline:
+  viewers-arrive: {at: 1s, who: viewers, do: register, gap: 200ms}
+  sensors-start: {at: 1s, who: sensors, do: register, over: 3s}
+  near: {at: 6s, who: sensors-1, do: ping, server: cache}
+  far: {at: 6s, who: sensors-1, do: ping}
+  from-the-east: {at: 7s, who: sensors-2, do: ping}
+  cut-off: {at: 12s, for: 5s, who: {interface: n3, from: west, to: edge}, do: drop}
+
+capture:
+  interfaces: [n2, n3, n4]
+  export_keys: true
+
+stop:
+  at: 30s

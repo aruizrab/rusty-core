@@ -2,7 +2,7 @@
 #
 # One gNB connects to the core, and nothing else happens.
 # The format is described in docs/scenarios.md.
-format: 1
+format: 2
 seed: 1
 
 network:
@@ -15,7 +15,7 @@ gnbs:
     tracking_area: "000001"
 
 phones: {}
-timeline: []
+timeline: {}
 
 capture:
   interfaces: []
