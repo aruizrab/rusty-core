@@ -64,6 +64,8 @@ pub enum EventInterface {
     Namf,
     /// With the service of the AUSF.
     Nausf,
+    /// With the service of the equipment identity register.
+    Neir,
     /// With the service of the NSSF.
     Nnssf,
     /// With the service of the PCF.
@@ -90,6 +92,7 @@ impl EventInterface {
             Self::Xn => "xn",
             Self::Namf => "namf",
             Self::Nausf => "nausf",
+            Self::Neir => "neir",
             Self::Nnssf => "nnssf",
             Self::Npcf => "npcf",
             Self::Nsmf => "nsmf",
@@ -148,6 +151,7 @@ const UDM: Kind = Kind::Other("udm");
 const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
+const EIR: Kind = Kind::Other("eir");
 
 /// What the recording calls the one who tells the others what to do.
 pub(crate) const TIMELINE: &str = "timeline";
@@ -433,6 +437,13 @@ pub const EXCHANGES: &[Exchange] = &[
         ],
     ),
     exchange(EventInterface::Nnssf, THE_NSSF, AMF, &["Notify"]),
+    exchange(EventInterface::Neir, AMF, EIR, &["CheckEquipmentIdentity"]),
+    exchange(
+        EventInterface::Neir,
+        EIR,
+        AMF,
+        &["CheckEquipmentIdentityResponse"],
+    ),
     exchange(EventInterface::Nnssf, AMF, THE_NSSF, &["NotifyResponse"]),
     exchange(
         EventInterface::Npcf,
@@ -589,6 +600,8 @@ pub const REPORTS: &[Reports] = &[
             "Authenticated",
             "BetterServedBy",
             "Deregistered",
+            "DeviceChecked",
+            "DeviceNotChecked",
             "GnbAccepted",
             "GnbLost",
             "GnbRefused",
@@ -728,6 +741,10 @@ pub const REPORTS: &[Reports] = &[
             "SliceRestored",
             "SliceWithdrawn",
         ],
+    },
+    Reports {
+        node: EIR,
+        names: &["Checked", "Ignored"],
     },
     Reports {
         node: THE_PCF,

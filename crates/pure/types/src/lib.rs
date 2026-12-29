@@ -51,6 +51,7 @@ extern crate std;
 
 mod amf;
 mod area;
+mod device;
 mod digits;
 mod error;
 mod network_name;
@@ -66,6 +67,7 @@ mod user_plane;
 
 pub use amf::{AmfId, AmfSet, Guami, Guti, STmsi, Tmsi};
 pub use area::{GnbId, Tac, Tai};
+pub use device::{Imei, Imeisv};
 pub use error::InvalidIdentifier;
 pub use network_name::ServingNetworkName;
 pub use plmn::{Mcc, Mnc, Plmn};

@@ -413,6 +413,11 @@
           "type": "string"
         },
         {
+          "const": "neir",
+          "description": "With the service of the equipment identity register.",
+          "type": "string"
+        },
+        {
           "const": "nnssf",
           "description": "With the service of the NSSF.",
           "type": "string"
