@@ -15,7 +15,7 @@ use serde_saphyr::options::MergeKeyPolicy;
 use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
 
 use crate::{
-    Authentication, Capture, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
+    Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
     Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
@@ -116,6 +116,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "NssfFile", transform = without_default)]
     nssf: Option<NssfFile>,
+    /// The equipment identity register (5G-EIR), which keeps devices out of the network. If
+    /// absent, the network has none, and no phone is asked which device it is.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "EirFile", transform = without_default)]
+    eir: Option<EirFile>,
     /// How often a phone without a connection says that it is still there, which is every hour
     /// if absent. If it is silent for longer, the core gives it up.
     #[serde(default, deserialize_with = "present")]
@@ -155,6 +160,27 @@ struct NetworkFile {
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Nssf")]
 struct NssfFile {}
+
+/// The register of devices that are not allowed.
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "Eir")]
+struct EirFile {
+    /// The phones and groups whose devices are not allowed, such as stolen ones. The core
+    /// refuses them when they register.
+    #[serde(default)]
+    #[schemars(with = "Vec<Name>", extend("uniqueItems" = true))]
+    prohibited: Vec<Spanned<Name>>,
+}
+
+impl EirFile {
+    fn into_eir(self) -> Eir {
+        let prohibited = self.prohibited.into_iter().map(|name| name.value);
+        Eir {
+            prohibited: prohibited.collect(),
+        }
+    }
+}
 
 /// The function that tells the core what data sessions may do.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -768,7 +794,26 @@ impl File {
             problems.add(every.referenced, message);
         }
         self.check_names(problems);
+        self.check_prohibited(problems);
         self.check_steps(problems);
+    }
+
+    /// The register can only forbid the devices of phones and groups that the file has.
+    fn check_prohibited(&self, problems: &mut Problems) {
+        let names = self.network.eir.iter().flat_map(|eir| &eir.prohibited);
+        problems.repeats(
+            names
+                .clone()
+                .map(|name| (name.referenced, &name.value))
+                .collect(),
+            |name, place| format!("{name} is already listed {place}"),
+        );
+        for name in names {
+            if !self.phones.contains_key(&name.value) && !self.groups.contains_key(&name.value) {
+                let message = format!("there is no phone or group called {}", name.value);
+                problems.add(name.referenced, message);
+            }
+        }
     }
 
     /// Reports things that have the same name, because a step names only one of them.
@@ -871,7 +916,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
-                eir: None,
+                eir: self.network.eir.map(EirFile::into_eir),
                 periodic_update: other_than_usual(self.network.periodic_update),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,

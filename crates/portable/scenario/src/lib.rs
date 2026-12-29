@@ -99,8 +99,6 @@ pub struct Network {
     pub pcf: Option<Pcf>,
     /// The register that keeps devices that are not allowed out of the network. Without it,
     /// no phone is asked which device it is.
-    ///
-    /// The file format has no words for it yet (issue #766).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eir: Option<Eir>,
     /// The functions that forward packets, by name. If empty, there is one called `upf`, which
@@ -121,8 +119,9 @@ pub struct Network {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Eir {
-    /// The subscribers whose simulated devices are not allowed, such as stolen ones.
-    pub prohibited: BTreeSet<Supi>,
+    /// The phones and groups whose devices are not allowed, such as stolen ones.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub prohibited: BTreeSet<Name>,
 }
 
 /// The network slice selection function (NSSF). Steps make slices go away.

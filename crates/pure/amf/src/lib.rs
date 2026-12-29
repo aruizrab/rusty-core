@@ -212,7 +212,8 @@
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
 //! - It checks the device only when a phone registers from the start, not when it updates its
 //!   registration or asks for a service. It does not tell the UDM, the SMF or a PCF which
-//!   device a phone uses (TS 23.502 §4.2.2.2.2).
+//!   device a phone uses (TS 23.502 §4.2.2.2.2). It asks the phone for it with an Identity Request,
+//!   not with the Security Mode Command (§4.2.2.2.1, issue #123).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.

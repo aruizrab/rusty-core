@@ -162,7 +162,8 @@ impl Expected {
         }
     }
 
-    /// Whether the core refuses this phone, because its subscription is not valid.
+    /// Whether the core refuses this phone, because its subscription is not valid or its device
+    /// is not allowed.
     #[must_use]
     pub fn is_refused(&self, phone: NodeId) -> bool {
         self.refused.get(phone).is_some()
