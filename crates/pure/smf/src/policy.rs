@@ -157,6 +157,18 @@ impl DataNetwork {
         });
         Ok((chosen.ok_or(NoUpf::NoAddresses)?, reason))
     }
+
+    /// Whether no UPF can take a new session at this gNB now, but one that restarted soon can.
+    pub(crate) fn has_to_wait(
+        &self,
+        gnb: Option<GnbId>,
+        works: impl Fn(NodeId) -> bool,
+        returns: impl Fn(NodeId) -> bool,
+        sessions: impl Fn(NodeId) -> usize,
+    ) -> bool {
+        self.anchor_for(gnb, works, &sessions).is_err()
+            && self.anchor_for(gnb, returns, &sessions).is_ok()
+    }
 }
 
 /// Two slices, or two UPFs of one, have the same data network, and addresses in common there. A
@@ -664,6 +676,29 @@ mod tests {
         ] {
             let found = chosen(&nearest, Some(gnb), down, &[100]);
             assert_eq!(found, Ok(expected), "at gNB {gnb} without {down:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_only_waits_for_a_upf_that_can_take_it() {
+        let anchors = [anchor(1, Some(&[1]), 1), anchor(2, None, 1)];
+        let two = network(UpfChoice::Nearest, &anchors);
+        let full = usize::from(ADDRESSES);
+        for (gnb, works, returns, sessions, expected) in [
+            (1, &[1][..], &[2][..], [0, 0], false),
+            // It has no address left.
+            (1, &[1], &[2], [full, 0], true),
+            (1, &[1], &[2], [full, full], false),
+            (1, &[], &[1], [0, 0], true),
+            (1, &[], &[], [0, 0], false),
+            // The one that comes back does not reach the gNB.
+            (2, &[], &[1], [0, 0], false),
+        ] {
+            let gnb = GnbId::new(gnb, 24).ok();
+            let is_in = |list: &'static [u32]| move |upf: NodeId| list.contains(&upf.index());
+            let sessions = |upf: NodeId| sessions[upf.index() as usize - 1];
+            let waits = two.has_to_wait(gnb, is_in(works), is_in(returns), sessions);
+            assert_eq!(waits, expected, "{gnb:?} {works:?} {returns:?}");
         }
     }
 

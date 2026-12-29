@@ -74,7 +74,7 @@ pub use messages::{
     InitialUeMessage, Message, NasNonDeliveryIndication, NgReset, NgResetAcknowledge,
     NgSetupFailure, NgSetupRequest, NgSetupResponse, Paging, PathSwitchRequest,
     PathSwitchRequestAcknowledge, PathSwitchRequestFailure, PduSessionResourceModifyRequest,
-    PduSessionResourceModifyResponse, PduSessionResourceReleaseCommand,
+    PduSessionResourceModifyResponse, PduSessionResourceNotify, PduSessionResourceReleaseCommand,
     PduSessionResourceReleaseResponse, PduSessionResourceSetupRequest,
     PduSessionResourceSetupResponse, Received, UeContextModificationFailure,
     UeContextModificationRequest, UeContextModificationResponse, UeContextReleaseCommand,
