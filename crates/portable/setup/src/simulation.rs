@@ -184,9 +184,8 @@ impl Simulation {
 
     /// What has not happened yet of the steps that are not optional: when, the number of the step,
     /// and whom it was to tell. Nobody is named for a step, a round or a stage that has not begun,
-    /// and there is no moment for a step that still waits for something. At the end of a run
-    /// in which steps wait for something, this is empty, and [`Self::wrong_steps`] says what never
-    /// happened.
+    /// and there is no moment for a step that still waits for something. [`Self::wrong_steps`] says
+    /// what the end of the run cuts short. Once the run is over, this is empty.
     #[must_use]
     pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()

@@ -248,6 +248,8 @@ pub(crate) struct Timeline {
     reacted: Option<Time>,
     /// How many times somebody would do a step after the end of the run.
     cut_short: BTreeMap<u32, u64>,
+    /// Whether the end of the run says what did not happen.
+    judges_at_end: bool,
     /// When the AMF restarted last.
     amf_restarted: Option<Time>,
     /// What added each step, if somebody did while the run went on.
@@ -414,15 +416,14 @@ impl Timeline {
             self.added_by.extend(cause.map(|cause| (number, cause)));
         }
         self.steps.extend(steps);
-        let was_certain = self.waiting.is_certain();
         let added = self.waiting.add(waiters, now);
         self.expect(added.due);
         for (before, number) in added.each_after {
             let joins = Happens::Joins(before, number);
             self.enqueue(now, Turn::Watches, self.rank(number), joins);
         }
-        if was_certain && !self.waiting.is_certain() {
-            self.enqueue(self.stop, Turn::Stops, 0, Happens::Stops);
+        if !self.waiting.is_certain() {
+            self.judge_at_end();
         }
         added.never
     }
@@ -459,11 +460,10 @@ impl Timeline {
     pub(crate) fn to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         let mut found = Vec::new();
         let is_last = |happens| matches!(happens, &Happens::Stops);
-        if !self.waiting.is_certain() && !self.queue.values().any(is_last) {
+        if self.judges_at_end && !self.queue.values().any(is_last) {
             // The steps know that the run is over, and have said what did not happen.
             return found;
         }
-        let is_certain = self.waiting.is_certain();
         let mut coming = BTreeSet::new();
         for (place, happens) in &self.queue {
             match happens {
@@ -477,17 +477,9 @@ impl Timeline {
                 Happens::Next(line) => {
                     let line = self.lines.get(line).filter(|line| !line.undoes);
                     let Some(line) = line else { continue };
-                    // The end of the run may cut short a round of a step that repeats. If steps
-                    // wait for something, `cut_short` has everything after the end.
-                    let repeats = self.step(line.step).is_some_and(|it| it.repeat.is_some());
+                    // `cut_short` has everything after the end.
                     let left = line.left.iter().rev();
-                    let left = left.filter(|(at, _)| {
-                        if is_certain {
-                            !repeats || *at <= self.stop
-                        } else {
-                            *at < self.stop
-                        }
-                    });
+                    let left = left.filter(|(at, _)| *at <= self.stop);
                     found.extend(left.map(|&(at, node)| (Some(at), line.step, Some(node))));
                 }
                 // The steps that still wait come below. What phones do by themselves is no step,
@@ -509,10 +501,12 @@ impl Timeline {
 
     /// The steps that go on so long that the end of the run cuts them short, although they are not
     /// optional, and how many times somebody would still have done them. Once the run is over,
-    /// [`Expected`] has them. Nobody says that of a run in which no step waits for something.
+    /// [`Expected`] has them.
     pub(crate) fn cut_short(&self) -> impl Iterator<Item = (&str, u64)> {
-        let steps = self.cut_short.iter().filter(|_| !self.waiting.is_certain());
-        let steps = steps.filter(|(number, _)| !self.waiting.is_optional(**number));
+        let steps = self
+            .cut_short
+            .iter()
+            .filter(|(number, _)| !self.waiting.is_optional(**number));
         steps.filter_map(|(number, left)| Some((self.step(*number)?.name.step.as_str(), *left)))
     }
 
@@ -652,13 +646,24 @@ impl Timeline {
         }
     }
 
-    /// These do the step at these times, and so many more after the end of the run.
+    /// These do the step at these times, and so many more after the end of the run. Whose turn is
+    /// exactly at the end still does it.
     fn count_cut_short(&mut self, number: u32, times: &[(Time, NodeId)], more: u64) {
-        let late = times.iter().filter(|(at, _)| *at >= self.stop).count();
+        let late = times.iter().filter(|(at, _)| *at > self.stop).count();
         let left = more.saturating_add(count(late));
         if left > 0 {
             let all = self.cut_short.entry(number).or_default();
             *all = all.saturating_add(left);
+            self.judge_at_end();
+        }
+    }
+
+    /// The end of the run says what did not happen. A run in which nothing can be missing needs no
+    /// such moment.
+    fn judge_at_end(&mut self) {
+        if !self.judges_at_end {
+            self.judges_at_end = true;
+            self.enqueue(self.stop, Turn::Stops, 0, Happens::Stops);
         }
     }
 
