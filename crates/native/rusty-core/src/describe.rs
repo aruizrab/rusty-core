@@ -95,7 +95,14 @@ pub(crate) fn describe(
 fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
     let direction = |limit| match limit {
         Limit::Uplink => "from",
-        _ => "to",
+        // A link has a limit of its own at the end of each sender.
+        Limit::Downlink
+        | Limit::N2
+        | Limit::N3
+        | Limit::N4
+        | Limit::N6
+        | Limit::Xn
+        | Limit::Sbi => "to",
     };
     // A cell has many phones at its other end.
     let whom = |peer: Option<NodeId>| peer.map_or("phones".to_owned(), |peer| name(names, peer));
