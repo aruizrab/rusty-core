@@ -9,7 +9,7 @@ import type { Content } from "../run/source.ts";
 import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival } from "../run/view.ts";
 import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
-import { linesOf, reasonOf, repeated } from "../why.ts";
+import { FIRST_LINES, linesOf, MORE_LINES, mostWith, reasonOf, repeated } from "../why.ts";
 
 /** More text than this only makes the page slow. */
 const MOST_TEXT = 100_000;
@@ -172,17 +172,16 @@ function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   );
 }
 
-const FIRST_STEPS = 8;
 /** More steps than this in a list without an end only make the page slow, and a recording can have millions of them. */
 const MOST_STEPS = 30;
 
 function Causes({ run, row }: { run: Run; row: number }) {
   const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
   const lost = useMemo(() => lostBefore(run, row), [run, row]);
-  const most = useSignal(FIRST_STEPS);
+  const most = useSignal(FIRST_LINES);
   /** The first rows of what repeats and somebody opened. */
   const opened = useSignal<ReadonlySet<number>>(new Set());
-  const { lines, next: hidden } = useMemo(
+  const lines = useMemo(
     () => linesOf(run, row, rows, most.value, opened.value),
     [run, row, rows, most.value, opened.value],
   );
@@ -226,16 +225,17 @@ function Causes({ run, row }: { run: Run; row: number }) {
       )}
       {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
       <ol class="steps" ref={list}>
-        {lines.map((line) => {
+        {lines.map((line, at) => {
           if ("more" in line) {
             const open = () => {
-              most.value += 100;
+              most.value += MORE_LINES;
             };
-            return <li key={`more ${line.after}`}>{button(count(line.more, "more cause"), hidden, false, open)}</li>;
+            return <li key={`more ${line.after}`}>{button(count(line.more, "more cause"), line.next, false, open)}</li>;
           }
           const [step] = line.rows as [number];
           const open = () => {
             opened.value = new Set([...opened.value, step]);
+            most.value = mostWith(most.value, at);
           };
           return (
             <li key={step}>

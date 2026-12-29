@@ -4,21 +4,26 @@ import { kindNumber as kinds, type Run } from "./run/run.ts";
 import { withRepeats } from "./run/view.ts";
 import { count, decibels, duration, nameOf, sentence } from "./text.ts";
 
-/** Causes that are one line, and the row after which they are. Or so many causes that are not in sight, after a row. */
-export type Line = { rows: number[]; every: number; from: number } | { more: number; after: number };
+/** So many lines of causes are in sight at first, and so many more after each click. */
+export const FIRST_LINES = 8;
+export const MORE_LINES = 100;
+
+/**
+ * Causes that are one line, and the row after which they are. Or so many causes that are not in sight after a row, and
+ * `next`, the one from which on somebody reads who asks for them.
+ */
+export type Line = { rows: number[]; every: number; from: number } | { more: number; after: number; next: number };
+
+/** How many lines have to be in sight once somebody opens what repeats in the line at this place, to see its beginning. */
+export function mostWith(most: number, opened: number): number {
+  return Math.max(most, opened + FIRST_LINES);
+}
 
 /**
  * The causes of a row as lines, from the last to the first. Only the `most` last ones are in sight, and of the others
  * why a phone went to another gNB, and the first cause. What repeats is one line, unless its first row is in `opened`.
- * `next` is the first row that is not in sight.
  */
-export function linesOf(
-  run: Run,
-  row: number,
-  rows: number[],
-  most: number,
-  opened: ReadonlySet<number>,
-): { lines: Line[]; next?: number } {
+export function linesOf(run: Run, row: number, rows: number[], most: number, opened: ReadonlySet<number>): Line[] {
   const parts = withRepeats(run, rows).flatMap((part) =>
     opened.has(part.rows[0] as number) ? part.rows.map((row) => ({ rows: [row], every: 1 })) : [part],
   );
@@ -28,16 +33,21 @@ export function linesOf(
     lines.push({ ...part, from });
     from = part.rows.at(-1) as number;
   }
-  const next = parts[lines.length]?.rows[0];
-  if (next === undefined) return { lines };
-  const reason = parts.slice(most, -1).find(({ rows }) => betterAt(run, rows[0] as number))?.rows[0];
+  if (lines.length === parts.length) return lines;
+  const reason = parts.findIndex(
+    ({ rows }, at) => at >= most && at < parts.length - 1 && betterAt(run, rows[0] as number) !== undefined,
+  );
+  const firstOf = (part: number) => parts[part]?.rows[0] as number;
   let shown = rows.indexOf(from);
-  for (const place of [...(reason === undefined ? [] : [rows.indexOf(reason)]), rows.length - 1]) {
-    if (place > shown + 1) lines.push({ more: place - shown - 1, after: rows[shown] as number });
+  let next = firstOf(most);
+  for (const place of [...(reason < 0 ? [] : [rows.indexOf(firstOf(reason))]), rows.length - 1]) {
+    if (place > shown + 1) lines.push({ more: place - shown - 1, after: rows[shown] as number, next });
+    // One click does not always get so far.
+    if (reason + 1 < most + MORE_LINES) next = firstOf(reason + 1);
     lines.push({ rows: [rows[place] as number], every: 1, from: row });
     shown = place;
   }
-  return { lines, next };
+  return lines;
 }
 
 /** Why a phone wants another gNB, in words. */
