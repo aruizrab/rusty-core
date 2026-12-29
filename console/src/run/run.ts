@@ -237,6 +237,8 @@ export class TableBuilder {
   /** The row of an earlier event. */
   #row(id: number | null | undefined): number {
     if (id === null || id === undefined) return NONE;
+    if (typeof id !== "number")
+      throw new Error("An event has something else where the number of another one should be.");
     let low = 0;
     let high = this.count - 1;
     while (low <= high) {
