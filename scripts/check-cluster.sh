@@ -101,7 +101,13 @@ before=$(done_by_part_1)
 echo "stopped $stopped after $before of $each runs"
 ((before < each)) || fail "the pod was stopped too late to show anything"
 
-kubectl wait --for condition=complete --timeout 600s job/rusty-core-batch
+for ((i = 0; ; i++)); do
+  ended=$(kubectl get job rusty-core-batch --output jsonpath='{.status.conditions[?(@.status=="True")].type}')
+  [[ $ended != *Fail* ]] || fail "the Job failed"
+  [[ $ended != *Complete* ]] || break
+  ((i < 600)) || fail "the Job did not end within ten minutes"
+  sleep 1
+done
 again=$(kubectl logs "${of_part_1[@]}" --tail 1)
 [[ $again == "part 1/$parts: $each of $each runs succeeded, "*" finished before, "* ]] ||
   fail "the pod after it did not go on with the part: $again"

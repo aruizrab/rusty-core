@@ -83,7 +83,14 @@ taken away:
   runs that are missing.
 - **What it had not finished is lost** and made again, with the same bytes. Half a dataset never gets its name, and
   the next pod that starts deletes what is left of it.
-- **A machine that no longer answers** may still work. Then two pods make the same part, which costs only time.
+- **A machine that no longer answers** holds its parts up: the Job starts no other pods for them, because the ones there
+  may still work. It goes on when the machine is back, or when the cluster removes the machine, as many clouds do by
+  themselves. If you know that it is dead, an administrator can [tell the
+  cluster](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown), and
+  within a minute the parts start again elsewhere:
+  `kubectl taint nodes NAME node.kubernetes.io/out-of-service=nodeshutdown:NoExecute`. Take that off again, with a `-`
+  at its end, before you use the machine once more. If it did still work, two pods made the same part, which costs
+  only time.
 
 A part gets four tries. When the cluster takes a pod away, for example to empty a machine, that does not count. If a
 run fails, its part is tried again, which takes a minute or two and repeats no finished run, and then the Job is
