@@ -8,7 +8,10 @@
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use rusty_core_codec::{pfcp::Seid, traffic::IpPacket};
+use rusty_core_codec::{
+    pfcp::Seid,
+    traffic::{Example, IpPacket},
+};
 use rusty_core_node::{Ctx, NodeId, TimerId};
 use rusty_core_types::{Qfi, Teid};
 use serde::{Deserialize, Serialize};
@@ -70,7 +73,7 @@ impl Upf {
             flow,
             packet: IpPacket {
                 octets: packet.octets.to_vec(),
-                stands_for: packet.stands_for,
+                stands_for: packet.stands_for.map(Example::at_once),
             },
         });
         let amount = packet.amount();

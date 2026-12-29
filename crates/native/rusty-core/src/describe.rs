@@ -16,13 +16,18 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, delivery::Datagram},
-    sbi::{Response, namf, nausf, nnssf, npcf, nsmf, nudm},
+    sbi::{
+        Response, namf, nausf,
+        neir::{self, EquipmentStatus},
+        nnssf, npcf, nsmf, nudm,
+    },
     session::{Ambr, BitRate, SessionType},
     traffic::{Amount, IpPacket},
     xnap,
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
+use rusty_core_eir as eir;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
@@ -58,6 +63,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Udm(event)) => udm_event(event, names),
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
         EventKind::Reported(Event::Pcf(event)) => pcf_event(event, names),
+        EventKind::Reported(Event::Eir(event)) => eir_event(event),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
@@ -91,9 +97,11 @@ pub(crate) fn describe(
 
 fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<String> {
     let direction = |limit| match limit {
-        Limit::Downlink => "to",
         Limit::Uplink => "from",
+        _ => "to",
     };
+    // A cell has many phones at its other end.
+    let whom = |peer: Option<NodeId>| peer.map_or("phones".to_owned(), |peer| name(names, peer));
     Some(match event {
         LimitEvent::Dropped {
             limit,
@@ -109,8 +117,16 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             let (direction, peer) = (direction(*limit), name(names, *peer));
             format!("had not sent something {direction} {peer}, which is gone")
         }
-        LimitEvent::Full { limit } => format!("is full {} phones", direction(*limit)),
-        LimitEvent::Free { limit } => format!("has room again {} phones", direction(*limit)),
+        LimitEvent::SentAgain { peer, at, .. } => {
+            let peer = name(names, *peer);
+            format!("has no room for a message to {peer} and sends it again at {at}")
+        }
+        LimitEvent::Full { limit, peer } => {
+            format!("is full {} {}", direction(*limit), whom(*peer))
+        }
+        LimitEvent::Free { limit, peer } => {
+            format!("has room again {} {}", direction(*limit), whom(*peer))
+        }
         // As for measurements, there are many.
         LimitEvent::Waited { .. } => return None,
     })
@@ -189,6 +205,7 @@ fn message_name(message: &Message) -> String {
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
         Message::Nausf(message) => nausf_name(message).to_owned(),
+        Message::Neir(message) => neir_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -291,6 +308,13 @@ const fn nsmf_name(message: &nsmf::Message) -> &'static str {
         nsmf::Message::NotifySmContextStatusResponse(_) => {
             "answer to the notice that a session is gone"
         }
+    }
+}
+
+const fn neir_name(message: &neir::Message) -> &'static str {
+    match message {
+        neir::Message::CheckEquipmentIdentity(_) => "equipment check request",
+        neir::Message::CheckEquipmentIdentityResponse(_) => "equipment check response",
     }
 }
 
@@ -573,6 +597,19 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         amf::Event::Authenticated(phone) => format!("authenticated phone {}", phone.get()),
+        amf::Event::DeviceChecked {
+            phone,
+            pei: _,
+            status,
+        } => format!(
+            "learned that the device of phone {} is {}",
+            phone.get(),
+            word(*status)
+        ),
+        amf::Event::DeviceNotChecked { phone, pei: _ } => format!(
+            "goes on with phone {} without a check of its device, which was not answered",
+            phone.get()
+        ),
         amf::Event::Recognized(phone) => {
             format!("recognized phone {} by its keys", phone.get())
         }
@@ -749,6 +786,24 @@ fn gnb_at_amf(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
         }
         // Events contain no keys, see `Node::Event`.
         other => format!("{other:?}"),
+    }
+}
+
+fn eir_event(event: &eir::Event) -> String {
+    match event {
+        eir::Event::Checked { supi: _, status } => {
+            format!("says that a device is {}", word(*status))
+        }
+        eir::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+        _ => format!("{event:?}"),
+    }
+}
+
+/// What the register says about a device.
+const fn word(status: EquipmentStatus) -> &'static str {
+    match status {
+        EquipmentStatus::Permitted => "permitted",
+        EquipmentStatus::Prohibited => "prohibited",
     }
 }
 

@@ -255,7 +255,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
-| `namf`, `nausf`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `namf`, `nausf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
@@ -273,15 +273,19 @@ follow the program and can change with every version until 1.0.
 
 ### Limits
 
-A cell can carry only so much, if it has limits. No scenario can set them yet
+Cells and links can carry only so much, if they have limits. No scenario can set them yet
 ([#849](https://github.com/aruizrab/rusty-core/issues/849)). Then messages wait for each other, and rows of the kind
-`limit` say what happens because of that. `node` is where the limit is, such as the gNB of a cell. `limit` in `data`
-says which one it is: `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be
-connected.
+`limit` say what happens because of that. `limit` in `data` says which one it is:
+
+- **In a cell:** `Downlink` to the phones, `Uplink` from them, or `Phones`, the number of phones that can be connected.
+  `node` is the gNB.
+- **On a link:** `N2`, `N3`, `N4`, `N6` or `Xn`. Each direction is a limit of its own: `node` is the sender, and `peer`
+  the receiver.
 
 | `name` | Means | `cause` |
 |---|---|---|
-| `Dropped` | A message found no room in the queue of its phone, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `Dropped` | A message found no room in the queue of its phone or of the link, or only a part of its packets did. `amount` is what is lost, and `rest` what goes on, if any | What happened to the message before, such as its `sent` row |
+| `SentAgain` | Signaling found no room on N2 or Xn. As SCTP does, the node sends it again at `at_ns`, after 1 s, then 2 s, 4 s and so on, up to 60 s. Later signaling on this link waits for it, and goes on afterwards as soon as there is room | The same |
 | `Returned` | A message was not sent completely when the phone left the cell, and goes back to its sender with `NotSent`. `amount` has its user packets | The same |
 | `Full` | Something was dropped, or has waited for too long, or a phone was turned away | None |
 | `Free` | That is over: nothing waits any more, or a phone can connect again | None |
@@ -290,7 +294,8 @@ There is no row for each message that waits. Instead, `data` in the row where it
 nanoseconds, for each limit. That is the time that it lost to others, and not what it takes alone.
 
 A burst that stands for many packets can arrive in parts. Each has a `received` row of its own with the same `cause`,
-and says in `stands_for` how many packets it is and how many of the burst came `before`.
+and says in `stands_for` how many packets it is and how many of the burst came `before`. `over_ns` is how long it took
+at its last limit, because its packets went one after the other. The part arrives with the last of them.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
