@@ -19,13 +19,18 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, FailedRuleId, delivery::Datagram},
-    sbi::{Response, namf, nausf, nnssf, npcf, nsmf, nudm},
+    sbi::{
+        Response, namf, nausf,
+        neir::{self, EquipmentStatus},
+        nnssf, npcf, nsmf, nudm,
+    },
     session::{Ambr, BitRate, SessionType},
     traffic::{Amount, IpPacket},
     xnap,
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network as data_network;
+use rusty_core_eir as eir;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
@@ -61,6 +66,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Udm(event)) => udm_event(event, names),
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
         EventKind::Reported(Event::Pcf(event)) => pcf_event(event, names),
+        EventKind::Reported(Event::Eir(event)) => eir_event(event),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
         EventKind::Reported(Event::DataNetwork(event)) => data_network_event(event, names),
@@ -209,6 +215,7 @@ fn message_name(message: &Message) -> String {
         .to_owned(),
         Message::Nsmf(message) => nsmf_name(message).to_owned(),
         Message::Nausf(message) => nausf_name(message).to_owned(),
+        Message::Neir(message) => neir_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
@@ -311,6 +318,13 @@ const fn nsmf_name(message: &nsmf::Message) -> &'static str {
         nsmf::Message::NotifySmContextStatusResponse(_) => {
             "answer to the notice that a session is gone"
         }
+    }
+}
+
+const fn neir_name(message: &neir::Message) -> &'static str {
+    match message {
+        neir::Message::CheckEquipmentIdentity(_) => "equipment check request",
+        neir::Message::CheckEquipmentIdentityResponse(_) => "equipment check response",
     }
 }
 
@@ -593,6 +607,19 @@ fn amf_event(event: &amf::Event, names: &BTreeMap<NodeId, String>) -> String {
             )
         }
         amf::Event::Authenticated(phone) => format!("authenticated phone {}", phone.get()),
+        amf::Event::DeviceChecked {
+            phone,
+            pei: _,
+            status,
+        } => format!(
+            "learned that the device of phone {} is {}",
+            phone.get(),
+            word(*status)
+        ),
+        amf::Event::DeviceNotChecked { phone, pei: _ } => format!(
+            "goes on with phone {} without a check of its device, which was not answered",
+            phone.get()
+        ),
         amf::Event::Recognized(phone) => {
             format!("recognized phone {} by its keys", phone.get())
         }
@@ -780,6 +807,23 @@ fn not_registered(failure: amf::Failure) -> String {
         amf::Failure::Left => "it wanted to leave".to_owned(),
         amf::Failure::NoAnswer => "it did not answer".to_owned(),
         amf::Failure::ConnectionLost(cause) => format!("its gNB lost it ({})", reason(cause)),
+    }
+}
+
+fn eir_event(event: &eir::Event) -> String {
+    match event {
+        eir::Event::Checked { supi: _, status } => {
+            format!("says that a device is {}", word(*status))
+        }
+        eir::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+    }
+}
+
+/// What the register says about a device.
+const fn word(status: EquipmentStatus) -> &'static str {
+    match status {
+        EquipmentStatus::Permitted => "permitted",
+        EquipmentStatus::Prohibited => "prohibited",
     }
 }
 
