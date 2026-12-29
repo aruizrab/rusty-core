@@ -84,7 +84,9 @@ export function OpenRun({ about, run, part, isCut, notes: problems }: { about: A
               windows={windows}
             />
           )}
-          {player && hasPlayer && <Player play={player} />}
+          {player && hasPlayer && (
+            <Player play={player} widen={phone.value === undefined ? undefined : () => follow(undefined)} />
+          )}
           <Filters run={run} />
           {layout.value !== "network" && <Messages run={run} />}
         </div>
