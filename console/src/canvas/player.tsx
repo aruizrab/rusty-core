@@ -49,11 +49,11 @@ const UNTIL: [Until & string, string][] = [
   ["end", "the end"],
 ];
 
-/** How the playback can show more than now, if it shows only a part: what the search says that has found nothing, and its offer. */
+/** How the playback can show more than now, if it shows only a part: what the search says that has found nothing, and its offer, which searches again. */
 export interface More {
   problem: string;
   offer: string;
-  show: () => void;
+  look: () => void;
 }
 
 export function Player({ play, more }: { play: Play; more?: More | undefined }) {
@@ -162,14 +162,7 @@ export function Player({ play, more }: { play: Play; more?: More | undefined }) 
           <>
             {more?.problem ?? "Nothing like that comes after this."}{" "}
             {more && (
-              <button
-                type="button"
-                class="link"
-                onClick={() => {
-                  more.show();
-                  play.runUntil(until.value);
-                }}
-              >
+              <button type="button" class="link" onClick={more.look}>
                 {more.offer}
               </button>
             )}{" "}

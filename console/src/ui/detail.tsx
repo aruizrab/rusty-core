@@ -4,12 +4,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { PROCEDURES } from "../run/derive.ts";
 import { indent } from "../run/json.ts";
 import { messageOf } from "../run/load.ts";
-import { betterAt } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import type { Content } from "../run/source.ts";
-import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival, withRepeats } from "../run/view.ts";
+import { causesOf, effectsOf, groupOf, lostBefore, neverArrived, withoutArrival } from "../run/view.ts";
 import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
-import { count, decibels, duration, nameOf, seconds, sentence } from "../text.ts";
+import { count, duration, nameOf, seconds, sentence } from "../text.ts";
+import { linesOf, reasonOf, repeated } from "../why.ts";
 
 /** More text than this only makes the page slow. */
 const MOST_TEXT = 100_000;
@@ -148,21 +148,6 @@ function Event({ run, row }: { run: Run; row: number }) {
   );
 }
 
-/** Why a phone wants another gNB, in words. */
-function reasonOf(run: Run, row: number): string | undefined {
-  const better = betterAt(run, row);
-  if (!better) return undefined;
-  const [from, to] = [run.nodes[better.from], run.nodes[better.to]];
-  const { before, after } = better;
-  const old = before === undefined ? "" : `, which it heard with ${decibels(before)} dBm`;
-  // It can be weaker by then, because a phone moves on, and the signal changes with the place.
-  const next =
-    after === undefined
-      ? ""
-      : ` At its first measurement there, ${duration(after.time - (run.time[row] as number))} later, it heard ${to} with ${decibels(after.rsrp)} dBm.`;
-  return `It heard ${to} clearly better than ${from}${old}.${next}`;
-}
-
 /** Another event, which can be opened. */
 function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   const later = from === undefined ? 0 : Math.abs((run.time[from] as number) - (run.time[row] as number));
@@ -197,24 +182,10 @@ function Causes({ run, row }: { run: Run; row: number }) {
   const most = useSignal(FIRST_STEPS);
   /** The first rows of what repeats and somebody opened. */
   const opened = useSignal<ReadonlySet<number>>(new Set());
-  const parts = useMemo(
-    () =>
-      withRepeats(run, rows).flatMap((part) =>
-        opened.value.has(part.rows[0] as number) ? part.rows.map((row) => ({ rows: [row], every: 1 })) : [part],
-      ),
-    [run, rows, opened.value],
+  const { lines, next: hidden } = useMemo(
+    () => linesOf(run, row, rows, most.value, opened.value),
+    [run, row, rows, most.value, opened.value],
   );
-  const isFolded = parts.length > most.value + 1;
-  const steps = isFolded ? parts.slice(0, most.value) : parts;
-  const first = rows.at(-1);
-  /** Of the rest, only why a phone went to another gNB is in sight, and the first cause. */
-  const reason = useMemo(
-    () =>
-      isFolded ? parts.slice(most.value, -1).find(({ rows }) => betterAt(run, rows[0] as number))?.rows[0] : undefined,
-    [run, parts, isFolded, most.value],
-  );
-  const last = rows.indexOf(steps.at(-1)?.rows.at(-1) as number);
-  const middle = reason === undefined ? last : rows.indexOf(reason);
   // The button that opens something goes away. The keys go on from what it opened.
   const list = useRef<HTMLOListElement>(null);
   const next = useRef<number | undefined>(undefined);
@@ -223,21 +194,19 @@ function Causes({ run, row }: { run: Run; row: number }) {
     list.current?.querySelector<HTMLElement>(`[data-row="${next.current}"]`)?.focus();
     next.current = undefined;
   });
-  const more = (amount: number) =>
-    amount > 0 && (
-      <li>
-        <button
-          type="button"
-          class="step more"
-          onClick={() => {
-            next.current = parts[most.value]?.rows[0];
-            most.value += 100;
-          }}
-        >
-          {count(amount, "more cause")}
-        </button>
-      </li>
-    );
+  const button = (text: string, first: number | undefined, isFirst: boolean, open: () => void) => (
+    <button
+      type="button"
+      class="step more"
+      data-row={isFirst ? first : undefined}
+      onClick={() => {
+        next.current = first;
+        open();
+      }}
+    >
+      {text}
+    </button>
+  );
   return (
     <section>
       <h3>Why it happened</h3>
@@ -257,66 +226,31 @@ function Causes({ run, row }: { run: Run; row: number }) {
       )}
       {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
       <ol class="steps" ref={list}>
-        {steps.map((part, at) => {
-          const [step] = part.rows as [number];
-          const from = steps[at - 1]?.rows.at(-1) ?? row;
+        {lines.map((line) => {
+          if ("more" in line) {
+            const open = () => {
+              most.value += 100;
+            };
+            return <li key={`more ${line.after}`}>{button(count(line.more, "more cause"), hidden, false, open)}</li>;
+          }
+          const [step] = line.rows as [number];
+          const open = () => {
+            opened.value = new Set([...opened.value, step]);
+          };
           return (
             <li key={step}>
-              {part.rows.length === 1 ? (
-                <Step run={run} row={step} from={from} />
+              {line.rows.length === 1 ? (
+                <Step run={run} row={step} from={line.from} />
               ) : (
-                <button
-                  type="button"
-                  class="step more"
-                  data-row={step}
-                  onClick={() => {
-                    next.current = step;
-                    opened.value = new Set([...opened.value, step]);
-                  }}
-                >
-                  {repeated(run, part)}
-                </button>
+                button(repeated(run, line), step, true, open)
               )}
             </li>
           );
         })}
-        {isFolded && reason !== undefined && (
-          <>
-            {more(middle - last - 1)}
-            <li>
-              <Step run={run} row={reason} from={row} />
-            </li>
-          </>
-        )}
-        {isFolded && more(rows.length - 2 - middle)}
-        {isFolded && first !== undefined && (
-          <li>
-            <Step run={run} row={first} from={row} />
-          </li>
-        )}
       </ol>
       {!isComplete && <p class="soft">What came before is not among the open events.</p>}
     </section>
   );
-}
-
-/** Such as "The timer Measurement of phone-1 ran out 14 times in 2.6 s", or "smf sends HeartbeatResponse, and what led to it, 9 times in 80 s". */
-function repeated(run: Run, { rows, every }: { rows: number[]; every: number }): string {
-  const [row, first] = [rows[0], rows.at(-1)] as [number, number];
-  const length = duration((run.time[row] as number) - (run.time[first] as number));
-  const isTimer = rows
-    .slice(0, every)
-    .every(
-      (other) =>
-        (run.kind[other] === kinds.timer_set || run.kind[other] === kinds.timer_expired) &&
-        run.node[other] === run.node[row] &&
-        run.name[other] === run.name[row],
-    );
-  if (isTimer) {
-    const times = rows.filter((row) => run.kind[row] === kinds.timer_expired).length;
-    return `The timer ${nameOf(run, row)} of ${run.nodes[run.node[row] as number]} ran out ${count(times, "time")} in ${length}`;
-  }
-  return `${sentence(run, row)}${every > 1 ? ", and what led to it," : ""} ${count(Math.ceil(rows.length / every), "time")} in ${length}`;
 }
 
 function Effects({ run, row }: { run: Run; row: number }) {

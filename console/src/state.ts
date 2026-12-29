@@ -275,6 +275,11 @@ export const moreToShow = computed<More | undefined>(() => {
   const player = play.value;
   const until = player?.missing.value;
   if (now.is !== "run" || !player || until === undefined) return undefined;
+  // Of a live run, the change can make a new playback.
+  const look = (change: () => void) => {
+    batch(change);
+    play.value?.runUntil(until);
+  };
   const whole = spanOf(now.run);
   // Without filters, the search has gone through all of this already.
   const isFiltered =
@@ -290,12 +295,15 @@ export const moreToShow = computed<More | undefined>(() => {
     to: whole.end,
     routine: routine.value,
   };
-  if (isFiltered && comesAfter(now.run, show(now.run, free).lines, player.row.value, until)) {
+  if (
+    isFiltered &&
+    comesAfter(now.run, show(now.run, free).lines, player.moving.value?.row ?? player.row.value, until)
+  ) {
     return {
       problem: "The filters let nothing like that through any more.",
       offer: "Look without filters",
-      show: () =>
-        batch(() => {
+      look: () =>
+        look(() => {
           groups.value = new Set();
           procedure.value = undefined;
           span.value = { from: whole.start, to: whole.end };
@@ -306,7 +314,7 @@ export const moreToShow = computed<More | undefined>(() => {
   return {
     problem: "Nothing like that comes for this phone any more.",
     offer: "Look in the whole network",
-    show: () => follow(undefined),
+    look: () => look(() => follow(undefined)),
   };
 });
 
