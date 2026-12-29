@@ -199,7 +199,7 @@ undo that, except for `ip_forward`. If nothing else on the machine needs it, suc
 ## Who may attach
 
 **N2 and N3 are not encrypted, and nothing in them proves who a gNB is.** 3GPP asks for IPsec on both, unless the place is
-physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core. So whoever reaches
+physically secure (TS 33.501 §9.2, §9.3). Usual simulators do not have it, and neither does the core itself. So unless you [protect the links](#links-to-other-machines), whoever reaches
 the ports can be a gNB, gets the keys with which it talks to its phones, and reads what they send. Whoever can only
 listen reads that too.
 
@@ -222,29 +222,59 @@ What the core does about it:
 - It keeps a limited number of phones that did not prove yet who they are. Beyond that, it tells the gNB to let new ones
   go, and forgets them at once. They try again later. Phones that it knows can still come back.
 
-A list keeps mistakes out, but not an attacker who can forge an address or listen on the way. For that, put both into a
-tunnel, for example with [WireGuard](https://www.wireguard.com/quickstart/). On the machine of the core,
-`/etc/wireguard/wg0.conf`:
+A list keeps mistakes out, but not an attacker who can forge an address or listen on the way. If gNBs are on other
+machines, protect the links too.
 
-```ini
-[Interface]
-Address = 192.168.99.1/24
-ListenPort = 51820
-PrivateKey = <the private key of the core's machine>
-# Whatever is for the address of the tunnel has to come out of it.
-PostUp = iptables -I INPUT ! -i %i -d 192.168.99.1 -j DROP
-PostDown = iptables -D INPUT ! -i %i -d 192.168.99.1 -j DROP
+### Links to other machines
 
-[Peer]
-PublicKey = <the public key of the gNB's machine>
-AllowedIPs = 192.168.99.2/32
-```
+3GPP protects N2 and N3 with IPsec: ESP in tunnel mode, and IKEv2 with certificates (TS 33.501 §9.1.2). Another program at
+the edge of the core may do that, so [strongSwan](https://docs.strongswan.org/) does it here. The core and the gNB notice
+nothing and keep their addresses. The files are in
+[deploy/ipsec](https://github.com/aruizrab/rusty-core/tree/main/deploy/ipsec). For every pull request, UERANSIM connects
+through them to the core, and `scripts/check-ipsec.sh` checks that nothing between the two goes unencrypted and that a
+machine without a certificate gets no answer. That happens in containers. The steps for machines of your own, here with
+Ubuntu 24.04, use the same files, but nobody tried them on real machines yet.
 
-The machine of the gNB has the same the other way round, and an `Endpoint` with the usual address of the core's machine.
-Make the keys with `wg genkey`, start both with `wg-quick up wg0`, and use only the addresses of the tunnel: `192.168.99.1`
-for `n2` and `n3`, and `192.168.99.2` in the list of gNBs. WireGuard lets that address out of the tunnel only for the
-machine with this key, and the firewall rule drops packets that claim it outside of the tunnel. Without the rule, a
-machine in the same network could still send them.
+In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.20`. Put yours in their place.
+
+1. On a machine that is neither of the two, make the certificates. This needs the package `strongswan-pki`.
+
+   ```sh
+   deploy/ipsec/certificates links 10.200.53.11 10.200.53.20
+   ```
+
+   Copy what is in `links/10.200.53.11` to `/etc/swanctl` on the machine of the core, and what is in
+   `links/10.200.53.20` to that of the gNB. Whoever has `links/authority.key` can become a gNB, so keep it away from
+   both.
+2. On both, install the packages:
+
+   ```sh
+   sudo apt install charon-systemd libstrongswan-standard-plugins nftables
+   ```
+
+3. Copy `core.conf` to `/etc/swanctl/swanctl.conf` on the machine of the core, and `radio.conf` to the same place on that of
+   the gNB. On both, copy `strongswan.conf` to `/etc/strongswan.d/radio-links.conf` and `firewall.nft` to
+   `/etc/radio-links.nft`, and add the line `include "/etc/radio-links.nft"` at the end of `/etc/nftables.conf`.
+4. On both, start it, now and with the machine:
+
+   ```sh
+   sudo systemctl enable nftables strongswan
+   sudo systemctl restart nftables strongswan
+   ```
+
+Then start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent something, and `sudo nft
+list table inet radio_links` how many packets the firewall dropped.
+
+- **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
+  still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run.
+- For another gNB, make its certificate with the same command and directory, and add a second connection with its address
+  to `core.conf`.
+- A certificate is valid for a year. The command makes a new one, and `sudo systemctl reload strongswan` loads it. The two
+  check each other's every day.
+- To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
+  certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
+- Between the two, nothing may change addresses, such as a router with NAT.
+- 3GPP also wants DTLS on N2, in addition to IPsec (TS 33.501 §9.2). The core does not have it.
 
 ## Prometheus
 

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Make a certificate for the machine at each of these addresses, as TS 33.310 §6.1 describes, and an authority that
+# signs them. It is made only once, so that machines can be added later.
+# Usage: certificates DIRECTORY ADDRESS...
+# What is in DIRECTORY/ADDRESS belongs into /etc/swanctl of that machine. DIRECTORY/authority.key signs new machines,
+# so whoever has it can be a radio or the core: keep it away from both.
+set -eu
+umask 077
+mkdir -p "$1"
+cd "$1"
+shift
+if [ ! -e authority.pem ]; then
+  pki --gen --type ecdsa --size 256 --outform pem >authority.key
+  pki --self --ca --type ecdsa --in authority.key --dn "O=Rusty Core, CN=Radio links" --lifetime 3650 \
+    --digest sha256 --outform pem >authority.pem
+fi
+for address; do
+  mkdir -p "$address/private" "$address/x509" "$address/x509ca"
+  cp authority.pem "$address/x509ca"
+  pki --gen --type ecdsa --size 256 --outform pem >"$address/private/machine.pem"
+  pki --issue --type ecdsa --in "$address/private/machine.pem" --cacert authority.pem --cakey authority.key \
+    --dn "O=Rusty Core, CN=$address" --san "$address" --flag digitalSignature --lifetime 365 \
+    --digest sha256 --outform pem >"$address/x509/machine.pem"
+done
