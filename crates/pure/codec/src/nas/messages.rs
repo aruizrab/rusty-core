@@ -20,9 +20,9 @@ use super::{
         identity_from_wire, identity_to_wire, identity_type_from_wire, identity_type_to_wire,
         key_set_from_wire, key_set_to_wire, kind_from_wire, kind_to_wire, left_access_from_wire,
         left_access_to_wire, refused_from_wire, refused_to_wire, request_from_wire,
-        request_to_wire, s_tmsi_from_wire, s_tmsi_to_wire, service_from_wire, service_to_wire,
-        sessions_from_wire, sessions_to_wire, slice_from_wire, slice_to_wire, slices_from_wire,
-        slices_to_wire, timer_from_wire, timer_to_wire,
+        request_to_wire, response_from_wire, response_to_wire, s_tmsi_from_wire, s_tmsi_to_wire,
+        service_from_wire, service_to_wire, sessions_from_wire, sessions_to_wire, slice_from_wire,
+        slice_to_wire, slices_from_wire, slices_to_wire, timer_from_wire, timer_to_wire,
     },
     envelope::Pdu,
     sm::{back_off_from_wire, back_off_to_wire},
@@ -929,12 +929,12 @@ impl Convert for IdentityResponse {
     type Wire = wire::IdentityResponse;
 
     fn from_wire(wire: Self::Wire) -> Result<Self, DecodeError> {
-        identity_from_wire(&wire.mobile_identity).map(|identity| Self { identity })
+        response_from_wire(&wire.mobile_identity).map(|identity| Self { identity })
     }
 
     fn to_wire(&self) -> Result<Self::Wire, EncodeError> {
         let identity = match &self.identity {
-            Some(identity) => identity_to_wire(identity)?,
+            Some(identity) => response_to_wire(identity)?,
             None => wire::MobileIdentity::from_no_identity(),
         };
         Ok(Self::Wire::new(identity))

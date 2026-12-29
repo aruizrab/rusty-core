@@ -98,6 +98,7 @@ pub(crate) fn config() -> Config {
         gnb: GNB,
         supi: "imsi-999700000000001".parse().unwrap(),
         network: "999-70".parse().unwrap(),
+        device: "imeisv-0099970000000101".parse().unwrap(),
         k: K::from_bytes([1; 16]),
         opc: Opc::from_bytes([2; 16]),
         concealment_key: None,

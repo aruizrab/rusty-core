@@ -904,6 +904,7 @@ impl File {
                 plmn: self.network.plmn,
                 slices,
                 nssf: self.network.nssf.map(|NssfFile {}| Nssf {}),
+                eir: None,
                 periodic_update: other_than_usual(self.network.periodic_update),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
                 upfs,

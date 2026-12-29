@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU8;
@@ -17,7 +17,7 @@ use rusty_core_scenario::{
     Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
-use rusty_core_types::{GnbId, InvalidIdentifier, Plmn, Supi, Tai};
+use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
@@ -130,6 +130,7 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             subscribers: subscribers(scenario)?,
@@ -347,6 +348,17 @@ fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, Se
             refused.insert(directory.find(name)?, ());
         }
     }
+    // Nor does the core let in who is in a device that its register does not allow.
+    let eir = scenario.network.eir.iter();
+    for node in eir
+        .flat_map(|eir| &eir.prohibited)
+        .map(|supi| phone_node(*supi))
+    {
+        // One that is refused already may be in the middle of a group, which stays as it is.
+        if refused.get(node).is_none() {
+            refused.insert(Row::one(node), ());
+        }
+    }
     Ok(refused)
 }
 
@@ -394,6 +406,27 @@ fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
     ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
 }
 
+/// The devices that the register of the scenario knows as not allowed, if it has one.
+fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, InvalidIdentifier> {
+    let Some(eir) = &scenario.network.eir else {
+        return Ok(None);
+    };
+    let devices = eir
+        .prohibited
+        .iter()
+        .map(|supi| device(*supi).map(Imeisv::imei));
+    devices.collect::<Result<_, _>>().map(Some)
+}
+
+/// The device that a simulated phone is in, which follows from its subscription. Its serial
+/// number is a 1 and what the IMSI has after its first five digits, so that phones of one
+/// network never share a device, also when their MSINs differ only in zeros at the front.
+fn device(supi: Supi) -> Result<Imeisv, InvalidIdentifier> {
+    let imsi = supi.without_prefix();
+    let serial = format!("1{}", imsi.get(5..).unwrap_or_default());
+    Imeisv::new(format!("00{serial:0>12}").parse()?, 0)
+}
+
 /// All phones of a scenario, with their names and identifiers.
 fn phone_nodes<'a>(
     scenario: &Scenario,
@@ -427,6 +460,7 @@ fn create_phone(
         gnb: gnb_node(gnb.id),
         supi: phone.supi,
         network: scenario.network.plmn,
+        device: device(phone.supi)?,
         k,
         opc,
         concealment_key,
@@ -626,4 +660,16 @@ fn neighbors<'a>(
         };
         Some((gnb_node(gnb.id), neighbor))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device;
+
+    #[test]
+    fn imsis_that_differ_in_zeros_have_their_own_devices() {
+        let of = |imsi: &str| device(imsi.parse().unwrap()).unwrap().to_string();
+        assert_eq!(of("imsi-001010000000001"), "imeisv-0001000000000100");
+        assert_eq!(of("imsi-00101000000001"), "imeisv-0000100000000100");
+    }
 }

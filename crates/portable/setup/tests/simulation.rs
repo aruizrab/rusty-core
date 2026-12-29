@@ -161,6 +161,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),
         nssf: None,
+        eir: None,
         pcf: None,
         smfs: [].into(),
     });
