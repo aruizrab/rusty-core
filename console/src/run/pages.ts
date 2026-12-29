@@ -166,8 +166,11 @@ function blocksOf(file: File): Part {
 export class Budget {
   #left: number;
   readonly #file: string;
+  /** Of a text longer than half a gigabyte, Chromium makes an empty one, without an error. */
+  readonly longest: number;
 
   constructor(file: string, most = MOST_TEXT) {
+    this.longest = most / 2;
     this.#file = file;
     this.#left = most;
   }
@@ -221,6 +224,7 @@ export async function readColumn<K extends keyof Kinds>(
 
   const make = (octets: Uint8Array): unknown => {
     budget.spend(octets.length);
+    if (kind === "text" && octets.length > budget.longest) throw new Damage("a text in it is too long");
     // A copy, because a small message would keep the whole page in memory.
     return kind === "text" ? decoder.decode(octets) : octets.slice();
   };

@@ -117,6 +117,21 @@ async function visit() {
     }
     if (address() !== "?run=one-ping") failures.push(`the address names another scenario: ${address()}`);
 
+    // Whoever opens this one wants to see something go wrong, and does not know yet where to look.
+    button("Open another").click();
+    await until("the start page is not there", () => button("Write your own"));
+    [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Things go wrong")).click();
+    await until("the scenario with faults did not start", () => button("Run until"));
+    button("Run until").click();
+    await until("nothing goes wrong", () => /never arrives|fault strikes/i.test(now()));
+    // A phone that no fault strikes offers to look further.
+    page.querySelector(".phones li button").click();
+    set(".until select", "trouble", "change");
+    button("Run until").click();
+    await until("it does not offer the whole network", () => button("Look in the whole network"));
+    button("Look in the whole network").click();
+    await until("it does not show the whole network", () => page.querySelector(".phones .entry[aria-current=true]").innerText.includes("Whole network"));
+
     // A recording from a stranger is text, whatever it says.
     const choose = async (name, content, place = -1) => {
       button("Open another")?.click();
