@@ -104,12 +104,11 @@ many there are.
 | Check | Fails if |
 |---|---|
 | `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
-| `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a round that the end of the run [cut short](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
+| `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
 
-A step that [waited for something](scenarios.md#waiting-for-something-to-happen) also has to do all its `times`, as in the
-run itself. With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
+With `optional: true`, a step is fine that never ran, was cut short, or had nobody to do it. The same is true for the steps
 that wait for it.
 
 What a phone could not do is only a `note` if something that had happened by then can be why:
@@ -252,8 +251,7 @@ same places, because nothing goes back then. For a step with
 and with `missing` what was missing: an `event`, with how often it had to happen (`nth`) and how often it did (`seen`), a
 `step` that never began, or `time`, because the run ended before the step could begin.
 
-`CutShort` comes at the end of the run, for a step that began because of something in the run and that not everybody has
-done by then. Its `data` has `optional` too, and with `left` how many times somebody would still have done the step.
+`CutShort` comes at the end of the run, for a step that not everybody has done by then. Its `data` has `optional` too, and with `left` how many times somebody would still have done the step.
 
 A `reported` row of the `timeline` named `Changed` says what somebody [added to a live run](control-api.md#calls): `data` has
 the names of the new `phones`, `groups` and `steps`.

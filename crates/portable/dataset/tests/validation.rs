@@ -393,19 +393,20 @@ fn cut_short(step: &str, end: Option<Duration>) -> String {
 #[test]
 fn a_step_that_does_not_repeat_has_to_reach_everyone() {
     let late = "  late: {at: 4500ms, who: {at_gnb: gnb-1}, do: open_session, session: 3, gap: 2s}";
-    let problems = cut_short(late, None);
+    let waits = late.replace("at: 4500ms", "after: in, wait: 3500ms");
+    // Whether another step waits for something makes no difference.
+    let beside = format!("{late}\n  other: {{{NEVER}, who: phone-1, do: ping, optional: true}}");
+    for steps in [late, &waits, &beside] {
+        let problems = cut_short(steps, None);
 
-    assert!(
-        problems.contains("the step `late` for m-1 at 6.500000000 s never ran"),
-        "{problems}"
-    );
+        let expected = "step late was cut short by the end of the run, with 2 times left to do it";
+        assert!(problems.contains(expected), "{steps}: {problems}");
+        assert!(!problems.contains("never ran"), "{steps}: {problems}");
+    }
 
-    // The same if it waits for something.
-    let problems = cut_short(&late.replace("at: 4500ms", "after: in, wait: 3500ms"), None);
-
-    let expected = "step late was cut short by the end of the run, with 2 times left to do it";
-    assert!(problems.contains(expected), "{problems}");
-    assert!(!problems.contains("never ran"), "{problems}");
+    // Whose turn is exactly at the end still does it: the third phone, 2 * 750 ms after the first.
+    let problems = cut_short(&late.replace("2s", "750ms"), None);
+    assert!(!problems.contains("cut short"), "{problems}");
 }
 
 #[test]
