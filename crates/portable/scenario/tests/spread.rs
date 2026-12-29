@@ -99,7 +99,7 @@ fn a_step_can_have_stages() {
     );
     let stages = step.stages.iter();
     let stages: Vec<_> = stages
-        .map(|stage| (stage.until, stage.wait.as_secs(), stage.spread))
+        .map(|stage| (stage.until, stage.wait.from.as_secs(), stage.spread))
         .collect();
     let expected = [
         (Part::Share(1), 0, Spread::Together),
@@ -398,35 +398,160 @@ fn rejects_rounds_that_cannot_be() {
     }
 }
 
-/// Both take slice 3 away, each for 100 ms of a second.
+/// Everybody who did the other step does this one, or those of them that it names.
 #[test]
-fn compares_all_rounds_of_steps_for_one_slice() {
-    let with_nssf = |first: &str, second: &str| {
-        let steps = [first, second]
-            .map(|keys| format!("{{{keys}, for: 100ms, who: nssf, do: withdraw_slice, slice: 3}}"));
-        let steps = [format!("a: {}", steps[0]), format!("b: {}", steps[1])];
-        let yaml = written(&steps.each_ref().map(String::as_str));
-        Scenario::parse(&yaml.replacen("network:\n", "network:\n  nssf: {}\n", 1))
+fn a_step_can_be_for_those_who_did_another() {
+    let who = |step: &str| {
+        let one = "one: {at: 8s, who: [people, sensors-3], do: ping}";
+        let two = "two: {each_after: one, do: ping}";
+        let step = format!("a: {{{step}, do: ping}}");
+        let scenario = Scenario::parse(&written(&[one, two, &step]));
+        match &scenario.unwrap().timeline["a"].what {
+            What::Phones { who, .. } => who.clone(),
+            other => panic!("{other:?}"),
+        }
     };
-    for (first, second, fits) in [
-        ("at: 0s, every: 1s", "at: 100ms, every: 1s", true),
-        ("at: 0s, every: 1s", "at: 99ms, every: 1s", false),
-        // They meet after 5 s.
-        ("at: 0s, every: 1s", "at: 200ms, every: 1200ms", false),
+    let all = Who::all_of(names(&["people", "sensors-3"]));
+    assert_eq!(who("each_after: one"), all);
+    assert_eq!(who("each_after: two"), all);
+    let one = who("each_after: one, who: people-2");
+    assert_eq!(one, Who::all_of(names(&["people-2"])));
+    let some = who("each_after: one, who: {of: people, count: 2}");
+    assert_eq!(some.of, names(&["people"]));
+    assert_eq!(some.part, Some(Part::Count(2)));
+
+    let at_gnb = "one: {at: 8s, who: {at_gnb: gnb-1}, do: ping}";
+    let gnbs = "two: {at: 8s, who: [gnb-1, amf], do: restart}";
+    let own_moment = "because everybody begins at a moment of their own";
+    for (steps, place, message) in [
         (
-            "at: 0s, every: 1s, times: 4",
-            "at: 200ms, every: 1200ms",
-            true,
+            [at_gnb, "a: {each_after: one, do: restart}"],
+            "one",
+            "not everybody who does one can do this step".to_owned(),
         ),
-        ("at: 0s, every: 1s", "at: 7050ms", false),
-        ("at: 0s, every: 1s", "at: 7150ms", true),
+        (
+            [gnbs, "a: {each_after: two, do: disconnect}"],
+            "two",
+            "not everybody who does two can do this step".to_owned(),
+        ),
+        (
+            [at_gnb, "a: {after: one, do: ping}"],
+            "ping",
+            "this step needs the key `who`".to_owned(),
+        ),
+        (
+            [gnbs, "a: {each_after: two, who: people, do: ping}"],
+            "two",
+            "nobody who does this step does two too, so use `after` instead".to_owned(),
+        ),
+        (
+            [at_gnb, "a: {each_after: one, do: ping, gap: 1ms}"],
+            "1ms",
+            format!("`gap` does not go with `each_after`, {own_moment}"),
+        ),
+        (
+            [at_gnb, "a: {each_after: one, do: ping, who: {step: one}}"],
+            "one",
+            format!("`step` does not go with `each_after`, {own_moment}"),
+        ),
     ] {
-        let found = with_nssf(first, second);
-        assert_eq!(found.is_ok(), fits, "{first} and {second}: {found:?}");
-        if let Err(problems) = found {
-            assert!(problems[0].message.contains("already away"), "{problems:?}");
+        rejects(&steps, &[(place, &message)]);
+    }
+}
+
+#[test]
+fn checks_what_everybody_does_at_a_moment_of_their_own() {
+    let ping = "one: {at: 9s, who: people, do: ping, over: 200ms}";
+    let leave = "a: {each_after: one, wait: 300ms, do: deregister}";
+    // Between 1 s and 9 s, so some leave before others arrive.
+    let arrive = "a: {each_after: people-arrive, wait: 500ms, do: deregister}";
+    for (steps, expected) in [
+        (
+            [
+                ping,
+                leave,
+                "b: {at: 9400ms, who: people, do: open_session}",
+            ],
+            None,
+        ),
+        (
+            [
+                ping,
+                leave,
+                "b: {at: 9600ms, who: people, do: open_session}",
+            ],
+            Some("people is not registered"),
+        ),
+        (
+            [ping, leave, "b: {after: a, who: people, do: open_session}"],
+            Some("people is not registered"),
+        ),
+        (
+            [ping, arrive, "b: {at: 9300ms, who: people, do: deregister}"],
+            None,
+        ),
+        (
+            [ping, arrive, "b: {each_after: a, wait: 600ms, do: ping}"],
+            Some("the run stops before all of these phones have done this"),
+        ),
+    ] {
+        let found = Scenario::parse(&written(&steps));
+        match (found, expected) {
+            (Ok(_), None) => {}
+            (Err(problems), Some(message)) => {
+                assert_eq!(problems.len(), 1, "{steps:?}: {problems:?}");
+                assert!(problems[0].message.contains(message), "{problems:?}");
+            }
+            (found, _) => panic!("{steps:?}: {:?}", found.map(|_| "accepted")),
         }
     }
+}
+
+#[test]
+fn the_wait_of_a_stage_can_be_a_range() {
+    let stages = |wait: &str| {
+        format!(
+            "a: {{at: 8s, who: people, do: ping, stages: [{{count: 1}}, {{count: 9, wait: {wait}}}]}}"
+        )
+    };
+    let found = Scenario::parse(&written(&[&stages("{from: 1s, to: 2s}")])).unwrap();
+    let wait = found.timeline["a"].stages[1].wait;
+    assert_eq!(
+        (wait.from, wait.to),
+        (Duration::from_secs(1), Duration::from_secs(2))
+    );
+    for (wait, place, message) in [
+        (
+            "{from: 2s, to: 1s}",
+            "{from",
+            "`from` has to be less than `to`",
+        ),
+        (
+            "{from: 0s, to: 1s}",
+            "{from",
+            "`wait` has to be more than zero",
+        ),
+        (
+            "{from: 1s, to: 3s}",
+            "8s",
+            "the run can stop before all of these phones have done this",
+        ),
+    ] {
+        rejects(&[&stages(wait)], &[(place, message)]);
+    }
+}
+
+/// Only the run knows how long it is.
+#[test]
+fn a_queue_of_those_at_a_gnb_decides_what_comes_after_it() {
+    let queue = "a: {at: 9s, who: {at_gnb: gnb-1}, do: ping, gap: 50ms}";
+    let after = "b: {after: a, wait: 900ms, who: people, do: ping}";
+    assert!(Scenario::parse(&written(&[queue, after])).is_ok());
+    let queue = "a: {at: 9s, who: people, do: ping, gap: 10ms}";
+    rejects(
+        &[queue, after],
+        &[("a", "this step never happens, because the run stops first")],
+    );
 }
 
 /// Expects one problem that says this, or none.

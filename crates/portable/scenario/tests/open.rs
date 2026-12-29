@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rusty_core_scenario::{Action, Growth, OpenScenario, Scenario, Spread, What};
+use rusty_core_scenario::{
+    Action, Anchor, Growth, OpenScenario, Scenario, Span, Spread, Step, What,
+};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const NOW: Duration = Duration::from_secs(2);
@@ -20,6 +22,14 @@ const GROUP: &str = "groups:
     first_supi: imsi-999700000000100
     gnbs: [gnb-1]
 ";
+
+/// The moment at which a step begins.
+fn at(step: &Step) -> Duration {
+    match step.start.from {
+        Anchor::At(at) if at.is_fixed() => at.from,
+        ref other => panic!("{other:?}"),
+    }
+}
 
 /// The problems of a piece, each with its line.
 fn problems(open: &OpenScenario, piece: &str) -> Vec<String> {
@@ -67,13 +77,13 @@ timeline:
         assert_eq!(who.of.len(), 1);
         let number = added.number_of(name).unwrap();
         let who = who.of[0].as_str();
-        Some((step.at, number, who, step.spread, action.clone()))
+        Some((at(step), number, who, step.spread, action.clone()))
     });
     let mut steps: Vec<_> = steps.collect();
-    let (at, number, who, _, Action::Ping(ping)) = steps.pop().unwrap() else {
+    let (begins, number, who, _, Action::Ping(ping)) = steps.pop().unwrap() else {
         panic!("the last one is a ping");
     };
-    assert_eq!((at, number, who), (after(7), 9, "crowd-2"));
+    assert_eq!((begins, number, who), (after(7), 9, "crowd-2"));
     assert_eq!(ping.session.get(), 1);
     let gap = Spread::Gap(Duration::from_millis(1));
     let (register, leave) = (Action::Register, Action::Deregister);
@@ -86,10 +96,13 @@ timeline:
             (after(7), 7, "sensors-3", Spread::Together, leave),
         ]
     );
-    assert_eq!(new.timeline["again"].at, after(2));
+    assert_eq!(at(&new.timeline["again"]), after(2));
     let no_answer = &new.timeline["no-answer"];
-    assert_eq!(no_answer.at, after(1));
-    assert_eq!(no_answer.lasts, Some(Duration::from_millis(10)));
+    assert_eq!(at(no_answer), after(1));
+    assert_eq!(
+        no_answer.lasts,
+        Some(Span::fixed(Duration::from_millis(10)))
+    );
     assert!(matches!(no_answer.what, What::Messages(_)));
 
     let grown = added.grown.scenario();
@@ -143,11 +156,93 @@ fn new_steps_can_be_about_what_the_run_has() {
     assert_eq!(problems(&run, early), [expected]);
 }
 
+/// What a run has already comes first at the same moment, whatever the names are.
+#[test]
+fn a_new_step_can_ask_about_one_of_the_same_moment() {
+    let first = "timeline: {z: {at: 1s, who: sensors, do: register}}";
+    let run = example().add(first, NOW).unwrap().grown;
+    let piece = "timeline: {a: {at: 1s, who: {step: z}, do: ping}}";
+    assert!(run.add(piece, NOW).is_ok());
+    // In one piece, the names decide.
+    let both = "timeline:
+  a: {at: 1s, who: {step: z}, do: ping}
+  z: {at: 1s, who: sensors, do: register}";
+    let expected = "2 nobody has begun z by then. Steps at the same moment happen in the order of \
+                    their names";
+    assert_eq!(problems(&example(), both), [expected]);
+}
+
+#[test]
+fn new_steps_can_wait_for_something() {
+    let run = example();
+    let go = "timeline: {go: {at: 1s, who: sensors, do: register, gap: 1s}}";
+    let run = run.add(go, Duration::ZERO).unwrap().grown;
+    let added = run
+        .add(
+            "timeline:
+  a-range: {at: {from: 1s, to: 2s}, who: sensors, do: ping}
+  b-event: {when: {kind: reported, name: Registered, node: sensors}, who: sensors, do: ping}
+  c-after: {after: go, wait: 1ms, who: sensors, do: ping}
+  d-each: {each_after: go, do: ping}
+",
+            NOW,
+        )
+        .unwrap();
+    let starts = added.new.timeline.values();
+    let starts: Vec<_> = starts.map(|step| step.start.from.clone()).collect();
+    let second = Duration::from_secs(1);
+    let go = || "go".parse().unwrap();
+    assert_eq!(
+        starts,
+        [
+            Anchor::At(Span::between(NOW + second, NOW + 2 * second)),
+            // It does not see what came before.
+            Anchor::At(Span::fixed(NOW)),
+            Anchor::After(go()),
+            Anchor::EachAfter(go()),
+        ]
+    );
+    let What::Phones { who, .. } = &added.new.timeline["d-each"].what else {
+        panic!("it is about phones");
+    };
+    assert_eq!(who.of, ["sensors".parse().unwrap()]);
+
+    for (step, expected) in [
+        (
+            "{after: gone, who: sensors, do: ping}",
+            "2 there is no step named gone",
+        ),
+        (
+            "{after: a, who: sensors, do: ping}",
+            "2 a step cannot wait for itself",
+        ),
+        (
+            "{when: {kind: reported, name: Nothing, node: timeline}, who: sensors, do: ping}",
+            "2 no such event can happen between these nodes in this scenario",
+        ),
+        (
+            "{after: go, wait: 30min, who: sensors, do: ping}",
+            "2 this step never happens, because the run stops first",
+        ),
+    ] {
+        assert_eq!(
+            problems(&run, &format!("timeline:\n  a: {step}")),
+            [expected]
+        );
+    }
+    // What it follows is long over, so it begins at once. The other one does so too, and has the
+    // lower name.
+    let piece = "timeline:
+  a: {at: 0s, who: phone-1, do: ping}
+  b: {with: go, who: {step: a}, do: ping}";
+    assert!(run.add(piece, NOW).is_ok());
+}
+
 #[test]
 fn json_is_fine_too() {
     let json = r#"{"timeline": {"go": {"at": "1ms", "who": "phone-1", "do": "deregister"}}}"#;
     let new = example().add(json, NOW).unwrap().new;
-    assert_eq!(new.timeline["go"].at, NOW + Duration::from_millis(1));
+    assert_eq!(at(&new.timeline["go"]), NOW + Duration::from_millis(1));
 }
 
 #[test]
@@ -321,7 +416,7 @@ fn a_taken_name_is_the_only_problem() {
 
 /// A policy starts while one of the run is still there, and the run has that one on its last line.
 #[test]
-fn what_the_run_has_is_only_wrong_because_of_the_piece() {
+fn new_steps_can_change_what_others_of_the_run_change() {
     let policy = |name: &str, at: &str| {
         format!(
             "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}}}}"
@@ -330,10 +425,8 @@ fn what_the_run_has_is_only_wrong_because_of_the_piece() {
     let yaml = EXAMPLE.replace("network:", "network:\n  pcf: {}");
     let open = OpenScenario::parse(&yaml).unwrap();
     let grown = open.add(&policy("b", "5ms"), NOW).unwrap().grown;
-    let found = problems(&grown, &policy("a", "0ms"));
-    assert_eq!(found.len(), 1);
-    assert!(found[0].starts_with("1 "), "{found:?}");
-    // It cannot get such a function either.
+    assert!(grown.add(&policy("a", "0ms"), NOW).is_ok());
+    // But it cannot get such a function.
     assert_eq!(
         problems(&example(), &policy("a", "0ms")),
         ["1 the network of the run has no pcf, and that cannot change"]
@@ -543,4 +636,21 @@ fn the_size_counts_what_phones_are_told() {
     let again = "timeline: {again: {at: 0s, who: {step: go}, do: ping, every: 1s, times: 5}}";
     let more = run.with(again).unwrap().size().phone_steps - run.size().phone_steps;
     assert!((10..=15).contains(&more), "{more}");
+}
+
+/// `serve` answers nobody while it reads a piece, so the time must not grow with the square of its
+/// length. This would take minutes.
+#[test]
+fn many_steps_can_name_each_other() {
+    const STEPS: usize = 20_000;
+    let steps = (1..STEPS).map(|number| {
+        let before = number - 1;
+        format!("  s{number:05}: {{at: 1s, who: {{step: s{before:05}}}, do: ping}}\n")
+    });
+    let steps = "timeline:\n  s00000: {at: 1s, who: sensors, do: register}\n".to_owned()
+        + &steps.collect::<String>();
+    let base = Growth::start(SENSORS_THAT_MOVE).unwrap();
+    let more = base.with(&steps).unwrap().size().phone_steps - base.size().phone_steps;
+    assert_eq!(more, 3 * STEPS as u64);
+    assert!(example().add(&steps, NOW).is_ok());
 }
