@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { load, open, type Part } from "./load.ts";
-import { siteOf } from "./radio.ts";
+import { MOST_SITES, siteOf } from "./radio.ts";
 import type { Run } from "./run.ts";
 
 const parquet = new File([await readFile(new URL("../../example/events.parquet", import.meta.url))], "events.parquet");
@@ -62,6 +62,16 @@ describe("the radio side of a run", () => {
       assert.equal(run.names[run.name[reason] as number], "HearsBetter");
       assert.equal(run.node[reason], phone);
     }
+  });
+
+  test("leaves out the places of more gNBs than a map can show", async () => {
+    const gnbs = (count: number) =>
+      Array.from({ length: count }, (_, at) => [
+        { node: `gnb-${at}`, kind: "started", data: { number: `#${at}`, antenna } },
+        { node: `gnb-${at}`, kind: "sent", peer: "amf", interface: "n2", name: "NgSetupRequest" },
+      ]).flat();
+    assert.equal(radioOf(await written(...gnbs(MOST_SITES))).sites.length, MOST_SITES);
+    assert.equal(radioOf(await written(...gnbs(MOST_SITES + 1))).sites.length, 0);
   });
 
   test("is the same in a part of the run, with its own rows", async () => {
