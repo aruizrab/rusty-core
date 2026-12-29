@@ -8,12 +8,10 @@ use std::time::Duration;
 use rusty_core_types::Supi;
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_saphyr::{Location, Spanned};
+use serde_saphyr::Location;
 
-use super::{
-    File, GroupFile, PhoneFile, Problems, StepFile, Time, order, present, read, read_scenario,
-};
-use crate::{Name, Problem, Scenario};
+use super::{File, GroupFile, PhoneFile, Problems, StepFile, order, present, read, read_scenario};
+use crate::{Name, Problem, Scenario, spanned::Spanned};
 
 /// A piece of a scenario file. All its times count from the moment at which it is added.
 #[derive(Deserialize)]
@@ -168,7 +166,7 @@ impl OpenScenario {
         let mut new = file.clone();
         new.phones = piece.phones.named.clone();
         new.groups = piece.groups.named.clone();
-        new.timeline = piece.timeline.named.clone();
+        let new_steps = piece.timeline.named.len();
         self.file.check_new_names(&piece, &mut problems);
         extend("phone", &mut file.phones, piece.phones, &mut problems);
         extend("group", &mut file.groups, piece.groups, &mut problems);
@@ -179,7 +177,7 @@ impl OpenScenario {
             known_lines,
             ..Problems::default()
         };
-        if new.phones.is_empty() && new.groups.is_empty() && new.timeline.is_empty() {
+        if new.phones.is_empty() && new.groups.is_empty() && new_steps == 0 {
             let message = "there is nothing in this, so nothing would happen".to_owned();
             // As for everything outside of this text, `shift` keeps this place.
             problems.found.push(Problem {
@@ -188,6 +186,11 @@ impl OpenScenario {
                 message,
             });
         }
+        file.find_members();
+        new.timeline = (file.timeline.iter())
+            .filter(|(name, _)| !self.file.timeline.contains_key(*name))
+            .map(|(name, step)| (name.clone(), step.clone()))
+            .collect();
         // Not the order of steps, because nobody knows what state a phone will be in.
         file.check(&mut problems);
         problems.into_result().map_err(shift_all)?;
@@ -241,8 +244,7 @@ impl PieceFile {
     /// Makes its times those of the run.
     fn move_to(&mut self, now: Duration) {
         for step in self.timeline.named.values_mut() {
-            let Time(at) = &mut step.at.value;
-            *at = at.saturating_add(now);
+            step.move_to(now);
         }
     }
 }
@@ -273,11 +275,7 @@ impl File {
                 let value = highest_supi(all)?.plus(1)?;
                 let last = value.plus(copy.count.value - 1)?;
                 self.has_supi(last).then_some(())?;
-                Some(Spanned::new(
-                    value,
-                    copy.count.referenced,
-                    copy.count.defined,
-                ))
+                Some(Spanned::new(value, copy.count.referenced))
             });
             let Some(first_supi) = first_supi else {
                 let message =
