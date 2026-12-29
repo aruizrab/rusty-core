@@ -16,7 +16,8 @@ use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{
-    AnyNode, Between, CellLimits, Event, Limit, LimitEvent, Message, Simulation, Timer,
+    AnyNode, Between, CellLimits, Event, Limit, LimitEvent, Message, NetworkLimits, Simulation,
+    Timer,
 };
 use rusty_core_sim::Sim;
 
@@ -116,10 +117,12 @@ impl Observer<AnyNode> for Radio {
                     self.returned = self.returned.plus(amount);
                     self.under_way.insert(event.id, (since, amount));
                 }
-                LimitEvent::Full { limit } => {
+                // Only links do this.
+                LimitEvent::SentAgain { .. } => {}
+                LimitEvent::Full { limit, .. } => {
                     self.full.push(((event.node, *limit), event.time, None));
                 }
-                LimitEvent::Free { limit } => {
+                LimitEvent::Free { limit, .. } => {
                     let mut last = self.full.iter_mut().rev();
                     let last = last
                         .find(|(other, ..)| *other == (event.node, *limit))
@@ -160,7 +163,11 @@ fn of_scenario(yaml: &str, limits: Option<CellLimits>) -> Simulation {
         let gnbs = simulation.sim.nodes();
         let gnbs = gnbs.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
         let cells: BTreeMap<NodeId, _> = gnbs.map(|(id, _)| (id, limits)).collect();
-        simulation.limit(&cells, FULL_AFTER);
+        let limits = NetworkLimits {
+            cells,
+            ..NetworkLimits::default()
+        };
+        simulation.limit(&limits, FULL_AFTER);
     }
     simulation
 }
