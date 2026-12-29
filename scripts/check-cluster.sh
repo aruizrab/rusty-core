@@ -23,13 +23,14 @@ clean() {
   # The files belong to the user of the image, so only root in a container can delete them.
   docker exec "$cluster-worker" find /shared -mindepth 1 -delete || true
   kind delete cluster --name "$cluster" || true
+  docker rmi "$image" || true
   rm -rf "$work"
 }
 trap clean EXIT
 fail() { echo "error: $1" >&2; exit 1; }
 
-# The cluster gets this image under the name that the file asks for, and so does not download it.
-image=$(sed -nE 's/^ +image: (.*)$/\1/p' "$job")
+# A name of its own, so that the image of a release on this machine stays what it is.
+image=rusty-core-check:$$
 if [[ $# -gt 0 ]]; then docker tag "$1" "$image"; else docker build --tag "$image" .; fi
 parts=$(sed -nE 's/^ +completions: ([0-9]+).*/\1/p' "$job")
 seeds=$(sed -nE 's/^ +- 1-([0-9]+)$/\1/p' "$job")
@@ -49,6 +50,11 @@ END
 [[ -z ${KIND_PATCH:-} ]] || cat "$KIND_PATCH" >>"$work/kind.yaml"
 kind create cluster --name "$cluster" --config "$work/kind.yaml" --wait 120s
 kind load docker-image --name "$cluster" "$image"
+# Only in the cluster it has the name that the file asks for, and so is not downloaded.
+name=$(sed -nE 's/^ +image: (.*)$/\1/p' "$job")
+for worker in "$cluster-worker" "$cluster-worker2"; do
+  docker exec "$worker" ctr --namespace k8s.io images tag "docker.io/library/$image" "$name"
+done
 
 # The volume that a cluster with a file server would have. The usual one of kind cannot be shared.
 kubectl delete storageclass --all

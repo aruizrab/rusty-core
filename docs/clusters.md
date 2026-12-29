@@ -50,9 +50,13 @@ Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)
 ```sh
 kubectl create configmap rusty-core-scenarios --from-file first-dataset.yaml
 kubectl apply -f job.yaml
-kubectl wait --for condition=complete --timeout 1h job/rusty-core-batch
-kubectl logs --selector job-name=rusty-core-batch --tail=-1 | grep 'runs succeeded' # One line for each part.
+kubectl get job rusty-core-batch --watch # Until it is Complete, which means that all runs succeeded, or Failed.
+kubectl logs --selector job-name=rusty-core-batch --tail=-1 | grep 'runs succeeded'
 ```
+
+The last command shows a line for each pod that came to its end, so a part that was tried again has several, and one
+whose pod is gone has none. A script has to look for `Failed` too, because `kubectl wait --for condition=complete` goes
+on waiting then.
 
 Change in the file:
 
