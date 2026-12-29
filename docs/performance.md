@@ -71,8 +71,9 @@ recording adds, and nearly all of the space: 2.9 GB as JSONL and 0.2 GB as Parqu
 only writes JSONL if its scenario [asks for it](datasets.md#events), so by default all files together take 0.7 GB. Of the memory,
 3.6 KiB is there before the run starts.
 
-The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took about a tenth from the
-time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581.
+The table is older than [#927](https://github.com/aruizrab/rusty-core/issues/927), which took 5 to 10% from the
+time of recorded runs: with 100,000 phones on one machine, 518 to 528 µs for each instead of 576 to 581, and on
+the slowest processor of CI, an AMD EPYC 7763, 558 to 564 µs instead of 573 to 604.
 
 A [decrypted copy of N1](datasets.md#encrypted-messages) is off by default and not in these numbers. With
 20,000 phones it adds 0.3 KiB for each phone, for the keys, and less than a tenth to the time.
