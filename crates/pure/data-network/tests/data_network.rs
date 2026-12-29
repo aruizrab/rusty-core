@@ -114,7 +114,11 @@ fn only_the_first_part_of_a_burst_is_answered() {
             packets: 2,
             octets: 200,
         };
-        part.stands_for = Some(Example { amount, before });
+        part.stands_for = Some(Example {
+            amount,
+            before,
+            over_ns: 0,
+        });
         let log = after(UPF, part);
         assert_eq!(log.sent.len(), answers);
         let received = Event::TrafficReceived {

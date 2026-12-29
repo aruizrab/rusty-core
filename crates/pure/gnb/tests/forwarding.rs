@@ -15,7 +15,7 @@ use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{self, NasPdu, Tunnel, TunnelAddress},
     pfcp::Dscp,
-    traffic::{Amount, IpPacket, TunnelDatagram},
+    traffic::{Amount, Example, IpPacket, TunnelDatagram},
     xnap::{self, Forwarding, HandoverRequestAcknowledge},
 };
 use rusty_core_gnb::{Downlink, DropReason, Event, Message, Uplink};
@@ -334,6 +334,24 @@ fn packets_from_the_old_gnb_come_first() {
     assert_eq!(done, [UNKNOWN, refused]);
     assert_eq!(bench.gnb_sends(OTHER_GNB, end(FROM_GNB)), []);
     assert_eq!(bench.run_until(after(60)), []);
+}
+
+/// Its packets came one after the other, and go on together.
+#[test]
+fn a_burst_that_waited_goes_on_at_once() {
+    let mut bench = connected();
+    let identity = accept(&mut bench);
+    let mut many = packet(FROM_GNB, 1);
+    many.stands_for = Some(Example {
+        over_ns: 1000,
+        ..packets(10).into()
+    });
+    assert_eq!(bench.gnb_sends(OTHER_GNB, many), []);
+    let done = bench.phone(PHONE, arrive(identity));
+    let Some(Did::ToPhone(PHONE, Downlink::Data { packet, .. })) = done.last() else {
+        panic!("{done:?}");
+    };
+    assert_eq!(packet.stands_for, Some(packets(10).into()));
 }
 
 #[test]

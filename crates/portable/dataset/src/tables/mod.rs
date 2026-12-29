@@ -122,8 +122,15 @@ pub struct Rows {
     limited: VecDeque<(EventId, Turn)>,
 }
 
-/// Where something waited and for how long, in nanoseconds, and what it is if it is a part.
-type Turn = (Limit, u64, Option<Example>);
+/// What a limit did to something that waited there, or to a part of it.
+#[derive(Clone)]
+struct Turn {
+    limit: Limit,
+    /// How long it waited, in nanoseconds.
+    waited: u64,
+    /// What it is if it is a part.
+    part: Option<Example>,
+}
 
 /// What limits did to a message that arrives.
 #[derive(Default)]
@@ -189,8 +196,13 @@ impl Rows {
         })) = event.kind
             && let Some(cause) = event.cause
         {
+            let turn = Turn {
+                limit: *limit,
+                waited: *nanos,
+                part: *part,
+            };
             let end = self.limited.partition_point(|(other, _)| *other <= cause);
-            self.limited.insert(end, (cause, (*limit, *nanos, *part)));
+            self.limited.insert(end, (cause, turn));
             // They count the parts that are under way.
             self.labels.next(event, &self.steps);
             return Ok(false);
@@ -229,7 +241,7 @@ impl Rows {
                 // What still waited at a limit has no such entry, but parts before it can have some.
                 let part = stands_for(message.with_keys());
                 let mut next = self.next_turns(*request).into_iter();
-                if next.all(|at| self.limited[at].1.2.is_none_or(|next| Some(next) == part)) {
+                if next.all(|at| (self.limited[at].1.part).is_none_or(|next| Some(next) == part)) {
                     self.limited_by(*request);
                 }
                 None
@@ -246,11 +258,12 @@ impl Rows {
         }
         let mut limited = Limited::default();
         for at in next.into_iter().rev() {
-            let (_, (limit, nanos, part)) = self.limited.remove(at)?;
-            limited.part = limited.part.or(part);
+            let (_, turn) = self.limited.remove(at)?;
+            limited.part = limited.part.or(turn.part);
             // The first part of a burst does not wait.
-            if nanos > 0 {
-                limited.waited.insert(format!("{limit:?}"), nanos.into());
+            if turn.waited > 0 {
+                let limit = format!("{:?}", turn.limit);
+                limited.waited.insert(limit, turn.waited.into());
             }
         }
         Some(limited)
@@ -262,7 +275,10 @@ impl Rows {
         let turns = self.limited.range(first..).zip(first..);
         let mut next = Vec::<usize>::new();
         for ((_, turn), at) in turns.take_while(|((other, _), _)| *other == cause) {
-            if next.iter().all(|&other| self.limited[other].1.0 != turn.0) {
+            if next
+                .iter()
+                .all(|&other| self.limited[other].1.limit != turn.limit)
+            {
                 next.push(at);
             }
         }
@@ -285,7 +301,9 @@ impl Rows {
                     | FaultEffect::Duplicated { .. },
                 ..
             }
-            | EventKind::Reported(Event::Limit(LimitEvent::Dropped { .. })) => event.cause?,
+            | EventKind::Reported(Event::Limit(
+                LimitEvent::Dropped { .. } | LimitEvent::SentAgain { .. },
+            )) => event.cause?,
             EventKind::Fault {
                 effect: FaultEffect::LostUnderWay { request, .. },
                 ..
@@ -459,9 +477,7 @@ impl<'a> Row<'a> {
                     Event::Measured(_) => "measured",
                     Event::Step(_) => "step",
                     Event::Limit(limit) => {
-                        if let LimitEvent::Dropped { peer, .. } = limit {
-                            self.peer = Some(node_name(names, *peer));
-                        }
+                        self.peer = limit.peer().map(|peer| node_name(names, peer));
                         "limit"
                     }
                     Event::Gnb(gnb::Event::Full | gnb::Event::Free) => {
@@ -822,6 +838,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
 }
 
 fn limit_content(event: &LimitEvent) -> io::Result<Content> {
+    let mut at_ns = None;
     let (name, limit, amount, rest) = match event {
         LimitEvent::Dropped {
             limit,
@@ -829,8 +846,12 @@ fn limit_content(event: &LimitEvent) -> io::Result<Content> {
             amount,
             rest,
         } => ("Dropped", limit, Some(amount), rest.as_ref()),
-        LimitEvent::Full { limit } => ("Full", limit, None, None),
-        LimitEvent::Free { limit } => ("Free", limit, None, None),
+        LimitEvent::SentAgain { limit, peer: _, at } => {
+            at_ns = Some(at.as_nanos());
+            ("SentAgain", limit, None, None)
+        }
+        LimitEvent::Full { limit, .. } => ("Full", limit, None, None),
+        LimitEvent::Free { limit, .. } => ("Free", limit, None, None),
         LimitEvent::Returned {
             limit,
             peer: _,
@@ -844,6 +865,7 @@ fn limit_content(event: &LimitEvent) -> io::Result<Content> {
             ("limit", json!(limit)),
             ("amount", json!(amount)),
             ("rest", json!(rest)),
+            ("at_ns", json!(at_ns)),
         ])?,
         ..Content::default()
     })

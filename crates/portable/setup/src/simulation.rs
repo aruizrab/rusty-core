@@ -25,7 +25,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, SMF, UDM, UPF},
     home_network_key,
-    limits::{CellLimits, Limits},
+    limits::{Limits, NetworkLimits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
@@ -168,11 +168,11 @@ impl Simulation {
         Ok(simulation)
     }
 
-    /// Limits what the cells of these gNBs carry and how many phones they take, before the run starts. A cell is full when it
-    /// drops something, or when something waits there for longer than `full_after`.
-    pub fn limit(&mut self, cells: &BTreeMap<NodeId, CellLimits>, full_after: Duration) {
-        self.sim.hook_mut().limits = Limits::new(cells, full_after);
-        for (&id, limits) in cells {
+    /// Limits what cells and links carry, and how many phones cells take, before the run starts. A cell or link is full
+    /// when it drops something, or when something waits there for longer than `full_after`.
+    pub fn limit(&mut self, limits: &NetworkLimits, full_after: Duration) {
+        self.sim.hook_mut().limits = Limits::new(limits, full_after);
+        for (&id, limits) in &limits.cells {
             if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
                 gnb.set_most_phones(limits.phones);
             }

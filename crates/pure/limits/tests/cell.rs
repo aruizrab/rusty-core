@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 
-use rusty_core_limits::{Cell, Direction, Passed, Signal, Size};
+use rusty_core_limits::{Arrival, Cell, Direction, Passed, Signal, Size};
 use rusty_core_node::Time;
 
 const BEST: Signal = Signal::best(Direction::Down);
@@ -456,4 +456,32 @@ fn a_saved_cell_goes_on_the_same() {
     let saved = serde_json::to_string(&cell).unwrap();
     let restored: Cell<u32, i32> = serde_json::from_str(&saved).unwrap();
     assert_eq!(restored, cell);
+}
+
+/// A gNB that restarts forgets what waited, but its cell was free before all the same.
+#[test]
+fn an_emptied_cell_remembers_what_was_free() {
+    // Forty packets of 100 octets in ten milliseconds are a third of this cell.
+    let rate = NonZeroU64::new(10_000_000).unwrap();
+    let arrival = Arrival {
+        size: Size::burst(4000, 100),
+        over: Duration::from_millis(10),
+    };
+    let kept = [false, true].map(|is_emptied| {
+        let mut cell = Cell::that_remembers(rate, DATA);
+        cell.push(micros(0), (1, DATA), 100, BEST, "before");
+        rest(&mut cell);
+        if is_emptied {
+            cell.push(micros(500_000), (1, DATA), 1000, BEST, "waits");
+            assert_eq!(cell.remove_all(micros(500_000)).len(), 1);
+        }
+        let mut kept = 0;
+        let to = (1, DATA);
+        cell.push_if_fits(micros(1_000_000), to, arrival, BEST, Some(500), |room| {
+            kept = room.min(4000);
+            Some((kept, "burst"))
+        });
+        kept
+    });
+    assert_eq!(kept, [4000, 4000]);
 }
