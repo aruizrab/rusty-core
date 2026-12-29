@@ -8,5 +8,6 @@ cp -r "/keys/$1/." /etc/swanctl
 trap 'kill $!' TERM INT
 until swanctl --stats >/dev/null 2>&1; do sleep 0.2; done
 swanctl --load-all --noprompt
+grep -q ':01F4 ' /proc/net/udp || { echo "error: strongSwan cannot use port 500, see its log" >&2; exit 1; }
 touch /run/ready
 wait

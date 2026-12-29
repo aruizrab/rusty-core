@@ -6,7 +6,7 @@ x-ipsec: &ipsec
   profiles: [ueransim]
   depends_on: {certificates: {condition: service_completed_successfully}}
   cap_drop: [ALL]
-  cap_add: [NET_ADMIN]
+  cap_add: [NET_ADMIN, NET_BIND_SERVICE] # The second for the port of IKE, 500.
   security_opt: ["no-new-privileges:true"]
   healthcheck: {test: [CMD, test, -e, /run/ready], interval: 1s, retries: 60}
 
