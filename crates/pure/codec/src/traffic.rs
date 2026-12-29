@@ -75,12 +75,28 @@ pub struct Example {
     /// way sends large bursts in parts. So who answers the first packet of a burst answers once.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub before: u64,
+    /// Over how many nanoseconds until it arrives its packets came, because something on the way sends them
+    /// one after the other. Zero if all came together.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub over_ns: u64,
+}
+
+impl Example {
+    /// The same, if all of its packets are sent on together.
+    #[must_use]
+    pub const fn at_once(self) -> Self {
+        Self { over_ns: 0, ..self }
+    }
 }
 
 impl From<Amount> for Example {
     /// A whole burst.
     fn from(amount: Amount) -> Self {
-        Self { amount, before: 0 }
+        Self {
+            amount,
+            before: 0,
+            over_ns: 0,
+        }
     }
 }
 

@@ -171,7 +171,12 @@ impl Hook<Memory> for Slow {
         Some(Released::Arrived(carried))
     }
 
-    fn give_up(&mut self, _: [NodeId; 2]) -> Vec<Carried<Number>> {
+    fn give_up(
+        &mut self,
+        _: Time,
+        _: [NodeId; 2],
+        _: &mut Reports<'_, &'static str>,
+    ) -> Vec<Carried<Number>> {
         self.leaving.drain(..).map(|(_, carried)| carried).collect()
     }
 

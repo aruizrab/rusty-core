@@ -5,7 +5,9 @@ use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
 use rusty_core_dataset::Rows;
 use rusty_core_node::{NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, CellLimits, Event, Message, Simulation, Timer};
+use rusty_core_setup::{
+    AnyNode, CellLimits, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, Timer,
+};
 use serde_json::{Value, json};
 
 /// A row, as far as it matters here.
@@ -62,7 +64,11 @@ fn the_tables_say_what_waited_and_what_was_dropped() {
     };
     let cells = BTreeMap::from([(gnbs.next().unwrap().0, limits)]);
     drop(gnbs);
-    simulation.limit(&cells, Duration::from_millis(100));
+    let limits = NetworkLimits {
+        cells,
+        ..NetworkLimits::default()
+    };
+    simulation.limit(&limits, Duration::from_millis(100));
     let mut watch = Watch {
         rows: Rows::new(Vec::new(), BTreeMap::new()),
         names: simulation.names.clone(),
@@ -137,6 +143,61 @@ fn the_tables_say_what_waited_and_what_was_dropped() {
     assert!(received().filter(peer_is_gnb).all(|row| row.data.is_null()));
 }
 
+#[test]
+fn the_tables_name_both_ends_of_a_link() {
+    let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    let mut simulation = Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap();
+    let link = |rate, queue| LinkLimits {
+        rate: NonZeroU64::new(rate),
+        delay: Duration::from_millis(5),
+        queue: Some(queue),
+    };
+    let limits = NetworkLimits {
+        links: BTreeMap::from([
+            (LinkKind::N2, link(24_000, 1000)),
+            (LinkKind::N3, link(20_000_000, 1_000_000)),
+        ]),
+        ..NetworkLimits::default()
+    };
+    simulation.limit(&limits, Duration::from_millis(100));
+    let mut watch = Watch {
+        rows: Rows::new(Vec::new(), BTreeMap::new()),
+        names: simulation.names.clone(),
+        said: Vec::new(),
+    };
+    let end = Time::from_nanos(20_000_000_000);
+    simulation.sim.run_until(end, &mut watch);
+
+    let rows: BTreeMap<u64, &Said> = watch.said.iter().map(|row| (row.id, row)).collect();
+    let limit = |name| {
+        let rows = watch.said.iter().filter(|row| row.kind == "limit");
+        rows.filter(move |row| row.name.as_deref() == Some(name))
+    };
+    let again = limit("SentAgain").next().unwrap();
+    let sent = rows[&again.cause.unwrap()];
+    assert_eq!((&again.node, &again.peer), (&sent.node, &sent.peer));
+    let at = again.time_ns + 1_000_000_000;
+    assert_eq!(again.data, json!({"limit": "N2", "at_ns": at}));
+    // It arrives after that, and says how long it waited. Its name is still known.
+    let received = || watch.said.iter().filter(|row| row.kind == "received");
+    let arrived = received().find(|row| row.cause == Some(again.id)).unwrap();
+    assert!(arrived.time_ns > at);
+    assert!(arrived.data["waited"]["N2"].as_u64().unwrap() >= 1_000_000_000);
+    assert_eq!(arrived.name, sent.name);
+
+    for name in ["Full", "Free"] {
+        let row = limit(name).find(|row| row.data == json!({"limit": "N2"}));
+        let row = row.unwrap();
+        assert!(row.peer.is_some() && row.cause.is_none());
+    }
+
+    // A part of a burst says over what time its packets came.
+    let is_part = |row: &&Said| !row.data["stands_for"]["before"].is_null();
+    let part = received().find(is_part).unwrap();
+    let over = part.data["stands_for"]["over_ns"].as_u64().unwrap();
+    assert!((1..=10_000_000).contains(&over), "{over}");
+}
+
 /// What was on its way when a gNB restarted arrives as without that, and what still waited is lost.
 #[test]
 fn parts_on_their_way_say_the_same_after_a_restart() {
@@ -155,7 +216,11 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
         };
         let cells = BTreeMap::from([(gnbs.next().unwrap().0, limits)]);
         drop(gnbs);
-        simulation.limit(&cells, Duration::from_millis(100));
+        let limits = NetworkLimits {
+            cells,
+            ..NetworkLimits::default()
+        };
+        simulation.limit(&limits, Duration::from_millis(100));
         let mut watch = Watch {
             rows: Rows::new(Vec::new(), BTreeMap::new()),
             names: simulation.names.clone(),
@@ -190,8 +255,11 @@ fn every_part_has_the_label_of_the_fault_behind_it() {
         queue: None,
         phones: None,
     };
-    let cells = gnbs.map(|(id, _)| (id, limits)).collect();
-    simulation.limit(&cells, Duration::from_millis(100));
+    let limits = NetworkLimits {
+        cells: gnbs.map(|(id, _)| (id, limits)).collect(),
+        ..NetworkLimits::default()
+    };
+    simulation.limit(&limits, Duration::from_millis(100));
     let mut watch = Watch {
         rows: Rows::new(simulation.steps.clone(), BTreeMap::new()),
         names: simulation.names.clone(),
