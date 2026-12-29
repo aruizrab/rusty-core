@@ -122,7 +122,7 @@ impl Network {
                     let sessions = gnb.data_sessions(self.node("phone-1")).count();
                     assert!(is_registered || sessions == 0);
                 }
-                AnyNode::Nssf(_) | AnyNode::Pcf(_) | AnyNode::DataNetwork(_) => {}
+                AnyNode::Nssf(_) | AnyNode::Pcf(_) | AnyNode::Eir(_) | AnyNode::DataNetwork(_) => {}
             }
         }
         [of_phone, of_smf, of_upf]
@@ -197,9 +197,10 @@ fn a_phone_that_comes_and_goes_leaves_nothing_behind() {
     let expected = network.simulation.expected();
     assert_eq!(expected.registered, [].into());
     assert_eq!(expected.sessions, [].into());
-    // The first round is different, because nobody has registered before.
+    // The first two rounds are different: nobody has registered before, and the core remembers
+    // the requests of a minute.
     for states in &mut states {
-        states.remove(0);
+        states.drain(..2);
         states.dedup();
         assert_eq!(states.len(), 1);
     }

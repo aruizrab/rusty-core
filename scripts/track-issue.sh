@@ -3,9 +3,12 @@
 #   track-issue.sh normalize <issue> [label-just-added]
 #   track-issue.sh set <issue> <status-label>
 #   track-issue.sh clear <issue>
+# After normalize and set it has the labels checked: GitHub starts no workflow
+# for what a workflow changed.
 set -euo pipefail
 
 : "${GH_REPO:?set GH_REPO to owner/name}"
+here=$(dirname "$0")
 action=$1
 issue=$2
 label=${3:-}
@@ -42,3 +45,7 @@ case $action in
   clear) keep_only "" ;;
   *) echo "unknown action: $action" >&2; exit 2 ;;
 esac
+
+# A failed check must not keep the other issues of a pull request from moving.
+[[ $action == clear ]] || "$here/check-issue-labels.sh" "$issue" ||
+  echo "::warning::could not check the labels of issue $issue"

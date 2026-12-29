@@ -3,13 +3,13 @@
 //! Everything here is fallible in both directions, because the two sides do not
 //! check the same things.
 
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use alloc::{collections::BTreeSet, string::String, string::ToString, vec::Vec};
 use core::num::NonZeroU8;
 
 use oxirush_nas::{identity as wire_id, nas_5gs as wire};
 use rusty_core_types::{
-    AmfId, ConcealedMsin, Dnn, Guami, Guti, Mcc, Mnc, Msin, PduSessionId, Plmn, ProtectionScheme,
-    RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
+    AmfId, ConcealedMsin, Dnn, Guami, Guti, Imeisv, Mcc, Mnc, Msin, PduSessionId, Plmn,
+    ProtectionScheme, RoutingIndicator, STmsi, SchemeOutput, Sd, Snssai, Suci, Tac, Tai, Tmsi,
 };
 
 use super::{
@@ -131,8 +131,40 @@ pub(super) fn identity_to_wire(
         MobileIdentity::Suci(suci) => suci_to_wire(suci)
             .and_then(|suci| wire::MobileIdentity::from_suci(&wire_id::Suci::Imsi(suci)).ok()),
         MobileIdentity::Guti(guti) => guti_to_wire(*guti).map(wire::MobileIdentity::from_guti),
+        // Only an Identity Response can say who the device is, see `response_to_wire`.
+        MobileIdentity::Imei(_) | MobileIdentity::Imeisv(_) => None,
     };
     wire.ok_or(EncodeError::Invalid("identity"))
+}
+
+/// Reads the identity in an Identity Response, which can also be that of the device.
+pub(super) fn response_from_wire(
+    identity: &wire::MobileIdentity,
+) -> Result<Option<MobileIdentity>, DecodeError> {
+    use wire_id::MobileIdentityType5gs as Type;
+    let device = match identity.identity_type() {
+        Some(Type::Imei) => (identity.as_imei())
+            // The fifteenth digit is spare (TS 23.003 §6.2.1).
+            .and_then(|imei| imei.as_str().get(..14)?.parse().ok())
+            .map(MobileIdentity::Imei),
+        Some(Type::Imeisv) => (identity.as_imeisv())
+            .and_then(|imeisv| Imeisv::from_digits(imeisv.as_str()).ok())
+            .map(MobileIdentity::Imeisv),
+        _ => return identity_from_wire(identity),
+    };
+    device.map(Some).ok_or(DecodeError::InvalidMandatory)
+}
+
+/// Writes what [`response_from_wire`] reads.
+pub(super) fn response_to_wire(
+    identity: &MobileIdentity,
+) -> Result<wire::MobileIdentity, EncodeError> {
+    let device = match identity {
+        MobileIdentity::Imei(imei) => wire::MobileIdentity::from_imei_tac_snr(&imei.to_string()),
+        MobileIdentity::Imeisv(imeisv) => wire::MobileIdentity::from_imeisv(&imeisv.digits()),
+        MobileIdentity::Suci(_) | MobileIdentity::Guti(_) => return identity_to_wire(identity),
+    };
+    device.map_err(|_| EncodeError::Invalid("identity"))
 }
 
 /// Reads a 5G-S-TMSI, which has to be one where the clause names no other identity.

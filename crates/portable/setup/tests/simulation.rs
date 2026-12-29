@@ -161,6 +161,7 @@ fn a_gnb_of_another_network_is_refused_and_stays_down() {
         ausf: node(&original, "ausf"),
         udm: node(&original, "udm"),
         nssf: None,
+        eir: None,
         pcf: None,
         smfs: [].into(),
     });
@@ -769,6 +770,10 @@ fn a_ping_goes_through_the_core_and_back() {
         Event::Step(StepEvent::Began {
             step,
             members: Some(1),
+            follows: None,
+            event: None,
+            wait_ns: None,
+            for_ns: None,
         }),
         Event::DataNetwork(data_network::Event::PingAnswered { from }),
         Event::Phone(ue::Event::PingAnswered {

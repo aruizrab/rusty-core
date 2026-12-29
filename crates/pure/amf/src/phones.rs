@@ -13,16 +13,18 @@ use rusty_core_codec::{
     ngap::{self, AmfUeNgapId, Cause, CauseRadioNetwork, ChainingCount, NasPdu, RanUeNgapId},
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
-        nausf::{AuthCtxId, Authentication},
+        nausf::{self, AuthCtxId, Authentication},
+        neir, nnssf, nudm,
     },
     session::Ambr,
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
+use rusty_core_types::{Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    Message,
     configuration::{Entitlement, SliceChange},
     handover::Handover,
     path_switch::PathSwitch,
@@ -60,7 +62,7 @@ struct Phone {
     /// Whether the gNB got what it needs to serve the phone.
     has_context: bool,
     /// The question to another function that this phone waits for.
-    question: Option<RequestId>,
+    question: Option<Box<Question>>,
     /// What ends the current step if nothing else does.
     deadline: Option<Deadline>,
     /// Who it is, once it proved that.
@@ -224,6 +226,37 @@ impl Numbers {
     }
 }
 
+/// A question to another function.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Question {
+    /// Comes back in the answer.
+    pub id: RequestId,
+    pub to: NodeId,
+    /// The whole question, to repeat it.
+    pub asked: Asked,
+}
+
+/// What the AMF asks about a phone that registers. A whole [`Message`] can be more, and copying
+/// that takes much more code, which a browser has to download.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Asked {
+    Nausf(nausf::Message),
+    Neir(neir::Message),
+    Nnssf(nnssf::Message),
+    Nudm(nudm::Message),
+}
+
+impl From<Asked> for Message {
+    fn from(asked: Asked) -> Self {
+        match asked {
+            Asked::Nausf(message) => Self::Nausf(message),
+            Asked::Neir(message) => Self::Neir(message),
+            Asked::Nnssf(message) => Self::Nnssf(message),
+            Asked::Nudm(message) => Self::Nudm(message),
+        }
+    }
+}
+
 /// How far a phone got with its registration (TS 23.502 §4.2.2.2.2), and what is
 /// needed to go on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +286,19 @@ pub(crate) enum Step {
         new: Security,
         /// That the authentication succeeded, if it was with EAP.
         eap: Option<eap::Packet>,
+    },
+    /// The phone was asked which device it uses.
+    DeviceIdentity {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
+    /// The equipment identity register was asked about that device.
+    EquipmentCheck {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+        pei: Imeisv,
     },
     /// The UDM was told that this AMF serves the phone.
     UdmRegistration {
@@ -300,6 +346,8 @@ impl Step {
             | Self::Answer { request, .. }
             | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
+            | Self::DeviceIdentity { request, .. }
+            | Self::EquipmentCheck { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
@@ -326,6 +374,8 @@ impl Step {
             | Self::Answer { request, .. }
             | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
+            | Self::DeviceIdentity { request, .. }
+            | Self::EquipmentCheck { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
@@ -742,7 +792,7 @@ impl Phones {
     pub(crate) fn drop_question(&mut self, id: AmfUeNgapId) {
         let phone = self.by_id.get_mut(&id);
         if let Some(question) = phone.and_then(|phone| phone.question.take()) {
-            self.by_question.remove(&question);
+            self.by_question.remove(&question.id);
         }
     }
 
@@ -1224,17 +1274,19 @@ impl Phones {
         self.by_supi.get(&supi).copied()
     }
 
-    /// A number for a question to another function about this phone. It replaces the
-    /// last one.
-    pub(crate) fn ask(&mut self, id: AmfUeNgapId) -> RequestId {
-        let question = self.new_question();
+    /// The phone waits for the answer to this question, and no longer for that to the last one.
+    pub(crate) fn ask(&mut self, id: AmfUeNgapId, question: Question) {
         if let Some(phone) = self.by_id.get_mut(&id) {
-            if let Some(old) = phone.question.replace(question) {
-                self.by_question.remove(&old);
+            self.by_question.insert(question.id, id);
+            if let Some(old) = phone.question.replace(Box::new(question)) {
+                self.by_question.remove(&old.id);
             }
-            self.by_question.insert(question, id);
         }
-        question
+    }
+
+    /// The question whose answer this phone waits for.
+    pub(crate) fn question(&self, id: AmfUeNgapId) -> Option<&Question> {
+        self.by_id.get(&id)?.question.as_deref()
     }
 
     /// The phone that waits for this answer. Each question has one answer.
@@ -1305,23 +1357,34 @@ impl Phones {
     /// Records who a phone is. Returns the connection that the same phone had before.
     ///
     /// Keys that it had elsewhere are of no use any more. Its temporary numbers stay
-    /// until it confirms a new one.
+    /// until it confirms a new one. Its slices stay too, because it does not ask for those that
+    /// it was refused.
     pub(crate) fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
         if self.by_id.get(&id)?.supi == Some(supi) {
             return None;
         }
         let old = self.by_supi.insert(supi, id);
         let mut numbers = Numbers::default();
+        let (mut profile, mut entitlement) = (None, None);
         if let Some(absent) = self.absent.remove(&supi) {
             numbers = absent.numbers;
+            (profile, entitlement) = (absent.profile, absent.entitlement);
         }
         if let Some(phone) = old.and_then(|old| self.by_id.get_mut(&old)) {
+            phone.remember();
             numbers = core::mem::take(&mut phone.numbers);
             phone.security = None;
+            (profile, entitlement) = (phone.profile.take(), phone.entitlement.take());
+            if let (Some(entitlement), Some(_)) = (&mut entitlement, &phone.slice_change) {
+                entitlement.is_in_doubt = true;
+            }
         }
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
         phone.numbers = numbers;
+        // Without an NSSF, nobody would take the old slices out again when the phone is accepted.
+        phone.profile = profile.filter(|_| entitlement.is_some());
+        phone.entitlement = entitlement;
         old
     }
 
@@ -1572,6 +1635,8 @@ impl Phones {
 mod tests {
     use std::format;
 
+    use rusty_core_codec::sbi;
+
     use super::*;
 
     fn connect(phones: &mut Phones) -> AmfUeNgapId {
@@ -1622,7 +1687,18 @@ mod tests {
         let id = connect(&mut phones);
         phones.authenticated(id, supi(1));
         phones.assign_tmsi(id, || 7);
-        let question = phones.ask(id);
+        let question = phones.new_question();
+        phones.ask(
+            id,
+            Question {
+                id: question,
+                to: NodeId::new(2, 0),
+                asked: Asked::Nudm(nudm::Message::GetAccessData(sbi::Request {
+                    id: question,
+                    operation: nudm::GetAccessData { supi: supi(1) },
+                })),
+            },
+        );
 
         assert!(phones.disconnect(id));
 

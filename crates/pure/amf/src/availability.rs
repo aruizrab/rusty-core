@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Amf, Event, Message, Timer,
-    phones::{Request, Step},
+    phones::{Asked, Request, Step},
     waiting::LAST_EXPIRY,
 };
 
@@ -332,12 +332,9 @@ impl Amf {
             is_known: self.availability.is_known(connection.tracking_area.tac),
         };
         self.enter(id, step, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        let question = nnssf::Message::SelectSlices(question);
-        ctx.send(nssf, Message::Nnssf(question));
+        let question =
+            |id| Asked::Nnssf(nnssf::Message::SelectSlices(sbi::Request { id, operation }));
+        self.ask(id, nssf, question, ctx);
     }
 
     /// Accepts the phone with the slices that the NSSF chose for it.

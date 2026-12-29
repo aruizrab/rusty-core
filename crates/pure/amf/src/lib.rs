@@ -19,6 +19,11 @@
 //!  │── Registration Complete ─>│                            │
 //! ```
 //!
+//! If there is an equipment identity register ([`Config::eir`]), the AMF asks the phone for the
+//! IMEISV of its device after the security mode control, and asks the register before it tells
+//! the UDM (TS 23.502 §4.2.2.2.2, steps 11 and 12). It refuses a device that is not permitted
+//! with cause #6, and lets the phone in if the register does not answer, also after it was asked again.
+//!
 //! If there is an NSSF ([`Config::nssf`]), the AMF asks it which of these slices the phone gets,
 //! before it accepts the phone (TS 29.531 §5.2.2.2.2). It tells the NSSF which slices its gNBs
 //! support, and hears from it when one goes away or comes back (§5.3). It does not ask again
@@ -147,7 +152,8 @@
 //!
 //! The AMF sends a message again if the phone does not answer, and gives up after a
 //! while. Until a phone confirms its new temporary identity, it is also known by the old
-//! one (TS 24.501 §5.5.1.2.8).
+//! one (TS 24.501 §5.5.1.2.8). It also asks the AUSF, the UDM, the NSSF and the register again
+//! if a question about a phone gets no answer (TS 29.500 §5.2.8).
 //!
 //! If a phone says that the sequence number of its challenge does not fit, the UDM
 //! corrects the number and the phone gets a new challenge (TS 33.501 §6.1.3.3.2).
@@ -204,6 +210,9 @@
 //!   give them the cause and the location of the phone (issue #381).
 //! - If another AMF could serve a phone better, the AMF only reports it. It cannot pass the phone
 //!   on (TS 23.502 §4.2.2.2.3, issue #487).
+//! - It checks the device only when a phone registers from the start, not when it updates its
+//!   registration or asks for a service. It does not tell the UDM, the SMF or a PCF which
+//!   device a phone uses (TS 23.502 §4.2.2.2.2).
 //! - When a phone updates its registration, the AMF does not bring back the user planes that
 //!   the phone wants with it. The phone has to ask for a service. Nor does it ask the UDM for
 //!   other slices than the phone got at first. Both are issue #401.
@@ -235,6 +244,7 @@ mod authentication;
 mod availability;
 mod configuration;
 mod deregistration;
+mod equipment;
 mod handover;
 mod interface;
 mod n2;
@@ -303,6 +313,9 @@ pub struct Config {
     /// The NSSF to ask which slices a phone gets. If this is absent, the AMF decides it by
     /// itself.
     pub nssf: Option<NodeId>,
+    /// The equipment identity register to ask about the device of each phone that registers.
+    /// Without one, the AMF does not ask which device a phone uses.
+    pub eir: Option<NodeId>,
     /// The PCF to ask what phones may do. If this is absent, the subscription decides it.
     pub pcf: Option<NodeId>,
     /// The SMF for each slice. In a slice without one, no phone gets a data session.
@@ -463,10 +476,17 @@ impl Node for Amf {
                 Message::Nnssf(message) if Some(from) == self.config.nssf => {
                     self.receive_nnssf(from, message, ctx);
                 }
+                Message::Neir(message) if Some(from) == self.config.eir => {
+                    self.receive_neir(message, ctx);
+                }
                 Message::Npcf(message) if Some(from) == self.config.pcf => {
                     self.receive_npcf(from, message, ctx);
                 }
-                Message::Nausf(_) | Message::Nudm(_) | Message::Nnssf(_) | Message::Npcf(_) => {
+                Message::Nausf(_)
+                | Message::Nudm(_)
+                | Message::Nnssf(_)
+                | Message::Npcf(_)
+                | Message::Neir(_) => {
                     ctx.emit(|| Event::Ignored);
                 }
             },

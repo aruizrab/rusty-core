@@ -327,6 +327,123 @@
         }
       ]
     },
+    "Event": {
+      "additionalProperties": false,
+      "description": "An event, as a row of the event tables shows it. What is absent can be anything.",
+      "properties": {
+        "interface": {
+          "$ref": "#/$defs/EventInterface",
+          "description": "Where the message is."
+        },
+        "kind": {
+          "$ref": "#/$defs/SeenKind",
+          "description": "What happens."
+        },
+        "name": {
+          "description": "What the message or report is called, such as `HandoverRequest` or `Registered`.",
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/$defs/Name",
+          "description": "The node that it happens to, or a group of phones for any of them."
+        },
+        "nth": {
+          "default": 1,
+          "description": "How often it has to happen before the step begins. Once if absent.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "peer": {
+          "$ref": "#/$defs/Name",
+          "description": "The other node of a message, or a group."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "EventInterface": {
+      "description": "Where a message is, as the event tables call it.",
+      "oneOf": [
+        {
+          "const": "n1",
+          "description": "Between a phone and its gNB, for the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "radio",
+          "description": "Between a phone and its gNB, everything else.",
+          "type": "string"
+        },
+        {
+          "const": "n2",
+          "description": "Between a gNB and the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "n3",
+          "description": "Between a gNB and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n4",
+          "description": "Between the SMF and a UPF.",
+          "type": "string"
+        },
+        {
+          "const": "n6",
+          "description": "Between a UPF and a data network.",
+          "type": "string"
+        },
+        {
+          "const": "xn",
+          "description": "Between two gNBs.",
+          "type": "string"
+        },
+        {
+          "const": "namf",
+          "description": "With the service of the AMF.",
+          "type": "string"
+        },
+        {
+          "const": "nausf",
+          "description": "With the service of the AUSF.",
+          "type": "string"
+        },
+        {
+          "const": "neir",
+          "description": "With the service of the equipment identity register.",
+          "type": "string"
+        },
+        {
+          "const": "nnssf",
+          "description": "With the service of the NSSF.",
+          "type": "string"
+        },
+        {
+          "const": "npcf",
+          "description": "With the service of the PCF.",
+          "type": "string"
+        },
+        {
+          "const": "nsmf",
+          "description": "With the service of the SMF.",
+          "type": "string"
+        },
+        {
+          "const": "nudm",
+          "description": "With the service of the UDM.",
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "From the timeline to whoever has to do something.",
+          "type": "string"
+        }
+      ]
+    },
     "FaultInterface": {
       "description": "Where a fault strikes messages.",
       "oneOf": [
@@ -898,6 +1015,26 @@
       },
       "type": "object"
     },
+    "SeenKind": {
+      "description": "The kinds of events for which a step can wait.",
+      "oneOf": [
+        {
+          "const": "sent",
+          "description": "The node sends a message.",
+          "type": "string"
+        },
+        {
+          "const": "received",
+          "description": "A message arrives at the node.",
+          "type": "string"
+        },
+        {
+          "const": "reported",
+          "description": "The node says that its state changed, or that something went wrong.",
+          "type": "string"
+        }
+      ]
+    },
     "Server": {
       "additionalProperties": false,
       "description": "A server in the data network, besides `internet`. Which UPFs reach it is up to them.",
@@ -966,8 +1103,8 @@
           "description": "The share of all who have done the step after this stage, such as \"10%\". More than after\nthe one before."
         },
         "wait": {
-          "$ref": "#/$defs/Time",
-          "description": "How long after the stage before it begins. The first one has none."
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "How long after the stage before it begins, which can be a range. The first one has none."
         }
       },
       "type": "object"
@@ -976,9 +1113,13 @@
       "additionalProperties": false,
       "description": "Something that happens.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Name",
+          "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
+        },
         "at": {
-          "$ref": "#/$defs/Time",
-          "description": "Virtual time since the start of the run, such as \"250ms\"."
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "It begins at this time since the start of the run, such as \"250ms\", or at a random one in a\nrange."
         },
         "by": {
           "$ref": "#/$defs/Time",
@@ -1007,6 +1148,10 @@
           "$ref": "#/$defs/Rate",
           "description": "The most that a data session may receive after `change_policy`. As before if absent."
         },
+        "each_after": {
+          "$ref": "#/$defs/Name",
+          "description": "Everybody who did this other step does this one too, each when their own part of that is\nover."
+        },
         "every": {
           "$ref": "#/$defs/Time",
           "description": "The whole step repeats, with this time from the beginning of one round to that of the\nnext."
@@ -1020,12 +1165,17 @@
           "description": "The number that says how `change_policy` lets traffic be treated (5QI). As before if\nabsent."
         },
         "for": {
-          "$ref": "#/$defs/Time",
-          "description": "After how long it is undone: messages are safe again, a slice comes back, or a policy\nends. Until the end of the run if absent."
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "After how long it is undone: messages are safe again, a slice comes back, or a policy\nends. It can be a range. Until the end of the run if absent."
         },
         "gap": {
           "$ref": "#/$defs/Time",
           "description": "They do it one after the other, in the order of their numbers, with this time in between."
+        },
+        "optional": {
+          "default": false,
+          "description": "Whether it is fine if it never begins, because what it waits for does not happen.",
+          "type": "boolean"
         },
         "over": {
           "$ref": "#/$defs/Time",
@@ -1090,14 +1240,28 @@
           "$ref": "#/$defs/Rate",
           "description": "The most that a data session may send after `change_policy`. As before if absent."
         },
+        "wait": {
+          "$ref": "#/$defs/TimeOrRange",
+          "description": "It begins this much later than the other keys say, or a random time in a range."
+        },
+        "when": {
+          "$ref": "#/$defs/Event",
+          "description": "It begins when this happens. It looks from the start of the run, or from when `at`, `after`\nor `with` says."
+        },
         "who": {
           "$ref": "#/$defs/Who",
-          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link."
+          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. Only\nwith `each_after`, it can be absent: then it is for all who did that step."
+        },
+        "with": {
+          "$ref": "#/$defs/Name",
+          "description": "It begins when this other step begins."
+        },
+        "within": {
+          "$ref": "#/$defs/Time",
+          "description": "How long it waits for what `when` says. Until the end of the run if absent."
         }
       },
       "required": [
-        "at",
-        "who",
         "do"
       ],
       "type": "object"
@@ -1159,6 +1323,38 @@
       "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
       "pattern": "^[0-9]+(ns|us|ms|s|min|h)$",
       "type": "string"
+    },
+    "TimeOrRange": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time",
+          "description": "Always the same."
+        },
+        {
+          "$ref": "#/$defs/TimeRange",
+          "description": "Drawn once for the step."
+        }
+      ],
+      "description": "A time, or a range from which the seed draws one, such as `{from: 1min, to: 5min}`."
+    },
+    "TimeRange": {
+      "additionalProperties": false,
+      "description": "Two times, of which the first is shorter.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Time",
+          "description": "The shortest time."
+        },
+        "to": {
+          "$ref": "#/$defs/Time",
+          "description": "What is drawn is shorter than this."
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
     },
     "Timing": {
       "description": "How regular the bursts of a phone are.",
