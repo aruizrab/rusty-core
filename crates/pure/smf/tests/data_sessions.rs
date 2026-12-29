@@ -1944,20 +1944,31 @@ fn the_amf_has_a_session_released() {
     core.lose_slice(context);
     let (answer, sent) = core.updated();
     assert_eq!(sent, []);
-    let answer = answer.unwrap();
+    let first = answer.unwrap();
     let command = ReleaseCommand {
         cause: SmCause::RegularDeactivation,
         back_off: None,
     };
-    assert_eq!(read(answer.nas.as_ref()), (None, command.into()));
-    release_command(answer.gnb.as_ref());
+    let command = (None, command.into());
+    assert_eq!(read(first.nas.as_ref()), command);
+    release_command(first.gnb.as_ref());
     assert_eq!(core.network.sessions_of_upf(), []);
 
-    // Again, which changes nothing.
-    let ignored = (Ok(Updated::default()), vec![]);
+    // The phone was registering, so the AMF could not pass that on, and asks again.
     core.lose_slice(context);
-    assert_eq!(core.updated(), ignored);
-    assert_eq!(core.gnb_says(context, gnb_released()), ignored);
+    let (answer, sent) = core.updated();
+    assert_eq!(sent, []);
+    let again = answer.unwrap();
+    assert_eq!(read(again.nas.as_ref()), command);
+    assert_eq!(again.gnb, first.gnb);
+
+    // The gNB is done, and only the phone is not.
+    let nothing = (Ok(Updated::default()), vec![]);
+    assert_eq!(core.gnb_says(context, gnb_released()), nothing);
+    core.lose_slice(context);
+    let again = core.updated().0.unwrap();
+    assert_eq!(read(again.nas.as_ref()), command);
+    assert_eq!(again.gnb, None);
     let (_, sent) = core.phone_says(context, None, ReleaseComplete { cause: None });
     assert_ended(&sent, context, true);
     assert_eq!(core.reported(), [released(1)]);
