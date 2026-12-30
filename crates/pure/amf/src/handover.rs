@@ -786,7 +786,8 @@ impl Amf {
     }
 
     /// A phone starts something else, so it does not move. What waited for the end of the handover
-    /// is sent before.
+    /// is sent before. Only its slices and new keys follow after the answer to the phone, which can
+    /// have them already.
     pub(crate) fn stop_moving(&mut self, id: AmfUeNgapId, ctx: &mut Ctx<'_, Self>) {
         if self.phones.handover(id).is_some() {
             self.stop_handover(id, NOT_NOW, ctx);
@@ -794,6 +795,7 @@ impl Amf {
             let held = self.phones.take_held(id);
             self.deliver_now(id, held, ctx);
             self.release_lost_sessions(id, ctx);
+            self.update_limit(id, ctx);
         }
     }
 }

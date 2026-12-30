@@ -12,6 +12,7 @@ publish.workspace = true
 aes = { version = "0.9.4", default-features = false, features = ["zeroize"] }
 cmac = { version = "0.8.0", default-features = false, features = ["zeroize"] }
 ctr = { version = "0.10.1", default-features = false, features = ["zeroize"] }
+curve25519-dalek = { version = "5.1.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
 hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh"] }
 serde.workspace = true

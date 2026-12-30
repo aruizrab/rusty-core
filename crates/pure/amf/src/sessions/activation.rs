@@ -169,6 +169,8 @@ impl Amf {
             let accept = self.service_accept(id, supi, wish);
             self.send(id, accept, ctx);
             ctx.emit(|| Event::ServiceAccepted(id));
+            // They can have waited for the end of a handover, which the request ended.
+            self.update_slices(id, ctx);
         }
         self.renew_keys_if_needed(id, ctx);
     }
