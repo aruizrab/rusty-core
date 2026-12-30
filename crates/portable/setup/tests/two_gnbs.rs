@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use rusty_core_gnb::{self as gnb, Command, Gnb};
+use rusty_core_gnb::{self as gnb, Command, Gnb, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, UPF};
@@ -14,12 +14,17 @@ use rusty_core_ue::{self as ue, Phone};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 
-/// Which events of gNBs there were, by their names.
+/// Which events of gNBs there were, by their names, and which phones lost their connection.
 #[derive(Default)]
-struct Seen(BTreeSet<String>);
+struct Seen(BTreeSet<String>, BTreeSet<NodeId>);
 
 impl Observer<AnyNode> for Seen {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Sent { message, .. } = &event.kind
+            && format!("{message:?}").starts_with("Listen(")
+        {
+            self.1.insert(event.node);
+        }
         if let EventKind::Reported(Event::Gnb(event)) = event.kind {
             let text = format!("{event:?}");
             let name = text.split([' ', '(']).next().expect("a name");
@@ -350,4 +355,78 @@ fn all_agree_after_phones_vanished() {
         }
     }
     assert!(found.0.contains("PhoneReleased"));
+}
+
+/// A phone goes to a gNB that has just become its second one. What it said there first is still on its way
+/// then, and must not end anything (#1000).
+#[test]
+fn a_phone_can_be_handed_over_to_a_slow_second_gnb() {
+    let slow = "    limits: {cell: {delay: 200ms}}\n    position: {x: 500, y: 0}\n";
+    let yaml = EXAMPLE.replace("    position: {x: 500, y: 0}\n", slow);
+    assert_ne!(yaml, EXAMPLE);
+    let mut simulation = simulation(&yaml);
+    let mut found = Seen::default();
+    wait(&mut simulation, 8000, &mut found);
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, other)| **other == *name).expect("a gNB").0
+    };
+    let (west, middle) = (node("west"), node("middle"));
+    let all = phones(&simulation);
+    let at_west = all.iter().filter(|(_, phone)| phone.gnb() == west);
+    let at_west: Vec<_> = at_west.map(|(id, _)| *id).collect();
+    assert!(at_west.len() > 3);
+    for &phone in &at_west {
+        let command = Command::AddSecond {
+            phone,
+            gnb: middle,
+            sessions: vec![],
+        };
+        let sim = &mut simulation.sim;
+        sim.send(
+            west,
+            west,
+            gnb::Message::Command(command).into(),
+            &mut found,
+        );
+    }
+    wait(&mut simulation, 50, &mut found);
+    // The first gNB knows that they use it, but what they said there has not arrived.
+    let nodes = gnbs(&simulation);
+    let (_, first) = nodes.iter().find(|(id, _)| *id == west).expect("a gNB");
+    let all = phones(&simulation);
+    let mut both = at_west;
+    both.retain(|&id| {
+        let (_, phone) = all.iter().find(|(node, _)| *node == id).expect("a phone");
+        first.second_of(id).is_some() && phone.second_gnb().is_none()
+    });
+    assert!(both.len() > 3);
+    for &phone in &both {
+        let better = Message::Uplink(Uplink::HearsBetter(middle));
+        simulation.sim.send(phone, west, better, &mut found);
+    }
+    wait(&mut simulation, 100, &mut found);
+    for (id, phone) in phones(&simulation) {
+        assert!(phone.gnb() == middle || !both.contains(&id));
+    }
+    // Both messages have arrived then, one after the other.
+    let mut found = Seen::default();
+    wait(&mut simulation, 600, &mut found);
+    let nodes = gnbs(&simulation);
+    let (_, middle) = nodes.iter().find(|(id, _)| *id == middle).expect("a gNB");
+    for phone in both {
+        assert!(middle.data_sessions(phone).next().is_some(), "{phone:?}");
+        assert!(!found.1.contains(&phone), "{phone:?} is not connected");
+    }
+}
+
+/// Messages of a phone to its two gNBs overtake each other.
+#[test]
+fn all_agree_with_a_slow_cell() {
+    let slow = "    limits: {cell: {delay: 80ms}}\n    position: {x: 500, y: 0}\n";
+    let yaml = EXAMPLE.replace("    position: {x: 500, y: 0}\n", slow);
+    assert_ne!(yaml, EXAMPLE);
+    let mut found = Seen::default();
+    let pairs: usize = (0..6).map(|seed| run(&yaml, seed, &mut found)).sum();
+    assert!(pairs > 10, "{pairs}");
 }
