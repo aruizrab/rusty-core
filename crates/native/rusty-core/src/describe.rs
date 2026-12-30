@@ -123,8 +123,12 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             rest: _,
         } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
-            let plural = if *packets == 1 { "" } else { "s" };
-            format!("has no room for {packets} packet{plural} {direction} {peer}, which are lost")
+            let (plural, are) = if *packets == 1 {
+                ("", "is")
+            } else {
+                ("s", "are")
+            };
+            format!("has no room for {packets} packet{plural} {direction} {peer}, which {are} lost")
         }
         LimitEvent::Returned { limit, peer, .. } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
@@ -314,6 +318,11 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         gnb::Command::AddNeighbor { neighbor, .. } => {
             return format!("command to let phones go to gNB {} too", neighbor.id);
         }
+        gnb::Command::TakePhones(Some(most)) => {
+            let plural = if *most == 1 { "" } else { "s" };
+            return format!("command to take at most {most} phone{plural}");
+        }
+        gnb::Command::TakePhones(None) => "command to take any number of phones",
         gnb::Command::HandOver { .. } => "command to hand over a phone",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
@@ -477,6 +486,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
 
 fn downlink_name(downlink: &gnb::Downlink) -> String {
     match downlink {
+        gnb::Downlink::Heard(_) => "answer to the radio connection request",
         gnb::Downlink::Reject { .. } => "radio connection reject",
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),
@@ -1047,6 +1057,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             let five_qi = five_qi.get();
             format!("changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}")
         }
+        smf::Event::DataSessionQuiet { session, .. } => {
+            format!("gives the radio of session {session} of a phone back, because nothing comes")
+        }
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
@@ -1157,6 +1170,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         upf::Event::SessionEstablished(session) => format!("created session {:#x}", session.0),
         upf::Event::SessionModified(session) => format!("changed session {:#x}", session.0),
         upf::Event::SessionDeleted(session) => format!("deleted session {:#x}", session.0),
+        upf::Event::SessionInactive(session) => {
+            format!("noticed that nothing comes in session {:#x}", session.0)
+        }
         upf::Event::Dropped {
             session, reason, ..
         } => {
@@ -1238,6 +1254,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::QuotaUsedUp => "the session has used up what it may",
         upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
@@ -1695,6 +1712,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
         ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
+        ue::Event::CoreIsBusy { after } => {
+            format!("will ask the core again in {after:?}, because it has too much to do")
+        }
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
@@ -2206,6 +2226,10 @@ timeline:
             (
                 smf::Event::DataSessionReleased { supi, session },
                 "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::DataSessionQuiet { supi, session },
+                "gives the radio of session 1 of a phone back, because nothing comes",
             ),
             (
                 smf::Event::NothingToRelease { supi, session },

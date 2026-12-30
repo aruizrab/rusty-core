@@ -2,6 +2,7 @@
 //!
 //! `docs/datasets.md` describes the columns. Each format has the same rows.
 
+mod held;
 mod jsonl;
 mod labels;
 pub(crate) mod parquet;
@@ -9,7 +10,7 @@ mod phones;
 mod variant;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::mem;
 use std::time::Duration;
@@ -29,7 +30,12 @@ use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Mess
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use self::{jsonl::Lines, labels::Labels, parquet::ParquetTable};
+use self::{
+    held::{Held, Place},
+    jsonl::Lines,
+    labels::Labels,
+    parquet::ParquetTable,
+};
 use crate::node_name;
 use crate::private::{Names, Privacy};
 use crate::sctp::Stream;
@@ -138,6 +144,19 @@ pub(crate) struct Sent {
     says: Option<ngap::Kind>,
 }
 
+/// The limit that an event is about, if there is one.
+const fn place_of(event: &RunEvent<'_, Message, Timer, Event>) -> Option<Place> {
+    match &event.kind {
+        EventKind::Reported(Event::Limit(limit)) => {
+            Some(Place::Between(limit.limit(), event.node, limit.peer()))
+        }
+        EventKind::Reported(Event::Gnb(gnb::Event::Full | gnb::Event::Free)) => {
+            Some(Place::Phones(event.node))
+        }
+        _ => None,
+    }
+}
+
 /// The interface and the name of a message.
 type Called = (Option<&'static str>, Option<Cow<'static, str>>);
 
@@ -157,6 +176,8 @@ pub struct Rows {
     /// that causes their arrival. In the order of these events, and the parts of each limit in the order in which they
     /// arrive.
     limited: VecDeque<(EventId, Turn)>,
+    /// The steps that change limits now.
+    held: Held,
 }
 
 /// What a limit did to something that waited there, or to a part of it.
@@ -167,6 +188,8 @@ struct Turn {
     waited: u64,
     /// What it is if it is a part.
     part: Option<Example>,
+    /// The numbers of the steps that held for the limit.
+    steps: Vec<usize>,
 }
 
 /// What limits did to a message that arrives.
@@ -176,6 +199,8 @@ struct Limited {
     waited: Map<String, Value>,
     /// What arrives, if it is only a part.
     part: Option<Example>,
+    /// The numbers of the steps that held for limits where it waited.
+    steps: BTreeSet<usize>,
 }
 
 impl Rows {
@@ -189,6 +214,7 @@ impl Rows {
             labels: Labels::default(),
             under_way: BTreeMap::new(),
             limited: VecDeque::new(),
+            held: Held::default(),
         };
         rows.add_steps(steps);
         rows
@@ -197,15 +223,23 @@ impl Rows {
     /// Steps that were added to the run, whose numbers come after those of the others.
     pub fn add_steps(&mut self, steps: Vec<NamedStep>) {
         self.labels.learn(&steps);
+        self.held.learn(&steps, self.steps.len());
         self.steps.extend(steps);
     }
 
     /// Follows the next event without its row. What of it arrives later has to be read again then.
-    pub(crate) fn follow(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-        if !self.has_waited(event) {
+    /// `names` says what the nodes are called.
+    pub(crate) fn follow(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) {
+        if self.has_waited(event, names) {
+            self.labels.next(event, &self.steps, None);
+        } else {
             self.limited(event);
+            self.label(event, names);
         }
-        self.labels.next(event, &self.steps);
     }
 
     /// Forgets the names of what is under way, which are found out again when it arrives.
@@ -241,22 +275,29 @@ impl Rows {
         sent: Option<&mut Sent>,
         names: &'a BTreeMap<NodeId, String>,
     ) -> io::Result<bool> {
-        if self.has_waited(event) {
+        if self.has_waited(event, names) {
             // They count the parts that are under way.
-            self.labels.next(event, &self.steps);
+            self.labels.next(event, &self.steps, None);
             return Ok(false);
         }
         let known = self.called(event);
         row.fill(event, sent, known, names, self)?;
-        if let Some(Limited { waited, part }) = self.limited(event) {
+        if let Some(Limited {
+            waited,
+            part,
+            steps,
+        }) = self.limited(event)
+        {
             let waited = (!waited.is_empty()).then_some(waited);
             let waited = waited.map_or(Value::Null, Value::Object);
-            row.content.data = present([("waited", waited), ("stands_for", json!(part))])?;
+            row.content.data = present([
+                ("waited", waited),
+                ("steps", self.names_of(steps)),
+                ("stands_for", json!(part)),
+            ])?;
         }
-        row.label = self
-            .labels
-            .next(event, &self.steps)
-            .filter(|_| row.cause.is_some());
+        let (label, is_of_limit) = self.label(event, names);
+        row.label = label.filter(|_| row.cause.is_some() || is_of_limit);
         if matches!(event.kind, EventKind::Sent { .. }) {
             let called = (row.content.interface, row.content.name.clone());
             self.under_way.insert(event.id, called);
@@ -265,7 +306,11 @@ impl Rows {
     }
 
     /// Remembers that a message waited at a limit, if the event says that, for the row of its arrival.
-    fn has_waited(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
+    fn has_waited(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> bool {
         let EventKind::Reported(Event::Limit(LimitEvent::Waited {
             limit, nanos, part, ..
         })) = event.kind
@@ -275,14 +320,54 @@ impl Rows {
         let Some(cause) = event.cause else {
             return false;
         };
+        let steps = place_of(event).map(|place| self.held.at(place, &self.steps, names));
         let turn = Turn {
             limit: *limit,
             waited: *nanos,
             part: *part,
+            steps: steps.unwrap_or_default(),
         };
         let end = self.limited.partition_point(|(other, _)| *other <= cause);
         self.limited.insert(end, (cause, turn));
         true
+    }
+
+    /// The label of an event, and whether it comes from a step that holds for its limit.
+    fn label(
+        &mut self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> (Option<u64>, bool) {
+        self.held.follow(event);
+        let returned = matches!(
+            event.kind,
+            EventKind::Reported(Event::Limit(LimitEvent::Returned { .. }))
+        );
+        let place = place_of(event).filter(|_| !returned);
+        let of_limit = place.and_then(|place| self.held.label(place, &self.steps, names));
+        let label = self.labels.next(event, &self.steps, of_limit);
+        (label, of_limit.is_some())
+    }
+
+    /// The names of these steps, or null if there are none.
+    fn names_of(&self, steps: impl IntoIterator<Item = usize>) -> Value {
+        let steps = steps.into_iter().filter_map(|step| self.steps.get(step));
+        let names: Vec<_> = steps.map(|step| &step.name).collect();
+        if names.is_empty() {
+            Value::Null
+        } else {
+            json!(names)
+        }
+    }
+
+    /// The names of the steps that hold for the limit of this event.
+    fn steps_at(
+        &self,
+        event: &RunEvent<'_, Message, Timer, Event>,
+        names: &BTreeMap<NodeId, String>,
+    ) -> Value {
+        let place = place_of(event).map(|place| self.held.at(place, &self.steps, names));
+        self.names_of(place.unwrap_or_default())
     }
 
     /// What limits did to a message, if it arrives with this event.
@@ -324,6 +409,7 @@ impl Rows {
             if turn.waited > 0 {
                 let limit = format!("{:?}", turn.limit);
                 limited.waited.insert(limit, turn.waited.into());
+                limited.steps.extend(turn.steps);
             }
         }
         Some(limited)
@@ -385,6 +471,9 @@ pub struct Needed {
     missing: Option<EventId>,
     /// Whether a fault struck, which can change a message on its way.
     has_faults: bool,
+    /// The events that cause arrivals although limits did something to the message, and how many more parts of it are
+    /// under way than one. Only the first part of a message finds the name that was remembered.
+    limited: BTreeMap<EventId, u32>,
 }
 
 impl Needed {
@@ -392,7 +481,12 @@ impl Needed {
     pub fn message(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
         match event.kind {
             EventKind::Input(Input::Message { .. }) | EventKind::Lost(Input::Message { .. }) => {
-                self.has_faults || event.cause <= self.missing
+                let was_limited = event.cause.is_some_and(|cause| self.has_come(cause));
+                self.has_faults || event.cause <= self.missing || was_limited
+            }
+            EventKind::Reported(Event::Limit(limit)) => {
+                self.learn(event.id, event.cause, limit);
+                true
             }
             EventKind::Fault { .. } => {
                 self.has_faults = true;
@@ -400,6 +494,33 @@ impl Needed {
             }
             _ => true,
         }
+    }
+
+    fn learn(&mut self, id: EventId, cause: Option<EventId>, limit: &LimitEvent) {
+        match limit {
+            LimitEvent::Waited { more: true, .. } => {
+                if let Some(cause) = cause {
+                    *self.limited.entry(cause).or_default() += 1;
+                }
+            }
+            LimitEvent::Dropped { rest: Some(_), .. }
+            | LimitEvent::SentAgain { .. }
+            | LimitEvent::Returned { .. } => _ = self.limited.insert(id, 0),
+            LimitEvent::Dropped { rest: None, .. }
+            | LimitEvent::Waited { .. }
+            | LimitEvent::Full { .. }
+            | LimitEvent::Free { .. } => {}
+        }
+    }
+
+    /// A message with this cause arrives, or a part of it. The answer is whether a limit did something to it.
+    fn has_come(&mut self, cause: EventId) -> bool {
+        match self.limited.get_mut(&cause) {
+            Some(0) => _ = self.limited.remove(&cause),
+            Some(parts) => *parts -= 1,
+            None => return false,
+        }
+        true
     }
 
     /// Events up to this one are missing, so nobody knows what was sent in them.
@@ -558,7 +679,7 @@ impl<'a> Row<'a> {
                     }
                     _ => "reported",
                 };
-                self.content = report_content(report)?;
+                self.content = report_content(report, &run.steps_at(event, names))?;
             }
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
@@ -771,7 +892,8 @@ impl Sent {
                     data: present([("wait", json!(wait))])?,
                     ..Content::default()
                 },
-                downlink @ (Downlink::SessionReady { .. }
+                downlink @ (Downlink::Heard(_)
+                | Downlink::SessionReady { .. }
                 | Downlink::SessionReleased { .. }
                 | Downlink::HandOver { .. }
                 | Downlink::NewKey(_)
@@ -794,7 +916,7 @@ impl Sent {
     }
 }
 
-/// It takes the octets out of the message, because it is the last to read them.
+/// What a phone tells its gNB. It takes the octets out of the message, because it is the last to read them.
 fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
     Ok(match uplink {
         Uplink::Connect {
@@ -802,12 +924,14 @@ fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
             s_tmsi,
             nas,
             can_use_two,
+            attempt,
         } => {
             let mut content = on_n1(mem::take(&mut nas.0));
             content.data = present([
                 ("cause", json!(cause)),
                 ("s_tmsi", json!(s_tmsi)),
                 ("can_use_two", json!(can_use_two.then_some(true))),
+                ("attempt", json!(attempt)),
             ])?;
             content
         }
@@ -921,7 +1045,8 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
     }
 }
 
-fn report_content(report: &Event) -> io::Result<Content> {
+/// `steps` are those that hold for the limit that it is about.
+fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
     match report {
         Event::Amf(event) => tagged(event),
         Event::Ausf(event) => tagged(event),
@@ -934,7 +1059,7 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::DataNetwork(event) => tagged(event),
         Event::Gnb(event @ (gnb::Event::Full | gnb::Event::Free)) => {
             let mut content = tagged(event)?;
-            content.data = present([("limit", json!("Phones"))])?;
+            content.data = present([("limit", json!("Phones")), ("steps", steps.clone())])?;
             Ok(content)
         }
         Event::Gnb(event) => tagged(event),
@@ -943,11 +1068,11 @@ fn report_content(report: &Event) -> io::Result<Content> {
         Event::Changed(change) => change_content(change),
         Event::Misdirected { .. } => tagged(report),
         Event::Measured(measured) => measured_content(measured),
-        Event::Limit(event) => limit_content(event),
+        Event::Limit(event) => limit_content(event, steps),
     }
 }
 
-fn limit_content(event: &LimitEvent) -> io::Result<Content> {
+fn limit_content(event: &LimitEvent, steps: &Value) -> io::Result<Content> {
     let mut at_ns = None;
     let (name, limit, amount, rest) = match event {
         LimitEvent::Dropped {
@@ -973,6 +1098,7 @@ fn limit_content(event: &LimitEvent) -> io::Result<Content> {
         name: Some(name.into()),
         data: present([
             ("limit", json!(limit)),
+            ("steps", steps.clone()),
             ("amount", json!(amount)),
             ("rest", json!(rest)),
             ("at_ns", json!(at_ns)),

@@ -225,9 +225,10 @@ message Run {
   // The gNBs that are connected to the core.
   uint32 ready_gnbs = 9;
   uint32 phones = 10;
-  // The phones that say that they are registered.
+  // The phones that are registered, as they and the core see it. A phone that hears nothing does not
+  // learn that the core gave it up, and does not count then.
   uint32 registered_phones = 11;
-  // The data sessions that phones have open.
+  // The data sessions that these phones have open.
   uint32 data_sessions = 12;
   // Why it failed. Empty if it did not.
   string problem = 13;

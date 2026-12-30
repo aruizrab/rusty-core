@@ -442,8 +442,11 @@ impl Run {
                 }
                 AnyNode::Phone(phone) => {
                     described.phones += 1;
-                    described.registered_phones += u32::from(phone.is_registered());
-                    described.data_sessions += crate::nodes::number(phone.data_sessions().count());
+                    if run.simulation().is_registered(phone) {
+                        described.registered_phones += 1;
+                        let sessions = phone.data_sessions().count();
+                        described.data_sessions += crate::nodes::number(sessions);
+                    }
                 }
                 _ => {}
             }
@@ -637,7 +640,7 @@ fn check_changes(
 fn grown(size: &Growth, change: &str, text: usize, limits: &Limits) -> Result<Growth, Error> {
     check_memory(&size.size(), text, "the run would have", limits)?;
     let grown = size.with(change);
-    let grown = grown.map_err(|problem| cannot_change(&[problem]))?;
+    let grown = grown.map_err(|problems| cannot_change(&problems))?;
     check_size(&grown.size(), "the run would have", limits)?;
     check_memory(&grown.size(), text, "the run would have", limits)?;
     Ok(grown)

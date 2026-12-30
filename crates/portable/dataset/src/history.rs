@@ -6,11 +6,12 @@ use std::io;
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent};
-use rusty_core_scenario::{NamedStep, Scenario};
+use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Event, Message, Simulation, Timer, antennas, nas_ciphering};
 
 use crate::decrypt::Decrypter;
 use crate::keys::Authentications;
+use crate::news::News;
 use crate::tables::{Row, Rows};
 use crate::validation::Seen;
 
@@ -23,6 +24,8 @@ pub struct History {
     pub(crate) rows: Rows,
     pub(crate) secrets: Option<Secrets>,
     pub(crate) seen: Seen,
+    /// What the nodes are called.
+    names: BTreeMap<NodeId, String>,
     /// Whether anything has happened.
     pub(crate) has_begun: bool,
 }
@@ -46,20 +49,24 @@ impl History {
                 authentications: Authentications::new(scenario),
                 decrypter: Decrypter::new(nas_ciphering(scenario)),
             }),
-            seen: Seen::default(),
+            seen: Seen::new(scenario),
+            names: simulation.names.clone(),
             has_begun: false,
         }
     }
 
-    /// As [`Rows::add_steps`].
-    pub fn add_steps(&mut self, steps: Vec<NamedStep>) {
+    /// Learns what was added to the run, before anything of it is in an event.
+    pub fn learn(&mut self, news: News) {
+        let News { steps, names } = news;
+        self.seen.learn(&steps);
         self.rows.add_steps(steps);
+        self.names.extend(names);
     }
 
     /// Follows the next event.
     pub fn follow(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.look_at(event);
-        self.rows.follow(event);
+        self.rows.follow(event, &self.names);
     }
 
     /// Follows the next event too, and returns its row, as [`Rows::next`].

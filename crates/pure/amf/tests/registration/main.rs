@@ -505,6 +505,7 @@ fn a_phone_only_gets_slices_that_the_area_has() {
                 let reject = RegistrationReject {
                     cause,
                     refused_slices,
+                    wait: None,
                 };
                 assert_eq!(phone.open(log.nas()), Ok(reject.into()));
                 network.assert_released();
