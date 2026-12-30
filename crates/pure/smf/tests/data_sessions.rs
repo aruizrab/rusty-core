@@ -3160,9 +3160,18 @@ fn packets_can_come_again_as_soon_as_the_phone_is_elsewhere() {
     core.network.run(SECONDS);
     core.network.settle();
     assert_suspended(&core);
-    // It changes nothing for a session that is in use.
+    // It changes nothing for packets that wait, and for a session that the phone already wants back.
+    data_arrives(&mut core);
+    core.transfer();
+    moved(&mut core, context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    core.gnb_says(context, gnb_failed()).0.unwrap();
+    assert_drops(&core);
     core.activate(context);
     core.updated().0.unwrap();
+    moved(&mut core, context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    assert_drops(&core);
     core.gnb_says(context, gnb_is_ready()).0.unwrap();
     moved(&mut core, context);
     assert_eq!(core.updated(), (DONE, vec![]));
