@@ -56,7 +56,7 @@ The number is how often a lint fired outside of tests.
 | `expect_used` (15) | The message already says why it cannot fail. Reviewers judge whether that is true |
 | `indexing_slicing` in every crate (27) | Outside the codec, nearly all are arrays of a fixed length |
 | `arithmetic_side_effects` (40), `as_conversions` (26) | Mostly counters and constants. `pedantic` already covers casts that lose something |
-| `wildcard_enum_match_arm` (15) | Ignoring all other messages is often what a state machine should do |
+| `wildcard_enum_match_arm` in every crate (15) | Ignoring all other messages is often what a state machine should do. Only `describe.rs` of the program turns it on, so that an event without words fails CI |
 | `map_err_ignore` (25) | The codec turns the errors of its libraries into its own on purpose |
 | `multiple_inherent_impl` (10) | The AMF splits one state machine over files by procedure |
 | `redundant_pub_crate` (43) | Contradicts `unreachable_pub` |

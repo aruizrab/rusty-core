@@ -1017,13 +1017,14 @@ impl Phones {
     }
 
     /// Whether the AMF serves a phone that is at another gNB already. It can be in the middle of
-    /// something with the phone, which repeats what got lost.
+    /// something with the phone, which repeats what got lost. What the phone asked for since it left
+    /// has not reached a gNB, so it does not matter either.
     pub(crate) fn can_switch(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
         phone.is_some_and(|phone| {
             phone.step.registration().is_some()
                 && phone.released.is_none()
-                && phone.activation.is_none()
+                && (phone.activation.is_none() || phone.path_switch.is_some())
         })
     }
 
@@ -1315,6 +1316,12 @@ impl Phones {
         (security.key_set == key_set).then_some(security)
     }
 
+    /// Whether the phone with this connection sent this message before, under its keys.
+    pub(crate) fn has_accepted(&self, id: AmfUeNgapId, octets: &[u8]) -> bool {
+        let security = self.by_id.get(&id).and_then(|it| it.security.as_ref());
+        security.is_some_and(|it| it.context.has_accepted(octets))
+    }
+
     /// The connection of the phone that uses this temporary number.
     pub(crate) fn connected_with(&self, tmsi: Tmsi) -> Option<AmfUeNgapId> {
         let supi = self.by_tmsi.get(&tmsi)?;
@@ -1603,10 +1610,24 @@ impl Phones {
         }
     }
 
+    /// Whether a registered phone has not confirmed an update of its registration yet.
+    pub(crate) fn is_updating(&self, id: AmfUeNgapId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| {
+            matches!(phone.step, Step::Accepted { .. }) && phone.step.registration().is_some()
+        })
+    }
+
     /// Whether something waits for [`Self::take_held`].
     pub(crate) fn holds_something(&self, id: AmfUeNgapId) -> bool {
         let phone = self.by_id.get(&id);
         phone.is_some_and(|phone| !phone.held.is_empty())
+    }
+
+    /// Whether an SMF has the gNB release this session, which waits for [`Self::take_held`].
+    pub(crate) fn holds_release(&self, id: AmfUeNgapId, session: PduSessionId) -> bool {
+        let phone = self.by_id.get(&id);
+        phone.is_some_and(|phone| phone.held.iter().any(|held| held.releases(session)))
     }
 
     pub(crate) fn take_held(&mut self, id: AmfUeNgapId) -> Vec<Delivery> {

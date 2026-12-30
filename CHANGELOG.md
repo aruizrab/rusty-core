@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- A network can keep [devices that are not allowed](docs/scenarios.md#devices-that-are-not-allowed) out, such as stolen
+  ones: `eir` in the section `network` of a scenario adds an equipment identity register (5G-EIR), and the core asks
+  each phone that registers which device it is.
 - Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
   the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
   datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.

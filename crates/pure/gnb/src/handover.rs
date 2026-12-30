@@ -126,6 +126,12 @@ pub(crate) enum Stage {
 }
 
 impl Handovers {
+    /// Gives no number again that was given before a restart.
+    pub(crate) const fn count_on_from(&mut self, before: &Self) {
+        self.last_source_id = before.last_source_id;
+        self.last_identity = before.last_identity;
+    }
+
     /// How many phones are on their way.
     pub(crate) fn coming(&self) -> usize {
         self.coming.len()
