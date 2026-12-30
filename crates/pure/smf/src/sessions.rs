@@ -4,10 +4,10 @@ use alloc::{boxed::Box, vec::Vec};
 use core::time::Duration;
 
 use rusty_core_codec::pfcp::{
-    self, Addresses, Body, Cause, EncodeError, FSeid, FailedRuleId, ReportResponseFlags,
-    ReportType, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
+    self, Addresses, Body, Cause, DeletionResponseFlags, EncodeError, FSeid, FailedRuleId,
+    ReportResponseFlags, ReportType, Seid, SessionDeletionRequest, SessionEstablishmentRequest,
     SessionModificationRequest, SessionReportRequest, SessionReportResponse,
-    delivery::{Failure, ReplyTo},
+    delivery::{self, Failure, ReplyTo},
 };
 use rusty_core_node::{Ctx, NodeId};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,10 @@ use crate::{
 /// How long to wait before the UPF is asked again to delete a session. Our choice: PFCP does
 /// not say what to do about a refusal, and a reason such as congestion goes away again.
 const DELETE_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
+/// How long the SMF waits for reports about a session that the UPF has deleted (TS 29.244
+/// §5.2.2.3.1). Ours does not send them any longer.
+const REPORTS_COME_FOR: Duration = delivery::GIVE_UP_AFTER;
 
 /// A session that the SMF has in a UPF.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +49,18 @@ enum State {
     Deleting(Seid),
 }
 
+impl Session {
+    /// What the UPF calls it.
+    pub(crate) const fn remote(&self) -> Option<Seid> {
+        match self.state {
+            State::Establishing { .. } => None,
+            State::Ready(remote) | State::Modifying { remote, .. } | State::Deleting(remote) => {
+                Some(remote)
+            }
+        }
+    }
+}
+
 impl Smf {
     /// Asks a UPF to create a session, and returns the identifier that events name it
     /// by. [`Event::SessionEstablished`], [`Event::SessionRefused`] or
@@ -68,6 +84,7 @@ impl Smf {
             pdrs,
             fars,
             qers,
+            urrs,
         } = session;
         let request = SessionEstablishmentRequest {
             node: self.config.name.clone(),
@@ -77,7 +94,7 @@ impl Smf {
             },
             pdrs,
             fars,
-            urrs: Vec::new(),
+            urrs,
             qers,
             bar: None,
             pdn_type: Some(pdn_type),
@@ -322,6 +339,8 @@ impl Smf {
             return self.lost(id, ctx);
         }
         session.state = State::Ready(remote);
+        let usage = response.usage.iter();
+        self.counted(id, usage.map(|usage| (usage.id, usage.volume)), ctx);
         if !self.delete_now(id, remote, then_delete, ctx) {
             if response.cause.is_accepted() {
                 ctx.emit(|| Event::SessionModified {
@@ -411,8 +430,10 @@ impl Smf {
         result: Result<Body, Failure>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let cause = match result {
-            Ok(Body::SessionDeletionResponse(response)) => response.cause,
+        let (cause, usage, flags) = match result {
+            Ok(Body::SessionDeletionResponse(response)) => {
+                (response.cause, response.usage, response.flags)
+            }
             other => return self.unusable(upf, &other, ctx),
         };
         let Some(session) = self.sessions.get_mut(&id) else {
@@ -423,13 +444,29 @@ impl Smf {
         };
         // One that the UPF does not have is gone too.
         if cause.is_accepted() || cause == Cause::SessionContextNotFound {
-            self.deleted(id, ctx);
+            self.counted(id, usage.iter().map(|usage| (usage.id, usage.volume)), ctx);
+            // There is only one rule.
+            let last = usage.last().map(|usage| usage.sequence);
+            if flags.contains(DeletionResponseFlags::PURU) && self.has_to_wait_for_reports(id, last)
+            {
+                ctx.set_timer(REPORTS_COME_FOR, Timer::LastReports(id));
+            } else {
+                self.deleted(id, ctx);
+            }
         } else {
             // Nobody cancels it: if the session is gone by then, it does nothing.
             ctx.set_timer(DELETE_AGAIN_AFTER, Timer::DeleteAgain(id));
             self.refused(id, Operation::Delete, cause, None, ctx);
         }
         self.check_association(upf, cause, ctx);
+    }
+
+    /// No more reports come about a session that the UPF has deleted.
+    pub(crate) fn last_reports_came(&mut self, id: Seid, ctx: &mut Ctx<'_, Self>) {
+        // It is gone already without the association, or if they came earlier.
+        if self.sessions.contains_key(&id) {
+            self.deleted(id, ctx);
+        }
     }
 
     /// Deletes a session if somebody asked for that while the UPF was busy with it.
@@ -549,6 +586,7 @@ impl Smf {
         if cause.is_accepted() {
             let has_data = report.kind.contains(ReportType::DLDR);
             let is_quiet = report.kind.contains(ReportType::UPIR);
+            let usage: Vec<_> = report.usage.iter().map(|it| (it.id, it.volume)).collect();
             ctx.emit(|| Event::SessionReport {
                 session: id,
                 report,
@@ -558,6 +596,10 @@ impl Smf {
             }
             if is_quiet {
                 self.nothing_was_sent(id, ctx);
+            }
+            self.counted(id, usage.into_iter(), ctx);
+            if self.has_all_reports(id) {
+                self.deleted(id, ctx);
             }
         }
     }

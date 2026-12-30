@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use rusty_core_codec::{
     pfcp::{
-        ApplyAction, AssociationReleaseRequest, BitRates, Body, Cause, CreateUrr, FailedRuleId,
-        MeasurementInformation, MeasurementMethod, Message as Pfcp, ModificationFlags,
-        NodeId as Name, PdrId, QueryUrr, RemovePdr, RemoveUrr, ReportResponseFlags, ReportType,
-        ReportingTriggers, SessionDeletionRequest, SessionModificationRequest,
-        SessionModificationResponse, SessionReportResponse, Timestamp, UpdateUrr, UrrId,
-        UsageReport, UsageReportTrigger, Volume, delivery::Datagram,
+        ApplyAction, AssociationReleaseRequest, BitRates, Body, Cause, CreateUrr,
+        DeletionResponseFlags, FailedRuleId, MeasurementInformation, MeasurementMethod,
+        Message as Pfcp, ModificationFlags, NodeId as Name, PdrId, QueryUrr, RemovePdr, RemoveUrr,
+        ReportResponseFlags, ReportType, ReportingTriggers, SessionDeletionRequest,
+        SessionModificationRequest, SessionModificationResponse, SessionReportResponse, Timestamp,
+        UpdateUrr, UrrId, UsageReport, UsageReportTrigger, Volume, delivery::Datagram,
     },
     traffic::{Amount, IpPacket},
 };
@@ -497,6 +497,28 @@ fn other_reports_count_for_the_limits() {
         (11, UsageReportTrigger::VOLQU, 64),
     ];
     assert_eq!(upf.told(), expected);
+}
+
+/// TS 29.244 §5.2.2.3.1: the SMF should wait for what it has not answered.
+#[test]
+fn says_that_a_report_is_still_under_way() {
+    let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
+    rule.volume_threshold = Some(total(32));
+    for is_answered in [true, false] {
+        let mut upf = Measuring::new(vec![rule.clone()]);
+        if is_answered {
+            upf.uplink(1);
+        } else {
+            upf.upf.uplink(&from_phone());
+        }
+        let id = upf.upf.id;
+        let answer = (upf.upf.bench).ask(SMF, Some(id), SessionDeletionRequest {});
+        let Body::SessionDeletionResponse(response) = answer else {
+            panic!("not deleted");
+        };
+        let is_waiting = response.flags.contains(DeletionResponseFlags::PURU);
+        assert_eq!(is_waiting, !is_answered);
+    }
 }
 
 /// What was measured already counts for a new limit.

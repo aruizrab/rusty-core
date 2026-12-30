@@ -644,6 +644,13 @@ stop: {at: 200s}
     assert.ok(before, "a phone stands at one point");
     await page.drag(await middle(page, "[data-mark='groups phone-1'] .body"), [-30, 20]);
     assert.ok((await place()) && (await place()) !== before, "and can be dragged to another");
+    const kept = await file(page);
+    await page.do(() => {
+      const east = [...document.querySelectorAll(".element label")].find((one) => /Meters east/.test(one.innerText)).querySelector("input");
+      east.value = "";
+      for (const kind of ["input", "change"]) east.dispatchEvent(new Event(kind, { bubbles: true }));
+    });
+    assert.equal(await file(page), kept, "an emptied field moves nothing");
     // On a gNB its mark is beside the place, and leaves for where somebody drops it all the same.
     const phone1 = () => middle(page, "[data-mark='groups phone-1'] .body");
     const bring = async (to) => {
@@ -775,8 +782,15 @@ stop: {at: 200s}
     const edge = await page.do(() => document.querySelector(".sheet").getBoundingClientRect().right);
     assert.ok(x < edge, `${x} is in sight`);
     assert.equal(await page.do(() => { const { selectionStart, selectionEnd } = document.querySelector("textarea"); return selectionEnd - selectionStart; }), 0);
+    await press(page, "gNB");
     await press(page, "UPF");
     await page.until("its card", () => document.activeElement.ariaLabel === "UPF upf-1");
+    // Nobody types in a checkbox, which keeps the focus after a click.
+    const before = await file(page);
+    await page.do(() => { const box = document.querySelector(".element .check input"); box.focus(); box.click(); });
+    assert.notEqual(await file(page), before);
+    await page.press("z", { control: true });
+    assert.equal(await file(page), before);
     await press(page, "Add: Crash and start again");
     assert.match(await file(page), /upf-1-restarts: {at: 15s, who: upf-1, do: restart}/);
     await canRun(page);

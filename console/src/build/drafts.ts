@@ -5,13 +5,12 @@ import { begin, type History, textOf } from "./scenario.ts";
 export interface Draft {
   readonly name: string;
   readonly history: History;
-  /** The text that was saved last. */
-  readonly saved?: string;
+  /** The text that was saved last, or else the one that was opened. */
+  readonly saved: string;
 }
 
 /** If somebody changed it since it was opened or saved. */
-export const isUnsaved = ({ history, saved }: Draft) =>
-  history.texts.length > 1 && textOf(history) !== (saved ?? history.texts[0]);
+export const isUnsaved = ({ history, saved }: Draft) => textOf(history) !== saved;
 
 /** How many of them stay behind the open one. Each can have many megabytes with all that it was before. */
 const MOST = 5;
@@ -28,5 +27,5 @@ export function opened(drafts: readonly Draft[], name: string, text: string): re
   for (let number = 2; others.some((one) => one.name === free); number++) {
     free = name.replace(/(\.ya?ml)?$/, ` ${number}$1`);
   }
-  return [{ name: free, history: begin(text) }, ...others];
+  return [{ name: free, history: begin(text), saved: text }, ...others];
 }

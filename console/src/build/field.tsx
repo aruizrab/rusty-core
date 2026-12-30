@@ -30,7 +30,8 @@ export function Field(props: {
           const now = currentTarget.value.trim();
           // If that is not possible, the field shows what is in the file again.
           typed.value = undefined;
-          if (now !== value) onDone(now);
+          // This is also what a browser says for something that is no number.
+          if (now !== value && !(isNumber && now === "")) onDone(now);
         }}
         onBlur={() => {
           typed.value = undefined;

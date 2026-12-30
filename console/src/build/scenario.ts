@@ -18,6 +18,8 @@ import {
   YAMLSeq,
 } from "yaml";
 
+import { keepLayout, styleOf } from "./layout.ts";
+
 /** What people place on the canvas, with the section that it is in. */
 export type Kind = "gnbs" | "phones" | "groups" | "upfs";
 
@@ -290,6 +292,7 @@ export function disconnect(text: string, name: string, gnb: string): string {
 
 /** Puts a gNB or the middle of a group somewhere, which only a file with the section `radio` knows. */
 export function move(text: string, name: string, position: Position): string {
+  if (!isPlace(position)) throw new Refusal("A place is two numbers, in meters.");
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
     const { ground, position: middle } = pieceOf(kind, name, node);
@@ -467,15 +470,31 @@ function open(text: string, lineCounter?: LineCounter): Document {
 function change<T>(text: string, work: (file: Document) => T): { text: string; name: T } {
   const file = open(text);
   keepComments(file, text);
-  const name = work(file);
-  // Nothing is folded or spaced in another way than people wrote it.
+  const style = styleOf(text);
+  const write = () => file.toString(style).replaceAll(MARKED, " #");
   try {
-    return { text: file.toString({ lineWidth: 0, flowCollectionPadding: false }).replaceAll(MARKED, " #"), name };
-  } catch {
+    const plain = write();
+    const name = work(file);
+    const after = write();
+    const kept = keepLayout(text, plain, after);
+    // Indentation that no rule describes can give new lines another meaning. The whole file is better than a wrong one.
+    return { text: kept !== undefined && isAlike(kept, after) ? kept : after, name };
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
     // An alias such as `*fast` is left without its `&fast`.
     throw new Refusal(
       "Nothing was changed, because another part of the file repeats this one. Change that in the text first.",
     );
+  }
+}
+
+/** If two texts say the same, but for their layout. */
+function isAlike(one: string, other: string): boolean {
+  if (one === other) return true;
+  try {
+    return JSON.stringify(open(one).toJS()) === JSON.stringify(open(other).toJS());
+  } catch {
+    return false;
   }
 }
 
