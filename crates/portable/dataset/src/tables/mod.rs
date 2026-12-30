@@ -134,6 +134,8 @@ enum Allowed {
     PhoneRate,
     /// The data that its contract includes.
     IncludedData,
+    /// The data that the CHF granted it so far.
+    GrantedData,
 }
 
 /// Packets that were dropped because a phone may not use more.
@@ -178,6 +180,19 @@ impl AboveRate {
                 amount,
                 limit: Allowed::IncludedData,
             },
+            Event::Upf(upf::Event::AboveQuota {
+                session,
+                phone,
+                way,
+                amount,
+            }) => Self {
+                way,
+                slice: phone.and_then(|phone| places.slice_of(phone)),
+                session: session.0,
+                phone: None,
+                amount,
+                limit: Allowed::GrantedData,
+            },
             Event::Gnb(gnb::Event::AboveRate {
                 phone,
                 session,
@@ -217,7 +232,7 @@ impl AboveRate {
         match self.limit {
             Allowed::SessionRate => Some(Place::SessionRate(self.way, self.slice)),
             Allowed::PhoneRate => Some(Place::PhoneRate(self.way)),
-            Allowed::IncludedData => None,
+            Allowed::IncludedData | Allowed::GrantedData => None,
         }
     }
 }
@@ -888,6 +903,7 @@ impl Sent {
             }
             Message::Namf(message) => in_words("namf", tagged(message)?),
             Message::Nausf(message) => in_words("nausf", tagged(message)?),
+            Message::Nchf(message) => in_words("nchf", tagged(message)?),
             Message::Neir(message) => in_words("neir", tagged(message)?),
             Message::Nnssf(message) => in_words("nnssf", tagged(message)?),
             Message::Npcf(message) => in_words("npcf", tagged(message)?),
@@ -898,6 +914,7 @@ impl Sent {
             Message::SmfCommand(command) => in_words("command", tagged(command)?),
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
             Message::PcfCommand(command) => in_words("command", tagged(command)?),
+            Message::ChfCommand(command) => in_words("command", tagged(command)?),
             Message::GnbCommand(command) => in_words("command", tagged(command)?),
             Message::Uplink(uplink) => uplink_content(uplink)?,
             Message::Downlink(downlink) => match downlink {
@@ -1066,6 +1083,7 @@ fn timer_content(timer: &Timer) -> io::Result<Content> {
         Timer::Amf(timer) => tagged(timer),
         Timer::Ausf(timer) => tagged(timer),
         Timer::Pcf(timer) => tagged(timer),
+        Timer::Chf(timer) => tagged(timer),
         Timer::Smf(timer) => tagged(timer),
         Timer::Upf(timer) => tagged(timer),
         Timer::Gnb(timer) => tagged(timer),
@@ -1081,6 +1099,7 @@ fn report_content(report: &Event, steps: &Value) -> io::Result<Content> {
         Event::Udm(event) => tagged(event),
         Event::Nssf(event) => tagged(event),
         Event::Pcf(event) => tagged(event),
+        Event::Chf(event) => tagged(event),
         Event::Eir(event) => tagged(event),
         Event::Smf(event) => tagged(event),
         Event::Upf(event) => tagged(event),

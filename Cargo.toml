@@ -58,6 +58,7 @@ oxirush-pfcp.opt-level = "z"
 prost.opt-level = "z"
 rand_chacha.opt-level = 3
 rusty-core-ausf.opt-level = "z"
+rusty-core-chf.opt-level = "z"
 rusty-core-codec.opt-level = 3
 rusty-core-crypto.opt-level = 3
 rusty-core-data-network.opt-level = 3

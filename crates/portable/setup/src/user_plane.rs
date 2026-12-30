@@ -254,7 +254,7 @@ pub(crate) fn smf(
     address: Ipv4Addr,
     upfs: &[UpfPlace],
     choice: UpfChoice,
-    pcf: Option<NodeId>,
+    [pcf, chf]: [Option<NodeId>; 2],
     (protection, inactivity_timer): (TrafficProtection, Option<Duration>),
     epoch: Timestamp,
 ) -> Smf {
@@ -288,6 +288,7 @@ pub(crate) fn smf(
         upfs: upfs.iter().map(|upf| upf.node).collect(),
         udm: UDM,
         pcf,
+        chf,
         networks: networks.collect(),
         inactivity_timer,
         epoch,

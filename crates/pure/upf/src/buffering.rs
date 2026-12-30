@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DropReason, Event, Purpose, Upf,
-    forwarding::{Decision, UserPacket},
+    forwarding::{Decision, Limit, UserPacket},
 };
 
 /// How many messages wait for one session. More are dropped. This is our choice.
@@ -212,7 +212,10 @@ impl Upf {
             match sent {
                 Ok(sent) => self.sent((id, waiting.pdr, Way::Downlink), &packet, sent, ctx),
                 Err(DropReason::GateClosed) => {
-                    self.stop((id, Way::Downlink), packet.amount(), ctx);
+                    self.stop((id, Way::Downlink), Limit::Gate, packet.amount(), ctx);
+                }
+                Err(DropReason::QuotaUsedUp) => {
+                    self.stop((id, Way::Downlink), Limit::Quota, packet.amount(), ctx);
                 }
                 Err(reason) => self.drop(Some(id), reason, packet.amount(), ctx),
             }

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-ausf = { path = "../../pure/ausf" }
+rusty-core-chf = { path = "../../pure/chf" }
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-data-network = { path = "../../pure/data-network" }

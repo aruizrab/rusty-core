@@ -2,13 +2,14 @@
 
 use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
+use rusty_core_chf as chf;
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
     self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
     PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Money, PduSessionId, Supi};
 use rusty_core_ue::{self as ue, Command};
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ use super::{
 use crate::{
     Message, SetupError,
     changes::Setting,
-    core::{AMF, NSSF, PCF, SMF},
+    core::{AMF, CHF, NSSF, PCF, SMF},
     simulation::{Identity, RELEASED, REMOVED, supi},
 };
 
@@ -87,16 +88,37 @@ pub(crate) enum Order {
     },
     NetworkDeregister,
     NetworkCloseSession(PduSessionId),
-    ChangeData(DataChange),
+    ChangeAccount(AccountChange),
 }
 
-/// What happens to the data that the contract of a phone includes.
+/// What happens to the data that the contract of a phone includes, or to its money.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum DataChange {
+pub(crate) enum AccountChange {
     Add(u64),
     /// All that is left if there is no number.
     UseUp(Option<u64>),
     Renew,
+    AddMoney(Money),
+}
+
+impl AccountChange {
+    /// Whom to tell what. The CHF counts the data of a phone that pays, and the PCF that of any other.
+    fn message(self, supi: Supi, pays: bool) -> (NodeId, Message) {
+        let command: Message = match self {
+            Self::AddMoney(amount) => chf::Command::AddMoney { supi, amount }.into(),
+            Self::Add(amount) if pays => chf::Command::AddData { supi, amount }.into(),
+            Self::UseUp(amount) if pays => chf::Command::UseUpData { supi, amount }.into(),
+            Self::Renew if pays => chf::Command::RenewData { supi }.into(),
+            Self::Add(amount) => pcf::Command::AddData { supi, amount }.into(),
+            Self::UseUp(amount) => pcf::Command::UseUpData { supi, amount }.into(),
+            Self::Renew => pcf::Command::RenewData { supi }.into(),
+        };
+        let to = match command {
+            Message::ChfCommand(_) => CHF,
+            _ => PCF,
+        };
+        (to, command)
+    }
 }
 
 /// What each phone of a group does by itself once it registers.
@@ -462,9 +484,14 @@ impl Order {
             Action::NetworkCloseSession(session) => {
                 return Ok(Self::NetworkCloseSession(*session));
             }
-            Action::AddData(amount) => return Ok(Self::ChangeData(DataChange::Add(*amount))),
-            Action::UseUpData(amount) => return Ok(Self::ChangeData(DataChange::UseUp(*amount))),
-            Action::RenewData => return Ok(Self::ChangeData(DataChange::Renew)),
+            Action::AddData(amount) => return Ok(Self::ChangeAccount(AccountChange::Add(*amount))),
+            Action::UseUpData(amount) => {
+                return Ok(Self::ChangeAccount(AccountChange::UseUp(*amount)));
+            }
+            Action::RenewData => return Ok(Self::ChangeAccount(AccountChange::Renew)),
+            Action::AddMoney(amount) => {
+                return Ok(Self::ChangeAccount(AccountChange::AddMoney(*amount)));
+            }
             Action::Misbehave(misbehavior) => {
                 return Ok(Self::Misbehave {
                     how: match misbehavior.how {
@@ -504,8 +531,14 @@ impl Order {
         }
     }
 
-    /// Whom to tell what, if this is about `phone`. The run ends at `stop`.
-    pub(super) fn message(&self, phone: NodeId, now: Time, stop: Time) -> (NodeId, Message) {
+    /// Whom to tell what, if this is about `phone`, which may pay for its data. The run ends at `stop`.
+    pub(super) fn message(
+        &self,
+        phone: NodeId,
+        pays: bool,
+        now: Time,
+        stop: Time,
+    ) -> (NodeId, Message) {
         match self {
             Self::Phone(command) => (phone, command.clone().into()),
             Self::Misbehave { how, times, every } => {
@@ -529,15 +562,7 @@ impl Order {
                 };
                 (SMF, command.into())
             }
-            Self::ChangeData(change) => {
-                let supi = supi(phone);
-                let command = match *change {
-                    DataChange::Add(amount) => pcf::Command::AddData { supi, amount },
-                    DataChange::UseUp(amount) => pcf::Command::UseUpData { supi, amount },
-                    DataChange::Renew => pcf::Command::RenewData { supi },
-                };
-                (PCF, command.into())
-            }
+            Self::ChangeAccount(change) => change.message(supi(phone), pays),
         }
     }
 }

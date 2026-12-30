@@ -1540,6 +1540,69 @@ fn the_table_of_phones_says_who_has_which_contract() {
     assert_eq!(phones.len(), 10);
 }
 
+/// The CHF says what each session cost, and what is lost because there is no money is no fault.
+#[test]
+fn the_dataset_says_what_was_paid() {
+    let dataset = record(include_str!("../../../../scenarios/paid-data.yaml"), ());
+    let contracts: BTreeMap<_, _> = parquet_rows(&dataset, "phones.parquet")
+        .into_iter()
+        .map(|phone| {
+            let contract = phone["values"]["contract"].as_str().unwrap().to_owned();
+            (phone["supi"].to_string(), contract)
+        })
+        .collect();
+    let events = rows(&dataset);
+    let bills = events.iter().filter(|row| row["name"] == "SessionCharged");
+    let mut costs = Vec::new();
+    for row in bills {
+        assert_eq!(
+            (&row["node"], &row["kind"]),
+            (&json!("chf"), &json!("reported"))
+        );
+        let data = &row["data"];
+        let [included, paid, unpaid] =
+            ["included", "paid", "unpaid"].map(|key| data["charge"][key].as_u64().unwrap());
+        let used = &data["used"];
+        assert_eq!(
+            included + paid + unpaid,
+            used["uplink"].as_u64().unwrap() + used["downlink"].as_u64().unwrap()
+        );
+        assert_eq!(included, 5_000_000);
+        let cost = data["charge"]["cost"].as_u64().unwrap();
+        assert_eq!(cost, paid.div_ceil(1_000_000) * 500_000);
+        let contract = contracts[&data["charging"]["supi"].to_string()].clone();
+        costs.push((contract, unpaid > 1_000_000, cost));
+    }
+    costs.sort_unstable();
+    let costs: Vec<_> = costs
+        .iter()
+        .map(|(contract, is_free, cost)| (contract.as_str(), *is_free, *cost))
+        .collect();
+    // One of those with a balance paid again.
+    let [
+        ("billed", false, _),
+        ("billed", false, _),
+        ("generous", true, 3_000_000),
+        ("generous", true, 3_000_000),
+        ("prepaid", false, 3_000_000),
+        ("prepaid", false, 3_000_001..=8_000_000),
+    ] = costs[..]
+    else {
+        panic!("{costs:?}");
+    };
+    let limits = events.iter().filter(|row| row["kind"] == "limit");
+    let mut count = 0;
+    for row in limits {
+        assert_eq!(
+            (&row["name"], &row["node"], &row["data"]["limit"]),
+            (&json!("Dropped"), &json!("upf"), &json!("GrantedData"))
+        );
+        assert!(row["data"]["steps"].is_null());
+        count += 1;
+    }
+    assert!(count > 0);
+}
+
 /// Whoever has used up the data of the contract loses all traffic at the UPF, or what is more than the lower rate.
 #[test]
 fn the_dataset_says_whose_data_is_used_up() {

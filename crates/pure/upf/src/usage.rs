@@ -315,6 +315,19 @@ impl Meter {
         due.fold(UsageReportTrigger::default(), |all, (_, it)| all | *it)
     }
 
+    /// How many octets may pass in this direction until the quota is used up. `None` without one.
+    fn volume_left(&self, way: Way) -> Option<u64> {
+        if !self.measures_volume() {
+            return None;
+        }
+        let left = self.quota_left.without(&self.used, Duration::ZERO);
+        let one_way = match way {
+            Way::Uplink => left.uplink,
+            Way::Downlink => left.downlink,
+        };
+        left.total.into_iter().chain(one_way).min()
+    }
+
     /// How long until a limit of time is reached, if nothing else happens.
     fn time_left(&self, now: Time) -> Option<Duration> {
         self.running?;
@@ -755,6 +768,15 @@ impl Usage {
             since: now,
             timer: None,
         });
+    }
+
+    /// How much of this may pass before a quota of these rules is used up. The packet that uses it up is the last one.
+    pub(crate) fn allows(&self, urrs: &[UrrId], way: Way, amount: Amount) -> Amount {
+        let meters = urrs.iter().filter_map(|id| self.meters.get(id));
+        let left = meters.filter_map(|meter| meter.volume_left(way)).min();
+        left.map_or(amount, |left| {
+            amount.first(left.div_ceil(amount.each().max(1)))
+        })
     }
 
     /// Whether these detection rules let nothing pass, because a quota is used up.

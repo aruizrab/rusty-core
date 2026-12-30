@@ -64,6 +64,11 @@
           "type": "string"
         },
         {
+          "const": "add_money",
+          "description": "Somebody pays `amount`, so the balance of the phone grows.",
+          "type": "string"
+        },
+        {
           "const": "replay",
           "description": "The phone misbehaves: it sends again what it sent before.",
           "type": "string"
@@ -134,6 +139,19 @@
           "type": "string"
         }
       ]
+    },
+    "Amount": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size",
+          "description": "Of data."
+        },
+        {
+          "$ref": "#/$defs/Price",
+          "description": "Of money."
+        }
+      ],
+      "description": "How much a step adds or takes: data, or money."
     },
     "Area": {
       "additionalProperties": false,
@@ -315,6 +333,17 @@
           "$ref": "#/$defs/NoLimit"
         }
       ]
+    },
+    "Chf": {
+      "additionalProperties": false,
+      "description": "The function that charges phones for what they use.",
+      "properties": {
+        "portion": {
+          "$ref": "#/$defs/Size",
+          "description": "How much data it grants a data session at a time. The session asks for the next portion before this one is used\nup. At least 1kB. If absent, 10MB."
+        }
+      },
+      "type": "object"
     },
     "Choice": {
       "additionalProperties": false,
@@ -578,6 +607,11 @@
           "type": "string"
         },
         {
+          "const": "nchf",
+          "description": "With the service of the CHF.",
+          "type": "string"
+        },
+        {
           "const": "neir",
           "description": "With the service of the equipment identity register.",
           "type": "string"
@@ -644,7 +678,7 @@
         },
         {
           "const": "sbi",
-          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF and 5G-EIR.",
+          "description": "Between the AMF, AUSF, UDM, SMF, NSSF, PCF, CHF and 5G-EIR.",
           "type": "string"
         }
       ]
@@ -987,7 +1021,7 @@
       "properties": {
         "from": {
           "$ref": "#/$defs/Name",
-          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf` or `eir`. Any if absent."
+          "description": "Only messages that this node sends: a gNB, a phone, a UPF, a server, `amf`, `ausf`, `udm`,\n`smf`, `nssf`, `pcf`, `chf` or `eir`. Any if absent."
         },
         "interface": {
           "$ref": "#/$defs/FaultInterface",
@@ -1151,6 +1185,10 @@
     "NetworkFile": {
       "additionalProperties": false,
       "properties": {
+        "chf": {
+          "$ref": "#/$defs/Chf",
+          "description": "The charging function (CHF), which charges the phones whose contracts have `pay`. If absent, the network has\nnone, and nobody pays."
+        },
         "eir": {
           "$ref": "#/$defs/Eir",
           "description": "The equipment identity register (5G-EIR), which keeps devices out of the network. If\nabsent, the network has none, and no phone is asked which device it is."
@@ -1239,6 +1277,33 @@
     "Nssf": {
       "additionalProperties": false,
       "description": "The function that tells the core which slices a phone gets.",
+      "type": "object"
+    },
+    "Pay": {
+      "additionalProperties": false,
+      "description": "What the data costs that comes after the included data.",
+      "properties": {
+        "balance": {
+          "$ref": "#/$defs/Price",
+          "description": "How much money there is when the run starts. If absent, the phone pays later, without a limit."
+        },
+        "per": {
+          "$ref": "#/$defs/Size",
+          "description": "The amount of data that one `price` buys. One that has begun costs the whole price. It is counted for all data\nsessions of the phone together."
+        },
+        "price": {
+          "$ref": "#/$defs/Price",
+          "description": "What `per` costs."
+        },
+        "when_empty": {
+          "$ref": "#/$defs/WhenEmpty",
+          "description": "What happens when there is not enough of it for more. `stop` if absent. Needs `balance`."
+        }
+      },
+      "required": [
+        "price",
+        "per"
+      ],
       "type": "object"
     },
     "Pcf": {
@@ -1334,6 +1399,13 @@
         "y"
       ],
       "type": "object"
+    },
+    "Price": {
+      "description": "An amount of money: a number from 0 to 1000000000, with at most six decimals and without a currency.",
+      "format": "double",
+      "maximum": 1000000000,
+      "minimum": 0,
+      "type": "number"
     },
     "ProfileFile": {
       "additionalProperties": false,
@@ -1671,8 +1743,8 @@
           "description": "It begins when this other step is over: all of the time that the file gives that one has\npassed."
         },
         "amount": {
-          "$ref": "#/$defs/Size",
-          "description": "How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent."
+          "$ref": "#/$defs/Amount",
+          "description": "How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent. For\n`add_money`, a number."
         },
         "at": {
           "$ref": "#/$defs/TimeOrRange",
@@ -1923,16 +1995,19 @@
     },
     "ThenElse": {
       "additionalProperties": false,
-      "description": "How a phone goes on that has used up its data.",
+      "description": "How a phone goes on that has used up its data, until a new period begins or data is added. Exactly one of these.",
+      "maxProperties": 1,
+      "minProperties": 1,
       "properties": {
+        "pay": {
+          "$ref": "#/$defs/Pay",
+          "description": "It pays. Needs `chf` in `network`."
+        },
         "slow_down": {
           "$ref": "#/$defs/SlowDown",
-          "description": "Slower, until a new period begins or data is added."
+          "description": "Slower."
         }
       },
-      "required": [
-        "slow_down"
-      ],
       "type": "object"
     },
     "Time": {
@@ -2103,6 +2178,21 @@
         }
       },
       "type": "object"
+    },
+    "WhenEmpty": {
+      "description": "What happens when the money of a phone is used up.",
+      "oneOf": [
+        {
+          "const": "stop",
+          "description": "All its traffic is dropped. It stays registered and keeps its data sessions.",
+          "type": "string"
+        },
+        {
+          "const": "let_pass",
+          "description": "Everything goes on, is counted and costs nothing.",
+          "type": "string"
+        }
+      ]
     },
     "Who": {
       "anyOf": [

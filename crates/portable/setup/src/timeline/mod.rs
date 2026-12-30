@@ -203,6 +203,9 @@ impl Addition {
                 kinds.contracts.insert(row, contract.clone());
             }
         }
+        let paid = scenario.contracts.iter();
+        let paid = paid.filter(|(_, contract)| contract.is_paid());
+        kinds.paid.extend(paid.map(|(name, _)| name.clone()));
         let contracts = scenario.group_contracts();
         for (name, mix) in contracts.mixes() {
             let row = directory.find(name)?;
@@ -1239,7 +1242,7 @@ impl Timeline {
         }
         let is_reaction = self.reacted == Some(self.now);
         expected.told(self.now, is_reaction, phone, order);
-        let (to, message) = order.message(phone, self.now, self.stop);
+        let (to, message) = order.message(phone, self.kinds.pays(phone), self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
     }
 

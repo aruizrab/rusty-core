@@ -11,6 +11,7 @@ use std::net::Ipv6Addr;
 
 use rusty_core_amf as amf;
 use rusty_core_ausf as ausf;
+use rusty_core_chf as chf;
 use rusty_core_codec::{
     gtpu,
     nas::{
@@ -21,7 +22,7 @@ use rusty_core_codec::{
     pfcp::{self, FailedRuleId, delivery::Datagram},
     rate,
     sbi::{
-        Response, namf, nausf,
+        Response, namf, nausf, nchf,
         neir::{self, EquipmentStatus},
         nnssf, npcf, nsmf, nudm,
     },
@@ -40,7 +41,7 @@ use rusty_core_scenario::NamedStep;
 use rusty_core_setup::{
     Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short,
 };
-use rusty_core_smf::{self as smf, ChangeFailure};
+use rusty_core_smf::{self as smf, ChangeFailure, ChargingFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
 use rusty_core_udm as udm;
 use rusty_core_ue as ue;
@@ -69,6 +70,7 @@ pub(crate) fn describe(
         EventKind::Reported(Event::Udm(event)) => udm_event(event, names),
         EventKind::Reported(Event::Nssf(event)) => nssf_event(event),
         EventKind::Reported(Event::Pcf(event)) => pcf_event(event, names),
+        EventKind::Reported(Event::Chf(event)) => chf_event(event, names),
         EventKind::Reported(Event::Eir(event)) => eir_event(event),
         EventKind::Reported(Event::Smf(event)) => smf_event(event, names),
         EventKind::Reported(Event::Upf(event)) => upf_event(event, names),
@@ -225,6 +227,7 @@ fn message_name(message: &Message) -> String {
         Message::Neir(message) => neir_name(message).to_owned(),
         Message::Nnssf(message) => nnssf_name(message).to_owned(),
         Message::Npcf(message) => npcf_name(message).to_owned(),
+        Message::Nchf(message) => nchf_name(message).to_owned(),
         Message::Nudm(message) => nudm_name(message).to_owned(),
         Message::N4(Datagram(octets)) => {
             let name = match pfcp::Message::decode(octets) {
@@ -248,6 +251,7 @@ fn message_name(message: &Message) -> String {
             format!("command to end session {session} of a phone ({cause:?})")
         }
         Message::PcfCommand(command) => pcf_command_name(command),
+        Message::ChfCommand(command) => chf_command_name(command),
         Message::GnbCommand(command) => gnb_command_name(command),
         Message::NssfCommand(command) => nssf_command_name(command),
     }
@@ -268,18 +272,39 @@ fn pcf_command_name(command: &pcf::Command) -> String {
             "command to count the data of a new phone, which includes {} octets",
             allowance.included
         ),
-        pcf::Command::AddData { amount, .. } => {
-            format!("command to add {amount} octets of data to a phone")
+        pcf::Command::AddPaying { .. } => {
+            "command to leave the data of a new phone to the CHF".to_owned()
         }
-        pcf::Command::UseUpData { amount: None, .. } => {
-            "command to take the data that is left from a phone".to_owned()
-        }
-        pcf::Command::UseUpData {
-            amount: Some(amount),
-            ..
-        } => format!("command to take {amount} octets of data from a phone"),
-        pcf::Command::RenewData { .. } => {
-            "command to begin a new period of data for a phone".to_owned()
+        pcf::Command::AddData { amount, .. } => adding(*amount),
+        pcf::Command::UseUpData { amount, .. } => taking(*amount),
+        pcf::Command::RenewData { .. } => RENEWING.to_owned(),
+    }
+}
+
+fn adding(amount: u64) -> String {
+    format!("command to add {amount} octets of data to a phone")
+}
+
+fn taking(amount: Option<u64>) -> String {
+    amount.map_or_else(
+        || "command to take the data that is left from a phone".to_owned(),
+        |amount| format!("command to take {amount} octets of data from a phone"),
+    )
+}
+
+const RENEWING: &str = "command to begin a new period of data for a phone";
+
+fn chf_command_name(command: &chf::Command) -> String {
+    match command {
+        chf::Command::AddPhone { terms, .. } => format!(
+            "command to charge a new phone {} for each {} octets after the {} that its contract includes",
+            terms.price, terms.per, terms.included
+        ),
+        chf::Command::AddData { amount, .. } => adding(*amount),
+        chf::Command::UseUpData { amount, .. } => taking(*amount),
+        chf::Command::RenewData { .. } => RENEWING.to_owned(),
+        chf::Command::AddMoney { amount, .. } => {
+            format!("command to add {amount} to the balance of a phone")
         }
     }
 }
@@ -424,6 +449,20 @@ const fn npcf_name(message: &npcf::Message) -> &'static str {
         npcf::Message::UpdateAmPolicyResponse(_) => "answer to the notice about a phone policy",
         npcf::Message::DeleteAmPolicy(_) => "phone policy deletion request",
         npcf::Message::DeleteAmPolicyResponse(_) => "phone policy deletion response",
+    }
+}
+
+const fn nchf_name(message: &nchf::Message) -> &'static str {
+    match message {
+        nchf::Message::Create(_) => "charging request",
+        nchf::Message::CreateResponse(Response { result: Ok(_), .. }) => "charging response",
+        nchf::Message::CreateResponse(Response { result: Err(_), .. }) => "charging error",
+        nchf::Message::Update(_) => "charging report of the data that a session used",
+        nchf::Message::UpdateResponse(_) => "answer to the charging report",
+        nchf::Message::Release(_) => "charging release request",
+        nchf::Message::ReleaseResponse(_) => "charging release response",
+        nchf::Message::Notify(_) => "notice to ask for charging again",
+        nchf::Message::NotifyResponse(_) => "answer to the notice about charging",
     }
 }
 
@@ -937,6 +976,60 @@ fn nssf_event(event: &nssf::Event) -> String {
     }
 }
 
+fn added(amount: u64, left: u64) -> String {
+    format!("added {amount} octets of data to a phone, which now has {left}")
+}
+
+fn taken(amount: u64, left: u64) -> String {
+    format!("took {amount} octets of data from a phone, which now has {left}")
+}
+
+fn renewed(included: u64) -> String {
+    format!("began a new period for a phone, which now has {included} octets of data")
+}
+
+fn chf_event(event: &chf::Event, names: &BTreeMap<NodeId, String>) -> String {
+    match event {
+        chf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
+        chf::Event::DataUsedUp { .. } => {
+            "noticed that a phone has used up its data, so it pays from now on".to_owned()
+        }
+        chf::Event::MoneyUsedUp { balance, .. } => {
+            format!("noticed that a phone has used up its money, of which {balance} is left")
+        }
+        chf::Event::DataAdded { amount, left, .. } => added(*amount, *left),
+        chf::Event::DataTaken { amount, left, .. } => taken(*amount, *left),
+        chf::Event::PeriodBegan { included, .. } => renewed(*included),
+        chf::Event::MoneyAdded {
+            amount,
+            balance: Some(balance),
+            ..
+        } => format!("added {amount} to the balance of a phone, which is now {balance}"),
+        chf::Event::MoneyAdded { amount, .. } => {
+            format!("got {amount} for a phone that pays later, which changes nothing")
+        }
+        chf::Event::SessionCharged {
+            session, charge, ..
+        } => {
+            let unpaid = match charge.unpaid {
+                0 => String::new(),
+                unpaid => format!(" and {unpaid} that passed without money"),
+            };
+            format!(
+                "charged {} for session {session} of a phone, which used {} octets that were included, {} that it paid \
+                 for{unpaid}",
+                charge.cost, charge.included, charge.paid
+            )
+        }
+        chf::Event::NotifyUnanswered(_) => {
+            "got no answer about a session of a phone, which asks only when it needs more"
+                .to_owned()
+        }
+        chf::Event::Refused(error) => format!("refused a request: {error:?}"),
+        chf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
+    }
+}
+
 fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
     match event {
         pcf::Event::PeerRestarted(peer) => peer_restarted(names, *peer),
@@ -974,15 +1067,9 @@ fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 .to_owned()
         }
         pcf::Event::DataUsedUp { .. } => "noticed that a phone has used up its data".to_owned(),
-        pcf::Event::DataAdded { amount, left, .. } => {
-            format!("added {amount} octets of data to a phone, which now has {left}")
-        }
-        pcf::Event::DataTaken { amount, left, .. } => {
-            format!("took {amount} octets of data from a phone, which now has {left}")
-        }
-        pcf::Event::PeriodBegan { included, .. } => {
-            format!("began a new period for a phone, which now has {included} octets of data")
-        }
+        pcf::Event::DataAdded { amount, left, .. } => added(*amount, *left),
+        pcf::Event::DataTaken { amount, left, .. } => taken(*amount, *left),
+        pcf::Event::PeriodBegan { included, .. } => renewed(*included),
         pcf::Event::AmfRefused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Refused(error) => format!("refused a request: {error:?}"),
         pcf::Event::Ignored => "ignored a message that it does not expect".to_owned(),
@@ -1100,6 +1187,17 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
                 ChangeFailure::Silence => "no answer".to_owned(),
             };
             format!("could not change session {session} of a phone: {reason}")
+        }
+        smf::Event::NotCharged {
+            session, reason, ..
+        } => {
+            let reason = match reason {
+                ChargingFailure::Silence => "the CHF did not answer in time".to_owned(),
+                ChargingFailure::Refused(error) => format!("the CHF refused: {error:?}"),
+            };
+            format!(
+                "cannot charge for session {session} of a phone, so it does not go on: {reason}"
+            )
         }
         smf::Event::DataUsed {
             session,
@@ -1243,6 +1341,17 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
             ..
         } => format!(
             "dropped {} {} the phone of session {:#x}, for which nothing may pass now",
+            size(*amount),
+            from_or_for(*way),
+            session.0,
+        ),
+        upf::Event::AboveQuota {
+            session,
+            way,
+            amount,
+            ..
+        } => format!(
+            "dropped {} {} the phone of session {:#x}, which has used up what it was granted",
             size(*amount),
             from_or_for(*way),
             session.0,

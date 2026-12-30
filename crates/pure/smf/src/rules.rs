@@ -18,11 +18,10 @@ use rusty_core_codec::{
         DestinationInterface, Direction, Family, FarId, ForwardingParameters, GateStatus,
         LocalTunnel, MeasurementInformation, MeasurementMethod, ModificationFlags, NetworkInstance,
         OuterHeaderCreation, OuterHeaderRemoval, Pdi, PdnType, PdrId, PhoneAddress, PhoneTraffic,
-        QerId, RemoveFar, RemovePdr, RemoveUrr, ReportingTriggers, SessionModificationRequest,
-        SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters, UpdatePdr, UpdateQer,
-        UpdateUrr, UrrId, Volume,
+        QerId, QueryUrr, RemoveFar, RemovePdr, RemoveUrr, ReportingTriggers,
+        SessionModificationRequest, SourceInterface, Tunnel, UpdateFar, UpdateForwardingParameters,
+        UpdatePdr, UpdateQer, UpdateUrr, UrrId, Volume,
     },
-    sbi::npcf::Monitoring,
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_types::{Dnn, Qfi, Snssai};
@@ -35,6 +34,38 @@ const FLOW: Qfi = match Qfi::new(1) {
     Ok(flow) => flow,
     Err(_) => panic!("1 is a flow number"),
 };
+
+/// How the UPF counts what a session uses, in both directions together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Count {
+    /// Names what is counted together. With another one, the UPF says what it counted until then, and
+    /// starts anew.
+    pub(crate) key: u32,
+    /// How many octets until it reports.
+    pub(crate) threshold: Option<u64>,
+    /// How many octets until nothing passes any more, if there is such a limit. It reports that too.
+    pub(crate) quota: Option<u64>,
+    /// Tells two limits apart that look alike, because each new one counts from the start.
+    pub(crate) grant: u32,
+}
+
+impl Count {
+    const fn urr(self) -> UrrId {
+        UrrId(self.key)
+    }
+
+    fn volumes(self) -> (Option<Volume>, Option<Volume>) {
+        (self.threshold.map(total), self.quota.map(total))
+    }
+
+    fn triggers(self) -> ReportingTriggers {
+        match (self.threshold, self.quota) {
+            (_, None) => ReportingTriggers::VOLTH,
+            (None, Some(_)) => ReportingTriggers::VOLQU,
+            (Some(_), Some(_)) => ReportingTriggers::VOLTH | ReportingTriggers::VOLQU,
+        }
+    }
+}
 
 /// Precedence of the rule for the phone. The default rule must have the highest value if it
 /// matches all packets (TS 24.501 §6.2.5.1.1.2).
@@ -52,14 +83,14 @@ const RELAY: (PdrId, FarId) = (PdrId(3), FarId(3));
 const LIMITS: QerId = QerId(1);
 
 /// The rules for the UPF (TS 23.501 §5.8.2.11). It drops packets for the phone until
-/// [`PlaneChange::Towards`] says where the gNB is. If there is a `monitoring`, it counts the
+/// [`PlaneChange::Towards`] says where the gNB is. If there is a `count`, it counts the
 /// packets of the phone, and unless `is_open`, none pass.
 pub(crate) fn user_plane(
     address: Ipv4Addr,
     dnn: &Dnn,
     ambr: Ambr,
     is_open: bool,
-    monitoring: Option<Monitoring>,
+    count: Option<Count>,
 ) -> NewSession {
     let data_network = NetworkInstance(dnn.as_str().as_bytes().to_vec());
     let phone = |direction| {
@@ -74,7 +105,7 @@ pub(crate) fn user_plane(
         detection,
         outer_header_removal,
         far: Some(far),
-        urrs: monitoring.map(urr).into_iter().collect(),
+        urrs: count.map(Count::urr).into_iter().collect(),
         qers: vec![LIMITS],
         predefined_rules: Vec::new(),
     };
@@ -126,7 +157,7 @@ pub(crate) fn user_plane(
             },
         ],
         qers: vec![limits(ambr, is_open)],
-        urrs: monitoring.map(count_until).into_iter().collect(),
+        urrs: count.map(count_until).into_iter().collect(),
     }
 }
 
@@ -233,8 +264,10 @@ pub(crate) enum PlaneChange {
         /// The key of what is counted so far.
         before: Option<u32>,
         /// What to count from now on.
-        after: Option<Monitoring>,
+        after: Option<Count>,
     },
+    /// Say what was counted under this key until now.
+    Ask(u32),
     /// Go on as before, but report again after a while without packets (TS 29.244 §5.11.2).
     WatchAgain,
 }
@@ -298,10 +331,11 @@ impl From<PlaneChange> for SessionModificationRequest {
                 update_urrs: vec![UpdateUrr {
                     id: UrrId(key),
                     method: None,
-                    triggers: None,
+                    // They only differ if there is a quota.
+                    triggers: after.quota.map(|_| after.triggers()),
                     period: None,
-                    volume_threshold: Some(total(after.threshold)),
-                    volume_quota: None,
+                    volume_threshold: after.volumes().0,
+                    volume_quota: after.volumes().1,
                     time_threshold: None,
                     time_quota: None,
                     quota_holding_time: None,
@@ -320,20 +354,19 @@ impl From<PlaneChange> for SessionModificationRequest {
                 create_urrs: after.map(count_until).into_iter().collect(),
                 update_pdrs: after.map_or_default(|after| {
                     [UPLINK, DOWNLINK]
-                        .map(|(id, _)| counted(id, urr(after)))
+                        .map(|(id, _)| counted(id, after.urr()))
                         .into()
                 }),
+                ..Self::default()
+            },
+            PlaneChange::Ask(key) => Self {
+                query_urrs: vec![QueryUrr { id: UrrId(key) }],
                 ..Self::default()
             },
             // The time comes with every change that needs it.
             PlaneChange::WatchAgain => Self::default(),
         }
     }
-}
-
-/// The rule that counts what a session uses under a key.
-const fn urr(monitoring: Monitoring) -> UrrId {
-    UrrId(monitoring.key)
 }
 
 const fn total(octets: u64) -> Volume {
@@ -345,14 +378,15 @@ const fn total(octets: u64) -> Volume {
 }
 
 /// Reports each time that so much was used, in both directions together (TS 29.244 §5.2.2.2).
-fn count_until(monitoring: Monitoring) -> CreateUrr {
+fn count_until(count: Count) -> CreateUrr {
+    let (volume_threshold, volume_quota) = count.volumes();
     CreateUrr {
-        id: urr(monitoring),
+        id: count.urr(),
         method: MeasurementMethod::VOLUM,
-        triggers: ReportingTriggers::VOLTH,
+        triggers: count.triggers(),
         period: None,
-        volume_threshold: Some(total(monitoring.threshold)),
-        volume_quota: None,
+        volume_threshold,
+        volume_quota,
         time_threshold: None,
         time_quota: None,
         quota_holding_time: None,

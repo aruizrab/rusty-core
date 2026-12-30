@@ -12,8 +12,8 @@ use rusty_core_types::SmallMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DropReason, Event, Rules, Session, Upf,
-    forwarding::{Orders, UserPacket},
+    DropReason, Rules, Session, Upf,
+    forwarding::{Limit, Orders, UserPacket},
 };
 
 /// What passed the rates of a session so far, by rule.
@@ -86,6 +86,8 @@ impl Upf {
         } else {
             packet.amount()
         };
+        let usage = session.usage.as_ref();
+        let amount = usage.map_or(amount, |usage| usage.allows(&pdr.urrs, way, amount));
         if amount.packets > 0 {
             self.send(orders, &packet.first(amount), ctx)?;
         }
@@ -101,10 +103,9 @@ impl Upf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         self.count_forwarded(id, pdr, (way, amount), ctx);
-        if !self.config.enforces_rates {
-            return;
-        }
-        if let Some(session) = self.sessions.get_mut(&id) {
+        if self.config.enforces_rates
+            && let Some(session) = self.sessions.get_mut(&id)
+        {
             let mut rates = session.rates.take();
             let pdr = session.rules().pdrs.get(&pdr);
             for (id, limit) in pdr.into_iter().flat_map(|pdr| session.limits(pdr, way)) {
@@ -119,15 +120,17 @@ impl Upf {
         if amount.packets == 0 {
             return;
         }
-        if let Some(session) = self.sessions.get_mut(&id) {
-            session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
-            ctx.emit(|| Event::AboveRate {
-                session: id,
-                phone: session.rules().phones().first().copied(),
-                way,
-                amount,
-            });
-        }
+        let session = self.sessions.get(&id);
+        let is_used_up = session.is_some_and(|session| {
+            let pdr = session.rules().pdrs.get(&pdr);
+            pdr.is_some_and(|pdr| session.is_used_up(pdr))
+        });
+        let limit = if is_used_up {
+            Limit::Quota
+        } else {
+            Limit::Rate
+        };
+        self.stop((id, way), limit, amount, ctx);
     }
 }
 

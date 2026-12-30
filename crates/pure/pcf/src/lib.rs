@@ -55,7 +55,10 @@ mod allowance;
 mod notices;
 mod phones;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{fmt, time::Duration};
 
 use rusty_core_codec::{
@@ -134,6 +137,11 @@ pub enum Command {
         /// How much, and what comes then.
         allowance: Allowance,
     },
+    /// A CHF charges for a new phone, from now on.
+    AddPaying {
+        /// The phone.
+        supi: Supi,
+    },
     /// Somebody bought more data for a phone. It lasts until the period ends. This and the next two do
     /// nothing for a phone whose contract includes no amount.
     AddData {
@@ -185,6 +193,7 @@ impl HideKeys for Message {
                     downlink: _,
                 })
                 | Command::EndLimit
+                | Command::AddPaying { supi: _ }
                 | Command::AddAllowance {
                     supi: _,
                     allowance:
@@ -337,6 +346,8 @@ pub struct Pcf {
     associations: BTreeMap<Supi, SmallMap<PduSessionId, Association>>,
     phones: Phones,
     accounts: Accounts,
+    /// The phones that pay, so that the CHF knows what their data costs and how much is left.
+    paying: BTreeSet<Supi>,
     notices: Notices,
     /// When the SMFs and AMFs started that ask for policies.
     peers: Peers,
@@ -394,6 +405,15 @@ impl Pcf {
         Self {
             accounts: Accounts::new(phones),
             ..Self::default()
+        }
+    }
+
+    /// The same, with phones for which the CHF charges.
+    #[must_use]
+    pub fn with_paying(self, phones: impl IntoIterator<Item = Supi>) -> Self {
+        Self {
+            paying: phones.into_iter().collect(),
+            ..self
         }
     }
 
@@ -498,6 +518,7 @@ impl Pcf {
             decision: self.decide(supi, slice, subscribed),
             is_stopped: self.is_stopped(supi),
             monitoring: self.monitoring(supi),
+            is_online: self.paying.contains(&supi),
         })
     }
 
@@ -559,6 +580,9 @@ impl Pcf {
             Command::LimitPhones(limit) => self.limit_phones(Some(limit), ctx),
             Command::EndLimit => self.limit_phones(None, ctx),
             Command::AddAllowance { supi, allowance } => self.add_allowance(supi, allowance, ctx),
+            Command::AddPaying { supi } => {
+                self.paying.insert(supi);
+            }
             Command::AddData { supi, amount } => self.add_data(supi, amount, ctx),
             Command::UseUpData { supi, amount } => self.use_up_data(supi, amount, ctx),
             Command::RenewData { supi } => self.renew_data(supi, ctx),

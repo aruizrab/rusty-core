@@ -153,6 +153,7 @@ impl Core {
             decision,
             is_stopped: false,
             monitoring: None,
+            is_online: false,
         });
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(result));
         self.network.arrive_at_smf(PCF, answer);

@@ -36,6 +36,7 @@ impl Message {
             Message::Xn(_) | Message::XnU(_) => EventInterface::Xn,
             Message::Namf(_) => EventInterface::Namf,
             Message::Nausf(_) => EventInterface::Nausf,
+            Message::Nchf(_) => EventInterface::Nchf,
             Message::Neir(_) => EventInterface::Neir,
             Message::Nnssf(_) => EventInterface::Nnssf,
             Message::Npcf(_) => EventInterface::Npcf,
@@ -46,6 +47,7 @@ impl Message {
             | Message::AmfCommand(_)
             | Message::SmfCommand(_)
             | Message::NssfCommand(_)
+            | Message::ChfCommand(_)
             | Message::PcfCommand(_) => EventInterface::Command,
         }
     }
@@ -73,6 +75,7 @@ impl Message {
             Message::UplinkNotSent(_) | Message::DownlinkNotSent(_) => Some("NotSent"),
             Message::Namf(message) => of_variant(message),
             Message::Nausf(message) => of_variant(message),
+            Message::Nchf(message) => of_variant(message),
             Message::Neir(message) => of_variant(message),
             Message::Nnssf(message) => of_variant(message),
             Message::Npcf(message) => of_variant(message),
@@ -84,6 +87,7 @@ impl Message {
             Message::SmfCommand(command) => of_variant(command),
             Message::NssfCommand(command) => of_variant(command),
             Message::PcfCommand(command) => of_variant(command),
+            Message::ChfCommand(command) => of_variant(command),
         }
     }
 }
@@ -102,13 +106,16 @@ fn of_nas(NasPdu(octets): &NasPdu) -> Option<&'static str> {
 
 impl Event {
     /// Whether packets of a phone were dropped because they are more than it may send or receive, also if that is
-    /// nothing any more.
+    /// nothing any more, or nothing until the CHF grants more.
     #[must_use]
     pub const fn is_above_rate(&self) -> bool {
         matches!(
             self,
-            Self::Upf(upf::Event::AboveRate { .. } | upf::Event::Stopped { .. })
-                | Self::Gnb(gnb::Event::AboveRate { .. })
+            Self::Upf(
+                upf::Event::AboveRate { .. }
+                    | upf::Event::Stopped { .. }
+                    | upf::Event::AboveQuota { .. }
+            ) | Self::Gnb(gnb::Event::AboveRate { .. })
                 | Self::Phone(ue::Event::AboveRate { .. })
         )
     }
@@ -125,6 +132,7 @@ impl Event {
             Event::Nssf(event) => of_variant(event),
             Event::Eir(event) => of_variant(event),
             Event::Pcf(event) => of_variant(event),
+            Event::Chf(event) => of_variant(event),
             Event::Smf(event) => of_variant(event),
             Event::Upf(event) => of_variant(event),
             Event::DataNetwork(event) => of_variant(event),
@@ -295,6 +303,7 @@ mod tests {
             ("smf", include_str!("../../../pure/smf/src/interface.rs")),
             ("nssf", include_str!("../../../pure/nssf/src/lib.rs")),
             ("pcf", include_str!("../../../pure/pcf/src/lib.rs")),
+            ("chf", include_str!("../../../pure/chf/src/lib.rs")),
             ("eir", include_str!("../../../pure/eir/src/lib.rs")),
         ];
         let others = sources.map(|(name, source)| (Kind::Other(name), source));
@@ -319,7 +328,7 @@ mod tests {
             let mut names = variants(source, "Event");
             // See `Event::name`.
             for name in &mut names {
-                if name == "AboveRate" || name == "Stopped" {
+                if ["AboveRate", "Stopped", "AboveQuota"].contains(&name.as_str()) {
                     "Dropped".clone_into(name);
                 }
             }
@@ -351,6 +360,7 @@ mod tests {
                 "nnssf",
                 include_str!("../../../pure/codec/src/sbi/nnssf.rs"),
             ),
+            ("nchf", include_str!("../../../pure/codec/src/sbi/nchf.rs")),
             ("neir", include_str!("../../../pure/codec/src/sbi/neir.rs")),
             ("npcf", include_str!("../../../pure/codec/src/sbi/npcf.rs")),
             ("nsmf", include_str!("../../../pure/codec/src/sbi/nsmf.rs")),
@@ -378,6 +388,7 @@ mod tests {
             include_str!("../../../pure/smf/src/interface.rs"),
             include_str!("../../../pure/nssf/src/lib.rs"),
             include_str!("../../../pure/pcf/src/lib.rs"),
+            include_str!("../../../pure/chf/src/lib.rs"),
             include_str!("../../../pure/gnb/src/message.rs"),
         ]
         .map(|source| variants(source, "Command"))

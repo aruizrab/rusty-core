@@ -7,10 +7,11 @@
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
+use rusty_core_chf::{self as chf, Chf};
 use rusty_core_codec::{
     ngap,
     pfcp::delivery::Datagram,
-    sbi::{namf, nausf, neir, nnssf, npcf, nsmf, nudm},
+    sbi::{namf, nausf, nchf, neir, nnssf, npcf, nsmf, nudm},
     traffic::{IpPacket, TunnelDatagram},
     xnap,
 };
@@ -48,6 +49,8 @@ pub enum AnyNode {
     Nssf(Box<Nssf>),
     /// The policy control function.
     Pcf(Box<Pcf>),
+    /// The charging function.
+    Chf(Box<Chf>),
     /// The equipment identity register.
     Eir(Box<Eir>),
     /// The session management function.
@@ -83,6 +86,8 @@ pub enum Message {
     Nnssf(nnssf::Message),
     /// Between the PCF and an SMF or the AMF.
     Npcf(npcf::Message),
+    /// Between an SMF and the CHF.
+    Nchf(nchf::Message),
     /// Between the AMF and the equipment identity register.
     Neir(neir::Message),
     /// Between the AMF and an SMF, about its sessions.
@@ -117,6 +122,8 @@ pub enum Message {
     NssfCommand(nssf::Command),
     /// What the operator of the PCF makes it do.
     PcfCommand(pcf::Command),
+    /// What somebody does with an account at the CHF.
+    ChfCommand(chf::Command),
     /// What the operator of a gNB makes it do.
     GnbCommand(gnb::Command),
 }
@@ -141,6 +148,8 @@ impl HideKeys for Message {
             Self::Nnssf(message) => Self::Nnssf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Neir(message) => Self::Neir(message.without_keys()),
+            Self::Nchf(message) => Self::Nchf(message.without_keys()),
+            Self::ChfCommand(command) => chf::Message::Command(*command).without_keys().into(),
             Self::Nsmf(message) => Self::Nsmf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
             Self::N4(datagram) => Self::N4(datagram.without_keys()),
@@ -213,7 +222,8 @@ impl HideKeys for Message {
                 }
                 | pcf::Command::AddData { supi: _, amount: _ }
                 | pcf::Command::UseUpData { supi: _, amount: _ }
-                | pcf::Command::RenewData { supi: _ },
+                | pcf::Command::RenewData { supi: _ }
+                | pcf::Command::AddPaying { supi: _ },
             )
             | Self::GnbCommand(
                 gnb::Command::AddNeighbor {
@@ -242,6 +252,7 @@ impl std::fmt::Debug for Message {
             Self::Nnssf(message) => message.fmt(f),
             Self::Npcf(message) => message.fmt(f),
             Self::Neir(message) => message.fmt(f),
+            Self::Nchf(message) => message.fmt(f),
             Self::Nsmf(message) => message.fmt(f),
             Self::Nudm(message) => message.fmt(f),
             Self::N4(datagram) => datagram.fmt(f),
@@ -257,6 +268,7 @@ impl std::fmt::Debug for Message {
             Self::SmfCommand(command) => command.fmt(f),
             Self::NssfCommand(command) => command.fmt(f),
             Self::PcfCommand(command) => command.fmt(f),
+            Self::ChfCommand(command) => command.fmt(f),
             Self::GnbCommand(command) => command.fmt(f),
         }
     }
@@ -271,6 +283,8 @@ pub enum Timer {
     Ausf(ausf::Timer),
     /// A timer of the PCF.
     Pcf(pcf::Timer),
+    /// A timer of the CHF.
+    Chf(chf::Timer),
     /// A timer of the SMF.
     Smf(smf::Timer),
     /// A timer of the UPF.
@@ -294,6 +308,8 @@ pub enum Event {
     Nssf(nssf::Event),
     /// From the PCF.
     Pcf(pcf::Event),
+    /// From the CHF.
+    Chf(chf::Event),
     /// From the equipment identity register.
     Eir(eir::Event),
     /// From the SMF.
@@ -332,6 +348,7 @@ impl Node for AnyNode {
             (Self::Gnb(gnb), Self::Gnb(before)) => gnb.restart_after(before),
             (Self::Nssf(nssf), Self::Nssf(before)) => nssf.restart_after(before),
             (Self::Pcf(pcf), Self::Pcf(before)) => pcf.restart_after(before),
+            (Self::Chf(chf), Self::Chf(before)) => chf.restart_after(before),
             (Self::Upf(upf), Self::Upf(before)) => upf.restart_after(before),
             _ => {}
         }
@@ -362,6 +379,11 @@ impl Node for AnyNode {
             Self::Pcf(pcf) => {
                 if let Some(input) = accept(input, to_pcf, pcf_timer, ctx) {
                     ctx.delegate(|ctx| pcf.handle(input, ctx));
+                }
+            }
+            Self::Chf(chf) => {
+                if let Some(input) = accept(input, to_chf, chf_timer, ctx) {
+                    ctx.delegate(|ctx| chf.handle(input, ctx));
                 }
             }
             Self::Eir(eir) => {
@@ -436,6 +458,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         Message::Neir(message) => Some(amf::Message::Neir(message)),
         Message::AmfCommand(command) => Some(amf::Message::Command(command)),
         Message::Xn(_)
+        | Message::Nchf(_)
         | Message::XnU(_)
         | Message::N4(_)
         | Message::UplinkNotSent(_)
@@ -448,6 +471,7 @@ fn to_amf(message: Message) -> Option<amf::Message> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -476,7 +500,9 @@ fn to_ausf(message: Message) -> Option<ausf::Message> {
         | Message::NssfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -505,7 +531,9 @@ fn to_udm(message: Message) -> Option<udm::Message> {
         | Message::NssfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -534,7 +562,9 @@ fn to_nssf(message: Message) -> Option<nssf::Message> {
         | Message::SmfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -563,7 +593,9 @@ fn to_pcf(message: Message) -> Option<pcf::Message> {
         | Message::AmfCommand(_)
         | Message::SmfCommand(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::NssfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -579,6 +611,39 @@ fn to_eir(message: Message) -> Option<eir::Message> {
         | Message::Nausf(_)
         | Message::Nnssf(_)
         | Message::Npcf(_)
+        | Message::Nchf(_)
+        | Message::Nsmf(_)
+        | Message::Nudm(_)
+        | Message::N4(_)
+        | Message::N3(_)
+        | Message::N6(_)
+        | Message::Uplink(_)
+        | Message::Downlink(_)
+        | Message::Command(_)
+        | Message::AmfCommand(_)
+        | Message::SmfCommand(_)
+        | Message::NssfCommand(_)
+        | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
+        | Message::GnbCommand(_)
+        | Message::UplinkNotSent(_)
+        | Message::DownlinkNotSent(_) => None,
+    }
+}
+
+fn to_chf(message: Message) -> Option<chf::Message> {
+    match message {
+        Message::Nchf(message) => Some(chf::Message::Nchf(message)),
+        Message::ChfCommand(command) => Some(chf::Message::Command(command)),
+        Message::N2(_)
+        | Message::N2Lost
+        | Message::Xn(_)
+        | Message::XnU(_)
+        | Message::Namf(_)
+        | Message::Nausf(_)
+        | Message::Nnssf(_)
+        | Message::Npcf(_)
+        | Message::Neir(_)
         | Message::Nsmf(_)
         | Message::Nudm(_)
         | Message::N4(_)
@@ -603,6 +668,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         Message::Nsmf(message) => Some(smf::Message::Nsmf(message)),
         Message::Nudm(message) => Some(smf::Message::Nudm(message)),
         Message::Npcf(message) => Some(smf::Message::Npcf(message)),
+        Message::Nchf(message) => Some(smf::Message::Nchf(message)),
         Message::N4(datagram) => Some(smf::Message::N4(datagram)),
         Message::SmfCommand(command) => Some(smf::Message::Command(command)),
         Message::N2(_)
@@ -622,6 +688,7 @@ fn to_smf(message: Message) -> Option<smf::Message> {
         | Message::AmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -650,7 +717,9 @@ fn to_upf(message: Message) -> Option<upf::Message> {
         | Message::NssfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -679,7 +748,9 @@ fn to_data_network(message: Message) -> Option<IpPacket> {
         | Message::NssfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -709,7 +780,9 @@ fn to_gnb(message: Message) -> Option<gnb::Message> {
         | Message::NssfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
-        | Message::PcfCommand(_) => None,
+        | Message::Nchf(_)
+        | Message::PcfCommand(_)
+        | Message::ChfCommand(_) => None,
     }
 }
 
@@ -737,7 +810,9 @@ fn to_phone(message: Message) -> Option<ue::Message> {
         | Message::NssfCommand(_)
         | Message::Npcf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }
@@ -750,6 +825,7 @@ fn amf_timer(timer: Timer) -> Option<amf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::Phone(_)
+        | Timer::Chf(_)
         | Timer::Pcf(_) => None,
     }
 }
@@ -762,6 +838,7 @@ fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::Phone(_)
+        | Timer::Chf(_)
         | Timer::Pcf(_) => None,
     }
 }
@@ -774,6 +851,7 @@ fn smf_timer(timer: Timer) -> Option<smf::Timer> {
         | Timer::Upf(_)
         | Timer::Gnb(_)
         | Timer::Phone(_)
+        | Timer::Chf(_)
         | Timer::Pcf(_) => None,
     }
 }
@@ -786,6 +864,7 @@ fn upf_timer(timer: Timer) -> Option<upf::Timer> {
         | Timer::Smf(_)
         | Timer::Gnb(_)
         | Timer::Phone(_)
+        | Timer::Chf(_)
         | Timer::Pcf(_) => None,
     }
 }
@@ -798,6 +877,7 @@ fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
         | Timer::Smf(_)
         | Timer::Upf(_)
         | Timer::Phone(_)
+        | Timer::Chf(_)
         | Timer::Pcf(_) => None,
     }
 }
@@ -810,6 +890,7 @@ fn phone_timer(timer: Timer) -> Option<ue::Timer> {
         | Timer::Smf(_)
         | Timer::Upf(_)
         | Timer::Gnb(_)
+        | Timer::Chf(_)
         | Timer::Pcf(_) => None,
     }
 }
@@ -817,7 +898,21 @@ fn phone_timer(timer: Timer) -> Option<ue::Timer> {
 fn pcf_timer(timer: Timer) -> Option<pcf::Timer> {
     match timer {
         Timer::Pcf(timer) => Some(timer),
-        Timer::Amf(_)
+        Timer::Chf(_)
+        | Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_) => None,
+    }
+}
+
+fn chf_timer(timer: Timer) -> Option<chf::Timer> {
+    match timer {
+        Timer::Chf(timer) => Some(timer),
+        Timer::Pcf(_)
+        | Timer::Amf(_)
         | Timer::Ausf(_)
         | Timer::Smf(_)
         | Timer::Upf(_)
@@ -1066,6 +1161,21 @@ impl From<eir::Message> for Message {
     }
 }
 
+impl From<chf::Command> for Message {
+    fn from(command: chf::Command) -> Self {
+        Self::ChfCommand(command)
+    }
+}
+
+impl From<chf::Message> for Message {
+    fn from(message: chf::Message) -> Self {
+        match message {
+            chf::Message::Command(command) => Self::ChfCommand(command),
+            chf::Message::Nchf(message) => Self::Nchf(message),
+        }
+    }
+}
+
 impl From<pcf::Command> for Message {
     fn from(command: pcf::Command) -> Self {
         Self::PcfCommand(command)
@@ -1110,6 +1220,7 @@ impl From<smf::Message> for Message {
             smf::Message::Nsmf(message) => Self::Nsmf(message),
             smf::Message::Namf(message) => Self::Namf(message),
             smf::Message::Npcf(message) => Self::Npcf(message),
+            smf::Message::Nchf(message) => Self::Nchf(message),
             smf::Message::Nudm(message) => Self::Nudm(message),
         }
     }
@@ -1188,6 +1299,12 @@ impl From<eir::Timer> for Timer {
     }
 }
 
+impl From<chf::Timer> for Timer {
+    fn from(timer: chf::Timer) -> Self {
+        Self::Chf(timer)
+    }
+}
+
 impl From<pcf::Timer> for Timer {
     fn from(timer: pcf::Timer) -> Self {
         Self::Pcf(timer)
@@ -1251,6 +1368,12 @@ impl From<nssf::Event> for Event {
 impl From<eir::Event> for Event {
     fn from(event: eir::Event) -> Self {
         Self::Eir(event)
+    }
+}
+
+impl From<chf::Event> for Event {
+    fn from(event: chf::Event) -> Self {
+        Self::Chf(event)
     }
 }
 

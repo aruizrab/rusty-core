@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rusty_core_scenario::{
-    Action, FirstRenewal, Name, OpenScenario, Problem, Scenario, Then, What,
+    Action, FirstRenewal, Name, OpenScenario, Problem, Scenario, Then, What, WhenEmpty,
 };
+use rusty_core_types::Money;
 
 /// A scenario with two contracts and these groups and steps.
 fn with(groups: &str, timeline: &str) -> String {
@@ -503,9 +504,23 @@ fn unreadable_data_says_what_is_expected() {
     for (data, expected) in [
         ("included: 1MB", "missing field `then`"),
         ("then: stop", "missing field `included`"),
-        ("included: 1MB, then: halt", "`stop`, or rates such as"),
-        ("included: 1MB, then: 5", "`stop`, or rates such as"),
-        ("included: 1MB, then: {pay: {}}", "unknown field `pay`"),
+        ("included: 1MB, then: halt", "`stop`, {slow_down: "),
+        (
+            "included: 1MB, then: 5",
+            "or {pay: {price: 0.01, per: 1MB}}",
+        ),
+        (
+            "included: 1MB, then: {pay: {per: 1MB}}",
+            "missing field `price`",
+        ),
+        (
+            "included: 1MB, then: {pay: {price: 1}}",
+            "missing field `per`",
+        ),
+        (
+            "included: 1MB, then: {pay: {price: 1, per: 5}}",
+            "invalid size \"5\"",
+        ),
         ("included: 1MB, then: {stop: }", "unknown field `stop`"),
         ("included: 0B, then: stop", "invalid size \"0B\""),
         (
@@ -569,7 +584,7 @@ fn steps_about_data_have_their_keys() {
     };
     let missing = [("add_data", "this step needs the key `amount`")];
     rejects(&step("do: add_data"), &missing);
-    let only = "`amount` only belongs to `add_data` and `use_up_data`";
+    let only = "`amount` only belongs to `add_data`, `use_up_data` and `add_money`";
     for word in ["renew_data", "register"] {
         rejects(&step(&format!("do: {word}, amount: 5kB")), &[("5kB", only)]);
     }
@@ -780,4 +795,223 @@ fn a_contract_that_serves_nobody_gets_a_hint() {
     points(&yaml, &found, &[("[\"000001\"", message)]);
     let (_, found) = hints("{not_served_in: [\"000001\", \"00000B\"]}");
     assert_eq!(found, []);
+}
+
+/// A scenario in which one pays after the data of the contract `basic`.
+fn with_pay(pay: &str, groups: &str, timeline: &str) -> String {
+    let data = format!("included: 1MB, then: {{pay: {{{pay}}}}}");
+    with_data(&data, groups, timeline).replace("pcf: {}", "pcf: {}, chf: {}")
+}
+
+#[test]
+fn a_contract_says_what_data_costs() {
+    let pay = |pay: &str| parse(&with_pay(pay, "", "")).contracts["basic"].data;
+    let all = pay("price: 0.01, per: 1MB, balance: 5, when_empty: let_pass").unwrap();
+    let expected = Then::Pay {
+        price: Money(10_000),
+        per: 1_000_000,
+        balance: Some(Money(5_000_000)),
+        when_empty: WhenEmpty::LetPass,
+    };
+    assert_eq!(all.then, expected);
+    let Then::Pay {
+        balance: None,
+        when_empty: WhenEmpty::Stop,
+        ..
+    } = pay("price: 3, per: 1B").unwrap().then
+    else {
+        panic!("absent keys");
+    };
+    for (written, millionths) in [
+        ("0", 0),
+        ("0.0", 0),
+        ("0.000001", 1),
+        ("1e-6", 1),
+        ("0.1", 100_000),
+        ("0.7", 700_000),
+        ("0.29", 290_000),
+        ("4.35", 4_350_000),
+        ("999999999.999999", 999_999_999_999_999),
+        ("1000000000", 1_000_000_000_000_000),
+    ] {
+        let balance = match pay(&format!("price: 1, per: 1B, balance: {written}")) {
+            Some(data) => data.then,
+            None => panic!("{written}"),
+        };
+        assert!(
+            matches!(balance, Then::Pay { balance: Some(Money(found)), .. } if found == millionths),
+            "{written}: {balance:?}"
+        );
+    }
+}
+
+/// Every key counts, as for data.
+#[test]
+fn prices_are_part_of_the_scenario() {
+    let json = |yaml: &str| serde_json::to_string(&parse(yaml)).unwrap();
+    assert!(!json(&with("", "")).contains("chf"));
+    let all: BTreeSet<_> = [
+        "price: 1, per: 1MB",
+        "price: 2, per: 1MB",
+        "price: 1, per: 2MB",
+        "price: 1, per: 1MB, balance: 0",
+        "price: 1, per: 1MB, balance: 1",
+        "price: 1, per: 1MB, balance: 1, when_empty: let_pass",
+    ]
+    .map(|pay| json(&with_pay(pay, "", "")))
+    .into();
+    assert_eq!(all.len(), 6, "{all:?}");
+    let portion = with_pay("price: 1, per: 1MB", "", "");
+    let of = |portion: &str| {
+        json(&portion_of(
+            &with_pay("price: 1, per: 1MB", "", ""),
+            portion,
+        ))
+    };
+    assert_eq!(of("10MB"), json(&portion));
+    assert_ne!(of("1kB"), json(&portion));
+}
+
+fn portion_of(yaml: &str, portion: &str) -> String {
+    yaml.replace("chf: {}", &format!("chf: {{portion: {portion}}}"))
+}
+
+#[test]
+fn wrong_prices_are_reported() {
+    let empty =
+        "`when_empty` needs `balance`, because without it, the phone pays later and has no limit";
+    rejects(
+        &with_pay("price: 1, per: 1MB, when_empty: stop", "", ""),
+        &[("stop", empty)],
+    );
+    for (then, at) in [
+        ("{}", "{}"),
+        (
+            "{pay: {price: 1, per: 1MB}, slow_down: {phone_rate: {uplink: 1Mbps}}}",
+            "{pay",
+        ),
+    ] {
+        let yaml = with_data(&format!("included: 1MB, then: {then}"), "", "");
+        let yaml = yaml.replace("pcf: {}", "pcf: {}, chf: {}");
+        rejects(&yaml, &[(at, "`then` needs either `slow_down` or `pay`")]);
+    }
+    let small = portion_of(&with_pay("price: 1, per: 1MB", "", ""), "999B");
+    rejects(&small, &[("999B", "`portion` has to be at least `1kB`")]);
+
+    let expected = "expected a number from 0 to 1000000000 with at most six decimals";
+    for price in [
+        "-1",
+        "-0.5",
+        "0.0000001",
+        "0.0000015",
+        "1.2345678",
+        "1000000000.1",
+        "1000000001",
+        "1e300",
+        ".inf",
+        ".nan",
+    ] {
+        for yaml in [
+            with_pay(&format!("price: {price}, per: 1MB"), "", ""),
+            with_pay(&format!("price: 1, per: 1MB, balance: {price}"), "", ""),
+        ] {
+            let problems = Scenario::parse(&yaml).expect_err(price);
+            assert!(
+                problems[0].message.contains(expected),
+                "{price}: {problems:?}"
+            );
+        }
+    }
+    for price in ["much", "\"1\"", "true", "[1]"] {
+        let yaml = with_pay(&format!("price: {price}, per: 1MB"), "", "");
+        Scenario::parse(&yaml).expect_err(price);
+    }
+}
+
+#[test]
+fn paying_needs_somebody_who_charges() {
+    let message =
+        "a contract with `pay` needs `chf: {}` in `network`, which knows how much money is left";
+    let yaml = with_pay("price: 1, per: 1MB", "", "").replace(", chf: {}", "");
+    rejects(&yaml, &[("{pay", message)]);
+}
+
+#[test]
+fn steps_add_money() {
+    let groups = [
+        group("payer", 1, 4, "contract: basic"),
+        group("other", 11, 4, "contract: fast"),
+        group("both", 21, 4, "contract: [basic, fast]"),
+    ]
+    .join(", ");
+    let pay = |step: &str| {
+        let timeline = format!("a: {{at: 1s, {step}}}");
+        with_pay("price: 1, per: 1MB", &groups, &timeline)
+    };
+    for who in ["payer", "payer-2", "both", "[other, payer]"] {
+        let scenario = parse(&pay(&format!("who: {who}, do: add_money, amount: 0.25")));
+        let What::Phones { action, .. } = &scenario.timeline.values().next().unwrap().what else {
+            panic!("no step for phones");
+        };
+        assert_eq!(*action, Action::AddMoney(Money(250_000)));
+    }
+    let about_money = "this step is about money, so `amount` is a number without a unit, such as 5";
+    let about_data =
+        "this step is about data, so `amount` needs a unit (B, kB, MB, GB), such as 2MB";
+    for (step, at, message) in [
+        (
+            "who: other, do: add_money, amount: 1",
+            "add_money",
+            "none of these phones has a contract with `pay`",
+        ),
+        (
+            "who: payer, do: add_money",
+            "add_money",
+            "this step needs the key `amount`",
+        ),
+        ("who: payer, do: add_money, amount: 5MB", "5MB", about_money),
+        ("who: payer, do: add_data, amount: 5", "5", about_data),
+        (
+            "who: payer, do: use_up_data, amount: 0.5",
+            "0.5",
+            about_data,
+        ),
+        (
+            "who: payer, do: add_money, amount: 0",
+            "0",
+            "`amount` has to be more than zero, or nothing happens",
+        ),
+    ] {
+        rejects(&pay(step), &[(at, message)]);
+    }
+    // Money is no use for somebody who gets slower. More data is.
+    let slower = "included: 1MB, then: {slow_down: {phone_rate: {uplink: 1Mbps}}}";
+    let steps = "a: {at: 1s, who: payer, do: add_data, amount: 1MB}, \
+                 b: {at: 1s, who: payer, do: add_money, amount: 1}";
+    rejects(
+        &with_data(slower, &groups, steps),
+        &[(
+            "add_money",
+            "none of these phones has a contract with `pay`",
+        )],
+    );
+    for (amount, expected) in [
+        ("much", "invalid size \"much\""),
+        ("-1", "expected a number from 0"),
+        ("true", "expected a size such as 2MB, or a number from 0"),
+    ] {
+        let yaml = pay(&format!("who: payer, do: add_money, amount: {amount}"));
+        let problems = Scenario::parse(&yaml).expect_err(amount);
+        assert!(problems[0].message.contains(expected), "{problems:?}");
+    }
+}
+
+/// Messages to and from the CHF are on the SBI.
+#[test]
+fn faults_can_strike_the_chf() {
+    let step = "a: {at: 1s, for: 1s, who: {interface: sbi, to: chf}, do: drop}";
+    parse(&with_pay("price: 1, per: 1MB", "", step));
+    let restart = "a: {at: 1s, who: chf, do: restart}";
+    parse(&with_pay("price: 1, per: 1MB", "", restart));
+    Scenario::parse(&with("", restart)).expect_err("there is no CHF");
 }

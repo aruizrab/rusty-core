@@ -1,6 +1,7 @@
 //! The data sessions of phones, as the AMF and the phones know them (TS 23.502 §4.3).
 //! Each one has a session in a UPF, which this module calls its user plane.
 
+mod charging;
 mod handover;
 mod modification;
 mod open;
@@ -42,12 +43,13 @@ use crate::{
     policy::{Terms, Wish, refusal_by_upf},
     pool::Pool,
 };
+use charging::Charging;
 use handover::Handover;
 use modification::{Notice, Policy};
 use relay::Relay;
 use release::Release;
 use repeating::Repeated;
-use usage::Counting;
+use usage::{Counting, Listener};
 
 /// All data sessions of an SMF, and what they need.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +66,7 @@ pub(crate) struct DataSessions {
     requested: AnsweredRequests<Box<nsmf::Message>>,
     /// Requests to AMFs to call phones for which packets wait.
     calls: BTreeMap<RequestId, SmContextRef>,
-    /// What sessions use, if the PCF wants to know.
+    /// What sessions use, if the PCF or the CHF wants to know.
     counting: Counting,
     /// What the SMF sends again until it is answered.
     repeated: BTreeMap<RequestId, Repeated>,
@@ -106,6 +108,8 @@ struct DataSession {
     registration: Option<RequestId>,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
+    /// What the CHF granted, if the phone pays.
+    charging: Option<Box<Charging>>,
     /// A handover, which can only go on while the session is active.
     handover: Option<Box<Handover>>,
     /// A tunnel through the UPF from the old gNB to the new one, during a handover and for a while
@@ -130,6 +134,14 @@ enum Stage {
         terms: Terms,
         /// What the PCF decided since it answered, if that arrived first.
         newer: Option<Notice>,
+    },
+    /// The CHF was asked how much the session may use.
+    Charging {
+        /// The request of the AMF, which waits for an answer.
+        create: Asker,
+        terms: Terms,
+        /// Whether it has more since it answered, if that arrived first.
+        has_more: bool,
     },
     /// The UPF was asked to create the user plane.
     Creating {
@@ -630,6 +642,7 @@ impl Smf {
         session.timer = None;
         match &session.stage {
             Stage::Checking { .. } | Stage::Authorizing { .. } => self.answer_is_late(id, ctx),
+            Stage::Charging { .. } => self.charging_is_late(id, ctx),
             Stage::Active => self.change_is_late(id, ctx),
             Stage::Offering(_) => self.release_from_network(id, SmCause::NetworkFailure, ctx),
             Stage::Postponed(offer) => {
@@ -717,6 +730,7 @@ impl Smf {
             // They have none.
             Stage::Checking { .. }
             | Stage::Authorizing { .. }
+            | Stage::Charging { .. }
             | Stage::Waiting { .. }
             | Stage::Releasing(_) => {}
         }
@@ -773,9 +787,16 @@ impl Smf {
             // A copy of the registration that arrives long after this would bring the session back.
             self.was_answered(udm, registration, ctx);
         }
-        let is_counted = self.stop_counting(id, ctx);
-        if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
+        let listener = self.stop_counting(id, ctx);
+        if let Some(policy) = data.policy.as_ref()
+            && !matches!(listener, Some(Listener::Pcf(_)))
+        {
             self.delete_policy(policy.reference, Vec::new(), ctx);
+        }
+        if let Some(charging) = data.charging.as_ref()
+            && !matches!(listener, Some(Listener::Chf(..)))
+        {
+            self.stop_charging(charging.reference, &[], ctx);
         }
         Some(data)
     }

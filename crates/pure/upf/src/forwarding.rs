@@ -21,6 +21,17 @@ use crate::{
     rules::given_address,
 };
 
+/// What a session may use at most.
+#[derive(Clone, Copy)]
+pub(crate) enum Limit {
+    /// A maximum rate.
+    Rate,
+    /// Nothing in this direction.
+    Gate,
+    /// What a usage reporting rule allows.
+    Quota,
+}
+
 /// Where a user packet came from.
 pub(crate) enum Origin<'a> {
     /// A phone, by its tunnel and, if the gNB said so, in this flow.
@@ -123,6 +134,11 @@ impl Session {
         })
     }
 
+    /// Whether this rule lets nothing pass, because a quota is used up.
+    pub(crate) fn is_used_up(&self, pdr: &CreatePdr) -> bool {
+        (self.usage.as_ref()).is_some_and(|usage| usage.is_used_up(&pdr.urrs))
+    }
+
     /// What to do with packets of this detection rule.
     pub(crate) fn decide(&self, pdr: &CreatePdr, way: Way) -> Result<Decision<'_>, DropReason> {
         let rules = self.rules();
@@ -140,7 +156,7 @@ impl Session {
             return Err(DropReason::GateClosed);
         }
 
-        if (self.usage.as_ref()).is_some_and(|usage| usage.is_used_up(&pdr.urrs)) {
+        if self.is_used_up(pdr) {
             return Err(DropReason::QuotaUsedUp);
         }
 
@@ -407,7 +423,10 @@ impl Upf {
         match (result, session, matched) {
             (Ok(sent), Some(id), Some(pdr)) => self.sent((id, pdr, way), packet, sent, ctx),
             (Err(DropReason::GateClosed), Some(id), _) => {
-                self.stop((id, way), packet.amount(), ctx);
+                self.stop((id, way), Limit::Gate, packet.amount(), ctx);
+            }
+            (Err(DropReason::QuotaUsedUp), Some(id), _) => {
+                self.stop((id, way), Limit::Quota, packet.amount(), ctx);
             }
             (Err(reason), ..) => self.drop(session, reason, packet.amount(), ctx),
             // What was sent matched a rule of a session.
@@ -507,15 +526,36 @@ impl Upf {
         part.map(|(node, _)| *node)
     }
 
-    /// Drops packets of a session in which nothing may pass in this direction.
-    pub(crate) fn stop(&mut self, (id, way): (Seid, Way), amount: Amount, ctx: &mut Ctx<'_, Self>) {
-        if let Some(session) = self.sessions.get_mut(&id) {
-            session.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
-            ctx.emit(|| Event::Stopped {
-                session: id,
-                phone: session.rules().phones().first().copied(),
-                way,
-                amount,
+    /// Drops packets of a session that are more than it may use in this direction.
+    pub(crate) fn stop(
+        &mut self,
+        (session, way): (Seid, Way),
+        limit: Limit,
+        amount: Amount,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        if let Some(found) = self.sessions.get_mut(&session) {
+            found.count(|traffic| traffic.dropped = traffic.dropped.plus(amount));
+            let phone = found.rules().phones().first().copied();
+            ctx.emit(|| match limit {
+                Limit::Rate => Event::AboveRate {
+                    session,
+                    phone,
+                    way,
+                    amount,
+                },
+                Limit::Gate => Event::Stopped {
+                    session,
+                    phone,
+                    way,
+                    amount,
+                },
+                Limit::Quota => Event::AboveQuota {
+                    session,
+                    phone,
+                    way,
+                    amount,
+                },
             });
         }
     }

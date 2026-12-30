@@ -26,6 +26,12 @@ pub(super) struct Repeated {
     expiries: u8,
 }
 
+impl Repeated {
+    pub(super) const fn message(&self) -> &Message {
+        &self.message
+    }
+}
+
 impl Smf {
     /// Sends a request again and again until it is answered. Returns its number.
     pub(super) fn tell_until_answered(

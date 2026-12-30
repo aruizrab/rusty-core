@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
+use std::time::Duration;
 
+use rusty_core_chf::{Terms, WhenEmpty};
 use rusty_core_codec::session::Ambr;
 use rusty_core_pcf::{Allowance, Change, Limit, Then};
 use rusty_core_scenario::{
-    self as scenario, Contract, Phone, Rates, Scenario, ServedAreas, Subscription,
+    self as scenario, Contract, IncludedData, Phone, Rates, Scenario, ServedAreas, Subscription,
 };
 use rusty_core_types::{Plmn, ServiceArea, Supi, Tac, Tai};
 use rusty_core_udm::{
@@ -73,20 +75,27 @@ fn service_area(areas: &ServedAreas, plmn: Plmn) -> ServiceArea {
     }
 }
 
-/// How much data the contracts of the phones include, for those with such a contract.
-pub(crate) fn allowances(scenario: &Scenario) -> Vec<(Supi, Allowance)> {
+/// The phones whose contracts include data, with that and with when its first new period begins.
+fn with_data(scenario: &Scenario) -> impl Iterator<Item = (Supi, IncludedData, Option<Duration>)> {
     let contracts = scenario.contracts.values();
-    if contracts.filter(|contract| contract.data.is_some()).count() == 0 {
-        return Vec::new();
-    }
-    let phones = scenario.members().filter_map(|phone| {
+    let has_data = contracts.filter(|contract| contract.data.is_some()).count() > 0;
+    let phones = has_data.then(|| scenario.members()).into_iter().flatten();
+    phones.filter_map(|phone| {
         let name = phone.contract?;
         let data = scenario.contracts.get(&name)?.data?;
+        let first_renewal = data.first_renewal_of(scenario.seed, phone.supi, &name);
+        Some((phone.supi, data, first_renewal))
+    })
+}
+
+/// How much data the contracts of the phones include, for those that do not pay for more.
+pub(crate) fn allowances(scenario: &Scenario) -> Vec<(Supi, Allowance)> {
+    let phones = with_data(scenario).filter_map(|(supi, data, first_renewal)| {
         let allowance = Allowance {
             included: data.included,
             used_before: data.used_before,
             renews_every: data.renews_every,
-            first_renewal: data.first_renewal_of(scenario.seed, phone.supi, &name),
+            first_renewal,
             then: match data.then {
                 scenario::Then::Stop => Then::Stop,
                 scenario::Then::SlowDown {
@@ -103,9 +112,40 @@ pub(crate) fn allowances(scenario: &Scenario) -> Vec<(Supi, Allowance)> {
                         downlink: phone_rate.downlink,
                     },
                 },
+                scenario::Then::Pay { .. } => return None,
             },
         };
-        Some((phone.supi, allowance))
+        Some((supi, allowance))
+    });
+    phones.collect()
+}
+
+/// What the phones that pay for data have to pay.
+pub(crate) fn paying(scenario: &Scenario) -> BTreeMap<Supi, Terms> {
+    let phones = with_data(scenario).filter_map(|(supi, data, first_renewal)| {
+        let scenario::Then::Pay {
+            price,
+            per,
+            balance,
+            when_empty,
+        } = data.then
+        else {
+            return None;
+        };
+        let terms = Terms {
+            included: data.included,
+            used_before: data.used_before,
+            renews_every: data.renews_every,
+            first_renewal,
+            price,
+            per,
+            balance,
+            when_empty: match when_empty {
+                scenario::WhenEmpty::Stop => WhenEmpty::Stop,
+                scenario::WhenEmpty::LetPass => WhenEmpty::LetPass,
+            },
+        };
+        Some((supi, terms))
     });
     phones.collect()
 }

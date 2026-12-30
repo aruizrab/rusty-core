@@ -630,6 +630,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-core-chf"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-types",
+ "serde",
+]
+
+[[package]]
 name = "rusty-core-codec"
 version = "0.3.0"
 dependencies = [
@@ -791,6 +801,7 @@ version = "0.3.0"
 dependencies = [
  "rusty-core-amf",
  "rusty-core-ausf",
+ "rusty-core-chf",
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-data-network",

@@ -333,6 +333,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         Message::Namf(_) => "Namf",
         Message::Nausf(_) => "Nausf",
         Message::Neir(_) => "Neir",
+        Message::Nchf(_) => "Nchf",
         Message::Nnssf(_) => "Nnssf",
         Message::Npcf(_) => "Npcf",
         Message::Nsmf(_) => "Nsmf",
@@ -351,6 +352,7 @@ const fn kind(message: &Message) -> Option<&'static str> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => {
             return None;
         }

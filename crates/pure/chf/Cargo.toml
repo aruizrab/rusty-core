@@ -1,0 +1,21 @@
+[package]
+name = "rusty-core-chf"
+description = "5G charging function"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusty-core-codec = { path = "../codec" }
+rusty-core-node.workspace = true
+rusty-core-types = { path = "../types" }
+serde.workspace = true
+
+[dev-dependencies]
+rusty-core-sim = { path = "../sim" }
+
+[lints]
+workspace = true

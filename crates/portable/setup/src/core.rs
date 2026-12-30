@@ -8,6 +8,7 @@ use std::num::NonZeroU8;
 
 use rusty_core_amf::{self as amf, Amf};
 use rusty_core_ausf::{self as ausf, Ausf};
+use rusty_core_chf::{self as chf, Chf};
 use rusty_core_codec::pfcp::Timestamp;
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_data_network::{self as data_network, DataNetwork};
@@ -44,6 +45,8 @@ pub(crate) const NSSF: NodeId = NodeId::new(7, 0);
 pub(crate) const PCF: NodeId = NodeId::new(8, 0);
 /// Not every core has it.
 pub(crate) const EIR: NodeId = NodeId::new(9, 0);
+/// Not every core has it.
+pub(crate) const CHF: NodeId = NodeId::new(12, 0);
 
 pub(crate) const AMF_NAME: &str = "amf";
 pub(crate) const AUSF_NAME: &str = "ausf";
@@ -53,6 +56,7 @@ pub(crate) const UPF_NAME: &str = "upf";
 pub(crate) const NSSF_NAME: &str = "nssf";
 pub(crate) const PCF_NAME: &str = "pcf";
 pub(crate) const EIR_NAME: &str = "eir";
+pub(crate) const CHF_NAME: &str = "chf";
 
 /// What differs between the cores of two runs.
 #[expect(
@@ -66,6 +70,8 @@ pub(crate) struct Core<'a> {
     pub(crate) has_nssf: bool,
     /// Whether a PCF decides what data sessions may do.
     pub(crate) has_pcf: bool,
+    /// What the CHF goes by, if there is one.
+    pub(crate) charging: Option<chf::Config>,
     /// The devices that may not use the network, if there is a register that knows them.
     pub(crate) prohibited_devices: Option<BTreeSet<Imei>>,
     pub(crate) ciphering: NasAlgorithm,
@@ -107,6 +113,7 @@ impl Core<'_> {
             slices,
             has_nssf,
             has_pcf,
+            charging,
             prohibited_devices,
             ciphering,
             periodic_update,
@@ -153,7 +160,7 @@ impl Core<'_> {
             smf_address,
             &upfs,
             upf_choice,
-            has_pcf.then_some(PCF),
+            [has_pcf.then_some(PCF), charging.as_ref().map(|_| CHF)],
             (
                 user_plane::protection(user_traffic),
                 session_inactivity_timer,
@@ -191,14 +198,28 @@ impl Core<'_> {
             });
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }
-        if has_pcf {
-            let pcf = AnyNode::Pcf(Box::new(Pcf::with_allowances(allowances)));
-            nodes.push((PCF, PCF_NAME.to_owned(), pcf));
-        }
+        nodes.extend(policy_and_charging(has_pcf.then_some(allowances), charging));
         if let Some(prohibited) = prohibited_devices {
             let eir = Eir::new(eir::Config { prohibited });
             nodes.push((EIR, EIR_NAME.to_owned(), AnyNode::Eir(Box::new(eir))));
         }
         Ok(nodes)
     }
+}
+
+/// The PCF, if there are allowances, also for nobody, and the CHF, if there is something to charge by.
+fn policy_and_charging(
+    allowances: Option<Vec<(Supi, Allowance)>>,
+    charging: Option<chf::Config>,
+) -> impl Iterator<Item = (NodeId, String, AnyNode)> {
+    let pcf = allowances.map(|allowances| {
+        let paying = charging.iter().flat_map(|charging| charging.phones.keys());
+        let pcf = Pcf::with_allowances(allowances).with_paying(paying.copied());
+        (PCF, PCF_NAME.to_owned(), AnyNode::Pcf(Box::new(pcf)))
+    });
+    let chf = charging.map(|charging| {
+        let chf = AnyNode::Chf(Box::new(Chf::new(charging)));
+        (CHF, CHF_NAME.to_owned(), chf)
+    });
+    pcf.into_iter().chain(chf)
 }

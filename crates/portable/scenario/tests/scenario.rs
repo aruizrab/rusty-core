@@ -523,7 +523,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 25] = [
+const WORDS: [(&str, &str, &str, &str); 26] = [
     (
         "/$defs/FirstRenewal/anyOf/1",
         "gnbs:\n",
@@ -683,6 +683,13 @@ const WORDS: [(&str, &str, &str, &str); 25] = [
              area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}\n\
              gnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
         "still",
+    ),
+    (
+        "/$defs/Pay/properties/when_empty",
+        "gnbs:\n",
+        "  pcf: {}\n  chf: {}\ncontracts:\n  c: {data: {included: 1GB, \
+             then: {pay: {price: 1, per: 1MB, balance: 1, when_empty: WORD}}}}\ngnbs:\n",
+        "let_pass",
     ),
 ];
 

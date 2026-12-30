@@ -162,6 +162,22 @@ impl Amount {
             octets: self.octets.saturating_sub(part.octets),
         }
     }
+
+    /// How long each of its packets is, as if they were all the same, rounded up.
+    #[must_use]
+    pub fn each(self) -> u64 {
+        self.octets.div_ceil(self.packets.max(1))
+    }
+
+    /// Only so many of its packets.
+    #[must_use]
+    pub fn first(self, packets: u64) -> Self {
+        let packets = packets.min(self.packets);
+        Self {
+            packets,
+            octets: packets.saturating_mul(self.each()).min(self.octets),
+        }
+    }
 }
 
 /// The fields of an IPv4 packet that packet filters look at (IETF RFC 791 §3.1).

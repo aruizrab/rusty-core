@@ -83,13 +83,14 @@ impl Core {
             decision: rule(100, 9),
             is_stopped: false,
             monitoring: until(threshold).monitoring,
+            is_online: false,
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         self.network.arrive_at_smf(PCF, answer);
     }
 
     /// The phone hears of its session, and the gNB sets it up.
-    fn finish_opening(&mut self) -> SmContextRef {
+    pub(crate) fn finish_opening(&mut self) -> SmContextRef {
         let mut sent = self.sent().into_iter().map(|(_, message)| message);
         let Some(Message::Nsmf(nsmf::Message::CreateSmContextResponse(created))) = sent.next()
         else {
@@ -116,11 +117,16 @@ impl Core {
     }
 
     /// A packet of this size for the phone, which may stand for many.
-    fn downlink(&mut self, length: usize, stands_for: Option<Amount>) {
+    pub(crate) fn downlink(&mut self, length: usize, stands_for: Option<Amount>) {
         self.downlink_to(FIRST, length, stands_for);
     }
 
-    fn downlink_to(&mut self, phone: Ipv4Addr, length: usize, stands_for: Option<Amount>) {
+    pub(crate) fn downlink_to(
+        &mut self,
+        phone: Ipv4Addr,
+        length: usize,
+        stands_for: Option<Amount>,
+    ) {
         let packet = IpPacket {
             octets: echo(length, SERVER, phone),
             stands_for: stands_for.map(Example::from),
@@ -129,7 +135,7 @@ impl Core {
     }
 
     /// The phone sends a packet of this size.
-    fn uplink(&mut self, length: usize) {
+    pub(crate) fn uplink(&mut self, length: usize) {
         let Some(LocalTunnel::Given(tunnel)) = self.rules().pdrs[&PdrId(1)].detection.tunnel else {
             panic!("no tunnel");
         };
@@ -285,7 +291,7 @@ impl Core {
     }
 
     /// What the SMF keeps for counting.
-    fn kept(&self) -> usize {
+    pub(crate) fn kept(&self) -> usize {
         let state = serde_json::to_value(&self.network.smf).unwrap();
         let counting = state["data_sessions"]["counting"].as_object().unwrap();
         let sizes = counting.values().map(|part| {
@@ -1024,6 +1030,7 @@ fn a_new_session_can_be_stopped() {
             decision: rule(100, 9),
             is_stopped: first,
             monitoring: None,
+            is_online: false,
         };
         let answer = npcf::Message::CreateSmPolicyResponse(request.respond(Ok(decided)));
         core.network.arrive_at_smf(PCF, answer);

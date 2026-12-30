@@ -22,12 +22,22 @@ pub(crate) struct Kinds {
     pub(crate) profiles: ByPhone<Name>,
     /// The contract of each phone with one.
     pub(crate) contracts: ByPhone<Name>,
+    /// The contracts with which phones pay.
+    pub(crate) paid: BTreeSet<Name>,
 }
 
 impl Kinds {
     pub(super) fn extend(&mut self, more: Self) {
         self.profiles.extend(more.profiles);
         self.contracts.extend(more.contracts);
+        self.paid.extend(more.paid);
+    }
+
+    /// Whether the CHF charges this phone.
+    pub(super) fn pays(&self, phone: NodeId) -> bool {
+        // Most runs have no such contract.
+        !self.paid.is_empty()
+            && (self.contracts.get(phone)).is_some_and(|contract| self.paid.contains(contract))
     }
 }
 

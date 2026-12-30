@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Name,
-    faults::{EIR, NSSF, PCF},
+    faults::{CHF, EIR, NSSF, PCF},
 };
 
 /// An event, in the words of the event tables. What is absent can be anything.
@@ -64,6 +64,8 @@ pub enum EventInterface {
     Namf,
     /// With the service of the AUSF.
     Nausf,
+    /// With the service of the CHF.
+    Nchf,
     /// With the service of the equipment identity register.
     Neir,
     /// With the service of the NSSF.
@@ -92,6 +94,7 @@ impl EventInterface {
             Self::Xn => "xn",
             Self::Namf => "namf",
             Self::Nausf => "nausf",
+            Self::Nchf => "nchf",
             Self::Neir => "neir",
             Self::Nnssf => "nnssf",
             Self::Npcf => "npcf",
@@ -151,6 +154,7 @@ const UDM: Kind = Kind::Other("udm");
 const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
+const THE_CHF: Kind = Kind::Other(CHF);
 const THE_EIR: Kind = Kind::Other(EIR);
 
 /// What the recording calls the one who tells the others what to do.
@@ -470,6 +474,20 @@ pub const EXCHANGES: &[Exchange] = &[
     ),
     exchange(EventInterface::Nnssf, THE_NSSF, AMF, &["Notify"]),
     exchange(
+        EventInterface::Nchf,
+        SMF,
+        THE_CHF,
+        &["Create", "Release", "Update"],
+    ),
+    exchange(
+        EventInterface::Nchf,
+        THE_CHF,
+        SMF,
+        &["CreateResponse", "ReleaseResponse", "UpdateResponse"],
+    ),
+    exchange(EventInterface::Nchf, THE_CHF, SMF, &["Notify"]),
+    exchange(EventInterface::Nchf, SMF, THE_CHF, &["NotifyResponse"]),
+    exchange(
         EventInterface::Neir,
         AMF,
         THE_EIR,
@@ -627,6 +645,7 @@ pub const EXCHANGES: &[Exchange] = &[
         &[
             "AddAllowance",
             "AddData",
+            "AddPaying",
             "Change",
             "EndLimit",
             "LimitPhones",
@@ -634,6 +653,12 @@ pub const EXCHANGES: &[Exchange] = &[
             "Revert",
             "UseUpData",
         ],
+    ),
+    exchange(
+        EventInterface::Command,
+        THE_TIMELINE,
+        THE_CHF,
+        &["AddData", "AddMoney", "AddPhone", "RenewData", "UseUpData"],
     ),
     exchange(
         EventInterface::Command,
@@ -762,6 +787,7 @@ pub const REPORTS: &[Reports] = &[
             "NoUpf",
             "NodeReport",
             "NotAssociated",
+            "NotCharged",
             "NotForwarded",
             "NotSent",
             "NothingToRelease",
@@ -807,6 +833,22 @@ pub const REPORTS: &[Reports] = &[
             "Refused",
             "SliceRestored",
             "SliceWithdrawn",
+        ],
+    },
+    Reports {
+        node: THE_CHF,
+        names: &[
+            "DataAdded",
+            "DataTaken",
+            "DataUsedUp",
+            "Ignored",
+            "MoneyAdded",
+            "MoneyUsedUp",
+            "NotifyUnanswered",
+            "PeerRestarted",
+            "PeriodBegan",
+            "Refused",
+            "SessionCharged",
         ],
     },
     Reports {

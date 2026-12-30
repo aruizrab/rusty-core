@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::time::Duration;
 
 use rusty_core_codec::session::BitRate;
-use rusty_core_types::{Supi, Tac};
-use serde::Serialize;
+use rusty_core_types::{Money, Supi, Tac};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::{Mix, Name, Scenario, as_nanos, as_nanos_if_there, chance, profile::rounded};
 
@@ -95,6 +96,29 @@ pub enum Then {
         #[serde(skip_serializing_if = "Rates::is_absent")]
         phone_rate: Rates,
     },
+    /// It pays for what comes then.
+    Pay {
+        /// What `per` octets cost.
+        price: Money,
+        /// How many octets one price buys, at least one. One that has begun costs the whole price.
+        per: u64,
+        /// How much money there is. If absent, the phone pays later, without a limit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        balance: Option<Money>,
+        /// What happens when there is not enough money for more.
+        when_empty: WhenEmpty,
+    },
+}
+
+/// What happens when the money of a phone is used up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenEmpty {
+    /// All its traffic is dropped. It stays registered and keeps its data sessions.
+    #[default]
+    Stop,
+    /// Everything goes on, is counted and costs nothing.
+    LetPass,
 }
 
 #[expect(
@@ -149,6 +173,14 @@ impl Contract {
         Some(rate) => (rate, rate),
         None => panic!("a valid rate"),
     };
+}
+
+impl Contract {
+    /// Whether a phone with it pays for data.
+    #[must_use]
+    pub fn is_paid(&self) -> bool {
+        (self.data).is_some_and(|data| matches!(data.then, Then::Pay { .. }))
+    }
 }
 
 impl Rates {

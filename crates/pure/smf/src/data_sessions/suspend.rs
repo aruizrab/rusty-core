@@ -59,6 +59,7 @@ impl Smf {
             // No gNB had it.
             Stage::Checking { .. }
             | Stage::Authorizing { .. }
+            | Stage::Charging { .. }
             | Stage::Creating { .. }
             | Stage::Waiting { .. }
             | Stage::Postponed(_)

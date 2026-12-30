@@ -13,7 +13,7 @@ use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
 use super::spread::{StageFile, check_more_than_zero};
 use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
-use super::values::{FiveQiNumber, Rate, Size, TacText};
+use super::values::{Amount, FiveQiNumber, Rate, Size, TacText};
 use super::who::{Known, Link, Members, Names, WhoFile};
 use super::{
     DEFAULT_SESSION, DnnText, File, NO_XN, Percent, Problems, SliceText, TIMELINE, Time, Word,
@@ -24,7 +24,7 @@ use crate::{
     MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step,
     What, Who, Withdrawal,
     events::Kind,
-    faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
+    faults::{CHF, DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
 };
 
@@ -218,10 +218,11 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
-    /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent.
+    /// How much data `add_data` adds, which needs it, or `use_up_data` takes away, which takes all if it is absent. For
+    /// `add_money`, a number.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "Size", transform = without_default)]
-    pub(super) amount: Option<Spanned<Size>>,
+    #[schemars(with = "Amount", transform = without_default)]
+    pub(super) amount: Option<Spanned<Amount>>,
 }
 
 /// What a phone or a data session may use in both directions. At least one of them.
@@ -284,6 +285,8 @@ pub(super) enum ActionWord {
     UseUpData,
     /// A new period begins for the data that the contract includes. Later ones keep their times.
     RenewData,
+    /// Somebody pays `amount`, so the balance of the phone grows.
+    AddMoney,
     /// The phone misbehaves: it sends again what it sent before.
     Replay,
     /// The phone misbehaves: it asks to be registered, each time on a new connection, and never
@@ -346,6 +349,7 @@ impl ActionWord {
             | Self::AddData
             | Self::UseUpData
             | Self::RenewData
+            | Self::AddMoney
             | Self::Replay
             | Self::Flood
             | Self::Malformed
@@ -405,6 +409,7 @@ fn ends(interface: FaultInterface) -> &'static [Kind] {
             Other("smf"),
             Other(NSSF),
             Other(PCF),
+            Other(CHF),
             Other(EIR),
         ],
     }
@@ -533,8 +538,11 @@ impl StepFile {
             (
                 "amount",
                 place(self.amount.as_ref()),
-                matches!(word, ActionWord::AddData | ActionWord::UseUpData),
-                "`add_data` and `use_up_data`",
+                matches!(
+                    word,
+                    ActionWord::AddData | ActionWord::UseUpData | ActionWord::AddMoney
+                ),
+                "`add_data`, `use_up_data` and `add_money`",
             ),
         ] {
             if let Some(at) = found
@@ -679,15 +687,12 @@ impl StepFile {
                 session: self.session(),
                 server: chosen_server(self.server.clone()),
             }),
-            ActionWord::AddData => Action::AddData(self.amount().unwrap_or_default()),
-            ActionWord::UseUpData => Action::UseUpData(self.amount()),
+            ActionWord::AddData => Action::AddData(self.amount_of_data().unwrap_or_default()),
+            ActionWord::UseUpData => Action::UseUpData(self.amount_of_data()),
             ActionWord::RenewData => Action::RenewData,
+            ActionWord::AddMoney => Action::AddMoney(self.amount_of_money().unwrap_or_default()),
             word => word.misbehavior().map_or(Action::Register, misbehave),
         }
-    }
-
-    fn amount(&self) -> Option<u64> {
-        self.amount.as_ref().map(|amount| amount.value.0)
     }
 
     fn limits(&self) -> ChangeFile<'_> {
@@ -1151,8 +1156,10 @@ impl File {
     pub(super) fn functions(&self) -> impl Iterator<Item = &'static str> {
         let nssf = self.network.nssf.as_ref().map(|_| NSSF);
         let pcf = self.network.pcf.as_ref().map(|_| PCF);
+        let chf = self.network.chf.as_ref().map(|_| CHF);
         let eir = self.network.eir.as_ref().map(|_| EIR);
-        FUNCTIONS.into_iter().chain(nssf).chain(pcf).chain(eir)
+        let policy = nssf.into_iter().chain(pcf).chain(chf);
+        FUNCTIONS.into_iter().chain(policy).chain(eir)
     }
 
     /// Whether a gNB, function or anything else that is no phone has this name.

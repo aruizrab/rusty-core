@@ -23,6 +23,7 @@ use crate::{
     spanned::Spanned,
 };
 
+mod charging;
 mod contracts;
 mod data;
 mod groups;
@@ -40,6 +41,7 @@ mod user_plane;
 mod values;
 mod who;
 
+use charging::ChfFile;
 use contracts::ContractFiles;
 use groups::GroupFile;
 pub use growth::Growth;
@@ -160,6 +162,11 @@ struct NetworkFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PcfFile", transform = without_default)]
     pcf: Option<PcfFile>,
+    /// The charging function (CHF), which charges the phones whose contracts have `pay`. If absent, the network has
+    /// none, and nobody pays.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "ChfFile", transform = without_default)]
+    chf: Option<ChfFile>,
     /// The user plane functions (UPFs), which forward the packets of phones, by name. If absent, the
     /// network has one called `upf`, which reaches every gNB and server.
     #[serde(default, deserialize_with = "present")]
@@ -833,6 +840,9 @@ impl File {
         check_slices(&self.network.slices, problems);
         check_periodic_update(self.network.periodic_update.as_ref(), problems);
         check_session_inactivity(self.network.session_inactivity_timer.as_ref(), problems);
+        if let Some(chf) = &self.network.chf {
+            chf.check(problems);
+        }
         let gnbs = self.gnbs.values();
         problems.repeats(
             gnbs.map(|gnb| (gnb.id.referenced, gnb.id.value)).collect(),
@@ -1044,6 +1054,7 @@ impl File {
                     .session_inactivity_timer
                     .map(|it| it.value.0),
                 pcf: self.network.pcf.map(|PcfFile {}| Pcf {}),
+                chf: self.network.chf.map(ChfFile::into_chf),
                 upfs,
                 upf_choice,
                 servers: self.network.servers.into_keys().collect(),

@@ -11,10 +11,11 @@ use rusty_core_codec::{
         SessionModificationRequest, SessionModificationResponse, SessionReportResponse, Timestamp,
         UpdateUrr, UrrId, UsageReport, UsageReportTrigger, Volume, delivery::Datagram,
     },
+    rate::Way,
     traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Input, NodeId, Time};
-use rusty_core_upf::{DropReason, Event, Message, Timer};
+use rusty_core_upf::{Event, Message, Timer};
 
 use crate::{bench::*, forwarding::*};
 
@@ -318,18 +319,118 @@ fn counts_what_a_packet_stands_for() {
     assert_eq!(upf.told(), [(0, UsageReportTrigger::VOLTH, 3200)]);
 }
 
+/// Only the first packets of an example fit into what is left, and the one that uses it up is the last.
+#[test]
+fn an_example_ends_with_the_quota() {
+    let volume = |total, uplink, downlink| Volume {
+        total,
+        uplink,
+        downlink,
+    };
+    for (quota, first, second) in [
+        (volume(Some(3200), None, None), 100, 0),
+        (volume(Some(3201), None, None), 100, 1),
+        (volume(Some(6399), None, None), 100, 100),
+        (volume(None, None, Some(1000)), 32, 0),
+        (volume(Some(3300), None, Some(3296)), 100, 3),
+        (volume(Some(3232), None, Some(3296)), 100, 1),
+        (volume(None, Some(32), None), 100, 100),
+    ] {
+        let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLQU);
+        rule.volume_quota = Some(quota);
+        let mut upf = Measuring::new(vec![rule]);
+        for expected in [first, second] {
+            let burst = Amount {
+                packets: 100,
+                octets: 3200,
+            };
+            let stands_for = Some(burst.into());
+            let octets = to_phone();
+            let message = Message::N6(IpPacket { octets, stands_for });
+            upf.upf.bench.events.clear();
+            let sent = (upf.upf.bench).input(Input::Message {
+                from: INTERNET,
+                message,
+            });
+            let sent = upf.hear(sent);
+            let passed = sent.first().map_or(0, |(_, message)| match message {
+                Message::N3(datagram) => datagram.stands_for.unwrap().amount.packets,
+                message => panic!("{message:?}"),
+            });
+            assert_eq!(passed, expected, "{quota:?}");
+            let rest = Amount {
+                packets: 100 - expected,
+                octets: (100 - expected) * 32,
+            };
+            let dropped = Event::AboveQuota {
+                session: upf.upf.id,
+                phone: Some(PHONE),
+                way: Way::Downlink,
+                amount: rest,
+            };
+            let dropped = (rest.packets > 0).then_some(dropped);
+            assert_eq!(upf.upf.bench.events, dropped.as_slice(), "{quota:?}");
+        }
+    }
+}
+
+/// What waited for a phone counts when it goes on, so the quota can be used up by then.
+#[test]
+fn packets_that_waited_keep_to_the_quota() {
+    let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLQU);
+    rule.volume_quota = Some(total(64));
+    let mut upf = Measuring::new(vec![rule]);
+    let act = |action| {
+        with(modification(), |request| {
+            request.update_fars = vec![with(update_far(DOWNLINK.into(), None), |far| {
+                far.action = Some(action);
+            })];
+        })
+    };
+    upf.modify(act(ApplyAction::BUFF));
+    assert_eq!(upf.downlink(3), 0);
+    let above = |upf: &Measuring, way| Event::AboveQuota {
+        session: upf.upf.id,
+        phone: Some(PHONE),
+        way,
+        amount: Amount {
+            packets: 1,
+            octets: 32,
+        },
+    };
+    let octets = (upf.upf.bench).encoded(Some(upf.upf.id), act(ApplyAction::FORW));
+    let message = Message::N4(Datagram(octets));
+    let sent = (upf.upf.bench).input(Input::Message { from: SMF, message });
+    // The answer and two packets.
+    assert_eq!(upf.hear(sent).len(), 3);
+    let expected = [
+        Event::SessionModified(upf.upf.id),
+        above(&upf, Way::Downlink),
+    ];
+    assert_eq!(upf.upf.bench.events, expected);
+    assert_eq!(upf.told(), [(0, UsageReportTrigger::VOLQU, 64)]);
+}
+
+/// A quota of octets says nothing to a rule that measures time.
+#[test]
+fn a_quota_counts_only_for_what_is_measured() {
+    let mut rule = urr(FIRST, MeasurementMethod::DURAT, ReportingTriggers::VOLQU);
+    rule.volume_quota = Some(total(64));
+    let mut upf = Measuring::new(vec![rule]);
+    assert_eq!(upf.uplink(3), 3);
+}
+
 #[test]
 fn nothing_passes_after_the_quota() {
     let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLQU);
     rule.volume_quota = Some(total(64));
     let mut upf = Measuring::new(vec![rule]);
     assert_eq!(upf.uplink(3), 2);
-    let (session, reason) = (Some(upf.upf.id), DropReason::QuotaUsedUp);
-    let amount = packets(1);
-    let dropped = Event::Dropped {
-        session,
-        reason,
-        amount,
+    let dropped = Event::AboveQuota {
+        session: upf.upf.id,
+        phone: Some(PHONE),
+        way: Way::Uplink,
+        amount: packets(1),
     };
     assert_eq!(upf.upf.bench.events, [dropped]);
     assert_eq!(upf.told(), [(0, UsageReportTrigger::VOLQU, 64)]);

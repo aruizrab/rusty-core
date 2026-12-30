@@ -460,6 +460,7 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
         Message::Namf(_)
         | Message::Nausf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::Nnssf(_)
         | Message::Npcf(_)
         | Message::Nsmf(_)
@@ -474,6 +475,7 @@ pub(super) const fn kind(message: &Message) -> Option<LinkKind> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => return None,
     })
 }

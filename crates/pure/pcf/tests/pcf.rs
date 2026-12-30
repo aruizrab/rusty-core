@@ -300,6 +300,22 @@ fn a_session_may_do_what_the_subscription_allows() {
     assert_eq!(network.sessions(), 2);
 }
 
+/// The SMF asks a CHF only for these.
+#[test]
+fn the_smf_hears_which_phones_pay() {
+    let mut network = Network::with(Pcf::new().with_paying([supi(1)]));
+    assert!(network.create(1, 5, 1).is_online);
+    assert!(!network.create(2, 5, 1).is_online);
+    let log = network.send(OPERATOR, Command::AddPaying { supi: supi(2) });
+    assert_eq!((log.sent, log.reported), (vec![], vec![]));
+    assert!(network.create(2, 6, 1).is_online);
+    assert!(!network.create(3, 5, 1).is_online);
+
+    let (mut network, _) = network.restarted_after(Duration::from_secs(1));
+    assert!(network.create(1, 5, 1).is_online);
+    assert!(network.create(2, 5, 1).is_online);
+}
+
 /// Each part of a change counts by itself.
 #[test]
 fn a_new_session_follows_the_change_of_its_slice() {

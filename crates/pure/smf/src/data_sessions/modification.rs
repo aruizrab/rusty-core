@@ -225,13 +225,16 @@ impl Smf {
         else {
             return;
         };
+        let mut is_online = false;
         let terms = match result {
             Ok(SmPolicy {
                 reference,
                 decision,
                 is_stopped,
                 monitoring: first,
+                is_online: pays,
             }) => {
+                is_online = pays;
                 let newer = newer.filter(|notice| notice.policy == reference);
                 let decided = terms.with(newer.map_or(decision, |notice| notice.decision));
                 // Also if the SMF cannot do that, because then the PCF has to forget it.
@@ -245,7 +248,10 @@ impl Smf {
             }
             Err(error) => Err(Refusal::by_pcf(error)),
         };
-        self.go_on_with(id, create, terms, ctx);
+        match terms {
+            Ok(terms) if is_online => self.begin_charging(id, create, terms, ctx),
+            _ => self.go_on_with(id, create, terms, ctx),
+        }
     }
 
     /// The PCF decided anew. The SMF does that at once, or when the session allows it (TS 29.512

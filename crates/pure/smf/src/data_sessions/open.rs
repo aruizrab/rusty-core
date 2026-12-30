@@ -127,6 +127,7 @@ impl Smf {
             for_gnb: None,
             registration: None,
             policy: None,
+            charging: None,
             handover: None,
             relay: None,
         };
@@ -293,7 +294,7 @@ impl Smf {
         let (slice, dnn) = (session.slice, session.dnn.clone());
         let policy = session.policy.as_deref();
         let is_open = !policy.is_some_and(|policy| policy.is_stopped);
-        let counted = policy.and_then(|policy| Some((policy.reference, policy.monitoring?)));
+        let counted = session.listener().zip(session.count(0));
         let no_upf = Refusal::new(
             nsmf::Error::PeerNotResponding,
             SmCause::InsufficientResources,
@@ -335,8 +336,8 @@ impl Smf {
         let session = self.data_sessions.contexts.get_mut(&id);
         let accept = session.and_then(|session| session.message(Some(session.transaction), accept));
         let result = accept.ok_or(failure).and_then(|accept| {
-            let monitoring = counted.map(|(_, monitoring)| monitoring);
-            let rules = rules::user_plane(address, &dnn, terms.ambr, is_open, monitoring);
+            let count = counted.map(|(_, count)| count);
+            let rules = rules::user_plane(address, &dnn, terms.ambr, is_open, count);
             let seid = self
                 .establish(upf, rules, ctx)
                 .map_err(|error| match error {
@@ -364,8 +365,8 @@ impl Smf {
             if let Some(policy) = session.policy.as_deref_mut() {
                 policy.has_open_gates = is_open;
             }
-            if let Some((policy, monitoring)) = counted {
-                self.start_counting((id, seid), policy, Some(monitoring));
+            if let Some((listener, count)) = counted {
+                self.start_counting((id, seid), listener, Some(count));
             }
         }
         Ok(Stage::Creating {
@@ -453,7 +454,10 @@ impl Smf {
             return;
         };
         let Refusal { error, reject } = refusal;
-        if let Stage::Checking { create, .. } | Stage::Authorizing { create, .. } = data.stage {
+        if let Stage::Checking { create, .. }
+        | Stage::Authorizing { create, .. }
+        | Stage::Charging { create, .. } = data.stage
+        {
             let nas = data.reject(reject);
             self.answer_creation(create, Err((error, nas)), ctx);
         }
@@ -540,6 +544,10 @@ impl Smf {
         self.ask(id, amf, request, ctx);
         self.change_gates(id, ctx);
         self.change_counting(id, ctx);
+        // The CHF may have had more meanwhile.
+        if let Some(seid) = self.counts_at(id) {
+            self.report_usage(seid, ctx);
+        }
     }
 
     /// What the AMF did with a message for the phone or the gNB.

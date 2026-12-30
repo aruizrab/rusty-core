@@ -37,7 +37,7 @@ use rusty_core_codec::{
     sbi::{
         RecoveryTime, Request, RequestId, Response,
         namf::{self, N1N2MessageTransfer, NotifyTransferFailure, Transferred},
-        npcf,
+        nchf, npcf,
         nsmf::{
             self, CreateError, CreateSmContext, FromGnb, HandoverState, NotifySmContextStatus,
             ReleaseCause, ReleaseSmContext, SmContextRef, ToGnb, UpdateError, UpdateSmContext,
@@ -58,6 +58,9 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// The phone pays for what a session uses.
+#[path = "data_sessions/charging.rs"]
+mod charging;
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
@@ -304,6 +307,10 @@ impl Core {
                 let answer = npcf::Message::DeleteSmPolicyResponse(request.respond(Ok(())));
                 network.arrive_at_smf(from, answer);
             }
+            Message::Nchf(nchf::Message::Release(request)) => {
+                let answer = nchf::Message::ReleaseResponse(request.respond(Ok(())));
+                network.arrive_at_smf(from, answer);
+            }
             _ => {}
         }
     }
@@ -334,6 +341,7 @@ impl Core {
                     | Event::LessProtected { .. }
                     | Event::WrongProtection { .. }
                     | Event::DataSessionQuiet { .. }
+                    | Event::NotCharged { .. }
             )
         });
         events

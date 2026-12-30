@@ -12,7 +12,7 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
-use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
+use rusty_core_types::{Dnn, GnbId, Money, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -37,6 +37,7 @@ mod user_plane;
 
 pub use contracts::{
     Contract, ContractMix, Contracts, FirstRenewal, IncludedData, Rates, ServedAreas, Then,
+    WhenEmpty,
 };
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
@@ -128,6 +129,9 @@ pub struct Network {
     /// opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pcf: Option<Pcf>,
+    /// The function that charges phones for what they use. If absent, nobody pays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chf: Option<Chf>,
     /// The register that keeps devices that are not allowed out of the network. Without it,
     /// no phone is asked which device it is.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +168,14 @@ pub struct Nssf {}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Pcf {}
+
+/// The charging function (CHF). It knows what the phones have paid for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Chf {
+    /// How many octets it grants a data session at a time.
+    pub portion: u64,
+}
 
 /// A simulated base station with one cell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -382,6 +394,8 @@ pub enum Action {
     UseUpData(Option<u64>),
     /// A new period of its data begins.
     RenewData,
+    /// Somebody paid this much for the phone.
+    AddMoney(Money),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),

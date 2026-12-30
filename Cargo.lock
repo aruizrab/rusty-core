@@ -1942,6 +1942,7 @@ dependencies = [
  "rustix",
  "rusty-core-amf",
  "rusty-core-ausf",
+ "rusty-core-chf",
  "rusty-core-codec",
  "rusty-core-control",
  "rusty-core-crypto",
@@ -2018,6 +2019,17 @@ dependencies = [
  "rusty-core-node",
  "rusty-core-playback",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "rusty-core-chf"
+version = "0.3.0"
+dependencies = [
+ "rusty-core-codec",
+ "rusty-core-node",
+ "rusty-core-sim",
+ "rusty-core-types",
+ "serde",
 ]
 
 [[package]]
@@ -2263,6 +2275,7 @@ version = "0.3.0"
 dependencies = [
  "rusty-core-amf",
  "rusty-core-ausf",
+ "rusty-core-chf",
  "rusty-core-codec",
  "rusty-core-crypto",
  "rusty-core-data-network",

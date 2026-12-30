@@ -270,7 +270,7 @@ never relies on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
 phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
-`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+`timeline`, nor `nssf`, `pcf`, `chf` or `eir` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -648,6 +648,7 @@ fault of messages, it counts its rounds. A phone that misbehaves repeats that by
 | `network_close_session` | loses a data session, because the network releases it |
 | `ping` | sends one ping to a [server](#upfs-and-servers) in the data network |
 | `add_data`, `use_up_data`, `renew_data` | gets or loses [included data](#included-data) |
+| `add_money` | gets [money to pay for data](#paid-data) |
 | `replay`, `flood`, `malformed`, `wrong_keys`, `take_over` | [misbehaves](#misbehaving-phones) |
 
 A step about a data session has more keys, all optional:
@@ -1053,12 +1054,12 @@ timeline:
 - **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
   prints a hint about that.
 
-Prices and priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
+Priorities will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
 #### Included data
 
-A contract can include an amount of data. When it is used up, the phone gets slower or is stopped. Try
-[`included-data.yaml`](../scenarios/included-data.yaml).
+A contract can include an amount of data. When it is used up, the phone gets slower, is stopped or
+[pays](#paid-data). Try [`included-data.yaml`](../scenarios/included-data.yaml).
 
 ```yaml
 network:
@@ -1086,7 +1087,7 @@ timeline:
 | `used_before` | How much of that is gone when the run starts, for a run that begins in the middle of a month. At most `included` | Nothing |
 | `renews_every` | After this time, a new period begins with the full amount. At least `1s` | Never |
 | `first_renewal` | When that happens first, since the start of the run. With `random`, each phone has a time of its own within one `renews_every` | After one `renews_every` |
-| `then` | `stop`, or `slow_down` with `session_rate`, `phone_rate` or both | Required |
+| `then` | `stop`, `slow_down` with `session_rate`, `phone_rate` or both, or [`pay`](#paid-data) | Required |
 
 - **The amount is one for the whole phone**, over all its data sessions and in both directions. The UPF counts whole IP
   packets that it lets pass. What it drops doesn't count. What the gNB drops or a fault loses after the UPF does.
@@ -1125,6 +1126,65 @@ all traffic arrives.
 
 `left` in the reports of the PCF is what it knows. The UPF reports only when a part is used up or a data session ends,
 so more can be gone already.
+
+#### Paid data
+
+After the included data, a phone can pay for more, at once from a balance or later. Try
+[`paid-data.yaml`](../scenarios/paid-data.yaml).
+
+```yaml
+network:
+  # and everything else that a network needs
+  pcf: {}
+  chf: {}
+
+contracts:
+  prepaid:
+    data: {included: 100MB, then: {pay: {price: 0.01, per: 1MB, balance: 5}}}
+  billed:
+    data: {included: 1GB, renews_every: 720h, then: {pay: {price: 2, per: 100MB}}}
+
+timeline:
+  top-up: {at: 1h, who: {contract: prepaid}, do: add_money, amount: 10}
+```
+
+| Key of `pay` | Says | If absent |
+|---|---|---|
+| `price` | What `per` costs: a number up to 1000000000 with at most six decimals, without a currency | Required |
+| `per` | How much data that buys, such as `1MB`. One that has begun costs the whole `price` | Required |
+| `balance` | How much money there is at the start | No limit, the phone pays later |
+| `when_empty` | What happens when the balance is not enough for the next `per`: `stop`, or `let_pass`, with which all goes on and costs nothing. Needs `balance` | `stop` |
+
+- **What is paid for is counted for the whole phone**, over all its data sessions. The session that begins a new `per`
+  pays for it, and what is left of it stays for all of them, also in the next period.
+- **`pay` needs `chf: {}` in `network`**, besides `pcf: {}`. The charging function (CHF, TS 32.290) knows prices and
+  balances. The PCF only tells the SMF to ask it. For these phones, the CHF also counts the included data.
+- **The CHF grants data in portions, before it is used**, so nobody can overdraw a balance, but for the packet that is
+  just passing. `portion` in `chf` says how large they are, at least `1kB`. Without it, they have `10MB`. The SMF asks
+  for the next one when a fifth is left. If more than that comes at once, the UPF drops the rest until the answer is
+  there. So `portion` should be at least five times what a phone sends and gets in one burst.
+- **With faults, a phone can still get more than it can pay for**: if messages between the SMF and the UPF are late, or
+  if the CHF restarts, because then it no longer knows what it has granted. That is at most what was granted before, and
+  it counts as `unpaid`.
+- **Each data session has a portion of its own.** What is granted to one is not there for the others, until it is used or
+  the session ends. So one session can be stopped while another one still has a bit.
+- **`stop` drops all traffic at the UPF**, as for included data. A step `add_money`, more data or a new period lets it
+  go on at once, also in open data sessions.
+- **If the CHF doesn't answer within 5 seconds, the data session ends**, and a new one is refused, because nobody would
+  charge for it. That happens to phones with `pay` only.
+- **The CHF remembers all accounts when it restarts.** What an SMF or UPF had counted and not reported yet is lost when
+  it restarts, so nobody pays for it.
+
+`add_money` adds `amount` to the balance, a number above zero. A phone that pays later does not need it, and it changes
+nothing then. At least one of the phones of the step has to be able to have a contract with `pay`. `add_data`,
+`use_up_data` and `renew_data` work as [above](#included-data). They change no balance, and a portion that was granted
+before can still be used after `use_up_data`.
+
+In the event tables, the messages between SMF and CHF are on the interface `nchf`. The CHF reports `DataUsedUp`,
+`MoneyUsedUp`, `MoneyAdded`, and the same as the PCF about added, taken and renewed data. When a data session ends, its
+`SessionCharged` says how much of its data was `included`, `paid`, or `unpaid` because of `let_pass`, and the `cost`. All
+money there is in millionths. The SMF reports `NotCharged` if the CHF is silent or refuses. What a stopped phone loses is
+a row [`Dropped`](datasets.md#limits) with `GrantedData`.
 
 #### Areas that are left out
 
@@ -1424,7 +1484,7 @@ The output shows the name of the step with everything that it does. This can go 
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
 | `disconnect` | The N2 association of a gNB is lost with the messages under way, and both ends learn of it |
 
-For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, a UPF or a gNB, and for `disconnect` a gNB. If the
+For `restart`, `who` is `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `chf`, `eir`, a UPF or a gNB, and for `disconnect` a gNB. If the
 AMF restarts, all its N2 associations are lost too, which only the gNBs learn. For the other four, `who` is a link:
 
 | Key of `who` | Says | If absent |

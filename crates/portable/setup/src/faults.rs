@@ -223,6 +223,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         Message::Namf(_)
         | Message::Nausf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::Nnssf(_)
         | Message::Npcf(_)
         | Message::Nsmf(_)
@@ -233,6 +234,7 @@ const fn interface(message: &Message) -> Option<FaultInterface> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => {
             return None;
         }
@@ -282,6 +284,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Namf(_)
         | Message::Nausf(_)
         | Message::Neir(_)
+        | Message::Nchf(_)
         | Message::Nnssf(_)
         | Message::Npcf(_)
         | Message::Nsmf(_)
@@ -291,6 +294,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::SmfCommand(_)
         | Message::NssfCommand(_)
         | Message::PcfCommand(_)
+        | Message::ChfCommand(_)
         | Message::GnbCommand(_) => None,
     }
 }

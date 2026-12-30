@@ -11,6 +11,7 @@ use rusty_core_codec::{
     nas::sm::{EstablishmentReject, EstablishmentRequest, IntegrityRate, SmCause, SscModes},
     pfcp,
     sbi::{
+        nchf,
         npcf::{self, SessionRule},
         nsmf,
         nudm::{self, Allowed, DefaultQos, SessionData},
@@ -322,6 +323,15 @@ impl Refusal {
             | npcf::Error::RulePermanentError
             | npcf::Error::PolicyAssociationNotFound
             | npcf::Error::ResourceContextNotFound => Self::unusable_policy(),
+        }
+    }
+
+    /// The CHF refused to charge for the session. Our choice, by the example of the PCF, because TS 29.524
+    /// says nothing about it.
+    pub(crate) const fn by_chf(error: nchf::Error) -> Self {
+        match error {
+            nchf::Error::UserUnknown => Self::by_pcf(npcf::Error::UserUnknown),
+            nchf::Error::ChargingFailed | nchf::Error::NotFound => Self::unusable_policy(),
         }
     }
 

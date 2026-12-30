@@ -353,6 +353,7 @@ enum NodeKind {
   NODE_KIND_NSSF = 10;
   NODE_KIND_PCF = 11;
   NODE_KIND_EIR = 12;
+  NODE_KIND_CHF = 13;
 }
 
 message Node {

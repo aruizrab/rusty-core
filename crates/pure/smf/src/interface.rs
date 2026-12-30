@@ -12,7 +12,7 @@ use rusty_core_codec::{
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        RequestId, namf, npcf,
+        RequestId, namf, nchf, npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
@@ -55,6 +55,8 @@ pub enum Message {
     Npcf(npcf::Message),
     /// The SMF asks the UDM about a phone.
     Nudm(nudm::Message),
+    /// The SMF asks the CHF how much a session may use, or the CHF has more.
+    Nchf(nchf::Message),
 }
 
 impl HideKeys for Message {
@@ -71,6 +73,7 @@ impl HideKeys for Message {
             Self::Namf(message) => Self::Namf(message.without_keys()),
             Self::Npcf(message) => Self::Npcf(message.without_keys()),
             Self::Nudm(message) => Self::Nudm(message.without_keys()),
+            Self::Nchf(message) => Self::Nchf(message.without_keys()),
         }
     }
 }
@@ -111,6 +114,21 @@ impl From<nudm::Message> for Message {
     }
 }
 
+impl From<nchf::Message> for Message {
+    fn from(message: nchf::Message) -> Self {
+        Self::Nchf(message)
+    }
+}
+
+/// Why nobody charges for a data session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ChargingFailure {
+    /// The CHF did not answer in time.
+    Silence,
+    /// The CHF refused.
+    Refused(nchf::Error),
+}
+
 /// Why a data session did not change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum ChangeFailure {
@@ -143,6 +161,8 @@ pub enum Timer {
     Relay(SmContextRef),
     /// Somebody has to answer this request, or gets it again.
     Repeat(RequestId),
+    /// The CHF takes too long for this request.
+    ChargingIsLate(RequestId),
 }
 
 impl From<Unanswered> for Timer {
@@ -289,7 +309,8 @@ pub enum Event {
         /// Why.
         reason: NoUpf,
     },
-    /// The UPF counted what a data session used, since it did so last. Only if the PCF wants to know.
+    /// The UPF counted what a data session used, since it did so last. Only if the PCF
+    /// or the CHF wants to know.
     DataUsed {
         /// The phone.
         supi: Supi,
@@ -299,6 +320,15 @@ pub enum Event {
         uplink: u64,
         /// Octets to the phone.
         downlink: u64,
+    },
+    /// Nobody charges for a data session that is not free, so the SMF ends or refuses it.
+    NotCharged {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// Why.
+        reason: ChargingFailure,
     },
     /// A phone does not get a data session.
     DataSessionRefused {

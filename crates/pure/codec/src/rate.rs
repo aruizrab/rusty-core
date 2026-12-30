@@ -68,13 +68,8 @@ impl Passed {
         if all.octets <= room {
             return all;
         }
-        let each = all.octets.div_ceil(all.packets.max(1));
         let is_free = self.0 <= now;
-        let packets = (room / each).max(is_free.into()).min(all.packets);
-        Amount {
-            packets,
-            octets: packets.saturating_mul(each).min(all.octets),
-        }
+        all.first((room / all.each()).max(is_free.into()))
     }
 
     /// Counts what passes: `amount`, the first of this traffic.

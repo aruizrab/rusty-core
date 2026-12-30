@@ -13,6 +13,7 @@ getrandom = { version = "0.4.4", features = ["sys_rng"] }
 prost = "0.14.6"
 rusty-core-amf = { path = "../../pure/amf" }
 rusty-core-ausf = { path = "../../pure/ausf" }
+rusty-core-chf = { path = "../../pure/chf" }
 rusty-core-codec = { path = "../../pure/codec" }
 rusty-core-crypto = { path = "../../pure/crypto" }
 rusty-core-dataset = { path = "../../portable/dataset" }

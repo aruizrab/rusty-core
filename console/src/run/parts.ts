@@ -22,6 +22,10 @@ const FUNCTIONS: Record<string, Part> = {
     does: "Chooses which slices of the network serve a phone.",
   },
   pcf: { name: "Policy Control Function", does: "Decides the rules for phones and their traffic, such as priorities." },
+  chf: {
+    name: "Charging Function",
+    does: "Knows what data costs and how much money is left, and lets data sessions use so much at a time.",
+  },
   eir: {
     name: "5G-Equipment Identity Register",
     does: "Knows the devices that may not use the network, such as stolen ones.",

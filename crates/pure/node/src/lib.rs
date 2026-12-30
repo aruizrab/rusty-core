@@ -76,6 +76,7 @@ mod event;
 mod id;
 mod observed;
 mod owned;
+mod periods;
 mod time;
 
 pub use ctx::{Ctx, Effect, Underway, random_below};
@@ -83,6 +84,7 @@ pub use event::{EventKind, FaultEffect, Observer, RunEvent};
 pub use id::{EventId, NodeId, TimerId};
 pub use observed::{HideKeys, Observed};
 pub use owned::OwnedEvent;
+pub use periods::Periods;
 pub use time::Time;
 
 use serde::{Serialize, de::DeserializeOwned};

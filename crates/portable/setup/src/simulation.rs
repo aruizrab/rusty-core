@@ -5,6 +5,7 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusty_core_chf as chf;
 use rusty_core_codec::{
     nas::{GmmCause, sm::SmCause},
     ngap::{EncodeError, InvalidElement, NodeName, TunnelAddress},
@@ -24,12 +25,12 @@ use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
-    core::{AMF, Core, PCF, SMF, UDM, UPF},
+    core::{AMF, CHF, Core, PCF, SMF, UDM, UPF},
     home_network_key,
     limits::{Limits, NetworkLimits, changes::Changes, limits_of, network_limits},
     measurements::Measurements,
     nas_ciphering, subscribers,
-    subscribers::allowances,
+    subscribers::{allowances, paying},
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
     user_plane::{self, EPOCH, N4_ADDRESS_OF_SMF},
 };
@@ -148,6 +149,10 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            charging: network.chf.as_ref().map(|chf| chf::Config {
+                portion: chf.portion,
+                phones: paying(scenario),
+            }),
             prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
@@ -315,6 +320,12 @@ impl Simulation {
         for (supi, allowance) in allowances(new) {
             let command = pcf::Command::AddAllowance { supi, allowance }.into();
             (self.sim).send_because(Some(event), [TIMELINE, PCF], command, observer);
+        }
+        for (supi, terms) in paying(new) {
+            let command = pcf::Command::AddPaying { supi }.into();
+            (self.sim).send_because(Some(event), [TIMELINE, PCF], command, observer);
+            let command = chf::Command::AddPhone { supi, terms }.into();
+            (self.sim).send_because(Some(event), [TIMELINE, CHF], command, observer);
         }
         if new.enforces_rates() {
             self.enforce_rates();

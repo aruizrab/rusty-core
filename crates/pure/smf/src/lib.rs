@@ -114,6 +114,10 @@
 //!                                          │<─ next threshold ─│         │
 //! ```
 //!
+//! For a phone that pays, the SMF asks the charging function (CHF) how much a session may use (TS 32.290
+//! §5.3.2.3). The UPF lets no more through than that, and says early enough when it gets short, so
+//! that the SMF can ask for more. The CHF also hears what was used, and the rest at the end.
+//!
 //! If something fails halfway, the phone is told why if it can be, the AMF is told that the
 //! session is gone, and the UPF deletes what it has. Only then somebody else can get the
 //! address.
@@ -184,8 +188,8 @@ use serde::{Deserialize, Serialize};
 use association::Association;
 use data_sessions::DataSessions;
 pub use interface::{
-    ChangeFailure, Command, Event, Loss, Message, NewSession, NotForwarded, NotSent, Operation,
-    Timer,
+    ChangeFailure, ChargingFailure, Command, Event, Loss, Message, NewSession, NotForwarded,
+    NotSent, Operation, Timer,
 };
 pub use policy::{Anchor, DataNetwork, NoUpf, SharedAddresses, UpfChoice, UpfReason};
 pub use pool::{AddressRange, InvalidRange};
@@ -204,6 +208,8 @@ pub struct Config {
     pub udm: NodeId,
     /// Decides what sessions may do. Without one, that is what the subscription says.
     pub pcf: Option<NodeId>,
+    /// Charges for the sessions of which the PCF says so.
+    pub chf: Option<NodeId>,
     /// The data networks that phones can reach in each slice. The same name in two slices
     /// means the same network, so the two need different addresses.
     pub networks: BTreeMap<Snssai, BTreeMap<Dnn, DataNetwork>>,
@@ -417,6 +423,7 @@ impl Node for Smf {
                 Message::Namf(message) => self.receive_namf(from, &message, ctx),
                 Message::Npcf(message) => self.receive_npcf(from, message, ctx),
                 Message::Nudm(message) => self.receive_nudm(from, message, ctx),
+                Message::Nchf(message) => self.receive_nchf(from, &message, ctx),
             },
             Input::Timer(timer) => match timer {
                 Timer::Unanswered(timer) => {
@@ -430,6 +437,7 @@ impl Node for Smf {
                 Timer::LastReports(id) => self.last_reports_came(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
                 Timer::Repeat(id) => self.repeat(id, ctx),
+                Timer::ChargingIsLate(id) => self.report_is_late(id, ctx),
                 Timer::Relay(id) => self.relay_expired(id, ctx),
             },
         }

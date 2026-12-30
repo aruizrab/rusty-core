@@ -1,8 +1,12 @@
 //! Values that only some steps have.
 
+use std::fmt;
+
 use rusty_core_codec::session::{BitRate, FiveQi};
+use rusty_core_types::Money;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::de::{Error, Visitor};
+use serde::{Deserialize, Deserializer};
 
 /// Tracking area code: six hexadecimal digits.
 #[derive(JsonSchema)]
@@ -87,6 +91,98 @@ impl TryFrom<String> for Size {
         size.map(Self)
             .ok_or_else(|| format!("size {text:?} is too large"))
     }
+}
+
+/// An amount of money: a number from 0 to 1000000000, with at most six decimals and without a currency.
+#[derive(Clone, Copy, JsonSchema)]
+#[schemars(transparent)]
+pub(super) struct Price(
+    #[schemars(with = "f64", range(min = 0, max = 1_000_000_000))] pub(super) Money,
+);
+
+/// The most that a [`Price`] can be. This is our choice, so that every one with six decimals is exact in a file.
+const HIGHEST_PRICE: f64 = 1e9;
+
+/// Millionths in one, as in [`Money`].
+const MILLIONTHS: f64 = 1e6;
+
+impl Price {
+    pub(super) const EXPECTED: &'static str =
+        "a number from 0 to 1000000000 with at most six decimals, such as 0.01";
+
+    /// Numbers up to the highest have at most 15 digits here, and with so many, no two of them are the same `f64`.
+    pub(super) fn new(number: f64) -> Option<Self> {
+        if !(0.0..=HIGHEST_PRICE).contains(&number) {
+            return None;
+        }
+        let millionths = (number * MILLIONTHS).round();
+        #[expect(clippy::float_cmp, reason = "with more decimals, it is another number")]
+        let is_exact = millionths / MILLIONTHS == number;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "it is whole, and from 0 to 10^15"
+        )]
+        is_exact.then_some(Self(Money(millionths as u64)))
+    }
+}
+
+impl<'de> Deserialize<'de> for Price {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        price(f64::deserialize(deserializer)?)
+    }
+}
+
+/// How much a step adds or takes: data, or money.
+#[derive(Clone, Copy, JsonSchema)]
+#[schemars(untagged)]
+pub(super) enum Amount {
+    /// Of data.
+    Data(Size),
+    /// Of money.
+    Money(Price),
+}
+
+/// An untagged enum of Serde would not say what is wrong.
+impl<'de> Deserialize<'de> for Amount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SizeOrNumber;
+
+        impl Visitor<'_> for SizeOrNumber {
+            type Value = Amount;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "a size such as 2MB, or {}", Price::EXPECTED)
+            }
+
+            fn visit_str<E: Error>(self, text: &str) -> Result<Amount, E> {
+                let size = Size::try_from(text.to_owned());
+                size.map(Amount::Data).map_err(E::custom)
+            }
+
+            fn visit_f64<E: Error>(self, number: f64) -> Result<Amount, E> {
+                price(number).map(Amount::Money)
+            }
+
+            fn visit_u64<E: Error>(self, number: u64) -> Result<Amount, E> {
+                // Every number that is not exact as an `f64` is too high.
+                #[expect(clippy::cast_precision_loss, reason = "see above")]
+                self.visit_f64(number as f64)
+            }
+
+            fn visit_i64<E: Error>(self, number: i64) -> Result<Amount, E> {
+                // One below zero is wrong anyway.
+                #[expect(clippy::cast_precision_loss, reason = "see above")]
+                self.visit_f64(number as f64)
+            }
+        }
+
+        deserializer.deserialize_any(SizeOrNumber)
+    }
+}
+
+fn price<E: Error>(number: f64) -> Result<Price, E> {
+    Price::new(number).ok_or_else(|| E::custom(format!("expected {}", Price::EXPECTED)))
 }
 
 /// One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.

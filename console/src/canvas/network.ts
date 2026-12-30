@@ -206,6 +206,8 @@ const HOME = new Map<string, Place>([
   ["ausf", [480, 65]],
   ["udm", [670, 65]],
   ["pcf", [860, 65]],
+  // Its line to the SMF is between the PCF and the NSSF.
+  ["chf", [1050, 65]],
   ["amf", [480, MIDDLE]],
   ["smf", [670, MIDDLE]],
   ["nssf", [860, MIDDLE]],
@@ -223,6 +225,7 @@ const HOME_BY_MAP = new Map<string, Place>([
   ["eir", [670, 90]],
   ["smf", [670, MIDDLE]],
   ["pcf", [860, 250]],
+  ["chf", [860, 390]],
   ["upf", [480, 340]],
   ["internet", [670, 340]],
 ]);
@@ -252,7 +255,7 @@ function placesOf({ parts }: Run, bundles: Bundle[], plot: Plot | undefined): Pl
       return [home[0], home[1] + others * 118];
     }
     extra += 1;
-    return [1050 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];
+    return [1220 + 170 * Math.floor((extra - 1) / 4), 65 + 118 * ((extra - 1) % 4)];
   });
 }
 

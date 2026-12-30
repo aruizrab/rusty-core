@@ -3,6 +3,7 @@
 //!
 //! - [`namf`]: what the SMF asks the AMF (TS 29.518).
 //! - [`nausf`]: what the AMF asks the AUSF (TS 29.509).
+//! - [`nchf`]: what the SMF asks the CHF, and what the CHF tells the SMF (TS 32.291).
 //! - [`neir`]: what the AMF asks the equipment identity register (TS 29.511).
 //! - [`nnssf`]: what the AMF asks the NSSF, and what the NSSF tells the AMF about the slices of
 //!   an area (TS 29.531).
@@ -26,6 +27,7 @@
 mod answered;
 pub mod namf;
 pub mod nausf;
+pub mod nchf;
 pub mod neir;
 pub mod nnssf;
 pub mod npcf;

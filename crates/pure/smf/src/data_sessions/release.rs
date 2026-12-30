@@ -197,7 +197,7 @@ impl Smf {
     fn end_unless_released(&mut self, id: SmContextRef, cause: SmCause, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         match session.map(|session| &session.stage) {
-            Some(Stage::Checking { .. } | Stage::Authorizing { .. }) => {
+            Some(Stage::Checking { .. } | Stage::Authorizing { .. } | Stage::Charging { .. }) => {
                 let error = nsmf::Error::SystemFailure;
                 self.refuse(id, Refusal::new(error, cause), ctx);
             }
@@ -218,8 +218,21 @@ impl Smf {
         let of_phone = self.data_sessions.by_phone.get(&supi);
         let id = of_phone.and_then(|sessions| sessions.get(&session));
         let found = id.and_then(|id| Some((*id, self.data_sessions.contexts.get(id)?)));
-        let Some((id, data)) = found else {
+        let Some((id, _)) = found else {
             return ctx.emit(|| Event::NothingToRelease { supi, session });
+        };
+        self.end_session(id, cause, ctx);
+    }
+
+    /// The network ends a session, however far it is.
+    pub(super) fn end_session(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let Some(data) = self.data_sessions.contexts.get(&id) else {
+            return;
         };
         // TS 24.501 §6.4.1.4.1 has no such cause for a session that never was.
         let refusal = if cause == SmCause::RegularDeactivation {

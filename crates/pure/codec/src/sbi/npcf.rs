@@ -77,6 +77,7 @@ impl HideKeys for Message {
                         reference: _,
                         decision: _,
                         is_stopped: _,
+                        is_online: _,
                         monitoring:
                             None
                             | Some(Monitoring {
@@ -231,6 +232,10 @@ pub struct SmPolicy {
     /// How the usage of the whole session is counted. If absent, nobody counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitoring: Option<Monitoring>,
+    /// `online`: whether the phone pays, so that the SMF asks the CHF first how much may pass (TS 29.512
+    /// §4.2.2.3.2).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_online: bool,
 }
 
 #[expect(

@@ -323,7 +323,7 @@ the names of the new `phones`, `groups` and `steps`.
 | `radio` | Phone and gNB | Everything else on the radio, which is not encoded. User packets are in `octets` |
 | `n2`, `n3`, `n4`, `xn` | As in the [captures](#capture) | The NGAP, GTP-U, PFCP or XnAP message in `octets`. On `xn` there is also GTP-U. It has no `name` if it cannot be read |
 | `n6` | UPF and data network | The IP packet in `octets` |
-| `namf`, `nausf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
+| `namf`, `nausf`, `nchf`, `neir`, `nnssf`, `npcf`, `nsmf`, `nudm` | Core functions, by the service that they use | The request or response in `data`, because it is not encoded. Octets in it are lists of numbers |
 | `command` | The timeline and a phone, the AMF, an SMF, the NSSF or the PCF | What a [step](scenarios.md#steps) makes it do |
 | `command`, named `AddNeighbor` | The timeline and a gNB | Phones that were [added to a live run](control-api.md#calls) can go from it to gNB `gnb` |
 
@@ -395,14 +395,16 @@ at its last limit, because its packets went one after the other. The part arrive
 
 Rows with `SessionRate` or `PhoneRate` as `limit` say that packets were more than a [rate](scenarios.md#rates-that-are-kept)
 of a data session, or of all those of a phone together. Those with `IncludedData` say that the phone has used up the
-[data](scenarios.md#included-data) of its contract, which stops it then. They are always `Dropped`, and nothing waits. `node` is the
+[data](scenarios.md#included-data) of its contract, which stops it then. Those with `GrantedData` say that it has
+used up what the CHF [granted](scenarios.md#paid-data), because its money is gone or the next portion is not there yet.
+They are always `Dropped`, and nothing waits. `node` is the
 phone, gNB or UPF that dropped them. At a gNB, `peer` is the phone. In `data`:
 
 - `way` is `Uplink` if they came from the phone, and `Downlink` if they were for it.
 - `amount` is what was lost. What fits of a burst goes on, with a `sent` row of its own.
 - `slice` is that of their data session, and `session` how `node` numbers it, as in its other rows.
 - `steps` are the steps with [`change_policy`](scenarios.md#policies-that-change) that hold for this rate, slice and
-  direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of its contract, or `IncludedData`.
+  direction. If one of them is a fault, the row has its [label](#labels). Without any, it is a usual rate, that of its contract, `IncludedData` or `GrantedData`.
 
 A gNB reports `PhoneRejected` for each phone that it turns away. If it has no room, `wait` says how many seconds the
 phone has to wait.
