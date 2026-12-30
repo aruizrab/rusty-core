@@ -277,22 +277,6 @@ A charging function (CHF) grants data in portions, knows prices and balances, an
 - Areas where a phone may not be served: [#776](https://github.com/aruizrab/rusty-core/issues/776)
 - The dataset shows it: [#777](https://github.com/aruizrab/rusty-core/issues/777)
 
-### Traffic takes paths through several UPFs
-
-**Achieved when:** A phone moves away from its first UPF and keeps its data session, because a second UPF joins the way. One session sends its traffic to a nearby server through a short way and the rest to a central UPF, and the phone does not notice. Then one UPF fails, and the sessions on the others go on.
-
-A scenario can have as many UPFs as it wants, and says which gNBs and data networks each one reaches. The SMF chooses one for each data session, by the place of the phone, the slice or a rule of the scenario. UPFs can be chained: they pass packets to each other over N9, with a capture of its own.
-
-With an uplink classifier (ULCL), a UPF splits the traffic of one session by where it goes, and joins what comes back. The core adds and removes it during the session: when a step says so, or when the phone gets to a place or leaves it. The dataset shows the way of every packet.
-
-- UPFs, and what they reach, in a scenario: [#734](https://github.com/aruizrab/rusty-core/issues/734)
-- The SMF chooses a UPF for each session: [#735](https://github.com/aruizrab/rusty-core/issues/735)
-- UPFs pass packets on over N9, with a capture: [#736](https://github.com/aruizrab/rusty-core/issues/736)
-- A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
-- ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
-- One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
-- A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
-
 ### Phones use two gNBs at once
 
 **Achieved when:** A phone with a data session adds a second gNB, and its traffic moves there or is split between both. Then it loses the second gNB in the middle of the traffic, and the session goes on through the first. The dataset shows each step, and labels a loss that the scenario asked for.
@@ -310,6 +294,22 @@ A scenario says which share of a group can do it. The radio model decides when a
 - The dataset shows it: [#746](https://github.com/aruizrab/rusty-core/issues/746)
 
 4G together with 5G (EN-DC) comes after "Phones move between 5G and 4G".
+
+### Traffic takes paths through several UPFs
+
+**Achieved when:** A phone moves away from its first UPF and keeps its data session, because a second UPF joins the way. One session sends its traffic to a nearby server through a short way and the rest to a central UPF, and the phone does not notice. Then one UPF fails, and the sessions on the others go on.
+
+A scenario can have as many UPFs as it wants, and says which gNBs and data networks each one reaches. The SMF chooses one for each data session, by the place of the phone, the slice or a rule of the scenario. UPFs can be chained: they pass packets to each other over N9, with a capture of its own.
+
+With an uplink classifier (ULCL), a UPF splits the traffic of one session by where it goes, and joins what comes back. The core adds and removes it during the session: when a step says so, or when the phone gets to a place or leaves it. The dataset shows the way of every packet.
+
+- UPFs, and what they reach, in a scenario: [#734](https://github.com/aruizrab/rusty-core/issues/734)
+- The SMF chooses a UPF for each session: [#735](https://github.com/aruizrab/rusty-core/issues/735)
+- UPFs pass packets on over N9, with a capture: [#736](https://github.com/aruizrab/rusty-core/issues/736)
+- A session keeps its anchor when the phone moves away: [#737](https://github.com/aruizrab/rusty-core/issues/737)
+- ULCL, added and removed during a session: [#738](https://github.com/aruizrab/rusty-core/issues/738)
+- One UPF fails, and the others go on: [#739](https://github.com/aruizrab/rusty-core/issues/739)
+- A session gets a new address on a nearer UPF: [#767](https://github.com/aruizrab/rusty-core/issues/767)
 
 ### Any agent can use Rusty Core through a skill
 
