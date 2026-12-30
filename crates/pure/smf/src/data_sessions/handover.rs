@@ -67,7 +67,10 @@ impl Smf {
             // The phone can still move without this session. Then the AMF has it suspended.
             (HandoverState::Prepared, None, Some(FromGnb::HandoverRefused(transfer))) => {
                 let failure = SetupFailureTransfer::decode(&transfer.0);
-                ends = failure.is_ok_and(|failure| is_unprotected(failure.cause));
+                let session = self.data_sessions.contexts.get(&id);
+                // Otherwise it ends already, and the phone answers the first command.
+                let is_offered = session.is_some_and(|session| session.stage.is_offered());
+                ends = is_offered && failure.is_ok_and(|failure| is_unprotected(failure.cause));
                 Err(refused(Error::HandoverRefused))
             }
             (HandoverState::Completed, None, None) => {

@@ -294,6 +294,50 @@ fn a_session_also_ends_while_the_smf_waits_for_the_upf() {
     assert_eq!(core.network.sessions_of_upf(), []);
 }
 
+fn refuse_handover(
+    core: &mut Core,
+    context: SmContextRef,
+    cause: Cause,
+) -> (Result<Updated, UpdateError>, Vec<Message>) {
+    let operation = UpdateSmContext {
+        context,
+        nas: None,
+        gnb: Some(FromGnb::HandoverRefused(failure(cause))),
+        user_plane: None,
+        handover: Some(HandoverState::Prepared),
+        release: None,
+        after: None,
+    };
+    core.send_update(AMF, operation);
+    core.updated()
+}
+
+/// The phone asked for the end while it was about to move, so it answers that command.
+#[test]
+fn a_gnb_that_cannot_protect_a_session_does_not_end_it_twice() {
+    let mut core = Core::new();
+    let context = core.opened(1);
+    let preparing = HandoverState::Preparing;
+    core.hand_over(context, preparing, Some(wants_to_move()))
+        .unwrap();
+    let request = ReleaseRequest { cause: None };
+    let command = core.phone_says(context, CLOSING, request).0.unwrap();
+    assert!(command.nas.is_some());
+    let (answer, sent) = refuse_handover(&mut core, context, NO_INTEGRITY);
+    assert_not_moved(answer, nsmf::Error::HandoverRefused);
+    assert_eq!(sent, []);
+    assert_eq!(core.reported(), []);
+
+    let (answer, sent) = core.gnb_says(context, gnb_released());
+    assert_eq!((answer, sent), (DONE, vec![]));
+    let complete = ReleaseComplete { cause: None };
+    let (answer, sent) = core.phone_says(context, CLOSING, complete);
+    assert_eq!(answer, DONE);
+    assert_ended(&sent, context, true);
+    core.reported();
+    core.assert_nothing_is_left();
+}
+
 /// TS 23.502 §4.9.1.3.2. The old gNB still has the session.
 #[test]
 fn a_session_ends_if_the_gnb_of_a_handover_cannot_protect_it() {
@@ -303,17 +347,7 @@ fn a_session_ends_if_the_gnb_of_a_handover_cannot_protect_it() {
         let preparing = HandoverState::Preparing;
         core.hand_over(context, preparing, Some(wants_to_move()))
             .unwrap();
-        let operation = UpdateSmContext {
-            context,
-            nas: None,
-            gnb: Some(FromGnb::HandoverRefused(failure(cause))),
-            user_plane: None,
-            handover: Some(HandoverState::Prepared),
-            release: None,
-            after: None,
-        };
-        core.send_update(AMF, operation);
-        let (answer, sent) = core.updated();
+        let (answer, sent) = refuse_handover(&mut core, context, cause);
         assert_not_moved(answer, nsmf::Error::HandoverRefused);
         if is_over {
             assert_released(&sent, true);
@@ -438,4 +472,50 @@ fn a_correction_can_wait() {
     core.network.run(SECONDS * 10);
     let answers = core.all_updated().into_iter().map(correction);
     assert_eq!(answers.collect::<Vec<_>>(), [None, Some(STRICT)]);
+}
+
+/// The answer that corrects the gNB is also sent if the session ends before or after the phone moved.
+#[test]
+fn a_correction_does_not_depend_on_the_end_of_the_session() {
+    let weak = SecurityPolicy {
+        wanted: wants(NotNeeded, NotNeeded),
+        rates: None,
+    };
+    for (named, expected) in [
+        ((STRICT, PROTECTED), None),
+        ((weak, does(false, false)), Some(STRICT)),
+    ] {
+        // It ends already.
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.command(SmCause::RegularDeactivation);
+        let first = core.transfer();
+        core.answer_transfer(&first, Ok(Transferred::Initiated));
+        let (answer, _) = core.gnb_says(context, moved(Some(named)));
+        assert_eq!(correction(answer), expected);
+
+        // The UPF is busy with the tunnel to the new gNB, or with the one before that.
+        for moves in 1..=2 {
+            let mut core = Core::new();
+            let context = core.opened(1);
+            core.catch(common::MODIFICATION);
+            for _ in 0..moves {
+                core.update_from(AMF, context, None, Some(moved(Some(named))));
+            }
+            let last = RequestId(core.last);
+            core.sent();
+            core.command(SmCause::RegularDeactivation);
+            let answers = core
+                .sent()
+                .into_iter()
+                .filter_map(|(_, message)| match message {
+                    Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) => {
+                        Some(response)
+                    }
+                    _ => None,
+                });
+            let mut answers = answers.filter(|answer| answer.id == last);
+            assert_eq!(correction(answers.next().unwrap().result), expected);
+        }
+    }
 }
