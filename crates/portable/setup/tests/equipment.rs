@@ -11,9 +11,10 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_codec::{nas::GmmCause, sbi::neir::EquipmentStatus};
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
-use rusty_core_scenario::{Eir, Scenario, What};
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
-use rusty_core_types::Supi;
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{
+    AnyNode, Event, LinkKind, LinkLimits, Message, NetworkLimits, Simulation, Timer,
+};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/one-ping.yaml");
 
@@ -48,7 +49,7 @@ impl Observer<AnyNode> for Log {
 
 /// Runs the example with a second phone, and with a register that does not allow the devices
 /// of these subscribers.
-fn run(register: Option<&[&str]>, faults: &str) -> (Simulation, Log) {
+fn run(register: Option<&str>, faults: &str) -> (Simulation, Log) {
     let yaml = EXAMPLE
         .replace(
             "phones:\n",
@@ -58,18 +59,11 @@ fn run(register: Option<&[&str]>, faults: &str) -> (Simulation, Log) {
             "timeline:\n",
             &format!("timeline:\n  second: {{at: 1s, who: phone-2, do: register}}\n{faults}"),
         );
-    let mut scenario = Scenario::parse(&yaml).unwrap();
-    // The file format has no name for the register yet.
-    for step in scenario.timeline.values_mut() {
-        if let What::Messages(messages) = &mut step.what {
-            messages.from = Some("eir".parse().unwrap());
-        }
-    }
-    if let Some(prohibited) = register {
-        let eir = scenario.network.eir.insert(Eir::default());
-        eir.prohibited
-            .extend(prohibited.iter().map(|supi| supi.parse::<Supi>().unwrap()));
-    }
+    let yaml = match register {
+        Some(register) => yaml.replace("network:\n", &format!("network:\n  eir: {register}\n")),
+        None => yaml,
+    };
+    let scenario = Scenario::parse(&yaml).unwrap();
     let mut simulation = Simulation::new(&scenario).unwrap();
     let mut log = Log::default();
     let end = Time::ZERO.after(Duration::from_secs(20));
@@ -89,7 +83,7 @@ fn is_registered(simulation: &Simulation, name: &str) -> bool {
 
 #[test]
 fn a_stolen_device_is_kept_out() {
-    let (simulation, log) = run(Some(&["imsi-999700000000002"]), "");
+    let (simulation, log) = run(Some("{prohibited: [phone-2]}"), "");
     assert!(is_registered(&simulation, "phone-1"));
     assert!(!is_registered(&simulation, "phone-2"));
     assert_eq!(log.refused, [amf::Failure::Rejected(GmmCause::IllegalMe)]);
@@ -126,9 +120,75 @@ fn nobody_is_asked_without_a_register() {
 
 #[test]
 fn a_register_that_does_not_answer_keeps_nobody_out() {
-    let lost = "  silent: {at: 0s, who: {interface: sbi, from: udm}, do: drop}\n";
-    let (simulation, log) = run(Some(&["imsi-999700000000002"]), lost);
+    let lost = "  silent: {at: 0s, who: {interface: sbi, from: eir}, do: drop}\n";
+    let (simulation, log) = run(Some("{prohibited: [phone-2]}"), lost);
     assert!(is_registered(&simulation, "phone-1"));
     assert!(is_registered(&simulation, "phone-2"));
     assert_eq!((log.not_checked, log.checked.len()), (2, 0));
+}
+
+#[test]
+fn a_whole_group_of_devices_can_be_kept_out() {
+    let groups = "groups:\n  pair: {count: 2, first_supi: imsi-999700000000010, gnbs: [gnb-1]}\n";
+    let yaml = EXAMPLE
+        .replace("network:\n", "network:\n  eir: {prohibited: [pair]}\n")
+        .replace(
+            "timeline:\n",
+            "timeline:\n  both: {at: 1s, who: pair, do: register}\n",
+        )
+        .replace("phones:\n", &format!("{groups}phones:\n"));
+    let scenario = Scenario::parse(&yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Log::default();
+    let end = Time::ZERO.after(Duration::from_secs(20));
+    simulation.sim.run_until(end, &mut log);
+    assert_eq!(log.refused.len(), 2);
+    assert!(is_registered(&simulation, "phone-1"));
+    for name in ["pair-1", "pair-2"] {
+        assert!(!is_registered(&simulation, name));
+    }
+}
+
+/// The question to the register and its answer take as long as other messages between
+/// functions.
+#[test]
+fn the_register_is_behind_the_links_between_functions() {
+    #[derive(Default)]
+    struct Times {
+        asked: Option<Time>,
+        answered: Option<Time>,
+    }
+    impl Observer<AnyNode> for Times {
+        fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+            match event.kind {
+                EventKind::Sent { message, .. }
+                    if matches!(message.with_keys(), Message::Neir(_)) =>
+                {
+                    self.asked.get_or_insert(event.time);
+                }
+                EventKind::Reported(Event::Amf(amf::Event::DeviceChecked { .. })) => {
+                    self.answered = Some(event.time);
+                }
+                _ => {}
+            }
+        }
+    }
+    let yaml = EXAMPLE.replace("network:\n", "network:\n  eir: {}\n");
+    let scenario = Scenario::parse(&yaml).unwrap();
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let delay = Duration::from_millis(200);
+    let link = LinkLimits {
+        delay,
+        ..LinkLimits::default()
+    };
+    let limits = NetworkLimits {
+        links: [(LinkKind::Sbi, link)].into(),
+        ..NetworkLimits::default()
+    };
+    simulation.limit(&limits, Duration::from_millis(100));
+    let mut times = Times::default();
+    let end = Time::ZERO.after(Duration::from_secs(20));
+    simulation.sim.run_until(end, &mut times);
+    let (asked, answered) = (times.asked.unwrap(), times.answered.unwrap());
+    assert_eq!(answered, asked.after(delay).after(delay));
 }
