@@ -4,7 +4,7 @@
 //! they do not mix.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, StdoutLock, Write};
 use std::path::Path;
 use std::sync::{
@@ -26,6 +26,7 @@ use rusty_core_setup::AnyNode;
 use crate::failure::Failure;
 use crate::{
     cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
+    read_input,
     record::{Options, Recording},
     sim::{Printer, conclude},
 };
@@ -63,7 +64,7 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), Failure>
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
 pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), Failure> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
-    let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
+    let snapshot = read_input(path)?;
     let saved = Snapshot::from_json(snapshot.as_bytes())
         .map_err(|error| Failure::wrong(explain(&error)))?;
     // A recorder learns at the start which nodes there are, and a dataset has one scenario.
@@ -182,11 +183,7 @@ fn session(
     let cannot_record = |error: io::Error| {
         let directory = directory.unwrap_or(path);
         let message = format!("cannot record in {}: {error}", directory.display());
-        // Then the command names a directory that is there, and it will be there again.
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            return Failure::wrong(message);
-        }
-        message.into()
+        Failure::of(error.kind(), message)
     };
     let start = |directory| {
         let new = |create| Recorder::new(&scenario, &yaml, names.clone(), addresses, create);

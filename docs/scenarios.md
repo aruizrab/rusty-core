@@ -17,7 +17,7 @@ shows only the name and length, because some messages carry keys.
   with the seed that was used, so it gives the same again without the option.
 - **The directory** gets its name only once the [recording](datasets.md) is complete. Until then, that of `runs/7` is
   `runs/.7.unfinished`, where you can watch the files grow, with a file `runs/.7.lock`. If the run is killed, both stay, and
-  the next `sim` with the same directory deletes them.
+  the next `sim` with the same directory deletes them. For a name with more than 200 characters, these two have a number in its place.
 - **The exit code** is 0 if the run did what it should, and 3 if it failed. The [others](command-line.md#what-they-have-in-common)
   mean that there was no run, or no recording of it.
 

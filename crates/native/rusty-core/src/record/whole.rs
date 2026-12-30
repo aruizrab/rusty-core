@@ -2,12 +2,16 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
+use std::hash::{DefaultHasher, Hasher as _};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use super::{create, remove_empty};
 use crate::failure::Failure;
 use crate::files::{is_one_file, sync, sync_directory};
+
+/// The longest name, in octets, that the names of what is unfinished repeat.
+const LONGEST: usize = 200;
 
 /// Where a run is recorded until its recording is complete: for `runs/7`, that is
 /// `runs/.7.unfinished`.
@@ -49,15 +53,31 @@ impl Unfinished {
             }
             fs::create_dir(it)
         });
-        let above = above.map_err(|error| cannot(&error))?;
-        let (lock, is_locked) = lock.ok_or_else(|| cannot(&"it is not locked"))?;
-        if !is_locked && is_there(&directory) {
-            return Err(cannot(&format!(
-                "{} is there, and this file system cannot say whether another run uses it. \
-                 If none does, delete it",
-                directory.display()
-            ))
-            .into());
+        let above = above.map_err(|error| Failure::of(error.kind(), cannot(&error)))?;
+        let Lock {
+            file,
+            is_locked,
+            is_new,
+        } = lock.ok_or_else(|| cannot(&"it is not locked"))?;
+        let shown = directory.display();
+        if let Ok(found) = fs::symlink_metadata(&directory) {
+            // Whoever made it had the lock then, and would have left that too.
+            if is_new {
+                // What cannot be deleted is only an empty file.
+                drop(fs::remove_file(&lock_path));
+            }
+            if is_new || !found.is_dir() {
+                return Err(Failure::wrong(cannot(&format!(
+                    "{shown} is in the way, and no run left it there"
+                ))));
+            }
+            if !is_locked {
+                return Err(cannot(&format!(
+                    "{shown} is there, and this file system cannot say whether another run uses \
+                     it. If none does, delete it"
+                ))
+                .into());
+            }
         }
         // From here on, what is there belongs to this run, and goes away with it.
         let unfinished = Self {
@@ -65,14 +85,15 @@ impl Unfinished {
             directory,
             lock_path,
             above,
-            _lock: lock,
+            _lock: file,
         };
         // Another process may have completed it before this one got the lock.
         if is_there(place) {
             return Err(refuse());
         }
         if is_there(&unfinished.directory) {
-            fs::remove_dir_all(&unfinished.directory).map_err(|error| cannot(&error))?;
+            fs::remove_dir_all(&unfinished.directory)
+                .map_err(|error| Failure::of(error.kind(), cannot(&error)))?;
         }
         Ok(unfinished)
     }
@@ -88,7 +109,8 @@ impl Unfinished {
         sync(&self.directory)?;
         // Linux would replace an empty directory.
         if is_there(&self.place) {
-            return Err(ErrorKind::AlreadyExists.into());
+            let why = "something else is there since this run began";
+            return Err(io::Error::new(ErrorKind::AlreadyExists, why));
         }
         fs::rename(&self.directory, &self.place)?;
         let parent = self.place.parent();
@@ -116,35 +138,69 @@ fn is_there(path: &Path) -> bool {
 
 fn hidden(name: &OsStr, end: &str) -> OsString {
     let mut hidden = OsString::from(".");
-    hidden.push(name);
+    // File systems allow 255 octets, and `end` needs some of them.
+    if name.len() > LONGEST {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(name.as_encoded_bytes());
+        hidden.push(format!("{:016x}", hasher.finish()));
+    } else {
+        hidden.push(name);
+    }
     hidden.push(end);
     hidden
 }
 
-/// Locks a file that whoever has the lock deletes at the end. Also returns whether the file system
-/// can lock.
-fn take(path: &Path) -> io::Result<(File, bool)> {
+/// A file that whoever has locked it deletes at the end.
+struct Lock {
+    file: File,
+    /// Whether the file system can lock.
+    is_locked: bool,
+    /// Whether it was not there before.
+    is_new: bool,
+}
+
+/// Makes the file if it is missing, and locks it unless another process has it.
+fn take(path: &Path) -> io::Result<Lock> {
     loop {
-        let mut options = File::options();
-        let file = options
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        match file.try_lock() {
-            Ok(()) => {}
+        let (file, is_new) = match File::create_new(path) {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                match File::options().write(true).open(path) {
+                    Ok(file) => (file, false),
+                    // It was deleted meanwhile.
+                    Err(error) if error.kind() == ErrorKind::NotFound && !is_there(path) => {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        let found = file.metadata()?;
+        if found.len() > 0 || !found.is_file() {
+            let why = format!("{} is in the way, and is of something else", path.display());
+            return Err(io::Error::new(ErrorKind::AlreadyExists, why));
+        }
+        let is_locked = match file.try_lock() {
+            Ok(()) => true,
             Err(TryLockError::WouldBlock) => {
                 let why = "another run is being recorded there now";
                 return Err(io::Error::new(ErrorKind::ResourceBusy, why));
             }
-            Err(TryLockError::Error(_)) => return Ok((file, false)),
-        }
+            Err(TryLockError::Error(_)) => false,
+        };
         // If it was deleted meanwhile, this lock keeps nobody out who comes later.
-        match File::open(path) {
-            Ok(now) if is_one_file(&file, &now)? => return Ok((file, true)),
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+        let is_current = match File::open(path) {
+            Ok(now) => is_one_file(&file, &now)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
             Err(error) => return Err(error),
+        };
+        if is_current {
+            return Ok(Lock {
+                file,
+                is_locked,
+                is_new,
+            });
         }
     }
 }

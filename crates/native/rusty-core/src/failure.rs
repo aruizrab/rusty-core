@@ -1,9 +1,10 @@
 //! Why the program did not do what somebody wanted, and the exit code that says whether trying
 //! again can help.
 
+use std::io::ErrorKind;
 use std::process::ExitCode;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub(crate) kind: Kind,
     pub(crate) message: String,
@@ -34,6 +35,25 @@ impl Failure {
         Self {
             kind: Kind::Ran,
             message,
+        }
+    }
+
+    /// Of what the system or a file did not allow.
+    pub(crate) fn of(kind: ErrorKind, message: String) -> Self {
+        // The names in the command or the file have to change. Elsewhere, somebody may do something.
+        let is_wrong = matches!(
+            kind,
+            ErrorKind::AlreadyExists
+                | ErrorKind::NotADirectory
+                | ErrorKind::IsADirectory
+                | ErrorKind::InvalidFilename
+                | ErrorKind::InvalidInput
+                | ErrorKind::InvalidData
+        );
+        if is_wrong {
+            Self::wrong(message)
+        } else {
+            message.into()
         }
     }
 

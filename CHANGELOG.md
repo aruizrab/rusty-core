@@ -22,6 +22,7 @@ says how a new section is made.
   instead of 1 if a run of `sim`, `play`, `restore`, `fork` or `batch` failed, and 2 instead of 1 if the scenario or snapshot is wrong, also for
   `validate`, or if the directory exists already. A script that only asks whether it is 0 needs no change. One that looks
   for 1 to find failed runs has to look for 3.
+- An error that nobody reads, for example behind `2>&1 | head -1`, no longer ends the program with a panic and the exit code 101.
 - `sim` has the new option `--seed`, which takes the place of the seed in the file.
 - `sim` gives a recording [its name only once it is complete](docs/scenarios.md#run), so what a killed run left is no longer in
   the way of the next.

@@ -79,7 +79,7 @@ struct Source {
     /// What its runs are called, before the seed.
     name: String,
     /// The text, or why there is none.
-    yaml: Result<String, String>,
+    yaml: Result<String, Failure>,
 }
 
 /// A run that came to its end.
@@ -305,7 +305,8 @@ impl Batch {
                     path.display()
                 )));
             }
-            let yaml = fs::read_to_string(path).map_err(|error| error.to_string());
+            let yaml = fs::read_to_string(path)
+                .map_err(|error| Failure::of(error.kind(), error.to_string()));
             sources.push(Source { name, yaml });
         }
         if self.part.is_some() {

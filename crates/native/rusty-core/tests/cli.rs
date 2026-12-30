@@ -583,6 +583,28 @@ fn records_a_run_in_a_new_directory() {
     assert_eq!(read("manifest.json"), manifest.as_bytes());
 }
 
+/// The exit code says it all the same.
+#[test]
+fn errors_that_nobody_reads_change_no_exit_code() {
+    for (args, code) in [
+        (&["sim", RUNNABLE][..], 0),
+        (&["sim", "missing.yaml"], 1),
+        (&["validate"], 2),
+        (&["call", "--fast"], 2),
+        (&["batch", "--fast"], 2),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Command::new(env!("CARGO_BIN_EXE_rusty-core"))
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(writer)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{args:?}");
+    }
+}
+
 /// The run is recorded all the same.
 #[test]
 fn output_that_nobody_reads_is_an_error_and_not_a_panic() {
@@ -895,6 +917,51 @@ fn a_recording_has_its_name_only_once_it_is_complete() {
     assert_eq!(names(), ["7.b".to_owned()].into());
 }
 
+/// Only what a run left there goes away, and never what is of somebody else.
+#[test]
+fn a_recording_leaves_the_files_of_others_alone() {
+    let place = directory("sim-others");
+    let write = |name: &str, text: &str| std::fs::write(place(name), text).unwrap();
+    std::fs::create_dir(place(".a.unfinished")).unwrap();
+    write(".a.unfinished/mine", "a");
+    write(".b.unfinished", "b");
+    write(".c.lock", "c");
+    std::fs::create_dir(place(".d.lock")).unwrap();
+    for (name, in_the_way) in [
+        ("a", ".a.unfinished"),
+        ("b", ".b.unfinished"),
+        ("c", ".c.lock"),
+        ("d", "Is a directory"),
+    ] {
+        // A second try is no different.
+        for _ in 0..2 {
+            let output = run(&["sim", PING, &place(name)]);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(cfg!(not(unix)) || error.contains(in_the_way), "{error}");
+        }
+    }
+    // As long as a name can be, and one more.
+    for (length, code) in [(200, 0), (201, 0), (255, 0), (256, 2)] {
+        let output = run(&["sim", PING, &place(&"e".repeat(length))]);
+        assert!(
+            cfg!(not(target_os = "linux")) || output.status.code() == Some(code),
+            "{length}"
+        );
+    }
+
+    let names = std::fs::read_dir(place("")).unwrap();
+    let mut names: Vec<_> = names.map(|name| name.unwrap().file_name()).collect();
+    names.retain(|name| name.len() < 200);
+    names.sort();
+    assert_eq!(
+        names,
+        [".a.unfinished", ".b.unfinished", ".c.lock", ".d.lock"]
+    );
+    assert_eq!(std::fs::read(place(".a.unfinished/mine")).unwrap(), b"a");
+    assert_eq!(std::fs::read(place(".c.lock")).unwrap(), b"c");
+}
+
 /// Together with the test above and those of wrong commands, each code that a program can see.
 #[test]
 fn the_exit_code_says_whether_trying_again_can_help() {
@@ -912,17 +979,22 @@ fn the_exit_code_says_whether_trying_again_can_help() {
     let file = write("file", "", "");
     let below_a_file = format!("{file}/run");
     let made = place("made");
+    let binary = place("binary.yaml");
+    std::fs::write(&binary, [0xff, 0xfe]).unwrap();
 
     for (args, code) in [
         (&["sim", &broken][..], 2),
         (&["sim", &wrong], 3),
         (&["sim", &wrong, &made], 3),
         (&["sim", "missing.yaml"], 1),
-        (&["sim", REGISTRATION, &below_a_file], 1),
+        (&["sim", REGISTRATION, &below_a_file], 2),
+        (&["sim", &binary], 2),
+        (&["batch", &binary], 3),
+        (&["restore", &binary], 2),
         (&["batch", &broken, REGISTRATION], 3),
         (&["batch", &wrong], 3),
         (&["batch", &wrong, "missing.yaml"], 1),
-        (&["batch", REGISTRATION, "--record", &below_a_file], 1),
+        (&["batch", REGISTRATION, "--record", &below_a_file], 2),
     ] {
         assert_eq!(run(args).status.code(), Some(code), "{args:?}");
     }

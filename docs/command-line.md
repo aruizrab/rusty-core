@@ -66,8 +66,8 @@ Only the program for Linux has `run`. `--help` works only without a command befo
   | Code | Means | Again? |
   |---|---|---|
   | 0 | It worked | No need |
-  | 1 | Something was in the way, such as a full disk, a file that cannot be read, or output that nobody takes | Can help |
-  | 2 | The command is wrong, or the scenario or snapshot that it names, or its directory is there already. Nothing was run | Not before you change it |
+  | 1 | Something was in the way, such as a full disk, a file that is missing, or output that nobody takes | Can help |
+  | 2 | The command is wrong, or the scenario or snapshot that it names, or a path in it cannot be right, for example because the new directory is there already. Nothing is recorded | Not before you change it |
   | 3 | `sim`, `play`, `restore`, `fork`, `batch`: a run failed. It is recorded all the same, if there is a directory | It would fail again |
 
   `batch` gives 1 if trying again can help any of its runs, and otherwise 3 if any failed, also because of its scenario. Its 2 is only for

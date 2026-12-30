@@ -104,7 +104,7 @@ fn main() -> ExitCode {
         [Some("sim"), _, ..] => match Sim::parse(&args[1..]) {
             Ok(sim) => sim.run(),
             Err(message) => {
-                eprintln!("{message}\n{USAGE}");
+                say(format_args!("{message}\n{USAGE}"));
                 return ExitCode::from(2);
             }
         },
@@ -132,7 +132,7 @@ fn main() -> ExitCode {
         [Some("batch"), ..] => match Batch::parse(&args[1..]) {
             Ok(batch) => batch.run(),
             Err(message) => {
-                eprintln!("{message}\n{USAGE}");
+                say(format_args!("{message}\n{USAGE}"));
                 return ExitCode::from(2);
             }
         },
@@ -140,7 +140,7 @@ fn main() -> ExitCode {
             Ok(()) => Ok(()),
             Err(End::Failed(message)) => Err(message.into()),
             Err(End::Usage(message)) => {
-                eprintln!("{message}\nSee `rusty-core call --help`.");
+                say(format_args!("{message}\nSee `rusty-core call --help`."));
                 return ExitCode::from(2);
             }
         },
@@ -150,14 +150,14 @@ fn main() -> ExitCode {
             .map_err(Failure::from),
         [Some("--help")] => print(format_args!("{USAGE}\n")).map_err(Failure::from),
         _ => {
-            eprintln!("{USAGE}");
+            say(format_args!("{USAGE}"));
             return ExitCode::from(2);
         }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            eprintln!("{}", failure.message);
+            say(format_args!("{}", failure.message));
             failure.code()
         }
     }
@@ -174,7 +174,7 @@ fn end_on_signals() {
         let always = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let result = signal_hook::flag::register_conditional_shutdown(signal, 128 + signal, always);
         if let Err(error) = result {
-            eprintln!("warning: Ctrl+C will not end this: {error}");
+            warn(format_args!("Ctrl+C will not end this: {error}"));
         }
     }
 }
@@ -228,7 +228,7 @@ impl Sim {
         let path = &*self.file;
         let (yaml, scenario) = match self.seed {
             None => load(path)?,
-            Some(seed) => Scenario::parse_with_seed(&read(path)?, seed)
+            Some(seed) => Scenario::parse_with_seed(&read_input(path)?, seed)
                 .map_err(|problems| Failure::wrong(explain(path, &problems)))?,
         };
         let new = Simulation::new(&scenario);
@@ -239,7 +239,10 @@ impl Sim {
             return print_run(path, &scenario, &mut simulation, ());
         };
 
-        let cannot_record = |error| format!("cannot record in {}: {error}", directory.display());
+        let cannot_record = |error: io::Error| {
+            let message = format!("cannot record in {}: {error}", directory.display());
+            Failure::of(error.kind(), message)
+        };
         let unfinished = record::Unfinished::start(directory)?;
         // A run that did not end as it should is worth keeping too.
         let run = |simulation: &mut _, recording: &mut record::Recording| {
@@ -268,12 +271,9 @@ fn print_recorded(directory: &Path, completed: &record::Completed) -> Result<(),
 fn note_nothing_is_recorded(scenario: &Scenario) {
     let capture = &scenario.capture;
     if capture.export_keys || capture.decrypted_n1 || !capture.interfaces.is_empty() {
-        let note = "note: nothing is recorded, because no directory was given";
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the run matters more than the note, so it goes on if nobody can read it"
-        )]
-        let _ = writeln!(io::stderr(), "{note}");
+        say(format_args!(
+            "note: nothing is recorded, because no directory was given"
+        ));
     }
 }
 
@@ -317,7 +317,13 @@ fn explain(path: &Path, problems: &[Problem]) -> String {
 
 /// Reads a text file, or says why not.
 fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    read_input(path).map_err(|failure| failure.message)
+}
+
+/// The same, for what a command runs or checks.
+fn read_input(path: &Path) -> Result<String, Failure> {
+    fs::read_to_string(path)
+        .map_err(|error| Failure::of(error.kind(), format!("{}: {error}", path.display())))
 }
 
 /// Warns if other users of this machine can read a file that `holds` a secret.
@@ -338,11 +344,16 @@ fn warn_if_others_can_read(path: &Path, holds: &str) {
 }
 
 fn warn(text: fmt::Arguments<'_>) {
+    say(format_args!("warning: {text}"));
+}
+
+/// Unlike `eprintln!`, this does not panic if nobody reads the errors.
+fn say(text: fmt::Arguments<'_>) {
     #[expect(
         clippy::let_underscore_must_use,
-        reason = "the core matters more than a warning that nobody can read"
+        reason = "the work and the exit code matter more than a line that nobody can read"
     )]
-    let _ = writeln!(io::stderr(), "warning: {text}");
+    let _ = writeln!(io::stderr(), "{text}");
 }
 
 /// Unlike `println!`, this does not panic if nobody reads the output any more.
@@ -376,7 +387,7 @@ fn identity(scenario: &Scenario) -> String {
 /// Reads a scenario and its text, or says what is wrong with it, one problem per
 /// line.
 fn load(path: &Path) -> Result<(String, Scenario), Failure> {
-    let yaml = read(path)?;
+    let yaml = read_input(path)?;
     let scenario =
         Scenario::parse(&yaml).map_err(|problems| Failure::wrong(explain(path, &problems)))?;
     Ok((yaml, scenario))
