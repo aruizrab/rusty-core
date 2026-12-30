@@ -5,8 +5,12 @@ files. The version and the changelog come from the titles of the merged pull req
 
 | | Who decides | How |
 |---|---|---|
-| Official release, such as `v0.3.0` | Only the maintainer | Merges the release pull request |
+| Official release of `0.x`, such as `v0.3.0` | The maintainer, or an agent under [these conditions](../GOVERNANCE.md#merging) | Merges the release pull request |
+| `v1.0.0` and later official ones | Only the maintainer | Merges the release pull request |
 | Release candidate, such as `v0.3.0-rc.1` | The maintainer, or an agent when something is worth testing | Starts a workflow |
+
+Before 1.0, releases are small and frequent, so that people can soon use what is new. A release is due once
+something new is worth using, and at the latest when a new feature has waited two days. It does not wait for other features.
 
 Everything after that runs by itself: tag, build, signatures and publishing. Every step
 works in a browser, also on a phone. At the end, new machines of both architectures download, verify and use
@@ -42,12 +46,18 @@ the newest release and links to the quick start that fits it.
 From the merge until the release is published, the quick start names a file that is not there yet. The
 [install script](install.md) asks for the newest release, so it goes on installing the one before.
 
+Start with a [release candidate](#release-candidate), and use it as its users would. An agent has to, and
+[GOVERNANCE.md](../GOVERNANCE.md#merging) says what else.
+
 1. Open it and tap **Approve workflows to run**. GitHub asks for this because a workflow
    wrote the pull request.
 2. When the checks have passed, after about 10 minutes, tap **Squash and merge**. Other
    pull requests wait from step 1 until the tag exists: a merge to `main` before yours makes this
    pull request again, and you would start over. One after it can cancel the waiting run that
    makes the tag.
+
+An agent does the same with the API: `POST .../actions/runs/<id>/approve` for each waiting run, and a squash merge with
+the head commit pinned. It first checks that the pull request is one commit on top of the newest `main`.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit

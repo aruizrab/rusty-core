@@ -38,8 +38,7 @@ maintainer makes a release, as [Releasing](docs/releasing.md#official-release) s
 These wait for the maintainer, who decides on the issue or pull request, except for what the
 standing permissions below allow:
 
-- every official release: no agent merges the release pull request from the branch
-  `automation/release`, approves its workflow runs, or pushes a version tag;
+- version 1.0 and every official release after it;
 - the scope of the project, which includes every change to the
   [goals](docs/goals.md) and to where the plan deviates from them;
 - the [principles](docs/principles.md);
@@ -59,6 +58,19 @@ question each time. They can be taken back at any time.
   library that is as good. Any license that [`deny.toml`](deny.toml) does not list still waits.
 - **Details of the web console:** decide small questions of its design, and show the
   maintainer a short video of each visible step. Its direction still waits.
+
+On 2026-12-30 the maintainer also let agents publish official releases of `0.x`, because small and frequent ones bring
+new things to users sooner. It can be taken back at any time too. An agent may approve the workflow runs of the release
+pull request from the branch `automation/release` and merge it when all of this is true:
+
+- the version begins with `0.`;
+- a [release candidate](docs/releasing.md#release-candidate) of the same program has passed all jobs of its release,
+  which use it on new machines with x86-64 and ARM64, and what the agent that releases tried itself. "The same" means
+  that nothing has landed since that changes what the release contains, except documentation;
+- the pull request is made from the newest `main`, and all its checks passed.
+
+The agent then tells the maintainer in a few lines what is new. No agent pushes to `automation/release` or pushes a
+version tag.
 
 Two more decisions wait, which follows from delegating at all. Agents cannot extend their own
 authority, so a change that removes or weakens this section, the review rules or
