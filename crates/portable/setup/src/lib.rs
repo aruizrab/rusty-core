@@ -31,6 +31,7 @@ mod names;
 mod nodes;
 mod outcome;
 mod pairs;
+mod settling;
 mod simulation;
 mod subscribers;
 mod timeline;

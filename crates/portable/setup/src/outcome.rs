@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, net::Ipv4Addr};
 
 use rusty_core_codec::{nas::sm::PduAddress, traffic::Amount};
-use rusty_core_node::NodeId;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{Phone, TrafficCounts};
 
@@ -88,6 +88,7 @@ impl fmt::Display for Missing {
 fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let Simulation { sim, names, .. } = simulation;
     let expected = simulation.expected();
+    let now = sim.now();
     let mut totals = Totals::default();
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
@@ -98,12 +99,12 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             AnyNode::Gnb(gnb) => {
                 totals.gnbs += 1;
                 totals.connected += u32::from(gnb.is_ready());
-                if !gnb.is_ready() {
+                if !gnb.is_ready() && !expected.settling.may_go_on(Time::ZERO, now) {
                     failed.push(format!("{} is not connected to the core", name()));
                 }
                 let missing = gnb.missing_xn().map(|other| self::name(names, other));
                 let missing: Vec<_> = missing.collect();
-                if !missing.is_empty() {
+                if !missing.is_empty() && !expected.settling.may_go_on(Time::ZERO, now) {
                     let others = missing.join(", ");
                     failed.push(format!("{} is not connected over Xn to {others}", name()));
                 }
@@ -112,7 +113,8 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 totals.phones += 1;
                 let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
-                let is_predictable = !expected.unpredictable.contains(&id);
+                let is_settled = !expected.is_unsettled(id, now);
+                let is_predictable = is_settled && !expected.unpredictable.contains(&id);
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
@@ -132,7 +134,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 let answers = phone.answered_pings();
                 totals.answers += answers;
                 let wanted = expected.answered_pings.get(&id).copied().unwrap_or(0);
-                if answers != wanted && !expected.uncounted_pings.contains(&id) {
+                if answers != wanted && is_settled && !expected.uncounted_pings.contains(&id) {
                     let name = name();
                     failed.push(format!(
                         "{name} has {answers} of {wanted} answers to its pings"
@@ -144,7 +146,10 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                     totals.out_of_reach += 1;
                     totals.missed += explained.missed(id, phone);
                 }
-                if !explained.arrived(id, phone) && !expected.uncounted_traffic.contains(&id) {
+                if is_settled
+                    && !explained.arrived(id, phone)
+                    && !expected.uncounted_traffic.contains(&id)
+                {
                     let name = name();
                     failed.push(format!(
                         "{name} got {} of {} packets of the traffic that it asked for",
@@ -163,7 +168,13 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             | AnyNode::DataNetwork(_) => {}
         }
     }
-    failed.extend(wrong_sessions(&expected.sessions, &sessions, names));
+    let settled = expected.sessions.iter();
+    let settled = settled.filter(|(phone, _)| !expected.is_unsettled(*phone, now));
+    failed.extend(wrong_sessions(
+        &settled.copied().collect(),
+        &sessions,
+        names,
+    ));
     (totals, failed)
 }
 

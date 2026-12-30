@@ -1319,7 +1319,7 @@ holds for every link of this kind, and each direction has all of it for itself:
   [ADR 22](adr/0022-limits-and-congestion.md).
 
 As with faults, `sim` cannot say what should come out of a run with limits. So it exits with 0, and says what would be
-wrong without them.
+wrong without them. [Short delays](#runs-with-short-delays) are no such limits.
 
 ### Delays that vary
 
@@ -1355,6 +1355,22 @@ core functions can expire.
   them is only how they are distributed.
 - **The seed decides them.** The same seed gives the same delays.
 - **They are chosen, not measured**, so take numbers that fit your network.
+
+### Runs with short delays
+
+A `delay` of at most 100 ms on each interface only changes when things happen, and not how a run ends. So if the network has no
+other limits, the run is checked as one without delays: something wrong at the end makes `sim` fail, and the dataset
+invalid. For a delay that varies, what counts is what only one of three million is above: about 15 times the average for
+`{average: ...}`. So an average of 6 ms is short, and one of 7 ms needs an `at_most` of 100 ms or less.
+
+With delays, things meet on the way that never meet without them. A packet can arrive at a gNB that the phone has just left,
+as in a real network. So these are not checked:
+
+- **How many pings and packets a phone got**, once one of them came too late or too early while the phone changed
+  something, such as its gNB.
+- **What a phone does shortly after it was told something else, or shortly before the end of the run.** Shortly is 64 times the average delay
+  plus 16 times the longest one, on the slowest interface: 640 ms if all messages need 8 ms. To have everything
+  checked, leave that much time between the steps of a phone, and at the end.
 
 ### Limits that change
 

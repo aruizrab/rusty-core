@@ -195,7 +195,7 @@ fn a_delay_can_vary() {
     );
     let yaml = yaml.replacen("delay: 4ms", "delay: {each_time: {average: 3ms}}", 1);
     let step = "timeline:\n  s: {at: 1s, who: {interface: sbi}, do: change_limits, \
-         delay: {each_time: {median: 1ms, average: 2ms, at_most: 40ms}}}\n";
+         delay: {each_time: {median: 1ms, average: 2ms, at_most: 400ms}}}\n";
     let scenario = parse(&yaml.replacen("timeline:\n", step, 1));
     let range = Random::Uniform {
         from: 4_000_000,
@@ -216,7 +216,7 @@ fn a_delay_can_vary() {
     let expected = Random::LogNormal {
         median: 1_000_000,
         average: 2_000_000,
-        at_most: Some(40_000_000),
+        at_most: Some(400_000_000),
     };
     assert_eq!(change.delay, Some(NewLimit::Is(expected)));
     assert!(
@@ -462,11 +462,24 @@ fn only_what_can_make_a_difference_sets_a_limit() {
         ("town", "delay: 0s", false),
         ("town", "queue: 10kB", false),
         ("town", "phones: none", false),
-        ("town", "delay: 1ms", true),
+        ("town", "delay: 100ms", false),
+        ("town", "delay: 101ms", true),
+        ("town", "delay: \"100%\"", false),
+        ("town", "delay: \"101%\"", true),
+        ("town", "delay: {each_time: {from: 1ms, to: 90ms}}", false),
+        ("town", "delay: {each_time: {from: 1ms, to: 200ms}}", true),
+        ("town", "delay: {each_time: {average: 6ms}}", false),
+        ("town", "delay: {each_time: {average: 7ms}}", true),
+        (
+            "town",
+            "delay: {each_time: {average: 7ms, at_most: 100ms}}",
+            false,
+        ),
         ("town", "phones: 5", true),
         ("town", "uplink: 1Mbps", true),
         ("{interface: n6}", "delay: 0s", false),
-        ("{interface: n6}", "delay: 1ms", true),
+        ("{interface: n6}", "delay: 1ms", false),
+        ("{interface: n6}", "delay: 1s", true),
         ("{interface: n6}", "rate: 1Mbps", true),
     ] {
         assert_eq!(sets_limit(who, change), expected, "{who} {change}");

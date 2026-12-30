@@ -101,6 +101,7 @@ impl Hook<AnyNode> for Between {
 
     fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         self.timeline.observe(event);
+        self.expected.observe(event);
         match &event.kind {
             EventKind::Reported(Event::Phone(ue::Event::Measured { sinr, .. })) => {
                 self.limits.heard(event.node, *sinr);

@@ -325,6 +325,7 @@ impl Seen {
             let is_open = undone == Undone::Burst
                 || excuses.struck
                 || (excuses.misbehaved && undone != Undone::Replay)
+                || (expected.disturbed.contains(&node) && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };
             found.add(|| {

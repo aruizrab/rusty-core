@@ -315,6 +315,14 @@ ms. Bursts of 5 packets beside those of 100 lose 22% and not 18%, and 11% and no
   20](0020-one-timeline.md#when). So a step can begin when a cell is full.
 - **With a limit, a run succeeds as with faults**: nobody can say what should happen, so the last line says what would
   be wrong without limits. `expect` says what must be true.
+- **Delays of at most 100 ms are an exception** ([#1093](https://github.com/aruizrab/rusty-core/issues/1093),
+  2026-12-30). They are far below the timers that decide something, so a run with nothing else is judged as one
+  without. Otherwise, the more realistic a scenario is, the less its report would say.
+  - What follows from an order takes a while then, not a moment. We count 64 messages in a row, of which 16 are very
+    late. What a phone is told within that time of something else, or of the end, is not judged.
+  - A packet that comes where the phone no longer is, or a request that crosses a release, is a loss that real
+    networks have too. It counts as one only if the phone exchanged signaling within that time. Then the traffic and
+    pings of this phone are not judged. Any other loss still is a failure.
 - Measurements ([#732](https://github.com/aruizrab/rusty-core/issues/732)) are computed from these events, as all
   others ([ADR 14](0014-measurements.md)).
 

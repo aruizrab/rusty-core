@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice;
 
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::{NodeId, RunEvent, Time};
 use rusty_core_scenario::{Phone, Scenario, What};
 use rusty_core_types::{PduSessionId, Snssai};
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    Event, Message, Timer,
+    settling::Settling,
     simulation::phone_node,
     timeline::{ByPhone, Order},
     waiting::Missing,
@@ -42,6 +44,9 @@ pub struct Expected {
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or misbehaved while they had some, or before it started.
     pub uncounted_traffic: BTreeSet<NodeId>,
+    /// The phones that missed something because messages need time, such as a packet that came where the phone
+    /// no longer was. Their pings and traffic are not counted either.
+    pub disturbed: BTreeSet<NodeId>,
     /// The steps that never began although they are not optional, and why.
     pub missed: BTreeMap<String, Missing>,
     /// The steps that the end of the run cut short although they are not optional, and how many
@@ -55,9 +60,13 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
-    /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
+    /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens. Short
+    /// delays are none.
     pub has_limits: bool,
     now: Now,
+    pub(crate) settling: Settling,
+    /// When each phone was last told something, and the most that it was told shortly before. Only with short delays.
+    told_lately: BTreeMap<NodeId, (Time, Told)>,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -81,9 +90,10 @@ struct Now {
 /// The most that a phone was told at one moment.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum Told {
+    /// Something that needs a data session, but leaves everything as it is.
+    Ping,
     Register,
-    /// Something that needs a data session, or opens one.
-    UseSession,
+    OpenSession,
     /// Something that ends what the phone has.
     Other,
 }
@@ -92,7 +102,8 @@ impl Told {
     const fn new(order: &Order) -> Self {
         match order {
             Order::Phone(Command::Register) => Self::Register,
-            Order::Phone(Command::OpenSession { .. } | Command::Ping { .. }) => Self::UseSession,
+            Order::Phone(Command::OpenSession { .. }) => Self::OpenSession,
+            Order::Phone(Command::Ping { .. }) => Self::Ping,
             Order::Phone(
                 Command::CloseSession(_)
                 | Command::Move { .. }
@@ -122,6 +133,7 @@ impl Expected {
             has_limits: scenario.has_limits(),
             ..Self::default()
         };
+        expected.settling.allow(scenario.settles_within());
         expected.expect_outages(scenario);
         expected
     }
@@ -137,6 +149,7 @@ impl Expected {
     ) {
         self.refused.extend(refused);
         self.has_limits |= all.has_limits();
+        self.settling.allow(all.settles_within());
         self.traffic.extend(traffic);
         self.expect_outages(all);
         if self.now.time == now {
@@ -160,21 +173,32 @@ impl Expected {
         }
         self.now.is_mixed |= is_reaction;
         let new = Told::new(order);
-        let before = self.now.told.get(&node).copied();
-        self.now
-            .told
-            .insert(node, before.map_or(new, |before| before.max(new)));
+        let before = if self.settling.within().is_zero() {
+            self.now.told.get(&node).copied()
+        } else {
+            // What it was told a moment ago may still be on its way.
+            self.now.is_mixed = true;
+            let before = self.told_lately.get(&node);
+            let before = before.filter(|(since, _)| self.settling.may_go_on(*since, time));
+            before.map(|(_, before)| *before)
+        };
+        let most = before.map_or(new, |before| before.max(new));
+        if self.settling.within().is_zero() {
+            self.now.told.insert(node, most);
+        } else {
+            self.told_lately.insert(node, (time, most));
+        }
         if self.now.is_mixed
             && let Some(before) = before
         {
-            if before == Told::Other || new != Told::UseSession {
+            if before == Told::Other || matches!(new, Told::Register | Told::Other) {
                 // Nobody can say how far the phone and the network were with the other orders.
                 self.expect_anything(node);
                 self.uncounted_pings.insert(node);
                 self.uncounted_traffic.insert(node);
                 return;
             }
-            if before == Told::UseSession {
+            if before == Told::OpenSession {
                 // Nor whether its data session was open yet.
                 self.uncounted_pings.insert(node);
                 self.uncounted_traffic.insert(node);
@@ -220,6 +244,23 @@ impl Expected {
         if self.without_slices.contains_key(&node) {
             self.expect_anything(node);
         }
+    }
+
+    /// Something happens in the run.
+    pub(crate) fn observe(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let Some(phone) = self.settling.observe(event) {
+            self.uncounted_pings.insert(phone);
+            self.uncounted_traffic.insert(phone);
+            self.disturbed.insert(phone);
+        }
+    }
+
+    /// Whether the phone may still be in the middle of something, because messages need time, so that nobody can
+    /// say how it should be now.
+    pub(crate) fn is_unsettled(&self, phone: NodeId, now: Time) -> bool {
+        let told = self.told_lately.get(&phone);
+        told.is_some_and(|(since, _)| self.settling.may_go_on(*since, now))
+            || self.settling.is_changing(phone, now)
     }
 
     /// Whether the core refuses this phone, because its subscription is not valid or its device
