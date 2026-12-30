@@ -89,6 +89,12 @@ Two things change the time:
   thread at a time allocate, so these binaries use [mimalloc](https://github.com/microsoft/mimalloc) instead.
   On another machine than above, 100,000 phones took 29 s and 0.94 GiB with it, and 35 s and 0.96 GiB
   without it.
+  musl also copies memory more slowly on x86-64: with one call for each copy, in steps of eight octets, and far
+  slower if the copy overlaps what it copies from. So messages between nodes are at most 80 octets, which the
+  compiler copies without a call, and the queue of a run holds only pointers to them. Since
+  [#1089](https://github.com/aruizrab/rusty-core/issues/1089), runs with traffic take 4 to 8% more time than with a
+  plain `cargo build`, instead of 24 to 37%. `scripts/compare-release-build.sh` measures both, and each release
+  does so on x86-64 and ARM64.
 
 ## Phones that move
 

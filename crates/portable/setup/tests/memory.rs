@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use rusty_core_node::{EventId, Input, Time};
+use rusty_core_node::{EventId, Input, NodeId, Time};
 use rusty_core_scenario::{Growth, Scenario, Size};
 use rusty_core_setup::{
     AnyNode, CellLimits, Message, NetworkLimits, Simulation, Timer, describe_size, memory,
@@ -20,9 +20,10 @@ const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const PHONE: u64 = 11 << 10;
 const STREAM: u64 = 1200;
-/// Whatever waits does so with its time and two numbers, in a queue that is half full.
-const ENTRY: u64 = 2
-    * (size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>()) as u64;
+/// Whatever waits has memory of its own, with its receiver, and a place in a queue that is half full.
+const ENTRY: u64 = (2 * (size_of::<(Time, EventId)>() + size_of::<u64>())
+    + size_of::<NodeId>()
+    + size_of::<Input<Message, Timer>>()) as u64;
 
 fn start(yaml: &str) -> Simulation {
     Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap()
@@ -35,11 +36,8 @@ fn each_phone_counts() {
         memory(&start(&TRAFFIC.replace("count: 20", &count)).sim)
     };
     let each = (of(120) - of(20)) / 100;
-    // It has to start, too, which waits with its time and two numbers. The queue is half full.
-    let waits =
-        size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>();
-    // Its traffic is one stream.
-    assert_eq!(each, PHONE + STREAM + 2 * waits as u64);
+    // It has to start, too, and its traffic is one stream.
+    assert_eq!(each, PHONE + STREAM + ENTRY);
 }
 
 /// The memory at the end of a run in which a phone gets its packets in this way.

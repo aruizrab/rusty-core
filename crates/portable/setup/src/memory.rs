@@ -1,6 +1,6 @@
 //! How much memory a run takes.
 
-use rusty_core_node::{EventId, Input, Time};
+use rusty_core_node::{EventId, Input, NodeId, Time};
 use rusty_core_scenario::Size;
 use rusty_core_sim::Hook as _;
 
@@ -22,10 +22,11 @@ const MESSAGE: usize = 64;
 /// What waits at a limit is not looked at one by one. Most of it are user packets.
 const AT_A_LIMIT: usize = 2 << 10;
 
-/// What the queue has for each message or timer. Its nodes are only half full, because nearly
-/// everything comes after what is there.
-const ENTRY: usize =
-    2 * (size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>());
+/// What the queue has for each message or timer: a place in its map, whose nodes are only half full, because
+/// nearly everything comes after what is there, and memory of its own with the receiver.
+const ENTRY: usize = 2 * (size_of::<(Time, EventId)>() + size_of::<u64>())
+    + size_of::<NodeId>()
+    + size_of::<Input<Message, Timer>>();
 
 /// How many octets of memory a run takes, roughly: its phones, and what is on its way. It follows from the
 /// run alone, so it is the same each time and on each machine.

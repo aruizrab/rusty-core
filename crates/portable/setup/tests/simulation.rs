@@ -265,10 +265,10 @@ fn nodes_drop_what_is_not_for_them() {
     run(&mut simulation.sim);
     let command = Message::Command(Command::Register);
     let radio = Message::Downlink(Downlink::Release);
-    let from_ausf = Message::Nausf(nausf::Message::ConfirmResponse(Response {
+    let from_ausf = Message::Nausf(Box::new(nausf::Message::ConfirmResponse(Response {
         id: RequestId(0),
         result: Err(nausf::Error::ContextNotFound),
-    }));
+    })));
 
     let removal = Message::from(amf::Command::Deregister {
         supi: "imsi-999700000000001".parse().unwrap(),
@@ -392,26 +392,33 @@ impl Observer<AnyNode> for KeyLog {
             return;
         };
         match message.with_keys() {
-            Message::Nudm(nudm::Message::GenerateAuthDataResponse(Response {
-                result: Ok(data),
-                ..
-            })) => self.k_ausf.push(match &data.vector {
-                nudm::Vector::FiveGAka(vector) => *vector.k_ausf.as_bytes(),
-                nudm::Vector::EapAkaPrime(vector) => {
-                    let keys = [*vector.ck_prime.as_bytes(), *vector.ik_prime.as_bytes()];
-                    keys.concat().try_into().expect("twice 16 octets")
+            Message::Nudm(message) => {
+                if let nudm::Message::GenerateAuthDataResponse(Response {
+                    result: Ok(data), ..
+                }) = &**message
+                {
+                    self.k_ausf.push(match &data.vector {
+                        nudm::Vector::FiveGAka(vector) => *vector.k_ausf.as_bytes(),
+                        nudm::Vector::EapAkaPrime(vector) => {
+                            let keys = [*vector.ck_prime.as_bytes(), *vector.ik_prime.as_bytes()];
+                            keys.concat().try_into().expect("twice 16 octets")
+                        }
+                    });
                 }
-            }),
-            Message::Nausf(
-                nausf::Message::ConfirmResponse(Response {
+            }
+            Message::Nausf(message) => {
+                if let nausf::Message::ConfirmResponse(Response {
                     result: Ok(Confirmation::Success { k_seaf, .. }),
                     ..
                 })
                 | nausf::Message::ContinueEapResponse(Response {
                     result: Ok(nausf::EapStep::Success { k_seaf, .. }),
                     ..
-                }),
-            ) => self.k_seaf.push(*k_seaf.as_bytes()),
+                }) = &**message
+                {
+                    self.k_seaf.push(*k_seaf.as_bytes());
+                }
+            }
             Message::N2(octets) => {
                 if let ngap::Message::InitialContextSetupRequest(request) =
                     ngap::Message::decode(octets).expect("valid NGAP").message

@@ -61,9 +61,12 @@ impl Observer<AnyNode> for Watch<'_> {
                     Message::N3(_) => run.n3.insert(between),
                     Message::N4(_) => run.n4.insert(between),
                     Message::N6(_) => run.n6.insert(between),
-                    Message::Nsmf(nsmf::Message::CreateSmContext(request)) => {
-                        run.names_gnbs.insert(request.operation.gnb.is_some())
-                    }
+                    Message::Nsmf(message) => match *message {
+                        nsmf::Message::CreateSmContext(request) => {
+                            run.names_gnbs.insert(request.operation.gnb.is_some())
+                        }
+                        _ => false,
+                    },
                     _ => false,
                 };
             }
