@@ -450,6 +450,17 @@ fn answers_during_a_pause() {
     assert_eq!(bench.request(&did[0]).kind, ServiceType::Data);
 }
 
+/// The gNB did not even hear the last attempt, but it hears the phone again now.
+#[test]
+fn answers_after_nobody_heard_it() {
+    let mut bench = Bench::cut_off();
+    bench.ping(1);
+    // Nobody says that the gNB heard these attempts.
+    let end = bench.sim.now().after(T3517 * 5);
+    bench.sim.run_until(end, &mut ());
+    answer_to_page(&mut bench);
+}
+
 #[test]
 fn does_not_answer_where_it_may_not_be_served() {
     let mut bench = Bench::cut_off();

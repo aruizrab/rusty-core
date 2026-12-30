@@ -267,6 +267,23 @@ fn ue_ids() -> impl Strategy<Value = (ngap::AmfUeNgapId, ngap::RanUeNgapId)> {
     })
 }
 
+fn ngap_capabilities() -> impl Strategy<Value = ngap::UeSecurityCapabilities> {
+    any::<[u16; 4]>().prop_map(|[a, b, c, d]| ngap::UeSecurityCapabilities {
+        nr_encryption: a,
+        nr_integrity: b,
+        eutra_encryption: c,
+        eutra_integrity: d,
+    })
+}
+
+/// From what the next gNB makes its key.
+fn next_key() -> impl Strategy<Value = ngap::SecurityContext> {
+    (0..8_u8, any::<[u8; 32]>()).prop_map(|(count, key)| ngap::SecurityContext {
+        chaining_count: count.try_into().unwrap(),
+        next_hop: ngap::KGnb::from_bytes(key),
+    })
+}
+
 /// Mostly short, sometimes so long that its length takes more octets.
 fn nas_octets() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
@@ -500,10 +517,6 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
             transfer,
         }
     });
-    let security = (0..8_u8, any::<[u8; 32]>()).prop_map(|(count, key)| ngap::SecurityContext {
-        chaining_count: count.try_into().unwrap(),
-        next_hop: ngap::KGnb::from_bytes(key),
-    });
     let nas = of(nas_octets().prop_map(ngap::NasPdu));
     prop_oneof![
         (
@@ -560,8 +573,8 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                 }
             ),
         (
-            (ue_ids(), kind(), cause(), ngap_ambr(), any::<[u16; 4]>()),
-            (security, any::<bool>(), nas),
+            (ue_ids(), kind(), cause(), ngap_ambr(), ngap_capabilities()),
+            (next_key(), any::<bool>(), nas),
             vec(taken, 1..=16),
             slices(8),
             container(),
@@ -569,7 +582,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
         )
             .prop_map(
                 |(
-                    ((amf_ue_id, _), handover_type, cause, ue_ambr, [a, b, c, d]),
+                    ((amf_ue_id, _), handover_type, cause, ue_ambr, security_capabilities),
                     (security_context, has_new_key, nas),
                     sessions,
                     allowed_slices,
@@ -581,12 +594,7 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                         handover_type,
                         cause: Some(cause),
                         ue_ambr,
-                        security_capabilities: ngap::UeSecurityCapabilities {
-                            nr_encryption: a,
-                            nr_integrity: b,
-                            eutra_encryption: c,
-                            eutra_integrity: d,
-                        },
+                        security_capabilities,
                         security_context,
                         has_new_key,
                         nas,
@@ -618,6 +626,137 @@ fn handover_message() -> impl Strategy<Value = ngap::Message> {
                     .into()
                 }
             ),
+    ]
+}
+
+/// What follows the preparation of a handover, and what refuses it.
+fn handover_step() -> impl Strategy<Value = ngap::Message> {
+    let status = || Just(super::samples::bearer_status());
+    prop_oneof![
+        (ue_ids(), cause(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), cause, diagnostics)| {
+                ngap::HandoverPreparationFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    cause: Some(cause),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
+        (ue_ids(), cause(), of(diagnostics())).prop_map(|((amf_ue_id, _), cause, diagnostics)| {
+            ngap::HandoverFailure {
+                amf_ue_id,
+                cause: Some(cause),
+                diagnostics,
+            }
+            .into()
+        }),
+        (ue_ids(), location()).prop_map(|((amf_ue_id, ran_ue_id), location)| {
+            ngap::HandoverNotify {
+                amf_ue_id,
+                ran_ue_id,
+                location: Some(location),
+            }
+            .into()
+        }),
+        (ue_ids(), status()).prop_map(|((amf_ue_id, ran_ue_id), status)| {
+            ngap::UplinkRanStatusTransfer {
+                amf_ue_id,
+                ran_ue_id,
+                status,
+            }
+            .into()
+        }),
+        (ue_ids(), status()).prop_map(|((amf_ue_id, ran_ue_id), status)| {
+            ngap::DownlinkRanStatusTransfer {
+                amf_ue_id,
+                ran_ue_id,
+                status,
+            }
+            .into()
+        }),
+        (ue_ids(), cause()).prop_map(|((amf_ue_id, ran_ue_id), cause)| {
+            ngap::HandoverCancel {
+                amf_ue_id,
+                ran_ue_id,
+                cause: Some(cause),
+            }
+            .into()
+        }),
+        (ue_ids(), of(diagnostics())).prop_map(|((amf_ue_id, ran_ue_id), diagnostics)| {
+            ngap::HandoverCancelAcknowledge {
+                amf_ue_id,
+                ran_ue_id,
+                diagnostics,
+            }
+            .into()
+        }),
+    ]
+}
+
+fn path_switch() -> impl Strategy<Value = ngap::Message> {
+    prop_oneof![
+        (
+            ue_ids(),
+            location(),
+            ngap_capabilities(),
+            session_items(),
+            of(session_items())
+        )
+            .prop_map(
+                |((amf_ue_id, ran_ue_id), location, capabilities, sessions, failed)| {
+                    ngap::PathSwitchRequest {
+                        ran_ue_id,
+                        amf_ue_id,
+                        location: Some(location),
+                        security_capabilities: Some(capabilities),
+                        sessions,
+                        failed,
+                    }
+                    .into()
+                }
+            ),
+        (
+            (ue_ids(), of(ngap_capabilities()), next_key(), any::<bool>()),
+            session_items(),
+            of(session_items()),
+            slices(8),
+            of(diagnostics())
+        )
+            .prop_map(
+                |(
+                    ((amf_ue_id, ran_ue_id), security_capabilities, security_context, has_new_key),
+                    switched,
+                    released,
+                    allowed_slices,
+                    diagnostics,
+                )| {
+                    ngap::PathSwitchRequestAcknowledge {
+                        amf_ue_id,
+                        ran_ue_id,
+                        security_capabilities,
+                        security_context,
+                        has_new_key,
+                        switched: Some(switched),
+                        released,
+                        allowed_slices,
+                        diagnostics,
+                    }
+                    .into()
+                }
+            ),
+        (ue_ids(), session_items(), of(diagnostics())).prop_map(
+            |((amf_ue_id, ran_ue_id), released, diagnostics)| {
+                ngap::PathSwitchRequestFailure {
+                    amf_ue_id,
+                    ran_ue_id,
+                    released: Some(released),
+                    diagnostics,
+                }
+                .into()
+            }
+        ),
     ]
 }
 
@@ -822,6 +961,8 @@ pub(crate) fn ngap_message() -> impl Strategy<Value = ngap::Message> {
         6 => other_ngap_message(),
         2 => session_message(),
         2 => handover_message(),
+        2 => handover_step(),
+        1 => path_switch(),
         1 => reset_message(),
     ]
 }
@@ -866,12 +1007,7 @@ fn other_ngap_message() -> impl Strategy<Value = ngap::Message> {
     let gnb = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
     let served = (guami(), weighted(0.2, name()))
         .prop_map(|(guami, backup_amf)| ngap::ServedGuami { guami, backup_amf });
-    let capabilities = any::<[u16; 4]>().prop_map(|[a, b, c, d]| ngap::UeSecurityCapabilities {
-        nr_encryption: a,
-        nr_integrity: b,
-        eutra_encryption: c,
-        eutra_integrity: d,
-    });
+    let capabilities = ngap_capabilities();
     let released = ue_ids().prop_flat_map(|(amf, ran)| {
         prop_oneof![
             Just(ngap::UeNgapIds::Pair { amf, ran }),

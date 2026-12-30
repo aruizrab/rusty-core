@@ -341,6 +341,9 @@ impl Gnb {
                 Err(refusal) => {
                     if let Some(phone) = connection.phone {
                         let cause = refusal.cause;
+                        if cause == NO_WAY {
+                            self.out_of_reach.insert(phone);
+                        }
                         ctx.emit(|| Event::SessionNotSetUp {
                             phone,
                             session,

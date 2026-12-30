@@ -695,3 +695,125 @@ servers:
     let yaml = yaml.replacen("count: 4", "count: 4, slice: \"1\"", 1);
     rejects(&yaml, &[("cache", "no UPF reaches both east and cache")]);
 }
+
+/// The hints about a file, each with what is at its place.
+fn hints(yaml: &str) -> Vec<String> {
+    let (_, hints) = Scenario::parse_with_hints(yaml).unwrap_or_else(|it| panic!("{it:?}"));
+    hints.into_iter().map(|hint| hint.message).collect()
+}
+
+/// What such phones send.
+const APP: &str = "traffic: {app: {every: 1min, uplink: {packets: 1, octets: 100}}}";
+const PATH: &str = "points: [{x: 0, y: 0}, {x: 500, y: 0}]";
+
+/// A data session keeps its UPF, so phones that move away from it should be meant.
+#[test]
+fn a_hint_says_that_phones_can_leave_their_upf() {
+    let internet = |lines: &str| moving(lines).replace(", server: cache", "");
+    let leaves = |from: &str, upf: &str, to: &str| {
+        vec![format!(
+            "these phones can move from {from} to {to}. If they open a data session at {from}, it \
+             carries nothing at {to}, because its UPF {upf} does not reach {to}"
+        )]
+    };
+    let nothing = Vec::<String>::new();
+    let west = leaves("west", "edge", "east");
+    let at_edge = internet("upfs: {all: {}, edge: {gnbs: [west]}}");
+    for (yaml, expected) in [
+        (at_edge.clone(), west.clone()),
+        // Phones that stay, or never have a data session.
+        (
+            at_edge
+                .replace("model: path, speed: 5km/h", "model: still")
+                .replace(PATH, "area: {from: {x: 0, y: 0}, to: {x: 500, y: 9}}"),
+            nothing.clone(),
+        ),
+        (
+            at_edge.replace(&format!("open_session_after: 1s, {APP}, "), ""),
+            nothing.clone(),
+        ),
+        (
+            at_edge
+                .replace(&format!("open_session_after: 1s, {APP}, "), "")
+                .replace(
+                    "timeline:",
+                    "timeline:\n  open: {at: 5s, who: many, do: open_session}",
+                )
+                .replace("who: ann, do: register", "who: many, do: register"),
+            west.clone(),
+        ),
+        (at_edge.replace(&format!(", {APP}"), ""), west.clone()),
+        // Every UPF that the core could choose reaches both.
+        (internet("upfs: {one: {}, two: {}}"), nothing.clone()),
+        (
+            internet("upfs: {all: {}, edge: {gnbs: [west], weight: 0}}"),
+            nothing.clone(),
+        ),
+        (
+            internet("upfs: {all: {}, edge: {gnbs: [west], servers: [], upfs: [all]}}"),
+            nothing.clone(),
+        ),
+        // The spare is the only one there.
+        (
+            internet("upfs: {e: {gnbs: [east]}, edge: {gnbs: [west], weight: 0}}"),
+            west.clone(),
+        ),
+        (
+            internet("upfs: {e: {gnbs: [east]}, edge: {gnbs: [west]}}"),
+            west.clone(),
+        ),
+        // Without a preference for the nearest one, all count.
+        (
+            internet("upf_choice: weighted\nupfs: {all: {}, east-only: {gnbs: [east]}}"),
+            leaves("east", "east-only", "west"),
+        ),
+        // Without `mobility` or a place, they do not move.
+        (
+            network("upfs: {all: {}, edge: {gnbs: [west]}}", &[]),
+            nothing.clone(),
+        ),
+    ] {
+        assert_eq!(hints(&yaml), expected, "{yaml}");
+    }
+}
+
+/// Only profiles that some phone gets count, and only in a group with a place.
+#[test]
+fn a_hint_about_a_upf_goes_by_the_profiles() {
+    let yaml = moving("upfs: {all: {}, edge: {gnbs: [west]}}");
+    let keys = format!("open_session_after: 1s, {APP}");
+    let of_group =
+        format!("{keys}, server: cache, {PATH}, mobility: {{model: path, speed: 5km/h}}");
+    assert!(yaml.contains(&of_group), "{yaml}");
+    let hints = |group: &str| {
+        let profiles = format!(
+            "profiles:\n  car: {{{keys}, mobility: {{model: path, speed: 5km/h}}}}\n  \
+             home: {{{keys}}}\ngroups:"
+        );
+        let yaml = yaml.replace("groups:", &profiles).replace(&of_group, group);
+        let hints = hints(&yaml).into_iter();
+        hints
+            .filter(|hint| hint.starts_with("these phones can move"))
+            .count()
+    };
+    let half = r#"profile: {car: "50%", home: "50%"}"#;
+    let none = r#"profile: {car: "1%", home: "99%"}"#;
+    let place = format!("{PATH}, area: {{from: {{x: 0, y: 0}}, to: {{x: 500, y: 9}}}}");
+    assert_eq!(hints(&format!("{half}, {place}")), 1);
+    assert_eq!(hints(&format!("{none}, {place}")), 0);
+    assert_eq!(hints(half), 0);
+}
+
+/// The core decides on the slice of a phone without the key `slice`, so all have to be alike.
+#[test]
+fn a_hint_about_a_upf_goes_by_the_slice() {
+    let upfs = "upfs: {all: {}, edge: {gnbs: [west], slices: [\"2\"]}}";
+    let yaml = moving(upfs).replace(", server: cache", "");
+    let yaml = yaml.replacen(r#"slices: ["1"]"#, r#"slices: ["1", "2"]"#, 1);
+    let with = |slice: &str| yaml.replace(APP, &format!("{APP}, {slice}"));
+    assert_eq!(hints(&yaml).len(), 0);
+    assert_eq!(hints(&with("slice: \"1\"")).len(), 0);
+    assert_eq!(hints(&with("slice: \"2\"")).len(), 1);
+    let both = yaml.replace(", slices: [\"2\"]", "");
+    assert_eq!(hints(&both).len(), 1);
+}

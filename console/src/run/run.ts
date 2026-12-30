@@ -99,7 +99,9 @@ export interface Run extends Table {
   procedure: Int8Array;
   /**
    * For a message that was sent, the row in which it arrived first, or `OUTSIDE` if it could have
-   * arrived after the open part. For what happened to it, the row in which it was sent. For a fault that struck one outside of the part, `OUTSIDE`.
+   * arrived after the open part. For what happened to it, the row in which it was sent. If that is not in the open part,
+   * `OUTSIDE` for a fault, a step or a limit, and `NONE` for an arrival or a loss. A limit that gave back a message of the
+   * open part, and what the sender then gets, have `NONE`.
    */
   message: Int32Array;
   /** Where the octets and `data` of an event are in the file. The table has those of a message only where it was sent or changed. */

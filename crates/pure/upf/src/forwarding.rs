@@ -514,8 +514,14 @@ impl Upf {
         if let Some(session) = id.and_then(|id| self.sessions.get_mut(&id)) {
             session.count(|traffic| {
                 traffic.dropped = traffic.dropped.plus(amount);
-                if matches!(reason, DropReason::BufferFull | DropReason::AllBuffersFull) {
-                    traffic.no_room = traffic.no_room.plus(amount);
+                match reason {
+                    DropReason::BufferFull | DropReason::AllBuffersFull => {
+                        traffic.no_room = traffic.no_room.plus(amount);
+                    }
+                    DropReason::NotWanted => {
+                        traffic.not_wanted = traffic.not_wanted.plus(amount);
+                    }
+                    _ => {}
                 }
             });
         }

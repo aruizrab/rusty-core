@@ -403,6 +403,9 @@ fn what_waits_is_dropped_if_the_smf_says_so() {
         assert_eq!(upf.change(request), []);
         assert_eq!(upf.bench.events, [upf.gave_up(&packet(1), reason)]);
         assert_eq!(upf.traffic().dropped, one(&packet(1)));
+        let is_not_wanted = reason == DropReason::NotWanted;
+        let not_wanted = is_not_wanted.then(|| one(&packet(1)));
+        assert_eq!(upf.traffic().not_wanted, not_wanted.unwrap_or_default());
         assert_eq!(upf.change(forward()), []);
     }
 
