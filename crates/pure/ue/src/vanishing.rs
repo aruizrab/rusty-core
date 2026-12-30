@@ -94,6 +94,7 @@ impl Phone {
         let left_over = self.forget_remainder(ctx);
         let used = (has_connection || may_have_connection).then_some(self.gnb);
         if let Some(gnb) = left_over.or(used) {
+            self.attempt.drops(gnb);
             ctx.send(gnb, Message::Uplink(Uplink::Silence));
         }
         known

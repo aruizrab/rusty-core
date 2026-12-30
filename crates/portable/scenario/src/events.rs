@@ -157,6 +157,9 @@ const THE_EIR: Kind = Kind::Other(EIR);
 pub(crate) const TIMELINE: &str = "timeline";
 const THE_TIMELINE: Kind = Kind::Other(TIMELINE);
 
+/// What a cell gives back to its sender, because the phone has left. Nobody sends it, it only arrives.
+pub(crate) const NOT_SENT: &str = "NotSent";
+
 /// The messages of GTP-U.
 const IN_TUNNELS: &[&str] = &[
     "Data",
@@ -239,6 +242,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "HearsBetter",
             "Listen",
             "LostSecond",
+            NOT_SENT,
             "Release",
             "Silence",
             "StopListening",
@@ -253,9 +257,11 @@ pub const EXCHANGES: &[Exchange] = &[
             "Arrived",
             "Data",
             "HandOver",
+            "Heard",
             "LeaveSecond",
             "NewKey",
             "NoConnection",
+            NOT_SENT,
             "Page",
             "Reject",
             "Release",
@@ -628,6 +634,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "MoveSessions",
             "ReleaseSecond",
             "ReplaceSecond",
+            "TakePhones",
         ],
     ),
 ];
