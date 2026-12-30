@@ -119,6 +119,18 @@
   stroke: none;
 }
 
+.ground {
+  fill: none;
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  stroke-dasharray: 2 5;
+}
+
+.ground.on {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
 .wire line {
   stroke: var(--group);
   stroke-width: 1.75;

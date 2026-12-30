@@ -1,6 +1,6 @@
 import { useRef } from "preact/hooks";
 import { EMPTY, textOf } from "../build/scenario.ts";
-import { build, draft, problem, runScenario } from "../state.ts";
+import { build, drafts, problem, runScenario } from "../state.ts";
 
 /** More would only stop the page that shows it. The largest of the repository has a few thousand octets. */
 const LARGEST = 1 << 20;
@@ -39,7 +39,6 @@ export function runFromAddress(): void {
 
 export function Scenarios() {
   const input = useRef<HTMLInputElement>(null);
-  const before = draft.value;
   return (
     <>
       <h2>Run a network in this browser</h2>
@@ -62,11 +61,11 @@ export function Scenarios() {
         <button type="button" class="main" onClick={() => build("My network", EMPTY)}>
           Start with nothing
         </button>
-        {before && (
-          <button type="button" onClick={() => build(before.name, textOf(before.history))}>
-            Go on with {before.name}
+        {drafts.value.map(({ name, history }) => (
+          <button key={name} type="button" onClick={() => build(name, textOf(history))}>
+            Go on with {name}
           </button>
-        )}
+        ))}
         <button type="button" onClick={() => input.current?.click()}>
           Choose a scenario file
         </button>

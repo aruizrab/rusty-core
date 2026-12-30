@@ -28,8 +28,10 @@ export interface Piece {
   readonly gnbs: readonly string[];
   /** How many phones this is. */
   readonly count: number;
-  /** In meters, only of a gNB. */
+  /** In meters: of a gNB, or the middle of where the phones of a group are. Without `radio`, nothing has one. */
   readonly position?: Position;
+  /** Where the phones of a group are: two corners of an area, or the points of a way. */
+  readonly ground?: { readonly is: "area" | "points"; readonly places: readonly Position[] };
 }
 
 export interface Position {
@@ -69,6 +71,10 @@ const PLACED = KINDS.filter((kind) => kind !== "upfs");
 /** The UPF of a network that lists none. */
 const ONLY_UPF = "upf";
 const NAME = /^[a-z0-9-]{1,63}$/;
+/** Names that YAML takes for a number, a date or another value if they have no quotes. Some of them only in its older version. */
+const NEEDS_QUOTES = /^(-.*|\d[\d-]*(e-?\d+)?|0[xob][\da-f]+|true|false|null|yes|no|on|off|y|n)$/;
+/** How far the phones of a new group are from its middle in each direction, in meters. */
+const AROUND = 100;
 /** What the core and the network already have. */
 const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "pcf", "eir", "internet", "timeline"]);
 
@@ -167,7 +173,7 @@ export function read(text: string): Content {
   };
 }
 
-/** A new gNB in the same tracking area as the last one. */
+/** A new gNB in the same tracking area as the last one. Where the radio decides, groups that can use all others can use it too. */
 export function addGnb(text: string, position?: Position): { text: string; name: string } {
   return change(text, (file) => {
     const name = freeName(file, "gnb");
@@ -180,6 +186,12 @@ export function addGnb(text: string, position?: Position): { text: string; name:
       tracking_area: quoted(wordOf(others.at(-1), "tracking_area") ?? "000001"),
     });
     if (file.has("radio")) gnb.set(plain("position"), place(position ?? { x: 0, y: 0 }));
+    const before = entries(file, "gnbs").map(([one]) => one);
+    for (const [group, node] of entries(file, "groups")) {
+      const { gnbs, ground } = pieceOf("groups", group, node);
+      const all = node?.get("gnbs", true);
+      if (ground && isSeq(all) && before.every((one) => gnbs.includes(one))) all.add(named(name));
+    }
     add(file, "gnbs", name, gnb);
     return name;
   });
@@ -190,7 +202,7 @@ export function addUpf(text: string): { text: string; name: string } {
   return change(text, (file) => {
     const upfs = listUpfs(file);
     const name = freeName(file, "upf");
-    upfs.add({ key: plain(name), value: map({}) } as never);
+    upfs.add({ key: named(name), value: map({}) } as never);
     return name;
   });
 }
@@ -199,14 +211,19 @@ export function addUpf(text: string): { text: string; name: string } {
 export function addPhone(text: string, gnb: string): { text: string; name: string } {
   return change(text, (file) => {
     const name = freeName(file, "phone");
-    add(file, "phones", name, map({ supi: plain(freeSupi(file, 1)), gnb: plain(known(file, gnb)) }));
+    add(file, "phones", name, map({ supi: plain(freeSupi(file, 1)), gnb: named(known(file, gnb)) }));
     addStart(file, name, 1);
     return name;
   });
 }
 
-/** A new group whose phones register within a few seconds. */
-export function addGroup(text: string, gnbs: readonly string[], count: number): { text: string; name: string } {
+/** A new group whose phones register within a few seconds. With a position, they stand around it. */
+export function addGroup(
+  text: string,
+  gnbs: readonly string[],
+  count: number,
+  position?: Position,
+): { text: string; name: string } {
   return change(text, (file) => {
     if (!Number.isInteger(count) || count < 1) throw new Refusal("A group needs at least one phone.");
     if (gnbs.length === 0) throw new Refusal("A group needs a gNB.");
@@ -216,6 +233,12 @@ export function addGroup(text: string, gnbs: readonly string[], count: number): 
       first_supi: plain(freeSupi(file, count)),
       gnbs: list(gnbs.map((gnb) => known(file, gnb))),
     });
+    if (position) {
+      const corner = (way: number) => place({ x: position.x + way * AROUND, y: position.y + way * AROUND });
+      const area = map({ from: corner(-1), to: corner(1) });
+      area.flow = true;
+      group.set(plain("area"), area);
+    }
     add(file, "groups", name, group);
     addStart(file, name, count);
     return name;
@@ -227,15 +250,18 @@ export function connect(text: string, name: string, gnb: string): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
     known(file, gnb);
-    if (kind === "phones") setWord(node, "gnb", gnb);
-    else if (kind === "groups") {
+    if (kind === "phones") {
+      const before = node.get("gnb", true);
+      if (isScalar(before)) write(before, gnb);
+      else node.set(plain("gnb"), named(gnb));
+    } else if (kind === "groups") {
       const gnbs = node.get("gnbs", true);
       if (!isSeq(gnbs)) node.set(plain("gnbs"), list([gnb]));
-      else if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(plain(gnb));
+      else if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(named(gnb));
     } else if (kind === "upfs") {
       const gnbs = node.get("gnbs", true);
       if (!isSeq(gnbs)) return;
-      if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(plain(gnb));
+      if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(named(gnb));
       // One that reaches all of them does so with those that come later too.
       const reached = new Set(gnbs.items.map(wordIn));
       if (entries(file, "gnbs").every(([name]) => reached.has(name))) node.delete("gnbs");
@@ -256,10 +282,18 @@ export function disconnect(text: string, name: string, gnb: string): string {
   });
 }
 
-/** Puts a gNB somewhere else, which only the section `radio` knows. */
+/** Puts a gNB or the middle of a group somewhere else, which only a file with the section `radio` knows. */
 export function move(text: string, name: string, position: Position): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
+    const { ground, position: middle } = pieceOf(kind, name, node);
+    if (ground && middle) {
+      const by = { x: Math.round(position.x - middle.x), y: Math.round(position.y - middle.y) };
+      for (const one of groundIn(node)?.nodes ?? []) {
+        for (const axis of ["x", "y"] as const) setWord(one, axis, String(Number(wordOf(one, axis)) + by[axis]));
+      }
+      return;
+    }
     if (kind !== "gnbs" || !file.has("radio")) throw new Refusal(`The file does not say where ${name} is.`);
     const before = node.get("position", true);
     if (!isMap(before)) node.set(plain("position"), place(position));
@@ -292,12 +326,12 @@ export function rename(text: string, before: string, after: string): string {
     if (!isOwnName && isTaken(file, after, kind === "groups" ? pieceOf(kind, before, node).count : 0, before))
       throw new Refusal(`Something else is called ${after} already.`);
     const key = entries(file, kind).find(([name]) => name === before)?.[2] as Scalar;
-    key.value = after;
+    write(key, after);
     for (const word of namesIn(file)) {
       const name = String(word.value);
-      if (name === before) word.value = after;
+      if (name === before) write(word, after);
       else if (kind === "groups" && numberIn(name, before) !== undefined)
-        word.value = after + name.slice(before.length);
+        write(word, after + name.slice(before.length));
     }
   });
 }
@@ -418,7 +452,14 @@ function change<T>(text: string, work: (file: Document) => T): { text: string; n
   keepComments(file, text);
   const name = work(file);
   // Nothing is folded or spaced in another way than people wrote it.
-  return { text: file.toString({ lineWidth: 0, flowCollectionPadding: false }).replaceAll(MARKED, " #"), name };
+  try {
+    return { text: file.toString({ lineWidth: 0, flowCollectionPadding: false }).replaceAll(MARKED, " #"), name };
+  } catch {
+    // An alias such as `*fast` is left without its `&fast`.
+    throw new Refusal(
+      "Nothing was changed, because another part of the file repeats this one. Change that in the text first.",
+    );
+  }
 }
 
 /** No file can have this octet, so nobody wrote it. */
@@ -469,16 +510,41 @@ function entries(file: Document, section: Section): Entry[] {
   );
 }
 
+const positionIn = (node: unknown): Position => ({
+  x: Number(wordOf(node, "x") ?? Number.NaN),
+  y: Number(wordOf(node, "y") ?? Number.NaN),
+});
+const isPlace = ({ x, y }: Position) => Number.isFinite(x) && Number.isFinite(y);
+
+/** What says where the phones of a group are. It can have both, and then the area counts here. */
+function groundIn(node: YAMLMap | undefined): { is: "area" | "points"; nodes: YAMLMap[] } | undefined {
+  const [area, points] = [node?.get("area", true), node?.get("points", true)];
+  const nodes = [
+    ...(isMap(area) ? [area.get("from", true), area.get("to", true)] : []),
+    ...(isSeq(points) ? points.items : []),
+  ];
+  if (nodes.length === 0 || !nodes.every((one): one is YAMLMap => isMap(one) && isPlace(positionIn(one))))
+    return undefined;
+  return { is: isMap(area) ? "area" : "points", nodes };
+}
+
 function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
   const gnbs = node?.get("gnbs", true);
-  const at = node?.get("position", true);
-  const [x, y] = [Number(wordOf(at, "x") ?? Number.NaN), Number(wordOf(at, "y") ?? Number.NaN)];
+  const own = positionIn(node?.get("position", true));
+  const found = kind === "groups" ? groundIn(node) : undefined;
+  const all = found?.nodes.map(positionIn) ?? [];
+  const places = found?.is === "area" ? all.slice(0, 2) : all;
+  const middle = (axis: "x" | "y") => {
+    const values = places.map((one) => one[axis]);
+    return Math.round((Math.min(...values) + Math.max(...values)) / 2);
+  };
   return {
     kind,
     name,
     gnbs: [wordOf(node, "gnb"), ...(isSeq(gnbs) ? gnbs.items.map(wordIn) : [])].filter((one) => one !== undefined),
     count: kind === "groups" ? Number(wordOf(node, "count")) || 0 : 1,
-    ...(kind === "gnbs" && Number.isFinite(x) && Number.isFinite(y) && { position: { x, y } }),
+    ...(kind === "gnbs" && isPlace(own) && { position: own }),
+    ...(found && { position: { x: middle("x"), y: middle("y") }, ground: { is: found.is, places } }),
   };
 }
 
@@ -580,7 +646,7 @@ function putStep(file: Document, who: string, does: Action, { at, over }: { at: 
   const start = `${who}-${ACTIONS[does]}`;
   let step = start.slice(-63);
   for (let number = 2; steps.has(step); number++) step = `${start}-${number}`.slice(-63);
-  const what = map({ at: plain(at), who: plain(who), do: plain(does), ...(over && { over: plain(over) }) });
+  const what = map({ at: plain(at), who: named(who), do: plain(does), ...(over && { over: plain(over) }) });
   what.flow = true;
   add(file, "timeline", step, what);
 }
@@ -621,7 +687,7 @@ function add(file: Document, section: Kind | "timeline", name: string, node: YAM
   const { items } = all as YAMLMap;
   // "{}" is how a file says that there is nothing, and not how it lists something.
   if (items.length === 0) (all as YAMLMap).flow = false;
-  (all as YAMLMap).add({ key: plain(name), value: node } as never);
+  (all as YAMLMap).add({ key: named(name), value: node } as never);
 }
 
 function take(file: Document, section: Kind | "timeline", name: string): void {
@@ -724,6 +790,15 @@ function plain(word: string): Scalar {
   return scalar;
 }
 
+/** A name that YAML can take for something else has quotes. */
+const named = (name: string) => (NEEDS_QUOTES.test(name) ? quoted(name) : plain(name));
+
+/** Puts another name in place of one, with the same quotes. */
+function write(word: Scalar, name: string): void {
+  word.value = name;
+  if (NEEDS_QUOTES.test(name) && word.type !== Scalar.QUOTE_SINGLE) word.type = Scalar.QUOTE_DOUBLE;
+}
+
 /** For words of digits, which other programs would take for a number. */
 function quoted(word: string): Scalar {
   const scalar = new Scalar(word);
@@ -740,7 +815,7 @@ function map(values: Record<string, Node>): YAMLMap {
 function list(words: readonly string[]): YAMLSeq {
   const made = new YAMLSeq();
   made.flow = true;
-  for (const word of words) made.add(plain(word));
+  for (const word of words) made.add(named(word));
   return made;
 }
 

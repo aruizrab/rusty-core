@@ -8,7 +8,10 @@ use rusty_core_types::Random;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde_json::Value as Json;
 
-use super::{Percent, Time, values::Rate};
+use super::{
+    Percent, Time,
+    values::{Rate, Size},
+};
 use crate::{
     FirstBurst, Value,
     yaml::{Node, WrongAt, Yaml},
@@ -42,31 +45,8 @@ pub(super) fn rate(written: Written) -> Result<u64, String> {
     Rate::try_from(written.text()).map(|rate| rate.0.get())
 }
 
-/// How many octets: a whole number and one of the units B, kB, MB and GB. A kB has 1000 B.
-#[derive(JsonSchema)]
-#[expect(dead_code, reason = "only describes the text in the schema")]
-#[schemars(rename = "Size")]
-pub(super) struct SizeText(#[schemars(regex(pattern = r"^[1-9][0-9]*(B|kB|MB|GB)$"))] String);
-
 pub(super) fn size(written: Written) -> Result<u64, String> {
-    let text = written.text();
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    let (number, unit) = text.split_at(digits);
-    let unit: u64 = match unit {
-        "B" => 1,
-        "kB" => 1_000,
-        "MB" => 1_000_000,
-        "GB" => 1_000_000_000,
-        _ => 0,
-    };
-    if number.is_empty() || number.starts_with('0') || unit == 0 {
-        return Err(format!(
-            "invalid size {text:?}, expected a whole number above zero and a unit (B, kB, MB, GB), such as 500kB"
-        ));
-    }
-    let number = number.parse::<u64>().ok();
-    let octets = number.and_then(|number| number.checked_mul(unit));
-    octets.ok_or_else(|| format!("size {text:?} is too large"))
+    Size::try_from(written.text()).map(|size| size.0)
 }
 
 /// How many packets a burst has.

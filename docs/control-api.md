@@ -76,8 +76,8 @@ END
 jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq .event
 ```
 
-- Every [step](scenarios.md#steps) of a scenario works here: what phones do, faults, slices that go away and policies that
-  change. gNBs, the network and the end of the run cannot change. But if new phones move between gNBs where nobody did
+- Every [step](scenarios.md#steps) of a scenario works here: what phones do, faults, slices that go away, and policies
+  and limits that change. gNBs, the network and the end of the run cannot change. But if new phones move between gNBs where nobody did
   before, those gNBs get to know each other.
 - `copies: {visitors: {of: people, count: 20}}` adds 20 phones like those of the group `people`, as a new group with the
   phones `visitors-1` to `visitors-20`. The group can come from the scenario or from an earlier change. Their identities

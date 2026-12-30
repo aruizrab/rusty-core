@@ -15,12 +15,14 @@ const WIDE = 460;
 const HIGH = 340;
 /** Where the first column of phones is next to a map. */
 const LEFT = -290;
+/** Marks that are nearer than this cover each other. */
+const CLOSE = 80;
 /** So much is in sight at least, in meters, because the next gNB will not stand next to the first one. */
 const LEAST = 1000;
 
 /** A scale with which all gNBs are in sight. It must stay while somebody moves one, or the others would move too. */
 export function scaleOf(elements: readonly Piece[]): Scale {
-  const places = elements.flatMap(({ position }) => (position ? [position] : []));
+  const places = elements.flatMap(({ kind, position }) => (kind === "gnbs" && position ? [position] : []));
   const range = (axis: "x" | "y"): [number, number] => {
     if (places.length === 0) return [0, 0];
     const all = places.map((place) => place[axis]);
@@ -59,6 +61,8 @@ const CORE: readonly (readonly [string, string, Link["on"][number]])[] = [
 export const keyOf = ({ kind, name }: Pick<Piece, "kind" | "name">) => `${kind} ${name}`;
 
 export interface Board {
+  /** Where the phones of groups are, by the key of the group. */
+  readonly grounds: { readonly key: string; readonly is: "area" | "points"; readonly places: readonly Place[] }[];
   readonly marks: Mark[];
   readonly links: Link[];
 }
@@ -98,11 +102,17 @@ export function boardOf(
   );
   // Phones stand left of the map, which is wider than a column of gNBs.
   const right = Math.max(...marks.flatMap(({ role }, at) => (role === "phone" ? [(places[at] as Place)[0]] : [])));
+  const taken: Place[] = [];
   for (const [at, one] of marks.entries()) {
     const position = scale && elements[at]?.position;
     const tidy = places[at] as Place;
     const own: Place = scale && one.role === "phone" ? [tidy[0] - right + LEFT, tidy[1]] : tidy;
     [one.x, one.y] = position ? placeAt(scale, position) : (moved.get(one.key) ?? own);
+    // The gNBs come first. The middle of a group is often where one of them stands, so its mark is below that.
+    if (position && one.isGroup) {
+      while (taken.some(([x, y]) => Math.abs(x - one.x) < CLOSE && Math.abs(y - one.y) < CLOSE)) one.y += CLOSE;
+    }
+    if (position) taken.push([one.x, one.y]);
   }
 
   const at = new Map(marks.map(({ key }, number) => [key, number]));
@@ -117,8 +127,8 @@ export function boardOf(
       for (const { name, gnbs } of core.upfs) {
         if (!gnbs || gnbs.includes(element.name)) link(keyOf(element), `upfs ${name}`, ["N3"]);
       }
-      // With `radio`, a phone uses the gNB that it hears best, so a line would promise too much.
-    } else if (!scale || element.kind === "phones") {
+      // A phone that is somewhere uses the gNB that it hears best, so a line would promise too much.
+    } else if (!scale || !element.position) {
       for (const gnb of new Set(element.gnbs)) link(keyOf(element), `gnbs ${gnb}`, ["N1"]);
     }
   }
@@ -127,7 +137,18 @@ export function boardOf(
     link("core smf", `upfs ${name}`, ["N4"]);
     for (const server of reached) link(`upfs ${name}`, `core ${server}`, ["N6"]);
   }
-  return { marks, links };
+  const grounds = elements.flatMap((element) =>
+    scale && element.ground
+      ? [
+          {
+            key: keyOf(element),
+            is: element.ground.is,
+            places: element.ground.places.map((one) => placeAt(scale, one)),
+          },
+        ]
+      : [],
+  );
+  return { marks, links, grounds };
 }
 
 /** The gNB on which something was dropped. */
