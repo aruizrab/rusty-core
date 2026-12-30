@@ -37,6 +37,10 @@ impl Fullness {
         self.count
     }
 
+    pub(super) const fn is_full(&self) -> bool {
+        self.is_full
+    }
+
     /// When something has waited for too long.
     pub(super) fn next_time(&self) -> Option<Time> {
         self.too_long.first().map(|&(time, _)| time)

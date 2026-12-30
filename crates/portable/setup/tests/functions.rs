@@ -30,6 +30,8 @@ struct Seen {
     dropped: BTreeMap<(NodeId, Limit), u64>,
     waited: BTreeMap<(NodeId, Limit), u64>,
     full: BTreeSet<(NodeId, Limit)>,
+    /// When something got full and free, in milliseconds.
+    turns: Vec<(&'static str, u64)>,
     lost: u64,
 }
 
@@ -51,13 +53,20 @@ impl Observer<AnyNode> for Seen {
             }
             EventKind::Reported(Event::Limit(said)) => {
                 let at = (event.node, said.limit());
+                let millis = event.time.as_nanos() / 1_000_000;
                 match said {
                     LimitEvent::Dropped { amount, .. } => {
                         *self.dropped.entry(at).or_default() += amount.packets;
                     }
                     LimitEvent::Waited { .. } => *self.waited.entry(at).or_default() += 1,
-                    LimitEvent::Full { .. } => assert!(self.full.insert(at), "{at:?} twice"),
-                    LimitEvent::Free { .. } => assert!(self.full.remove(&at), "{at:?} was not"),
+                    LimitEvent::Full { .. } => {
+                        self.turns.push(("full", millis));
+                        assert!(self.full.insert(at), "{at:?} twice");
+                    }
+                    LimitEvent::Free { .. } => {
+                        self.turns.push(("free", millis));
+                        assert!(self.full.remove(&at), "{at:?} was not");
+                    }
                     LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. } => {}
                 }
             }
@@ -159,6 +168,26 @@ fn a_full_function_loses_messages_and_says_so() {
     assert!(seen.dropped[&(amf, Limit::Function)] > 0);
     assert!(seen.dropped[&(upf, Limit::UserPlane)] > 0);
     assert!(seen.full.is_empty(), "{:?}", seen.full);
+}
+
+/// It counts how long something waited, and not how long it takes then.
+#[test]
+fn a_function_is_full_while_something_waits_for_too_long() {
+    let turns = |functions: &str, step: &str| {
+        let yaml = small(functions, step).replacen("count: 20", "count: 2", 1);
+        run(&yaml.replacen("do: register}", "do: register, gap: 100ms}", 1))
+            .1
+            .turns
+    };
+    // The first phone asks for its session a moment after 2 s, and the second one 100 ms later.
+    let slow = "{smf: {times: {CreateSmContext: 3s}}}";
+    let both = turns(slow, "");
+    assert_eq!(both, [("full", 2200), ("free", 5000)]);
+    let step = "  help: {at: 3s, who: smf, do: change_limits, at_once: none}\n";
+    assert_eq!(turns(slow, step), [("full", 2200), ("free", 3000)]);
+    // The second one waits for less than 100 ms, but takes longer.
+    let quick = "{smf: {times: {CreateSmContext: 150ms}}}";
+    assert_eq!(turns(quick, ""), []);
 }
 
 #[test]

@@ -45,14 +45,12 @@ struct Function {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Messages {
-    server: Server<Waiting>,
+    server: Server<Carried<Message>>,
     fullness: Fullness,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Waiting {
-    carried: Carried<Message>,
-    too_long: Time,
+    /// After how long something that waits makes it full.
+    full_after: Duration,
+    /// When a step let everything go on, until that is said.
+    freed: Option<Time>,
 }
 
 impl Functions {
@@ -104,8 +102,10 @@ impl Functions {
             let messages = function.messages.get_or_insert_with(|| Messages {
                 server: Server::new(limits.at_once),
                 fullness: Fullness::default(),
+                full_after,
+                freed: None,
             });
-            messages.push(now, (takes, limits.queue), full_after, carried, reports);
+            messages.push(now, (takes, limits.queue), carried, reports);
         }
         self.wake_later(node);
         None
@@ -138,8 +138,11 @@ impl Functions {
             return;
         };
         if let Some(messages) = &mut function.messages {
-            let takes = |waiting: &Waiting| limits.time_of(&waiting.carried.message);
+            let takes = |waiting: &Carried<Message>| limits.time_of(&waiting.message);
             messages.server.change(now, limits.at_once, takes);
+            if messages.fullness.is_full() && messages.server.waiting() == 0 {
+                messages.freed = Some(now);
+            }
         }
         if let Some(pipe) = &mut function.user_plane {
             let UserPlaneLimits {
@@ -256,7 +259,6 @@ impl Messages {
         &mut self,
         now: Time,
         (takes, queue): (Duration, Option<u32>),
-        full_after: Duration,
         carried: Carried<Message>,
         reports: &mut Reports<'_, Event>,
     ) {
@@ -281,14 +283,19 @@ impl Messages {
             self.free(at, reports);
             return;
         }
-        let too_long = now.after(takes).after(full_after);
-        self.fullness.enters(too_long, carried.cause);
-        self.server.push(now, takes, Waiting { carried, too_long });
+        self.server.push(now, takes, carried);
     }
 
     fn next_time(&self) -> Option<Time> {
-        let too_long = self.fullness.next_time();
-        self.server.next_time().into_iter().chain(too_long).min()
+        let too_long = self.too_long().filter(|_| !self.fullness.is_full());
+        let done = self.server.next_time().into_iter();
+        done.chain(too_long).chain(self.freed).min()
+    }
+
+    /// When something has waited for too long, if it still waits then. What is handled does not wait any more.
+    fn too_long(&self) -> Option<Time> {
+        let since = self.server.waits_since()?;
+        Some(since.after(self.full_after))
     }
 
     fn act(
@@ -299,12 +306,13 @@ impl Messages {
     ) -> Option<Carried<Message>> {
         let at = of_messages(node);
         let Some(done) = self.server.pop(now) else {
-            self.fullness.wait_too_long(now, at, reports);
+            if self.too_long().is_some_and(|time| time <= now) {
+                self.fullness.fill(at, reports);
+            }
             self.free(at, reports);
             return None;
         };
-        let Waiting { carried, too_long } = done.item;
-        self.fullness.leaves(too_long, carried.cause);
+        let carried = done.item;
         fullness::went_on(at, &carried, done.waited, (0, false), reports);
         self.free(at, reports);
         Some(carried)
@@ -318,18 +326,14 @@ impl Messages {
         is_one: impl Fn(&Carried<Message>) -> bool,
         reports: &mut Reports<'_, Event>,
     ) -> Vec<Carried<Message>> {
-        let removed = self.server.remove(now, |waiting| is_one(&waiting.carried));
-        let removed = removed.into_iter().map(|Waiting { carried, too_long }| {
-            self.fullness.leaves(too_long, carried.cause);
-            carried
-        });
-        let removed = removed.collect();
+        let removed = self.server.remove(now, is_one);
         self.free(of_messages(node), reports);
         removed
     }
 
     /// Says that it is not full any more, once nothing has to wait.
     fn free(&mut self, at: Where, reports: &mut Reports<'_, Event>) {
+        self.freed = None;
         if self.server.waiting() == 0 {
             self.fullness.empty(at, reports);
         }

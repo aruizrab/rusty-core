@@ -54,6 +54,12 @@ impl<T> Server<T> {
         self.waiting.len()
     }
 
+    /// Since when the one waits that has waited longest.
+    #[must_use]
+    pub fn waits_since(&self) -> Option<Time> {
+        self.waiting.front().map(|item| item.since)
+    }
+
     /// How many are here, with those that it handles.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -173,12 +179,13 @@ mod tests {
             server.push(at(1), millis(takes), item);
         }
         assert_eq!((server.waiting(), server.count()), (2, 4));
+        assert_eq!(server.waits_since(), Some(at(1)));
         assert_eq!(server.pop(at(2)), None);
         let expected = [(3, 'b', 0), (6, 'a', 0), (6, 'd', 5), (7, 'c', 2)];
         let mut all = run(&mut server);
         all.sort_unstable();
         assert_eq!(all, expected);
-        assert_eq!(server.count(), 0);
+        assert_eq!((server.waits_since(), server.count()), (None, 0));
     }
 
     #[test]
