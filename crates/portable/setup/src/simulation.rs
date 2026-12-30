@@ -53,6 +53,8 @@ pub struct Simulation {
     pub sim: Sim<AnyNode, Between>,
     /// What to call each node in front of people.
     pub names: BTreeMap<NodeId, String>,
+    /// The phones that were added while the run went on, in the order in which they came.
+    pub added: Vec<NodeId>,
     /// The addresses of the nodes that have one on N3 or N4.
     pub addresses: BTreeMap<NodeId, Ipv4Addr>,
     /// How to call the steps, each at the place of its number. Faults have the numbers of steps.
@@ -109,6 +111,7 @@ impl Simulation {
         let mut simulation = Self {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
+            added: Vec::new(),
             addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
             steps: scenario.named_steps(),
         };
@@ -257,6 +260,7 @@ impl Simulation {
         self.names.insert(TIMELINE, TIMELINE_NAME.to_owned());
         let names = nodes.iter().map(|(id, name, _)| (*id, name.clone()));
         self.names.extend(names);
+        self.added.extend(nodes.iter().map(|(id, ..)| *id));
         self.steps.extend(new.named_steps());
         let change = Report {
             node: TIMELINE,

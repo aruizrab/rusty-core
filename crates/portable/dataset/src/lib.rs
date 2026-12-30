@@ -404,14 +404,10 @@ impl<W: Write + Send, F> Recorder<W, F> {
         if let Some(tables) = &mut self.tables {
             tables.add_steps(steps);
         }
-        let Some(names) = names else {
-            return;
-        };
         if let Some(keys) = &mut self.keys {
-            let new = names.iter().filter(|(id, _)| !self.names.contains_key(id));
-            keys.learn(new.map(|(id, name)| (*id, name.as_str())));
+            keys.learn(names.iter().map(|(id, name)| (*id, name.as_str())));
         }
-        self.names = with_timeline(names);
+        self.names.extend(names);
     }
 
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
