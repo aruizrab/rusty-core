@@ -93,6 +93,7 @@ impl<R: Randomness> LiveCore<R> {
                 new_phones_at_gnb: limits.new_phones_at_gnb,
             }),
             checks_senders: true,
+            enforces_rates: false,
             upfs: vec![UpfPlace::only(gnbs, configuration.n3_address)],
             upf_choice: UpfChoice::default(),
             user_traffic: configuration.user_traffic,

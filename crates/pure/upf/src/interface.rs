@@ -1,6 +1,6 @@
 //! What goes into and comes out of the state machine.
 
-use core::net::IpAddr;
+use core::net::{IpAddr, Ipv4Addr};
 
 use rusty_core_codec::{
     gtpu,
@@ -8,6 +8,7 @@ use rusty_core_codec::{
         Cause, DecodeError, EncodeError, FailedRuleId, Seid,
         delivery::{Datagram, Failure, Unanswered},
     },
+    rate::Way,
     traffic::{Amount, IpPacket, TunnelDatagram},
 };
 use rusty_core_node::{HideKeys, NodeId};
@@ -86,8 +87,6 @@ pub enum DropReason {
     Rule,
     /// A rule for quality of service lets nothing pass in this direction.
     GateClosed,
-    /// They are more than the maximum rate of a rule for quality of service.
-    AboveRate,
     /// They are not IPv4 packets.
     NotIpv4,
     /// The rules send them to a gNB or a data network that the UPF does not know.
@@ -138,6 +137,18 @@ pub enum Event {
         session: Option<Seid>,
         /// Why.
         reason: DropReason,
+        /// How many.
+        amount: Amount,
+    },
+    /// User packets of a session were dropped, because they are more than the maximum rate of a rule for quality of
+    /// service.
+    AboveRate {
+        /// The session.
+        session: Seid,
+        /// The address of the phone.
+        phone: Option<Ipv4Addr>,
+        /// Their direction.
+        way: Way,
         /// How many.
         amount: Amount,
     },

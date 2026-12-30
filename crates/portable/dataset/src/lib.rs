@@ -32,7 +32,7 @@ use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
 use rusty_core_setup::{
-    AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
+    AnyNode, Event, Message, Places, Simulation, Timer, nas_ciphering, outside_name, places,
 };
 use rusty_core_types::Supi;
 use serde::Serialize;
@@ -137,7 +137,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         create: F,
     ) -> io::Result<Self> {
         let steps = scenario.named_steps();
-        let rows = Rows::new(steps, antennas(scenario));
+        let rows = Rows::new(steps, places(scenario));
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
@@ -187,7 +187,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
     ) -> io::Result<Self> {
         let capture = &configuration.capture;
         let manifest = Manifest::live(capture);
-        let rows = Rows::new(Vec::new(), BTreeMap::new());
+        let rows = Rows::new(Vec::new(), Places::default());
         let tables = &capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.privacy = Privacy::new(capture, configuration.plmn, subscribers);

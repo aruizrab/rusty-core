@@ -318,6 +318,7 @@ impl Node for AnyNode {
             (Self::Gnb(gnb), Self::Gnb(before)) => gnb.restart_after(before),
             (Self::Nssf(nssf), Self::Nssf(before)) => nssf.restart_after(before),
             (Self::Pcf(pcf), Self::Pcf(before)) => pcf.restart_after(before),
+            (Self::Upf(upf), Self::Upf(before)) => upf.restart_after(before),
             _ => {}
         }
     }

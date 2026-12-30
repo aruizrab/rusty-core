@@ -19,6 +19,11 @@ const fn in_direction(ambr: Ambr, way: Way) -> u64 {
 }
 
 impl Gnb {
+    /// From now on, it keeps to the rates that the core says.
+    pub const fn enforce_rates(&mut self) {
+        self.config.enforces_rates = true;
+    }
+
     /// How much of some packets of a flow may pass now. It counts as passed, and the rest as dropped. `None` if it
     /// is nothing.
     pub(crate) fn keep_to_rate(
@@ -37,6 +42,7 @@ impl Gnb {
             return Some(all);
         };
         let phone = connection.phone;
+        let slice = self.sessions.get(id, session).map(|session| session.slice);
         let above = |rate, amount: Amount, ctx: &mut Ctx<'_>| {
             let Some(phone) = phone.filter(|_| amount.packets > 0) else {
                 return;
@@ -44,6 +50,7 @@ impl Gnb {
             ctx.emit(|| Event::AboveRate {
                 phone,
                 session,
+                slice,
                 way,
                 rate,
                 amount,

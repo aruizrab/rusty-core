@@ -419,7 +419,7 @@ fn a_taken_name_is_the_only_problem() {
 fn new_steps_can_change_what_others_of_the_run_change() {
     let policy = |name: &str, at: &str| {
         format!(
-            "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", uplink: 1Mbps}}}}"
+            "timeline: {{{name}: {{at: {at}, for: 10ms, who: pcf, do: change_policy, slice: \"1\", session_rate: {{uplink: 1Mbps}}}}}}"
         )
     };
     let yaml = EXAMPLE.replace("network:", "network:\n  pcf: {}");
