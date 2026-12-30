@@ -57,7 +57,7 @@ If it is not installed, take the first of these that works here:
    `SHA256SUMS` finds a broken download, but does not prove who made the file. If that fails or a
    network blocks it, say so and let the user decide. Do not work around it silently.
 2. **Container image**, where Docker is allowed: `references/docs/container.md`, which says how to verify it too.
-3. **From source**, on other systems too: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
+3. **From source**, only if neither works, as on other systems: clone the tag `v{version}` and run `cargo build --release --locked`. It needs Git, rustup and a C linker,
    and downloads and runs code of dependencies.
 
 These stay in your working directory. Only if the user wants `rusty-core` as a command in every terminal, use the install script of that
@@ -189,7 +189,7 @@ Say which run, seed and version an answer comes from, and show the query.
 ## Where to look
 
 Search first, because some of these files are long: `grep -rniE 'handover|xn' references/docs/*.md`.
-In the documents, `scenarios/` is `references/scenarios/`, and `./rusty-core` in the quick start is `rusty-core`.
+In the documents, `scenarios/` is `references/scenarios/`.
 
 | Question | File in `references/` |
 |---|---|
