@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use prost::Message;
 use rusty_core_control::Control;
 use rusty_core_control::v1alpha1::{self as api, step_request::To};
-use rusty_core_dataset::{Known, ReachedLimit, Recorder};
+use rusty_core_dataset::{Known, ReachedLimit};
 use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Rest, Snapshot};
 use rusty_core_setup::AnyNode;
@@ -27,7 +27,7 @@ use crate::{
     cannot_write_output, identity, judge,
     limits::{RunLimits, Stopped},
     load_within, note_nothing_is_recorded, print, print_recorded,
-    record::{Completed, Options, Recording},
+    record::{Options, Recording, complete, join},
     sim::{Printer, conclude},
 };
 
@@ -138,27 +138,9 @@ impl Core {
 
     /// Starts to record the run as it is now, in a new directory.
     fn record(&self, directory: &Path) -> io::Result<Recording> {
-        let playback = self.playback();
         let history = self.control.history(&self.run);
         let history = history.expect("nobody else can delete the run");
-        let new = |create| {
-            let (scenario, yaml) = (playback.scenario(), playback.yaml());
-            Recorder::join(history, playback.simulation(), scenario, yaml, create)
-        };
-        let options = Options {
-            joined: Some(playback.moment().next_event),
-            ..Options::simulation(1)
-        };
-        Recording::start(directory, &options, new)
-    }
-
-    /// Ends a recording where the run is now.
-    fn complete(&self, mut recording: Recording, rest: Rest) -> io::Result<Completed> {
-        let playback = self.playback();
-        if let Some(recorder) = recording.recorder() {
-            playback.describe(recorder, rest)?;
-        }
-        recording.finish(Some(playback.simulation()))
+        join(directory, Options::simulation(1), self.playback(), history)
     }
 
     fn playback(&self) -> &Playback {
@@ -276,7 +258,7 @@ fn session(
     let rest = core
         .stopped()
         .map_or(Rest::Never, |Stopped(limit)| Rest::Beyond(limit));
-    let completed = core.complete(recording, rest);
+    let completed = complete(recording, core.playback(), rest);
     let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
     let printed = print_recorded(&directory, &completed);
     result.and(printed)
@@ -546,7 +528,7 @@ impl Session<'_> {
             recorder.reached(limit);
         }
         let directory = recording.directory().to_owned();
-        let completed = self.core.complete(recording, Rest::Unrecorded);
+        let completed = complete(recording, self.core.playback(), Rest::Unrecorded);
         let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
         for problem in &completed.problems {
             tell(&format!("invalid dataset: {problem}"));

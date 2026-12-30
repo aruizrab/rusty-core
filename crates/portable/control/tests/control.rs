@@ -1152,7 +1152,7 @@ fn every_call_of_the_definition_is_answered() {
     let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
     let services = files.file.iter().flat_map(|file| &file.service);
     let methods: Vec<_> = services.flat_map(|service| &service.method).collect();
-    assert_eq!(methods.len(), 14);
+    assert_eq!(methods.len(), 16);
     let mut control = Control::default();
     for method in methods {
         assert!(!method.client_streaming());
