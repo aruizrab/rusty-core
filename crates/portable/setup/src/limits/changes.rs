@@ -217,17 +217,16 @@ impl Changes {
             .and_then(NonZeroU32::new)
             .unwrap_or(NonZeroU32::MAX);
             limits.time = change_delay(limits.time, usual.time, change.time);
-            if let Some(time) = change.time {
-                match time {
-                    // Everything becomes slower or faster.
-                    New::Share(_) => {
-                        for (name, time) in &mut limits.times {
-                            let usual = usual.times.get(name).copied().unwrap_or_default();
-                            *time = change_delay(*time, usual, change.time);
-                        }
-                    }
-                    New::Is(_) | New::NoLimit => limits.times.clear(),
+            match change.time {
+                // Everything becomes slower or faster than usual, also what an older step has set.
+                Some(New::Share(_)) => {
+                    let times = usual.times.iter();
+                    let times = times
+                        .map(|(name, &time)| (name.clone(), change_delay(time, time, change.time)));
+                    limits.times = times.collect();
                 }
+                Some(New::Is(_) | New::NoLimit) => limits.times.clear(),
+                None => {}
             }
             limits.queue = change_count(limits.queue, usual.queue, change.queue);
             let (packets, before) = (&mut limits.user_plane, usual.user_plane);

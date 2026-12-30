@@ -1303,8 +1303,8 @@ holds for every link of this kind, and each direction has all of it for itself:
 | `delay` | How long everything takes from when it is sent until it arrives. This is the only key of `sbi` | No time |
 | `queue` | How much can wait. What finds no room is lost. On `n2` and `xn`, signaling is sent again later. At least `2kB` | No limit |
 
-`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `upf`, or the names
-of [several UPFs](#upfs-and-servers). It cannot name a function that the network does not have:
+`functions` has a key for each core function by its name: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, `upf`, or the
+names of [several UPFs](#upfs-and-servers). It cannot name a function that the network does not have:
 
 | Key | Says | If absent |
 |---|---|---|

@@ -205,6 +205,11 @@ fn rejects_changes_that_make_no_sense() {
             "a cell only has `downlink`, `uplink`, `delay`, `queue` and `phones`",
         ),
         (
+            "who: pcf, time: 1ms",
+            "pcf",
+            "the network has no pcf, so add `pcf: {}` to `network`",
+        ),
+        (
             "who: amf, queue: 5kB",
             "5kB",
             "the queue of a function is a number of messages, such as 5000",

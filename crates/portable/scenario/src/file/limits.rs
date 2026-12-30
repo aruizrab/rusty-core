@@ -36,7 +36,8 @@ pub(super) struct LimitsFile {
     /// What the links can carry that the messages between nodes use.
     #[serde(default)]
     links: LinksFile,
-    /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, and the UPFs.
+    /// How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and
+    /// the UPFs.
     #[serde(default)]
     #[schemars(with = "BTreeMap<Name, FunctionFile>")]
     pub(super) functions: BTreeMap<Name, Spanned<FunctionFile>>,

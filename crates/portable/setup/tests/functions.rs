@@ -224,6 +224,26 @@ fn a_step_makes_a_function_slower_and_it_recovers() {
     assert_eq!(took("time: none"), [0, 1, 2].into());
 }
 
+/// A share is of what the file says, and not of what an older step has set.
+#[test]
+fn a_share_counts_for_every_message_after_another_step() {
+    let functions = "{ausf: {time: 10ms, times: {Confirm: 20ms}}}";
+    let took = |before: &str| {
+        let steps = format!(
+            "{before}  share: {{at: 600ms, who: ausf, do: change_limits, time: \"200%\"}}\n"
+        );
+        let (simulation, seen) = run(&small(functions, &steps));
+        let took = seen.took[&node(&simulation, "ausf")].iter();
+        took.map(Duration::as_millis).collect::<Vec<_>>()
+    };
+    let alone = took("");
+    for time in ["7ms", "none", "\"50%\""] {
+        let before =
+            format!("  other: {{at: 500ms, who: ausf, do: change_limits, time: {time}}}\n");
+        assert_eq!(took(&before), alone, "{time}");
+    }
+}
+
 #[test]
 fn a_step_can_limit_a_function_without_limits() {
     let step = "  slow: {at: 500ms, who: amf, do: change_limits, time: 5ms, queue: 3}\n";

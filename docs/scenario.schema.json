@@ -1159,7 +1159,7 @@
         },
         "functions": {
           "additionalProperties": false,
-          "description": "How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, and the UPFs.",
+          "description": "How much time the core functions need, by their names: `amf`, `ausf`, `udm`, `smf`, `nssf`, `pcf`, `eir`, and\nthe UPFs.",
           "patternProperties": {
             "^[a-z0-9-]{1,63}$": {
               "$ref": "#/$defs/FunctionLimits"

@@ -15,6 +15,7 @@ use super::profiles::{PortionFile, no_profile, part_of};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
+use crate::faults::{EIR, NSSF, PCF};
 use crate::{
     FaultInterface, Name, Part, ProfileName, Who, events::Kind, spanned::Spanned, start::in_order,
 };
@@ -723,6 +724,13 @@ impl File {
             (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
             (For::Gnbs, _) => no_gnb(name),
+            (For::Limits, None) if [NSSF, PCF, EIR].contains(&name.as_str()) => {
+                if is_in_run {
+                    format!("the network of the run has no {name}, and that cannot change")
+                } else {
+                    format!("the network has no {name}, so add `{name}: {{}}` to `network`")
+                }
+            }
             (For::Limits, _) => format!(
                 "{name} is no gNB or core function, and besides them only links such as `{{interface: n3}}` have \
                  limits"
