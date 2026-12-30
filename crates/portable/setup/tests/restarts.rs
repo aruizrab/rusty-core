@@ -887,7 +887,8 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    mobility: {{model: path, points: [{{x: 0, y: 30}}, {{x: 600, y: 30}}], speed: 36km/h}}
+    mobility: {{model: path, speed: 36km/h}}
+    points: [{{x: 0, y: 30}}, {{x: 600, y: 30}}]
 timeline:
   arrive: {{at: 1s, who: bus, do: register}}
   second: {{at: 5s, who: bus, do: open_session, session: 2}}
@@ -960,7 +961,8 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 500ms
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 36km/h}
+    mobility: {model: path, speed: 36km/h}
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
 timeline:
   arrive: {at: 1s, who: bus, do: register}
   ping: {at: 45s, who: bus, do: ping}
