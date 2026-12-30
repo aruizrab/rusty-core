@@ -17,7 +17,7 @@ yourself, see [Work on the web console](../console/README.md#work-on-it).
 A core in the browser runs only a little ahead of what you see, and waits when you pause. If the filters hide what it does, it goes on
 until something happens that they show. *Run until* lets it run until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
 run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
-end. The core has its own [limits](browser.md) for the size of a scenario.
+end. 3.7 million events need about 0.65 GB of memory while they are shown, and more for a moment when they are read. The core has its own [limits](browser.md) for the size of a scenario.
 
 A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
 core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
