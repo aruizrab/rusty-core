@@ -343,11 +343,15 @@ fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
         found.add(|| wrong);
     }
     // With interference, nobody can say what should happen.
-    if end.has_interference() {
-        Check::new(Found::default(), found)
+    let (problems, mut notes) = if end.has_interference() {
+        (Found::default(), found)
     } else {
-        Check::new(found, Found::default())
+        (found, Found::default())
+    };
+    for away in end.out_of_reach() {
+        notes.add(|| away);
     }
+    Check::new(problems, notes)
 }
 
 /// What a check found: the first of them, and how many there are.

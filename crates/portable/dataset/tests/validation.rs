@@ -541,3 +541,42 @@ fn an_optional_step_may_have_nobody_to_do_it() {
     let (dataset, _) = record(&steps(", optional: true"), None);
     assert_eq!(dataset.problems, Vec::<String>::new());
 }
+
+/// What a phone missed because its UPF does not reach its gNB is the scenario's doing.
+#[test]
+fn phones_out_of_reach_of_their_upf_are_only_a_note() {
+    let yaml = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+  upfs: {central: {}, edge: {gnbs: [west]}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 800, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    points: [{x: 0, y: 0}, {x: 800, y: 0}]
+    mobility: {model: path, speed: 50km/h}
+    open_session_after: 1s
+    traffic: {push: {every: 15s, downlink: {packets: 1, octets: 300}}}
+timeline: {go: {at: 1s, who: g, do: register}}
+capture: {interfaces: []}
+stop: {at: 2min}
+"#;
+
+    let (_, report) = record(yaml, None);
+
+    assert_eq!(report["valid"], true, "{report}");
+    let notes = report["checks"]["outcome"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{report}");
+    let note = notes[0].as_str().unwrap();
+    let start = "g-1 was at a gNB that its UPF does not reach, and missed ";
+    assert!(note.starts_with(start), "{note}");
+}

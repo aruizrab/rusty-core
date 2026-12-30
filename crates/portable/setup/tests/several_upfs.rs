@@ -464,3 +464,94 @@ fn a_session_without_a_upf_for_its_slice_is_refused() {
     assert!(of(Err(NoUpf::OutOfReach)) >= 5);
     assert_eq!(run.open.len(), 10);
 }
+
+/// Phones that go from the west to the east. The UPF of their data sessions, which open in the west, is
+/// only there.
+const LEAVING: &str = r#"
+format: 2
+seed: 1
+network:
+  plmn: 999-70
+  slices: ["1"]
+  upfs: {central: {}, edge: {gnbs: [west]}}
+radio: {environment: urban_macro}
+gnbs:
+  west: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}, inactivity_timer: 5s}
+  east: {id: 000002/24, tracking_area: "000001", position: {x: 800, y: 0}, inactivity_timer: 5s}
+phones: {}
+groups:
+  g:
+    count: 10
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    points: [{x: 0, y: 0}, {x: 800, y: 0}]
+    mobility: {model: path, speed: 50km/h}
+    open_session_after: 1s
+    traffic: {app: {every: {each_time: {average: 15s}}, downlink: {packets: 1, octets: 300}}}
+timeline: {go: {at: 1s, who: g, do: register, over: 5s}}
+capture: {interfaces: []}
+stop: {at: 2min}
+"#;
+
+/// What the last line says, what is wrong, and what is said about phones out of reach.
+fn verdict(yaml: &str) -> (String, Vec<String>, Vec<String>) {
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut ());
+    let (totals, failed) = simulation.outcome();
+    (totals.to_string(), failed, simulation.out_of_reach())
+}
+
+/// The number before these words.
+fn number(line: &str, words: &str) -> u64 {
+    let before = line.split(words).next().filter(|before| before != &line);
+    let before = before.unwrap_or_else(|| panic!("no {words:?} in {line}"));
+    let number = before.trim_end().rsplit(' ').next();
+    number.and_then(|it| it.parse().ok()).expect("a number")
+}
+
+const AWAY: &str = "phones were at gNBs that their UPF does not reach";
+
+/// It does not matter who sends the packets that cannot get there.
+#[test]
+fn a_phone_that_leaves_its_upf_does_not_make_a_run_fail() {
+    let (down, failed, notes) = verdict(LEAVING);
+    assert_eq!(failed, [""; 0]);
+    assert_eq!(number(&down, AWAY), 10);
+    let missed = number(&down, "packets there");
+    assert!(missed > 0, "{down}");
+    assert_eq!(notes.len(), 10);
+    let start = "g-1 was at a gNB that its UPF does not reach, and missed ";
+    assert!(notes[0].starts_with(start), "{notes:?}");
+    let each = notes.iter().map(|note| number(note, "packets of its"));
+    assert_eq!(each.sum::<u64>(), missed);
+
+    let (up, failed, notes) = verdict(&LEAVING.replace("downlink", "uplink"));
+    assert_eq!(failed, [""; 0]);
+    assert!(number(&up, AWAY) > 0);
+    assert!(number(&up, "bursts not sent") > 0);
+    assert!(!up.contains("packets there"), "{up}");
+    assert_eq!(notes[0], "g-1 was at a gNB that its UPF does not reach");
+}
+
+/// Packets for which there was no room count once, and all others are there too.
+#[test]
+fn what_a_phone_misses_out_of_reach_is_counted_once() {
+    let (few, ..) = verdict(LEAVING);
+    let bursts = number(&few, "received") + number(&few, "packets there");
+    let (many, failed, _) = verdict(&LEAVING.replace("packets: 1,", "packets: 150,"));
+    assert_eq!(failed, [""; 0]);
+    let without_room = number(&many, "packets dropped because");
+    assert!(without_room > 0);
+    let all = number(&many, "received") + without_room + number(&many, "packets there");
+    assert_eq!(all, bursts * 150, "{many}");
+}
+
+#[test]
+fn nobody_is_out_of_reach_if_the_upf_reaches_both_gnbs() {
+    let (line, failed, notes) = verdict(&LEAVING.replace("gnbs: [west]}", "gnbs: [west, east]}"));
+    assert_eq!(failed, [""; 0]);
+    assert!(!line.contains(AWAY), "{line}");
+    assert_eq!(notes, [""; 0]);
+}

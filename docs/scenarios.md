@@ -357,7 +357,9 @@ A server has no keys, so write `{}`. A network has at most 256 UPFs and 253 serv
   and keeps its data session, however bad the signal is. If only some of its data sessions have a UPF that reaches the
   gNB, the phone goes there, and the others carry nothing until it is back. The same happens to all of them if it has no
   connection when it gets there
-  ([#737](https://github.com/aruizrab/rusty-core/issues/737)).
+  ([#737](https://github.com/aruizrab/rusty-core/issues/737)). `validate` gives a hint if phones with a data session can
+  move to a gNB that their UPF does not reach. What they miss there is no failure of the run, whoever sends it: the last
+  line says how many phones were at such a gNB, and [`validation.json`](datasets.md#validation) names them.
 - **Each UPF has a fixed number of addresses for phones**, also if nobody uses it. Count the slices of
   each UPF that reaches a server, and add them up. If that is at most 16, it is 524,286 for each slice of a UPF, and half
   as many each time that this sum doubles. With 256 UPFs, it is 32,766 with one slice and 2,046 with 16. More data
