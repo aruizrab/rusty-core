@@ -6,7 +6,7 @@ export interface Part {
   does: string;
 }
 
-/** Full names and tasks as in TS 23.501 §6.2.1 to §6.2.4, §6.2.7, §6.2.8 and §6.2.14, by what the function is usually called. */
+/** Full names and tasks as in TS 23.501 §6.2.1 to §6.2.4, §6.2.7, §6.2.8, §6.2.14 and §6.2.15, by what the function is usually called. */
 const FUNCTIONS: Record<string, Part> = {
   amf: {
     name: "Access and Mobility Management Function",
@@ -22,6 +22,10 @@ const FUNCTIONS: Record<string, Part> = {
     does: "Chooses which slices of the network serve a phone.",
   },
   pcf: { name: "Policy Control Function", does: "Decides the rules for phones and their traffic, such as priorities." },
+  eir: {
+    name: "5G-Equipment Identity Register",
+    does: "Knows the devices that may not use the network, such as stolen ones.",
+  },
   smf: {
     name: "Session Management Function",
     does: "Opens, changes and closes data sessions, gives phones their IP addresses, and tells the UPF what to do.",
