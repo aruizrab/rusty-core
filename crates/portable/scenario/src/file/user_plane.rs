@@ -8,7 +8,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::{File, Problems, SliceText, check_repeated_slices, no_gnb, present, without_default};
+use super::{
+    File, Problems, SliceText, check_repeated_slices, gnb_groups, present, without_default,
+};
 use crate::{
     Name, Upf,
     faults::{DATA_NETWORK, UPF},
@@ -178,6 +180,11 @@ impl Reach {
 }
 
 impl UpfFile {
+    /// The gNBs that it lists, if it does.
+    pub(super) fn gnbs_mut(&mut self) -> Option<&mut Vec<Spanned<Name>>> {
+        self.gnbs.as_mut().map(|gnbs| &mut gnbs.value)
+    }
+
     fn serves(&self, slice: Snssai) -> bool {
         let slices = self.slices.as_ref();
         slices.is_none_or(|slices| slices.value.iter().any(|other| other.value == slice))
@@ -207,17 +214,21 @@ impl File {
     }
 
     /// How many entries the lists of the UPFs have, also those that are not written.
-    pub(super) fn listed_by_upfs(&self) -> usize {
+    /// There are so many `gnbs`, and so many in each of their `groups`.
+    pub(super) fn listed_by_upfs(&self, gnbs: usize, groups: &BTreeMap<Name, u32>) -> usize {
         let of_upfs = self.upfs().into_iter().flat_map(BTreeMap::values);
         let of_upfs = of_upfs.map(|upf| {
             let length =
                 |names: Option<&Names>, all: usize| names.map_or(all, |names| names.value.len());
             let upf = &upf.value;
-            length(upf.gnbs.as_ref(), self.gnbs.len())
-                + length(upf.servers.as_ref(), self.network.servers.len() + 1)
-                + length(upf.upfs.as_ref(), 0)
+            let listed = upf.gnbs.as_ref();
+            let listed = listed.map(|names| names.value.iter().map(|name| &name.value));
+            listed
+                .map_or(gnbs, |names| gnb_groups::count(names, groups))
+                .saturating_add(length(upf.servers.as_ref(), self.network.servers.len() + 1))
+                .saturating_add(length(upf.upfs.as_ref(), 0))
         });
-        of_upfs.sum()
+        of_upfs.fold(0, usize::saturating_add)
     }
 
     /// What the UPFs reach, or `None` if there is only the usual one, which reaches everything, or
@@ -331,7 +342,7 @@ impl File {
         };
         for (at, gnb) in each(gnbs) {
             if !self.gnbs.contains_key(&gnb) {
-                problems.add(at, no_gnb(&gnb));
+                problems.add(at, self.no_gnb(&gnb));
             }
         }
         for (at, server) in each(servers) {

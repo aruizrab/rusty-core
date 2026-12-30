@@ -373,7 +373,9 @@ impl StepFile {
 impl File {
     /// How many this name stands for.
     pub(super) fn count_of(&self, name: &Name) -> u32 {
-        self.groups.get(name).map_or(1, |group| group.count.value)
+        let of_phones = self.groups.get(name).map(|group| group.count.value);
+        let of_gnbs = || self.gnb_groups.get(name).map(|group| group.count.value);
+        of_phones.or_else(of_gnbs).unwrap_or(1)
     }
 
     /// Whether all who do this step have registered before: those at a gNB, or those who did a
@@ -571,7 +573,7 @@ impl File {
 
     /// Whether this phone or node is among these, or everybody in this group.
     fn is_among(&self, name: &Name, known: &Known) -> bool {
-        let group = self.group_of(name);
+        let group = self.group_of(name).or_else(|| self.gnb_group_of(name));
         known.sorted.contains(name) || group.is_some_and(|group| known.sorted.contains(&group))
     }
 
@@ -675,13 +677,13 @@ impl File {
         }
         let groups = places.iter().map(|(_, name)| *name);
         let groups: BTreeSet<_> = groups
-            .filter(|name| self.groups.contains_key(*name))
+            .filter(|name| self.groups.contains_key(*name) || self.gnb_groups.contains_key(*name))
             .collect();
         for &(at, name) in &places {
             if let Some(message) = self.why_not(name, is_for, problems.has_known()) {
                 problems.add(at, message);
             }
-            let group = self.group_of(name);
+            let group = self.group_of(name).or_else(|| self.gnb_group_of(name));
             if group.is_some_and(|group| groups.contains(&group)) {
                 let message = format!("{name} is in one of these groups already");
                 problems.add(at, message);
@@ -693,16 +695,18 @@ impl File {
     /// Why nobody with this name can do a step of this kind.
     fn why_not(&self, name: &Name, is_for: For, is_in_run: bool) -> Option<String> {
         let is_group = self.groups.contains_key(name);
+        let are_gnbs = self.gnb_groups.contains_key(name);
         Some(match (is_for, self.kind_of(name)) {
             (For::Phones, _) if is_group => return None,
+            (For::Gnbs | For::Nodes, _) if are_gnbs => return None,
             (For::Phones, Some(Kind::Phone))
             | (For::Gnbs, Some(Kind::Gnb))
             | (For::Nodes, Some(Kind::Gnb | Kind::Upf | Kind::Other(_))) => return None,
             (For::Function(function), Some(Kind::Other(other))) if other == function => {
                 return None;
             }
-            (For::Phones, None) => format!("there is no phone or group named {name}"),
-            (For::Phones, Some(_)) => format!("{name} is no phone or group of phones"),
+            (For::Phones, None) if !are_gnbs => format!("there is no phone or group named {name}"),
+            (For::Phones, _) => format!("{name} is no phone or group of phones"),
             (For::Nodes, _) => format!("{name} is no gNB or core function, so it cannot restart"),
             (For::Gnbs, _) => no_gnb(name),
             (For::Function(function), _) if function != name.as_str() => {
@@ -829,7 +833,9 @@ impl File {
     }
 
     fn exists(&self, name: &Name) -> bool {
-        self.groups.contains_key(name) || self.kind_of(name).is_some()
+        self.groups.contains_key(name)
+            || self.gnb_groups.contains_key(name)
+            || self.kind_of(name).is_some()
     }
 
     /// Why a step can not ask who has begun the step `other`.

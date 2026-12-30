@@ -251,11 +251,6 @@ impl GroupFile {
         (area.is_some() || points.is_some()).then_some(Place { area, points })
     }
 
-    /// How many gNBs its phones can use, with those that are there twice by mistake.
-    pub(super) const fn listed_gnbs(&self) -> usize {
-        self.gnbs.value.len()
-    }
-
     /// Whether its phones may use this gNB.
     pub(super) fn uses(&self, name: &Name) -> bool {
         self.gnbs.value.iter().any(|gnb| gnb.value == *name)
@@ -370,7 +365,7 @@ impl File {
         }
         for gnb in &group.gnbs.value {
             if !self.gnbs.contains_key(&gnb.value) {
-                problems.add(gnb.referenced, super::no_gnb(&gnb.value));
+                problems.add(gnb.referenced, self.no_gnb(&gnb.value));
             }
         }
         let gnbs = group.gnbs.value.iter();

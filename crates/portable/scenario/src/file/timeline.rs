@@ -786,7 +786,7 @@ impl File {
         let at = server.map_or(step.action.referenced, |server| server.referenced);
         let server = server.map_or(DATA_NETWORK, |server| server.value.as_str());
         // Whoever is there when the step begins uses one of these.
-        let there = Gnbs::Any(step.chosen_gnbs());
+        let there = Gnbs::Any(self.with_gnbs_of_groups(&step.chosen_gnbs()));
         if let Some(message) = self.why_no_server(server, &there, None) {
             problems.add(at, message);
             return;
@@ -985,7 +985,11 @@ impl File {
         let mut found = Vec::new();
         for name in link.from.iter().chain(&link.to) {
             let Some(kind) = self.kind_of(&name.value) else {
-                let message = format!("there is no node named {}", name.value);
+                let message = if self.gnb_groups.contains_key(&name.value) {
+                    self.no_gnb(&name.value)
+                } else {
+                    format!("there is no node named {}", name.value)
+                };
                 problems.add(name.referenced, message);
                 continue;
             };
@@ -1036,6 +1040,7 @@ impl File {
     pub(super) fn has_node(&self, name: &Name) -> bool {
         let mut parts = self.functions().chain([DATA_NETWORK, TIMELINE, UPF]);
         self.gnbs.contains_key(name)
+            || self.gnb_groups.contains_key(name)
             || self.is_upf(name.as_str())
             || self.network.servers.contains_key(name)
             || parts.any(|part| part == name.as_str())

@@ -342,6 +342,11 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
     let mut names: BTreeMap<Name, Row> = others.collect();
     names.extend(phones.iter().map(|(name, row)| ((*name).clone(), *row)));
+    names.extend(scenario.gnb_groups.iter().map(|(name, group)| {
+        let first = gnb_node(group.first_id);
+        let count = group.count;
+        (name.clone(), Row { first, count })
+    }));
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),

@@ -588,6 +588,88 @@
       ],
       "type": "object"
     },
+    "GnbGroup": {
+      "additionalProperties": false,
+      "description": "gNBs that are alike. They are called like the group, followed by a hyphen and their number from\n1. Wherever `gnbs` lists names, that of a group stands for all of its gNBs.",
+      "properties": {
+        "cannot_protect": {
+          "description": "As for a single gNB.",
+          "items": {
+            "$ref": "#/$defs/RadioProtection"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "count": {
+          "description": "How many gNBs the group has. All groups together have at most 1000.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "first_id": {
+          "description": "gNB ID of the first one, such as \"000101/24\". Each other one is one higher than the one\nbefore.",
+          "pattern": "^[0-9A-Fa-f]{6,8}/(2[2-9]|3[0-2])$",
+          "type": "string"
+        },
+        "grid": {
+          "$ref": "#/$defs/Grid",
+          "description": "Where their antennas are. Needed with the section `radio`, and only possible then."
+        },
+        "height": {
+          "description": "As for a single gNB.",
+          "format": "uint8",
+          "maximum": 150,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "As for a single gNB."
+        },
+        "tracking_area": {
+          "description": "Tracking area code of all their cells: six hexadecimal digits.",
+          "pattern": "^[0-9A-Fa-f]{6}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "first_id",
+        "tracking_area"
+      ],
+      "type": "object"
+    },
+    "Grid": {
+      "additionalProperties": false,
+      "description": "Places in rows. The first row goes from the first gNB to the east, and each other one is north of\nthe one before.",
+      "properties": {
+        "columns": {
+          "description": "How many are in each row.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/Position",
+          "description": "Where the first gNB is."
+        },
+        "spacing": {
+          "description": "How far each one is from the next, to the east and to the north, in whole meters.",
+          "format": "uint32",
+          "maximum": 200000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "spacing",
+        "columns"
+      ],
+      "type": "object"
+    },
     "GroupFile": {
       "additionalProperties": false,
       "description": "Phones that belong together. They are called like the group, followed by a\nhyphen and their number from 1.",
@@ -1727,6 +1809,16 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "gnb_groups": {
+      "additionalProperties": false,
+      "description": "Groups of simulated base stations by name.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/GnbGroup"
+        }
+      },
+      "type": "object"
     },
     "gnbs": {
       "additionalProperties": false,
