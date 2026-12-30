@@ -220,6 +220,18 @@ async function visit() {
     await until("the last event is not chosen", () => /The timer Retry of amf runs out/.test(page.querySelector(".detail h2")?.innerText));
     const steps = page.querySelectorAll(".detail .step").length;
     if (steps > 50 || !page.querySelector(".detail").innerText.includes("And 4,970 other messages.")) failures.push(`the detail shows ${steps} steps`);
+    // What repeats also opens as the last line in sight, below eight others.
+    const ranOut = Array.from({ length: 20 }, (_, nth) => ({ ...at, id: nth, time_ns: nth >> 1, cause: nth ? nth - 1 : undefined,
+      kind: nth % 2 ? "timer_expired" : "timer_set", name: "Report" }));
+    const reports = Array.from({ length: 9 }, (_, nth) => ({ ...at, id: nth + 20, time_ns: 10, cause: nth + 19, kind: "note", name: `Go on ${nth}` }));
+    await choose("events.jsonl", [...ranOut, ...reports].map((event) => `${JSON.stringify(event)}\n`).join(""));
+    await until("the run with a timer that repeats did not open", () => page.body.innerText.includes("19 events"));
+    page.querySelector("[role=listbox]").dispatchEvent(new frame.contentWindow.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    const ninth = () => page.querySelectorAll(".detail ol .step")[8];
+    await until("the ninth cause is not a timer that repeats", () => /ran out 10 times/.test(ninth()?.innerText));
+    ninth().click();
+    await until("what repeats does not open as the last line", () =>
+      page.activeElement === ninth() && !/ times/.test(ninth().innerText) && /Report/.test(ninth().innerText));
     // Writing this in hexadecimal would take the page a long time.
     await choose("events.jsonl", `${JSON.stringify({ id: 0, time_ns: 0, node: "amf", kind: "sent", octets: "00".repeat(1_000_001) })}\n`);
     await until("the run with a long message did not open", () => page.querySelectorAll(".messages .line").length === 1);
