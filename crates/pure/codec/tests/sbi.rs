@@ -195,6 +195,7 @@ fn session_operations_are_saved_and_have_no_keys() {
             user_plane: Some(nsmf::UserPlaneState::Deactivated),
             handover: Some(nsmf::HandoverState::Preparing),
             release: None,
+            after: Some(ID),
         },
     };
     let release = Request {

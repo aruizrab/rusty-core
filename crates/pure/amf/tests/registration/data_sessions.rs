@@ -239,7 +239,8 @@ fn gnb_released(network: &mut Network, released: &[u8]) -> Log {
     })
 }
 
-fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
+/// The gNB answers this message of the SMF, by its number.
+fn from_gnb(context: SmContextRef, gnb: FromGnb, after: u64) -> UpdateSmContext {
     UpdateSmContext {
         context,
         nas: None,
@@ -247,6 +248,7 @@ fn from_gnb(context: SmContextRef, gnb: FromGnb) -> UpdateSmContext {
         user_plane: None,
         handover: None,
         release: None,
+        after: (after > 0).then_some(RequestId(after)),
     }
 }
 
@@ -318,7 +320,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
 
     offer(&mut network, 5);
     let log = gnb_set_up(&mut network, &[5], &[]);
-    let expected = from_gnb(FIRST, FromGnb::SetUp(Transfer(vec![5])));
+    let expected = from_gnb(FIRST, FromGnb::SetUp(Transfer(vec![5])), 1);
     assert_eq!(update(&log.smf).operation, expected);
     let log = answer_update(&mut network, update(&log.smf), Ok(Updated::default()));
     log.assert_silent();
@@ -332,6 +334,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
         user_plane: None,
         handover: None,
         release: None,
+        after: Some(RequestId(1)),
     };
     assert_eq!(update(&log.smf).operation, expected);
     let updated = Updated {
@@ -352,7 +355,7 @@ fn passes_messages_between_phone_gnb_and_smf() {
     assert_eq!((nas.payload, nas.cause), (container(0xD3), None));
 
     let log = gnb_released(&mut network, &[5]);
-    let expected = from_gnb(FIRST, FromGnb::Released(Transfer(vec![5])));
+    let expected = from_gnb(FIRST, FromGnb::Released(Transfer(vec![5])), 0);
     assert_eq!(update(&log.smf).operation, expected);
     assert_eq!(log.reported, []);
 }
@@ -487,7 +490,7 @@ fn a_failure_at_the_gnb_reaches_the_smf_and_the_phone() {
     open(&mut network, &mut phone, 5, FIRST);
     offer(&mut network, 5);
     let log = gnb_set_up(&mut network, &[], &[5]);
-    let expected = from_gnb(FIRST, FromGnb::NotSetUp(Transfer(vec![5])));
+    let expected = from_gnb(FIRST, FromGnb::NotSetUp(Transfer(vec![5])), 1);
     assert_eq!(update(&log.smf).operation, expected);
 
     let refusal = Updated {
@@ -517,8 +520,8 @@ fn several_sessions_do_not_disturb_each_other() {
         .map(|sent| update(std::slice::from_ref(sent)).operation.clone())
         .collect();
     let expected = [
-        from_gnb(SECOND, FromGnb::SetUp(Transfer(vec![6]))),
-        from_gnb(FIRST, FromGnb::NotSetUp(Transfer(vec![5]))),
+        from_gnb(SECOND, FromGnb::SetUp(Transfer(vec![6])), 2),
+        from_gnb(FIRST, FromGnb::NotSetUp(Transfer(vec![5])), 1),
     ];
     assert_eq!(updates, expected);
 
@@ -668,7 +671,7 @@ fn a_late_answer_of_the_gnb_is_not_taken_for_one_about_the_new_session() {
     let log = gnb_released(&mut network, &[5]);
     log.assert_silent();
     let log = gnb_set_up(&mut network, &[5], &[]);
-    let expected = from_gnb(SECOND, FromGnb::SetUp(Transfer(vec![5])));
+    let expected = from_gnb(SECOND, FromGnb::SetUp(Transfer(vec![5])), 2);
     assert_eq!(update(&log.smf).operation, expected);
 
     // Nothing else was asked.
@@ -875,6 +878,22 @@ fn modify(network: &mut Network, number: u8) {
     ));
 }
 
+/// The same without anything for the phone.
+fn transfer_to_gnb(network: &mut Network, number: u8) {
+    let operation = N1N2MessageTransfer {
+        supi: supi(),
+        session: session(number),
+        context: CURRENT,
+        slice: "1".parse().unwrap(),
+        nas: None,
+        gnb: Some(ToGnb::Modify(Transfer(vec![4]))),
+        skip_if_idle: false,
+        notify: None,
+        recovery_time: RecoveryTime::ZERO,
+    };
+    network.transfer(SMF, operation);
+}
+
 fn gnb_modified(network: &mut Network, modified: &[u8], failed: &[u8]) -> Log {
     network.n2(PduSessionResourceModifyResponse {
         amf_ue_id: network.id,
@@ -896,17 +915,50 @@ fn the_smf_learns_whether_the_gnb_changed_a_session() {
     let transfer = Transfer(vec![5]);
     modify(&mut network, 5);
     let log = gnb_modified(&mut network, &[5], &[]);
-    let expected = from_gnb(FIRST, FromGnb::Modified(transfer.clone()));
+    let expected = from_gnb(FIRST, FromGnb::Modified(transfer.clone()), 2);
     assert_eq!(update(&log.smf).operation, expected);
     modify(&mut network, 5);
     let log = gnb_modified(&mut network, &[], &[5]);
-    let expected = from_gnb(FIRST, FromGnb::NotModified(transfer));
+    let expected = from_gnb(FIRST, FromGnb::NotModified(transfer), 3);
     assert_eq!(update(&log.smf).operation, expected);
 
     // Nobody asked for this.
     let log = gnb_modified(&mut network, &[5], &[]);
     log.assert_silent();
     assert_eq!(log.reported, [Event::Ignored]);
+}
+
+/// The SMF gave one change up and began another. Without these numbers, it would take the answers to the
+/// first for answers to the second.
+#[test]
+fn the_smf_learns_which_change_was_answered() {
+    let (mut network, mut phone) = registered();
+    open(&mut network, &mut phone, 5, FIRST);
+    let after = |log: &Log| update(&log.smf).operation.after.map(|id| id.0);
+    assert_eq!(after(&say(&mut network, &mut phone, later(5, 0xD1))), None);
+    offer(&mut network, 5);
+    gnb_set_up(&mut network, &[5], &[]);
+    modify(&mut network, 5);
+    modify(&mut network, 5);
+    assert_eq!(after(&gnb_modified(&mut network, &[5], &[])), Some(2));
+    assert_eq!(after(&gnb_modified(&mut network, &[5], &[])), Some(3));
+    assert_eq!(
+        after(&say(&mut network, &mut phone, later(5, 0xD1))),
+        Some(3)
+    );
+    // The SMF repeats only what is for the phone.
+    sent_to_phone(&mut network, 0xC3);
+    assert_eq!(
+        after(&say(&mut network, &mut phone, later(5, 0xD1))),
+        Some(4)
+    );
+    // The next message has nothing for the phone.
+    transfer_to_gnb(&mut network, 5);
+    assert_eq!(
+        after(&say(&mut network, &mut phone, later(5, 0xD1))),
+        Some(4)
+    );
+    assert_eq!(after(&gnb_modified(&mut network, &[5], &[])), Some(5));
 }
 
 /// A change says nothing about whether the gNB has the session, also if it fails.
@@ -1190,6 +1242,7 @@ fn suspended(sent: &[Sent]) -> Vec<SmContextRef> {
                 user_plane: Some(UserPlaneState::Deactivated),
                 handover: None,
                 release: None,
+                after: None,
             };
             assert_eq!(request.operation, expected);
             expected.context
@@ -1284,6 +1337,7 @@ pub(crate) fn activations(sent: &[Sent]) -> Vec<Request<UpdateSmContext>> {
                 user_plane: Some(UserPlaneState::Activating),
                 handover: None,
                 release: None,
+                after: None,
             };
             assert_eq!(request.operation, expected);
             request.clone()
@@ -1397,7 +1451,7 @@ fn brings_back_the_user_planes_that_the_phone_wants() {
         // Later steps go on as for a new session.
         let log = gnb_set_up(&mut network, &[6], &[]);
         let set_up = FromGnb::SetUp(Transfer(vec![6]));
-        assert_eq!(update(&log.smf).operation, from_gnb(SECOND, set_up));
+        assert_eq!(update(&log.smf).operation, from_gnb(SECOND, set_up, 0));
         let expected = if fails {
             vec![SECOND]
         } else {
@@ -1608,7 +1662,10 @@ fn an_smf_learns_which_sessions_a_gnb_let_go() {
         .map(|sent| update(std::slice::from_ref(sent)).operation.clone())
         .collect();
     let said = |number| FromGnb::LetGo(Transfer(vec![number]));
-    assert_eq!(told, [from_gnb(FIRST, said(5)), from_gnb(SECOND, said(6))]);
+    assert_eq!(
+        told,
+        [from_gnb(FIRST, said(5), 0), from_gnb(SECOND, said(6), 0)]
+    );
     assert_eq!(log.reported, [Event::Ignored, Event::Ignored]);
     assert_eq!(log.n2, []);
     // Only once, also when the connection ends.
@@ -1634,7 +1691,7 @@ fn a_gnb_can_let_a_session_go_that_it_has_to_release() {
     let log = network.n2(let_go(&network, &[5]));
     assert_eq!((log.smf, log.reported), (vec![], vec![Event::Ignored]));
     let log = gnb_released(&mut network, &[5]);
-    let expected = from_gnb(FIRST, FromGnb::Released(Transfer(vec![5])));
+    let expected = from_gnb(FIRST, FromGnb::Released(Transfer(vec![5])), 3);
     assert_eq!(update(&log.smf).operation, expected);
     // Nothing of it is left.
     assert_eq!(network.n2(let_go(&network, &[5])).smf, []);
@@ -1684,7 +1741,7 @@ fn a_gnb_that_still_has_a_session_that_it_let_go_gets_it_anew() {
     ));
     let log = gnb_set_up(&mut network, &[], &[5]);
     let failed = FromGnb::NotSetUp(Transfer(vec![5]));
-    assert_eq!(update(&log.smf).operation, from_gnb(FIRST, failed));
+    assert_eq!(update(&log.smf).operation, from_gnb(FIRST, failed, 3));
 
     let log = set_up(&mut network);
     assert_eq!(log.n2, [own_release(&network, 5)]);
@@ -1696,7 +1753,7 @@ fn a_gnb_that_still_has_a_session_that_it_let_go_gets_it_anew() {
     let log = gnb_set_up(&mut network, &[5], &[]);
     assert_eq!(
         update(&log.smf).operation,
-        from_gnb(FIRST, FromGnb::SetUp(Transfer(vec![5])))
+        from_gnb(FIRST, FromGnb::SetUp(Transfer(vec![5])), 0)
     );
     // Both know that it is gone, so what was said before does not count any more.
     set_up(&mut network);

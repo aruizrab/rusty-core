@@ -57,6 +57,7 @@ impl Smf {
         let create = Asker {
             node: amf,
             request: request.id,
+            after: None,
         };
         let CreateSmContext {
             supi,

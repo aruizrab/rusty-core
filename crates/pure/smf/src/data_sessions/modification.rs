@@ -66,8 +66,9 @@ pub(super) struct Notice {
 /// A change that is under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Modification {
-    /// The latest request of the AMF when it began. Only a later one can say what became of it.
-    since: Option<RequestId>,
+    /// The first request to the AMF about it. What answers an earlier one says nothing about it, also
+    /// if the AMF got that one late and passed it on only now.
+    first: RequestId,
     /// What the session will be like.
     terms: Terms,
     /// Whether the phone still has to say that it is done.
@@ -271,7 +272,7 @@ impl Smf {
             return;
         }
         let modification = Modification {
-            since: self.data_sessions.requested.newest(session.amf),
+            first: self.data_sessions.next_request(),
             terms: policy.wanted,
             phone: true,
             gnb: true,
@@ -286,11 +287,10 @@ impl Smf {
         (session.stage == Stage::Active).then_some((session, policy))
     }
 
-    /// Whether this can be about the change that is under way. If it is late, it is about one that
-    /// ended.
+    /// Whether this is about the change that is under way, and not about one that ended.
     fn is_about_change(&self, id: SmContextRef, update: Asker) -> bool {
         let modification = self.modification(id);
-        modification.is_some_and(|it| it.since < Some(update.request))
+        modification.is_some_and(|it| update.after >= Some(it.first))
     }
 
     /// The change that is under way.

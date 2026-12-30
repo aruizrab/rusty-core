@@ -241,6 +241,21 @@ pub struct Pcf {
     next_request: u64,
 }
 
+/// Whether a request is from before another one. A sender can ask twice at the same time, and then its
+/// numbers tell. Those of different senders say nothing.
+fn is_older(
+    request: (Duration, RequestId),
+    from: NodeId,
+    known: (Duration, RequestId),
+    known_from: NodeId,
+) -> bool {
+    if from == known_from {
+        request < known
+    } else {
+        request.0 < known.0
+    }
+}
+
 /// What the PCF knows about a session (TS 29.512 §4.2.2.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Association {
@@ -250,8 +265,8 @@ struct Association {
     context: SmContextRef,
     slice: Snssai,
     subscribed: SessionRule,
-    /// When the SMF asked.
-    originated: Duration,
+    /// When the SMF asked, and the number of its request.
+    asked: (Duration, RequestId),
     /// The last notice about it, if that has no answer yet.
     notice: Option<u64>,
 }
@@ -285,7 +300,7 @@ impl Pcf {
     fn create(
         &mut self,
         from: NodeId,
-        request: &CreateSmPolicy,
+        request: &Request<CreateSmPolicy>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<SmPolicy, Error> {
         let &CreateSmPolicy {
@@ -297,7 +312,8 @@ impl Pcf {
             originated,
             recovery_time,
             ..
-        } = request;
+        } = &request.operation;
+        let asked = (originated, request.id);
         match self.peers.heard(from, recovery_time) {
             Life::Current => {}
             Life::New => self.forget_former_smf(from, ctx),
@@ -305,7 +321,7 @@ impl Pcf {
         }
         let sessions = self.associations.entry(supi).or_default();
         let known = sessions.get(&session);
-        if known.is_some_and(|known| known.originated > originated) {
+        if known.is_some_and(|known| is_older(asked, from, known.asked, known.smf)) {
             return Err(Error::LateOverlappingRequest);
         }
         // The same request again means the same session, so the answer is the same.
@@ -320,7 +336,7 @@ impl Pcf {
             context: notify,
             slice,
             subscribed,
-            originated,
+            asked,
             notice: None,
         };
         // A phone has only one session with this number, so an old one is gone.
@@ -483,7 +499,7 @@ impl Pcf {
     fn receive(&mut self, from: NodeId, message: npcf::Message, ctx: &mut Ctx<'_, Self>) {
         let answer = match message {
             npcf::Message::CreateSmPolicy(request) => {
-                let result = self.create(from, &request.operation, ctx);
+                let result = self.create(from, &request, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::Refused(error));
                 }
@@ -501,7 +517,7 @@ impl Pcf {
                 return self.notified(from, &response, ctx);
             }
             npcf::Message::CreateAmPolicy(request) => {
-                let result = self.create_for_phone(from, &request.operation, ctx);
+                let result = self.create_for_phone(from, &request, ctx);
                 if let Err(error) = result {
                     ctx.emit(|| Event::AmfRefused(error));
                 }

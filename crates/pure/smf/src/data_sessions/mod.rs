@@ -243,6 +243,8 @@ struct Offer {
 struct Asker {
     node: NodeId,
     request: RequestId,
+    /// The message of this SMF that it answers, or the latest that the phone got.
+    after: Option<RequestId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +288,11 @@ impl DataSessions {
     /// wrong session.
     pub(crate) fn start(&mut self, first_id: u64) {
         self.next_id = first_id;
+    }
+
+    /// What the next request of this SMF will have at least.
+    const fn next_request(&self) -> RequestId {
+        RequestId(self.next_id)
     }
 
     fn new_id(&mut self) -> u64 {

@@ -103,10 +103,10 @@ impl Amf {
                 self.sessions.insert(supi, session, route);
             }
             (None, Some(owner)) => {
-                self.update(owner, supi, session, Some(payload), None, ctx);
+                self.phone_said(id, owner, (supi, session), payload, ctx);
             }
             (Some(RequestType::Modification), Some(owner)) if is_allowed => {
-                self.update(owner, supi, session, Some(payload), None, ctx);
+                self.phone_said(id, owner, (supi, session), payload, ctx);
             }
             // The slice is not allowed, no SMF has the session (yet), or it is something
             // that is not implemented: a session that comes from another access or from 4G,
@@ -242,36 +242,59 @@ impl Amf {
             }
         }
         match (client, self.phones.supi(id)) {
-            (Some(Client::Smf(owner)), Some(supi)) => {
+            (Some((Client::Smf(owner), after)), Some(supi)) => {
                 if self.sessions.is_current(supi, session, owner) {
                     if task == Task::SetUp {
                         self.set_up_settled(id, session);
                     }
-                    self.update(owner, supi, session, None, Some(answer), ctx);
+                    self.gnb_said(owner, (supi, session), answer, after, ctx);
                 }
             }
             // The AMF had the session released on its own, or set up again since.
-            (Some(Client::Amf), _) => {}
+            (Some((Client::Amf, _)), _) => {}
             _ => ctx.emit(|| Event::Ignored),
         }
     }
 
-    fn update(
+    /// Passes a message of a phone on.
+    fn phone_said(
+        &mut self,
+        id: AmfUeNgapId,
+        owner: Owner,
+        (supi, session): (Supi, PduSessionId),
+        nas: NasContainer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        let radio = self.phones.radio(id);
+        let operation = UpdateSmContext {
+            context: owner.context,
+            nas: Some(nas),
+            gnb: None,
+            user_plane: None,
+            handover: None,
+            release: None,
+            after: radio.and_then(|radio| radio.last_for_phone(session, owner.smf)),
+        };
+        self.send_update(owner.smf, supi, session, operation, ctx);
+    }
+
+    /// Passes on what a gNB said, and which message of the SMF it answers.
+    fn gnb_said(
         &mut self,
         owner: Owner,
-        supi: Supi,
-        session: PduSessionId,
-        nas: Option<NasContainer>,
-        gnb: Option<FromGnb>,
+        (supi, session): (Supi, PduSessionId),
+        gnb: FromGnb,
+        after: Option<RequestId>,
         ctx: &mut Ctx<'_, Self>,
     ) -> RequestId {
         let operation = UpdateSmContext {
             context: owner.context,
-            nas,
-            gnb,
+            nas: None,
+            gnb: Some(gnb),
             user_plane: None,
             handover: None,
             release: None,
+            after,
         };
         self.send_update(owner.smf, supi, session, operation, ctx)
     }
@@ -286,7 +309,7 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) -> Option<RequestId> {
         let owner = self.sessions.route(supi, session)?.owner()?;
-        Some(self.update(owner, supi, session, None, Some(gnb), ctx))
+        Some(self.gnb_said(owner, (supi, session), gnb, None, ctx))
     }
 
     /// Has the SMFs take down the user plane of a phone whose connection ends (TS 23.502
@@ -334,6 +357,7 @@ impl Amf {
             user_plane: Some(to),
             handover: None,
             release: None,
+            after: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }
@@ -354,6 +378,7 @@ impl Amf {
             user_plane: None,
             handover: None,
             release: Some(cause),
+            after: None,
         };
         self.send_update(owner.smf, supi, session, operation, ctx);
     }
@@ -377,6 +402,7 @@ impl Amf {
             user_plane: None,
             handover: Some(state),
             release: None,
+            after: None,
         };
         Some(self.send_update(smf, supi, session, operation, ctx))
     }
@@ -493,7 +519,7 @@ impl Amf {
             Ok(transfer) => transfer,
             Err(error) => return ctx.emit(|| Event::NotSent(error)),
         };
-        radio.told(session, Task::Release, Client::Amf, ctx.now());
+        radio.told(session, Task::Release, (Client::Amf, None), ctx.now());
         let command = PduSessionResourceReleaseCommand {
             amf_ue_id: id,
             ran_ue_id: connection.ran_id,

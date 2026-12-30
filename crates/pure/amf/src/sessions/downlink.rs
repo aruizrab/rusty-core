@@ -428,6 +428,23 @@ impl Amf {
         delivery: &Delivery,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Transferred, namf::Error> {
+        let result = self.send_delivery(id, delivery, ctx);
+        if result.is_ok()
+            && delivery.nas.is_some()
+            && let Some(by) = delivery.asked_by
+            && let Some(radio) = self.phones.radio(id)
+        {
+            radio.told_phone(delivery.session, by);
+        }
+        result
+    }
+
+    fn send_delivery(
+        &mut self,
+        id: AmfUeNgapId,
+        delivery: &Delivery,
+        ctx: &mut Ctx<'_, Self>,
+    ) -> Result<Transferred, namf::Error> {
         let session = delivery.session;
         let connection = self.phones.connection(id);
         let connection = connection.ok_or(namf::Error::SystemFailure)?;
@@ -529,7 +546,8 @@ impl Amf {
             return Err(namf::Error::SystemFailure);
         }
         if let Some(radio) = self.phones.radio(id) {
-            radio.told(session, task, Client::Smf(*owner), ctx.now());
+            let asked_by = delivery.asked_by.map(|(_, id)| id);
+            radio.told(session, task, (Client::Smf(*owner), asked_by), ctx.now());
         }
         Ok(Transferred::Initiated)
     }

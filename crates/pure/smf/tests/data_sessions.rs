@@ -208,6 +208,8 @@ struct Core {
     network: Network,
     last: u64,
     amf_started: RecoveryTime,
+    /// What the AMF passed on last, which the phone and the gNB answer.
+    passed_on: Option<RequestId>,
 }
 
 impl Core {
@@ -224,13 +226,20 @@ impl Core {
             network,
             last: 0,
             amf_started: RecoveryTime::ZERO,
+            passed_on: None,
         }
     }
 
     /// Takes what the SMF sent to others than the UPF, after everything that is due now.
     fn sent(&mut self) -> Vec<(NodeId, Message)> {
         self.network.run(Duration::ZERO);
-        std::mem::take(&mut self.network.outbox)
+        let sent = std::mem::take(&mut self.network.outbox);
+        for (_, message) in &sent {
+            if let Message::Namf(namf::Message::N1N2MessageTransfer(transfer)) = message {
+                self.passed_on = Some(transfer.id);
+            }
+        }
+        sent
     }
 
     /// Takes the only thing that it sent.
@@ -366,6 +375,7 @@ impl Core {
             user_plane: None,
             handover: None,
             release: None,
+            after: None,
         };
         self.send_update(amf, operation);
     }
@@ -389,6 +399,7 @@ impl Core {
             user_plane: None,
             handover: None,
             release: Some(ReleaseCause::SliceNotAvailable),
+            after: None,
         };
         self.send_update(AMF, operation);
     }
@@ -401,6 +412,7 @@ impl Core {
             user_plane: Some(to),
             handover: None,
             release: None,
+            after: None,
         };
         self.send_update(AMF, operation);
     }
@@ -419,6 +431,7 @@ impl Core {
             user_plane: None,
             handover: Some(to),
             release: None,
+            after: None,
         };
         self.send_update(AMF, operation);
         self.updated().0
@@ -435,6 +448,11 @@ impl Core {
 
     fn send_update(&mut self, amf: NodeId, operation: UpdateSmContext) {
         let id = self.next();
+        let says_something = operation.nas.is_some() || operation.gnb.is_some();
+        let operation = UpdateSmContext {
+            after: self.passed_on.filter(|_| says_something),
+            ..operation
+        };
         let request = nsmf::Message::UpdateSmContext(Request { id, operation });
         self.network.arrive_at_smf(amf, request);
     }
@@ -3097,6 +3115,7 @@ fn a_session_without_a_tunnel_does_not_move() {
         user_plane: None,
         handover: Some(HandoverState::Cancelled),
         release: None,
+        after: None,
     };
     core.send_update(AMF, operation);
     let error = core.updated().0.unwrap_err().error;
@@ -3263,6 +3282,7 @@ impl Core {
             user_plane: None,
             handover: Some(to),
             release: None,
+            after: None,
         };
         self.send_update(AMF, operation);
     }

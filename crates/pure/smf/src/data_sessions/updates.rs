@@ -31,6 +31,7 @@ impl Smf {
         let update = Asker {
             node: amf,
             request: request.id,
+            after: request.operation.after,
         };
         let UpdateSmContext {
             context,
@@ -39,6 +40,7 @@ impl Smf {
             user_plane,
             handover,
             release,
+            after: _,
         } = request.operation;
         if !self.is_known_to(amf, context) {
             let error = nsmf::Error::ContextNotFound;
@@ -109,7 +111,7 @@ impl Smf {
     /// newest.
     ///
     /// The rest does not need this. What ends the session holds, whenever it arrives, and what
-    /// answers a change is compared with the beginning of that change.
+    /// answers a change names the message with which this SMF asked for it.
     fn is_overtaken(
         &mut self,
         id: SmContextRef,
