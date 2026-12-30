@@ -147,6 +147,18 @@ impl Smf {
         self.take_down(id, (Some(update), None), PlaneChange::Drop, ctx);
     }
 
+    /// The phone is at another gNB than the one that could not bring the session back.
+    pub(super) fn phone_moved(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+        let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
+            return;
+        };
+        // If the UPF has not said yet that it drops packets, that then ends at once.
+        session.in_vain = 0;
+        if session.drops && session.stage == Stage::Suspended {
+            self.stop_dropping(id, ctx);
+        }
+    }
+
     /// The next packet makes the AMF call the phone again.
     pub(super) fn stop_dropping(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
@@ -159,6 +171,6 @@ impl Smf {
 
 /// For how long the UPF drops packets, after so many times in a row.
 pub(super) fn dropping_time(in_vain: u8) -> Duration {
-    let factor = 1 << in_vain.saturating_sub(1).min(3);
+    let factor = (1 << in_vain.min(4)) / 2;
     FIRST_WAIT.saturating_mul(factor).min(LONGEST_WAIT)
 }

@@ -208,7 +208,8 @@ What a phone could not do is only a `note` if something that had happened by the
 - Its slice had [gone away](scenarios.md#slices-that-go-away), in any tracking area.
 
 A phone that wanted to use its data session at a gNB that its [UPF](scenarios.md#upfs-and-servers) does not reach
-is always a `note` too, with the packets that it missed there, unless the data session has ended since. That is why it has less traffic than others.
+is always a `note` too, with the packets that it missed because of that, unless the data session has ended since. That is why it has less
+traffic than others. If the core [does not know](scenarios.md#upfs-and-servers) at once that it is back, some of them are from the time after that.
 
 A burst of [traffic](scenarios.md#traffic) that a phone could not send is always a `note`. Nobody tells a phone to
 send one.

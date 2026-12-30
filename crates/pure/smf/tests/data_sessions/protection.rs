@@ -310,6 +310,7 @@ fn refuse_handover(
         gnb: Some(FromGnb::HandoverRefused(failure(cause))),
         user_plane: None,
         handover: Some(HandoverState::Prepared),
+        location: None,
         release: None,
         after: None,
     };

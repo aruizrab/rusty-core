@@ -55,7 +55,7 @@ use rusty_core_node::NodeId;
 use rusty_core_smf::{
     self as smf, AddressRange, Anchor, Command, DataNetwork, Event, Message, NotForwarded, Smf,
 };
-use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
+use rusty_core_types::{Dnn, GnbId, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
 /// The PCF decides what a session may do, and changes that.
@@ -444,6 +444,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: None,
+            location: None,
             release: None,
             after: None,
         };
@@ -468,6 +469,7 @@ impl Core {
             gnb: None,
             user_plane: None,
             handover: None,
+            location: None,
             release: Some(ReleaseCause::SliceNotAvailable),
             after: None,
         };
@@ -481,6 +483,7 @@ impl Core {
             gnb: None,
             user_plane: Some(to),
             handover: None,
+            location: None,
             release: None,
             after: None,
         };
@@ -500,6 +503,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };
@@ -3117,6 +3121,54 @@ fn packets_are_lost_if_the_gnb_does_not_take_the_session() {
     }
 }
 
+/// The AMF says when the phone is at another gNB, which may do better.
+#[test]
+fn packets_can_come_again_as_soon_as_the_phone_is_elsewhere() {
+    let moved = |core: &mut Core, context| {
+        let operation = UpdateSmContext {
+            context,
+            nas: None,
+            gnb: None,
+            user_plane: None,
+            handover: None,
+            location: GnbId::new(2, 24).ok(),
+            release: None,
+            after: None,
+        };
+        core.send_update(AMF, operation);
+    };
+    let (mut core, context, _) = suspended();
+    for is_early in [false, false, true] {
+        core.activate(context);
+        core.updated().0.unwrap();
+        core.update_from(AMF, context, None, Some(gnb_failed()));
+        if !is_early {
+            core.network.settle();
+            assert_drops(&core);
+        }
+        moved(&mut core, context);
+        core.network.settle();
+        assert_suspended(&core);
+        core.sent();
+    }
+    data_arrives(&mut core);
+    core.transfer();
+    // The next wait is a first one again.
+    core.gnb_says(context, gnb_failed()).0.unwrap();
+    core.network.run(SECONDS * 9);
+    assert_drops(&core);
+    core.network.run(SECONDS);
+    core.network.settle();
+    assert_suspended(&core);
+    // It changes nothing for a session that is in use.
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.gnb_says(context, gnb_is_ready()).0.unwrap();
+    moved(&mut core, context);
+    assert_eq!(core.updated(), (DONE, vec![]));
+    assert_eq!(core.rules().fars[&FarId(2)].action, ApplyAction::FORW);
+}
+
 /// The phone was going to another gNB, which can take the session at once.
 #[test]
 fn packets_can_come_again_at_once_if_the_phone_was_on_its_way() {
@@ -3348,6 +3400,7 @@ fn a_session_without_a_tunnel_does_not_move() {
         gnb: None,
         user_plane: None,
         handover: Some(HandoverState::Cancelled),
+        location: None,
         release: None,
         after: None,
     };
@@ -3516,6 +3569,7 @@ impl Core {
             gnb,
             user_plane: None,
             handover: Some(to),
+            location: None,
             release: None,
             after: None,
         };

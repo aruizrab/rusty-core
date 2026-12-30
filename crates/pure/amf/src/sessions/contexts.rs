@@ -28,6 +28,8 @@ pub(crate) struct Route {
     pub state: State,
     /// The latest message that the SMF sent for the session.
     pub last_transfer: Option<RequestId>,
+    /// The gNB that could not set the session up when the SMF or the phone last wanted that.
+    pub failed_at: Option<NodeId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +151,30 @@ impl Sessions {
         }
         route.last_transfer = Some(id);
         Ok(owner)
+    }
+
+    /// Remembers how the gNB of the phone did with the setup of a session.
+    pub(crate) fn was_set_up(
+        &mut self,
+        supi: Supi,
+        session: PduSessionId,
+        failed_at: Option<NodeId>,
+    ) {
+        let of_phone = self.routes.get_mut(&supi);
+        if let Some(route) = of_phone.and_then(|of_phone| of_phone.get_mut(&session)) {
+            route.failed_at = failed_at;
+        }
+    }
+
+    /// The sessions that another gNB than this could not set up.
+    pub(crate) fn failed_elsewhere(&self, supi: Supi, gnb: NodeId) -> Vec<(PduSessionId, Owner)> {
+        let of_phone = self.routes.get(&supi).into_iter();
+        let failed = of_phone
+            .flat_map(SmallMap::iter)
+            .filter(|(_, route)| route.failed_at.is_some_and(|failed_at| failed_at != gnb));
+        failed
+            .filter_map(|(session, route)| Some((*session, route.owner()?)))
+            .collect()
     }
 
     /// Whether any phone has this session.

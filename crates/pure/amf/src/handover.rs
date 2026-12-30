@@ -557,6 +557,7 @@ impl Amf {
             *told = ToldLimit::new(handover.limit);
         }
         self.resume_deliveries(new_id, ctx);
+        self.report_new_place(new_id, supi, ctx);
     }
 
     /// The new gNB took a session that its SMF did not move, or that has ended since. It lets go of
