@@ -295,12 +295,10 @@ impl Inbound {
             return None;
         }
         let window = (config.receive_window as usize).saturating_sub(self.buffered);
-        // A little room would make the peer send tiny chunks (RFC 9260 §6.2).
-        let window = if window < config.max_payload() {
-            0
-        } else {
-            window
-        };
+        // A little room would make the peer send tiny chunks (RFC 9260 §6.2). Half of a small
+        // window is not little (RFC 1122 §4.2.3.3), and holds the longest message.
+        let little = config.max_payload().min(config.receive_window as usize / 2);
+        let window = if window < little { 0 } else { window };
         let room = usize::from(config.max_packet) - COMMON_HEADER_LEN - Sack::encoded_len(0);
         let max_runs = room / 4 - self.duplicates.len();
         Some(Sack {
