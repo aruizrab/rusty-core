@@ -14,7 +14,7 @@ oxirush-aper = { version = "=0.4.0", default-features = false }
 oxirush-nas = { version = "=0.8.0", default-features = false }
 oxirush-pfcp = { version = "=0.1.0", default-features = false }
 # Not used here. It writes the octets of `oxirush-pfcp`, which does not pin it.
-oxirush-utils = { version = "=0.3.0", default-features = false }
+oxirush-utils = { version = "=0.5.0", default-features = false }
 rusty-core-crypto = { path = "../crypto" }
 rusty-core-node = { workspace = true }
 rusty-core-types = { path = "../types" }
