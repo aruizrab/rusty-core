@@ -20,6 +20,8 @@ services:
   # These two have the network that the core and the radio use, so both are protected before they start.
   core-ipsec:
     <<: *ipsec
+    # It connects at its start, so the other one has to be there.
+    depends_on: {certificates: {condition: service_completed_successfully}, gnb-ipsec: {condition: service_healthy}}
     command: [start, 10.200.53.11]
     volumes:
       - keys:/keys:ro
