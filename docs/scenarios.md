@@ -46,11 +46,10 @@ seconds after the core did not answer. For that, `stop` has to leave enough time
 is refused before its signaling is protected, such as one with a `wrong_key`, tries again after
 30 to 60 minutes, because anyone could have sent the refusal (TS 24.501 §5.3.20.2).
 
-A phone can only open a data session once it is registered (TS 24.501 §6.1.1). If it is told to
-before, for example because a fault delays its registration, it does so as soon as it is
-registered. That holds only while it is registering or going to try again by itself, and until it
-has to `register` anew or to leave. A `close_session` in the meantime ends the wait for the session
-that it names, and the phone does not open it.
+A phone can only open a data session once it is registered (TS 24.501 §6.1.1). If it is told to before, for example
+because a fault delays its registration, it does so as soon as it is registered. That holds only while it is registering
+or going to try again by itself, also in another tracking area, and until it has to `register` anew or to leave. A
+`close_session` in the meantime ends the wait for the session that it names, and the phone does not open it.
 
 A phone can leave by itself (`deregister`, `switch_off`) or be removed
 (`network_deregister`), which also ends its data sessions. After that it stays away until
@@ -668,10 +667,11 @@ timeline:
 - **It knows its temporary identity, but not its keys**, unless it had left the network before or `keeps_keys` is `true`:
   a phone stores its keys as valid only when it leaves (TS 24.501 §4.4.2.1). So the core authenticates it again. A phone
   that vanishes during its very first registration has neither.
-- **Only who was registered, or was registering, comes back with `for`.** If another step tells the phone meanwhile to
-  `register`, `vanish`, leave or misbehave, that one counts, and `for` does nothing for this phone any more.
-  Not so with `network_deregister`, which such a phone does not hear. A phone that is away cannot leave, so a step that
-  tells it to makes the dataset [invalid](datasets.md#is-the-dataset-valid). To spare those who vanished, use `except`, as the example file does.
+- **Only who was registered, was registering or was about to try again by itself comes back with `for`.** If another
+  step tells the phone meanwhile to `register`, `vanish`, leave or misbehave, that one counts, and `for` does nothing
+  for this phone any more. Not so with `network_deregister`, which such a phone does not hear. A phone that is away
+  cannot leave, so a step that tells it to makes the dataset [invalid](datasets.md#is-the-dataset-valid). To spare those
+  who vanished, use `except`, as the example file does.
 - **A phone that floods is not registered**, so it does not come back by `for`.
 - **It is not a fault**, because it is everyday life. `fault: true` makes it one.
 - A phone that is due back only after the end of the run stays away.
@@ -833,6 +833,12 @@ A phone without a connection connects every hour to say that it is still there. 
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and
 ends its data sessions. In the section `network`, `periodic_update` sets another time. Phones can only be told 1 to 31
 times `2s`, `30s`, `1min`, `10min`, `1h`, `10h` or `320h` (TS 24.008 §10.5.7.4a).
+
+If a fault loses the message that ends a connection, the phone goes on as if it had one. It notices when it has
+something to send. After the core has let it go, refused what it asked for or told it to register again, it ends the
+connection itself after 10 seconds, or after 5 if it was switched off. It does not do that if it only has to register
+again and has a data session that can carry packets (TS 24.501 §5.3.1.3 e). A phone that says nothing until then does
+not report that it is still there, and the core gives it up.
 
 A phone that hears nothing, for example because of a fault, does not learn that the core gave it up. At the end of
 a run, `sim` does not count it as registered, and does not count its data sessions.
@@ -1219,7 +1225,8 @@ A few things to know:
 - A restarted function has the configuration and subscribers that it started with.
   The NSSF also remembers which slices are away. The PCF also remembers the changes and limits, the registered phones and
   which data sessions are open. Messages that were on their way still reach it, except on an association that is lost. A
-  phone only learns that its gNB restarted when it uses its connection the next time.
+  phone only learns that its gNB restarted when it uses its connection the next time. A gNB goes on counting its phones
+  and tunnels where it stopped, so that nothing from before fits one that came after.
 - The other functions notice a restart when they next hear from the restarted function, and then
   drop everything of its former life. Until then, they still count on it:
   - After a restart of the SMF, that is the next time the SMF answers the AMF about any session or has something for a phone, and the
