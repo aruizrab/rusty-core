@@ -25,8 +25,8 @@ use crate::{
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// At this expiry the gNB forgets the phone, instead of asking again. Our choice.
 const LAST_EXPIRY: u8 = 5;
-/// After how long without a signal the gNB takes a phone for gone. TS 38.331 leaves that to the
-/// gNB. Our choice.
+/// After how long without a signal the gNB takes a phone for gone. Our choice, because
+/// TS 38.331 §5.3.10.3 only says how the phone detects that its radio link failed.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Gnb {

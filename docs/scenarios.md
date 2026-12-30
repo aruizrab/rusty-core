@@ -639,8 +639,9 @@ timeline:
 - **The network finds out by itself.** The gNB lets a phone go that it has not heard for five seconds, and reports
   `PhoneReleased` with the reason `PhoneSilent`. The core waits longer: it gives the phone up when it has been
   [silent for too long](#quiet-phones), which takes over two hours with the usual `periodic_update`. If the phone had no
-  connection, nobody misses it before that. Five seconds is our choice, because 3GPP leaves it to the gNB. There is one gap: if the last message of the
-  phone was still on its way on a slow radio, and a fault then loses the answer to it, the gNB never notices.
+  connection, nobody misses it before that. Five seconds is our choice, because 3GPP only defines how the phone detects a
+  failed radio link (TS 38.331 §5.3.10.3), and not how the gNB does. There is one gap: if the last message of the phone
+  was still on its way on a slow radio, and a fault then loses the answer to it, the gNB never notices.
 - **A phone that comes back registers from the start**, at the gNB that it then hears best. If the network still counts it
   as registered, the AMF reports `StillRegistered` and ends what was left: the old connection and the data sessions (TS
   24.501 §5.5.1.2.8 f). Sessions that a step had opened stay closed, and what phones do by themselves, such as

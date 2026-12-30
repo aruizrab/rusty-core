@@ -121,28 +121,36 @@ fn wait(simulation: &mut Simulation, millis: u64, found: &mut Seen) {
     simulation.sim.run_until(end, found);
 }
 
+fn prepare(yaml: &str) -> Simulation {
+    let scenario = Scenario::parse(yaml).expect("a valid scenario");
+    Simulation::new(&scenario).expect("a scenario that can run")
+}
+
 /// Runs a scenario while operators do what they want. Returns how many phones use two gNBs at the
 /// end, when all agree on it.
 fn run(yaml: &str, seed: u64, found: &mut Seen) -> usize {
-    let scenario = Scenario::parse(yaml).expect("a valid scenario");
-    let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
+    meddle(&mut prepare(yaml), seed, found)
+}
+
+/// As [`run`], with a simulation that can go on afterwards.
+fn meddle(simulation: &mut Simulation, seed: u64, found: &mut Seen) -> usize {
     let mut random = RandomStream::new(seed, NodeId::new(0, 0));
-    wait(&mut simulation, 5000, found);
+    wait(simulation, 5000, found);
     for _ in 0..600 {
-        act(&mut simulation, &mut random, found);
-        wait(&mut simulation, random.below(100), found);
+        act(simulation, &mut random, found);
+        wait(simulation, random.below(100), found);
     }
-    wait(&mut simulation, 60_000, found);
+    wait(simulation, 60_000, found);
     // Something can be under way at any moment, because the phones go on moving.
     for _ in 0..20 {
-        let [phones, firsts, seconds] = views(&simulation);
-        let is_settled = gnbs(&simulation).iter().all(|(_, gnb)| gnb.is_settled());
+        let [phones, firsts, seconds] = views(simulation);
+        let is_settled = gnbs(simulation).iter().all(|(_, gnb)| gnb.is_settled());
         if is_settled && phones == firsts && firsts == seconds {
             return phones.len();
         }
-        wait(&mut simulation, 70, found);
+        wait(simulation, 70, found);
     }
-    panic!("seed {seed}: {:?}", views(&simulation));
+    panic!("seed {seed}: {:?}", views(simulation));
 }
 
 #[test]
@@ -190,18 +198,27 @@ fn all_agree_after_a_restart_of_the_upf() {
     }
 }
 
-/// Neither gNB keeps anything of a phone that is gone, whether it is back or not.
+/// Neither gNB keeps anything of a phone that is gone, whether it is back or not. In the end nobody
+/// comes back.
 #[test]
 fn all_agree_after_phones_vanished() {
     let (start, end) = EXAMPLE.split_once("timeline:\n").expect("steps");
     let gone = "timeline:
   gone: {at: 6s, for: 3s, who: walkers, do: vanish, over: 4s, every: 8s, times: 2}
   gone-for-good: {at: 20s, who: bus, do: vanish, gap: 1s}
+  all-gone: {at: 2min, who: [walkers, sensors], do: vanish}
 ";
-    let yaml = format!("{start}{gone}{end}").replace("at: 30s", "at: 2min");
+    let yaml = format!("{start}{gone}{end}").replace("at: 30s", "at: 10min");
+    let yaml = yaml.replace("  slices:", "  periodic_update: 1min\n  slices:");
     let mut found = Seen::default();
     for seed in 1..=3 {
-        assert_ne!(run(&yaml, seed, &mut found), 0);
+        let mut simulation = prepare(&yaml);
+        assert_ne!(meddle(&mut simulation, seed, &mut found), 0);
+        // By then the AMF has given everybody up.
+        wait(&mut simulation, 480_000, &mut found);
+        for (id, gnb) in gnbs(&simulation) {
+            assert_eq!((gnb.known_phones(), gnb.known_guests()), (0, 0), "{id}");
+        }
     }
     assert!(found.0.contains("PhoneReleased"));
 }
