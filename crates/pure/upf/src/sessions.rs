@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Event, Rules, Upf,
     buffering::Buffer,
+    rates::Rates,
     rules::{Change, Changed, Order, Refusal, refuse_usage_reports},
 };
 
@@ -32,6 +33,8 @@ pub struct Session {
     traffic: Traffic,
     /// Only once packets had to wait, because most sessions never need it.
     pub(crate) buffer: Option<Box<Buffer>>,
+    /// Only if the UPF enforces rates.
+    pub(crate) rates: Option<Box<Rates>>,
     /// The gNBs that can send in the tunnels to other gNBs: those where the phone was when each
     /// tunnel was made.
     left_by_phone: Vec<(Teid, Ipv4Addr)>,
@@ -46,6 +49,8 @@ pub struct Traffic {
     pub downlink: Amount,
     /// Dropped, from either side.
     pub dropped: Amount,
+    /// The part of `dropped` that did not fit while the packets for the phone had to wait.
+    pub no_room: Amount,
 }
 
 impl Session {
@@ -196,6 +201,7 @@ impl Upf {
             order: changed.order,
             traffic: Traffic::default(),
             buffer: None,
+            rates: None,
             left_by_phone: Vec::new(),
         };
         self.store(id, session);
@@ -298,6 +304,9 @@ impl Upf {
             ended,
         } = change.finish()?;
         session.note_relays(&rules);
+        if let Some(rates) = &mut session.rates {
+            rates.keep(&rules);
+        }
         (session.rules, session.order) = (rules, order);
         session.remote = request.cp_seid.unwrap_or(session.remote);
         self.store(id, session);

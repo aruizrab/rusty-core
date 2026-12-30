@@ -31,8 +31,10 @@
 //! A [`Command`] makes the gNB ask another one over Xn to serve a phone too (TS 37.340 §10.2.2). The
 //! first gNB still carries all signaling, and the AMF does not notice the second one. That one gets
 //! some of the sessions, with a key of its own from the first (TS 33.501 §6.10.3), and either of
-//! them can change that, end it or bring in a third gNB. `docs/adr/0024-two-gnbs.md` says why it is
-//! built like this.
+//! them can change that, end it or bring in a third gNB. What the phone sends in those sessions goes
+//! through the second gNB, which has tunnels of its own. That gNB says when the phone is quiet there
+//! (TS 38.423 §8.3.11), so that the first one lets it go only if it is quiet at both.
+//! `docs/adr/0024-two-gnbs.md` says why it is built like this.
 //!
 //! # When N2 fails
 //!
@@ -54,17 +56,22 @@
 //! - It takes a Handover Command that comes after its handover was cancelled for the answer to the next
 //!   handover, if it already waits for one. Nothing in the command names its request, and N2 keeps
 //!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault can make one that late.
-//! - It knows how much the data sessions of a phone may use, but does not limit the rate of
-//!   packets, and treats all flows alike.
+//! - It only limits the rate of packets if [`Config::enforces_rates`] says so, and treats all flows alike.
+//!   It does not limit phones for which it is the second gNB, and the first one does not share the limit
+//!   with it (TS 37.340 §8.1, issue #1051).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a
 //!   full cell.
-//! - It learns at once that a phone is gone.
+//! - It learns at once that a phone is gone. If it does not, only `inactivity_timer` ends the
+//!   connection of a phone that has been quiet for long.
 //! - It says how it protects packets on the radio, but the simulated radio does nothing for that.
-//! - The packets of a phone with two gNBs still all go through the first one (issue #741), and
-//!   nothing in a scenario makes a phone use two (issue #743). A handover ends the use of a second
-//!   gNB, although TS 37.340 §10.7 could keep it.
+//! - Packets for a phone with two gNBs still all come through the first one (issue #742), and nothing
+//!   in a scenario makes a phone use two (issue #743). A handover ends the use of a second gNB,
+//!   although TS 37.340 §10.7 could keep it.
+//! - A second gNB without [`Config::inactivity_timer`] never says that a phone is quiet, so the
+//!   first one does not let it go. One with a shorter time than the first says it earlier, and then the
+//!   phone goes earlier too, because each gNB only tells whether its own time has passed.
 
 #![no_std]
 
@@ -81,6 +88,7 @@ mod modification;
 mod n2;
 mod paging;
 mod protection;
+mod rates;
 mod release;
 mod reset;
 mod second;
@@ -90,8 +98,8 @@ mod xn;
 mod xn_handover;
 
 pub use message::{
-    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason,
-    Timer, Uplink,
+    Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
+    ReleaseReason, Timer, Uplink, WhyNoHandover,
 };
 pub use sessions::DataSession;
 
@@ -164,6 +172,9 @@ pub struct Config {
     pub most_phones: Option<u32>,
     /// How it can protect the packets of phones on the radio.
     pub protects: Protected,
+    /// Whether it drops what is more than the data sessions of a phone may use together. A real one
+    /// always does (TS 23.501 §5.7.1.8).
+    pub enforces_rates: bool,
     /// The gNBs to which it can send phones.
     pub neighbors: BTreeMap<NodeId, Neighbor>,
 }
@@ -390,14 +401,19 @@ impl Gnb {
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
                 ctx.emit(|| Event::Unexpected { from: phone });
             }
-            Uplink::Connect { cause, s_tmsi, nas } => {
+            Uplink::Connect {
+                cause,
+                s_tmsi,
+                nas,
+                can_use_two,
+            } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
                 if !self.admits(cause, ctx) {
                     turn_away(phone, ctx);
                     return;
                 }
-                let ran_ue_id = self.connections.add(phone, &nas, ctx.now());
+                let ran_ue_id = self.connections.add(phone, &nas, can_use_two, ctx.now());
                 let message = InitialUeMessage {
                     ran_ue_id,
                     nas,
@@ -451,11 +467,10 @@ impl Gnb {
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
             Uplink::Silence => self.hears_nothing(phone, ctx),
             Uplink::Release => {
-                let was_guest =
-                    self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
-                if !self.lose(phone, ReleaseReason::PhoneLost, ctx) && !was_guest {
-                    ctx.emit(|| Event::Unexpected { from: phone });
-                }
+                // Often there is no connection any more, because the phone did not hear that the
+                // gNB ended it.
+                self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
+                self.lose(phone, ReleaseReason::PhoneLost, ctx);
             }
         }
     }

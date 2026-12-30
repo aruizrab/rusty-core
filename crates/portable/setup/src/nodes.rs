@@ -162,7 +162,7 @@ impl HideKeys for Message {
                 | Command::OpenSession { .. }
                 | Command::CloseSession(_)
                 | Command::Ping { .. }
-                | Command::StartTraffic { .. }
+                | Command::Move { .. }
                 | Command::Misbehave { .. },
             )
             | Self::AmfCommand(amf::Command::Deregister { supi: _, cause: _ })
@@ -201,6 +201,7 @@ impl HideKeys for Message {
                     gnb: _,
                     neighbor: _,
                 }
+                | gnb::Command::HandOver { .. }
                 | gnb::Command::AddSecond { .. }
                 | gnb::Command::MoveSessions { .. }
                 | gnb::Command::ReleaseSecond { .. }
@@ -253,6 +254,8 @@ pub enum Timer {
     Smf(smf::Timer),
     /// A timer of the UPF.
     Upf(upf::Timer),
+    /// A timer of a host in the data network.
+    DataNetwork(data_network::Timer),
     /// A timer of a gNB.
     Gnb(gnb::Timer),
     /// A timer of a phone.
@@ -357,7 +360,7 @@ impl Node for AnyNode {
                 }
             }
             Self::DataNetwork(network) => {
-                if let Some(input) = accept(input, to_data_network, |_| None, ctx) {
+                if let Some(input) = accept(input, to_data_network, data_network_timer, ctx) {
                     ctx.delegate(|ctx| network.handle(input, ctx));
                 }
             }
@@ -722,42 +725,84 @@ fn to_phone(message: Message) -> Option<ue::Message> {
 fn amf_timer(timer: Timer) -> Option<amf::Timer> {
     match timer {
         Timer::Amf(timer) => Some(timer),
-        Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::DataNetwork(_)
+        | Timer::Phone(_) => None,
     }
 }
 
 fn ausf_timer(timer: Timer) -> Option<ausf::Timer> {
     match timer {
         Timer::Ausf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::DataNetwork(_)
+        | Timer::Phone(_) => None,
     }
 }
 
 fn smf_timer(timer: Timer) -> Option<smf::Timer> {
     match timer {
         Timer::Smf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Upf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::DataNetwork(_)
+        | Timer::Phone(_) => None,
     }
 }
 
 fn upf_timer(timer: Timer) -> Option<upf::Timer> {
     match timer {
         Timer::Upf(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Gnb(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Gnb(_)
+        | Timer::DataNetwork(_)
+        | Timer::Phone(_) => None,
     }
 }
 
 fn gnb_timer(timer: Timer) -> Option<gnb::Timer> {
     match timer {
         Timer::Gnb(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Phone(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::DataNetwork(_)
+        | Timer::Phone(_) => None,
     }
 }
 
 fn phone_timer(timer: Timer) -> Option<ue::Timer> {
     match timer {
         Timer::Phone(timer) => Some(timer),
-        Timer::Amf(_) | Timer::Ausf(_) | Timer::Smf(_) | Timer::Upf(_) | Timer::Gnb(_) => None,
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::DataNetwork(_)
+        | Timer::Gnb(_) => None,
+    }
+}
+
+fn data_network_timer(timer: Timer) -> Option<data_network::Timer> {
+    match timer {
+        Timer::DataNetwork(timer) => Some(timer),
+        Timer::Amf(_)
+        | Timer::Ausf(_)
+        | Timer::Smf(_)
+        | Timer::Upf(_)
+        | Timer::Gnb(_)
+        | Timer::Phone(_) => None,
     }
 }
 
@@ -855,7 +900,17 @@ fn downlink_from_phone(downlink: ue::Downlink) -> Downlink {
 
 fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
     match uplink {
-        ue::Uplink::Connect { cause, s_tmsi, nas } => Uplink::Connect { cause, s_tmsi, nas },
+        ue::Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        },
         ue::Uplink::Nas(nas) => Uplink::Nas(nas),
         ue::Uplink::Data {
             session,
@@ -887,7 +942,17 @@ fn uplink_from_phone(uplink: ue::Uplink) -> Uplink {
 
 fn uplink_to_phone(uplink: Uplink) -> ue::Uplink {
     match uplink {
-        Uplink::Connect { cause, s_tmsi, nas } => ue::Uplink::Connect { cause, s_tmsi, nas },
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => ue::Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        },
         Uplink::Nas(nas) => ue::Uplink::Nas(nas),
         Uplink::Data {
             session,
@@ -1111,7 +1176,7 @@ impl From<upf::Timer> for Timer {
 
 impl From<data_network::Timer> for Timer {
     fn from(timer: data_network::Timer) -> Self {
-        match timer {}
+        Self::DataNetwork(timer)
     }
 }
 

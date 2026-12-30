@@ -330,6 +330,7 @@ pub const EXCHANGES: &[Exchange] = &[
         Kind::Gnb,
         Kind::Gnb,
         &[
+            "ActivityNotification",
             "Data",
             "EchoRequest",
             "EchoResponse",
@@ -588,10 +589,10 @@ pub const EXCHANGES: &[Exchange] = &[
             "CloseSession",
             "Deregister",
             "Misbehave",
+            "Move",
             "OpenSession",
             "Ping",
             "Register",
-            "StartTraffic",
             "SwitchOff",
             "Vanish",
         ],
@@ -622,6 +623,7 @@ pub const EXCHANGES: &[Exchange] = &[
         &[
             "AddNeighbor",
             "AddSecond",
+            "HandOver",
             "MoveSessions",
             "ReleaseSecond",
             "ReplaceSecond",
@@ -808,6 +810,7 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "Dropped",
             "PingAnswered",
+            "TrafficOrdered",
             "TrafficReceived",
             "TrafficSent",
             "Unexpected",
@@ -816,6 +819,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Gnb,
         names: &[
+            "AboveRate",
             "AmfLost",
             "ArrivalRefused",
             "CommandIgnored",
@@ -828,6 +832,7 @@ pub const REPORTS: &[Reports] = &[
             "GuestNotChanged",
             "GuestNotTaken",
             "HandoverFailed",
+            "HandoverNotStarted",
             "HandoverRequested",
             "PacketDropped",
             "PathSwitched",
@@ -880,6 +885,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
+            "AboveRate",
             "BurstNotSent",
             "BurstSent",
             "CameBack",
@@ -891,10 +897,12 @@ pub const REPORTS: &[Reports] = &[
             "LostSecondGnb",
             "Measured",
             "Misbehaves",
+            "Moves",
             "NetworkAuthenticated",
             "NoRoom",
             "NotArrived",
             "NotHeard",
+            "NotMoved",
             "NotSent",
             "NothingToLeave",
             "NothingToReplay",
@@ -921,7 +929,9 @@ pub const REPORTS: &[Reports] = &[
             "SessionOpened",
             "SlicesChanged",
             "SlicesRefused",
+            "TrafficOrdered",
             "TrafficReceived",
+            "TrafficRepeated",
             "Undecodable",
             "UndecodableSession",
             "Unexpected",

@@ -30,9 +30,9 @@ use rusty_core_codec::{
     rrc,
     session::{Ambr, BitRate},
     xnap::{
-        self, Cause, CauseProtocol, CauseRadioNetwork, HandoverCancel, HandoverPreparationFailure,
-        HandoverRequest, HandoverRequestAcknowledge, RefusedSession, UeContextRelease, UeXnapId,
-        XnSetupRequest,
+        self, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, HandoverCancel,
+        HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, RefusedSession,
+        UeContextRelease, UeXnapId, XnSetupRequest,
     },
 };
 use rusty_core_crypto::{TargetCell, key};
@@ -1189,4 +1189,18 @@ fn the_smf_hears_which_sessions_do_not_work_here() {
     assert_eq!(request.sessions.len(), 1);
     let failed = request.failed.as_ref().unwrap();
     assert_eq!(failed[0].session, session(6));
+}
+
+/// TS 38.423 §9.2.3.2 has a cause for operation and maintenance.
+#[test]
+fn an_operator_can_hand_a_phone_over() {
+    let mut bench = with_session();
+    let command = rusty_core_gnb::Command::HandOver {
+        phone: PHONE,
+        to: OTHER_GNB,
+        hears: true,
+    };
+    let done = bench.send(NodeId::new(0, 0), Message::Command(command));
+    let request = request(&done, OTHER_GNB);
+    assert_eq!(request.cause, Cause::Misc(CauseMisc::OmIntervention));
 }

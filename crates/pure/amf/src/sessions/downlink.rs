@@ -18,7 +18,7 @@ use rusty_core_codec::{
         },
     },
 };
-use rusty_core_node::{Ctx, NodeId};
+use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{PduSessionId, Supi};
 
 use super::{
@@ -436,7 +436,17 @@ impl Amf {
         delivery: &Delivery,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Transferred, namf::Error> {
+        if self.is_being_set_up(id, delivery, ctx.now()) {
+            return Ok(Transferred::Initiated);
+        }
         let result = self.send_delivery(id, delivery, ctx);
+        if result.is_ok()
+            && let Some(part) = &delivery.gnb
+            && let ToGnb::SetUp(transfer) = &part.command
+            && let Some(radio) = self.phones.radio(id)
+        {
+            radio.told_set_up(delivery.session, transfer.clone());
+        }
         if result.is_ok()
             && delivery.nas.is_some()
             && let Some(by) = delivery.asked_by
@@ -558,6 +568,25 @@ impl Amf {
             radio.told(session, task, (Client::Smf(*owner), asked_by), ctx.now());
         }
         Ok(Transferred::Initiated)
+    }
+
+    /// Whether the gNB is at just this already. When a phone comes back by itself while packets wait
+    /// for it, the SMF hears of both and asks for the same twice. If the gNB let go of the session
+    /// for that, it would lose what the phone sends at once.
+    fn is_being_set_up(&mut self, id: AmfUeNgapId, delivery: &Delivery, now: Time) -> bool {
+        let Some(GnbPart {
+            owner,
+            command: ToGnb::SetUp(transfer),
+            ..
+        }) = &delivery.gnb
+        else {
+            return false;
+        };
+        delivery.nas.is_none()
+            && self
+                .phones
+                .radio(id)
+                .is_some_and(|radio| radio.is_setting_up(delivery.session, (*owner, transfer), now))
     }
 
     /// Whether the gNB has to set a session up that it has already, or may have.

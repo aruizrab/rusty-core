@@ -19,6 +19,7 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, FailedRuleId, delivery::Datagram},
+    rate,
     sbi::{
         Response, namf, nausf,
         neir::{self, EquipmentStatus},
@@ -313,6 +314,7 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         gnb::Command::AddNeighbor { neighbor, .. } => {
             return format!("command to let phones go to gNB {} too", neighbor.id);
         }
+        gnb::Command::HandOver { .. } => "command to hand over a phone",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
         gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
@@ -560,10 +562,21 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
-        ue::Command::StartTraffic { session, to, .. } => {
-            format!("command to exchange traffic with {to} in data session {session}")
-        }
+        ue::Command::Move { .. } => "command to move".to_owned(),
         ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
+    }
+}
+
+const fn no_handover(why: gnb::WhyNoHandover) -> &'static str {
+    use gnb::WhyNoHandover;
+    match why {
+        WhyNoHandover::AlreadyThere => "the phone is there already",
+        WhyNoHandover::NoConnection => "the phone has no connection",
+        WhyNoHandover::NoSession => "the phone has no data session",
+        WhyNoHandover::NotHeard => "the phone never hears that gNB",
+        WhyNoHandover::NotNeighbor => "phones cannot go there from here",
+        WhyNoHandover::Busy => "another handover is under way",
+        WhyNoHandover::NotSent => "the AMF cannot be asked",
     }
 }
 
@@ -1225,6 +1238,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",
@@ -1240,11 +1254,14 @@ fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, Stri
         data_network::Event::TrafficReceived { from, amount } => {
             format!("got {} of traffic from {from}", size(*amount))
         }
+        data_network::Event::TrafficOrdered { by } => {
+            format!("sends {by} traffic from now on, as it asked")
+        }
         data_network::Event::TrafficSent { to, amount } => {
             format!("sent {} of traffic to {to}", size(*amount))
         }
         data_network::Event::Dropped => {
-            "dropped a packet that is neither a ping nor traffic for it".to_owned()
+            "dropped a packet that is neither a ping, traffic nor an order for it".to_owned()
         }
         data_network::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(names, *from))
@@ -1452,6 +1469,12 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
                 name(to)
             )
         }
+        gnb::Event::HandoverNotStarted { phone, to, why } => format!(
+            "does not hand {} over to {}: {}",
+            name(phone),
+            name(to),
+            no_handover(*why)
+        ),
         gnb::Event::HandoverFailed { phone, cause } => {
             let cause = cause.map_or_else(|| reason(None), why_not);
             format!("keeps {}: {cause}", name(phone))
@@ -1554,6 +1577,25 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PacketDropped(reason) => {
             format!("dropped a packet: {}", dropped_by_gnb(*reason))
         }
+        gnb::Event::AboveRate {
+            phone,
+            session,
+            way,
+            rate,
+            amount,
+        } => format!(
+            "dropped {} {} {} in data session {session}: {}",
+            size(*amount),
+            match way {
+                rate::Way::Uplink => "from",
+                rate::Way::Downlink => "for",
+            },
+            name(phone),
+            match rate {
+                gnb::Rate::Phone => "the phone may not use more",
+                gnb::Rate::Sessions => "all its data sessions together may not use more",
+            }
+        ),
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
@@ -1712,25 +1754,53 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::PingNotSent { session, reason } => {
             format!("could not send a ping in data session {session}: {reason}")
         }
-        ue::Event::BurstSent { session, amount } => {
-            let amount = size(*amount);
-            format!("sent {amount} of traffic in data session {session}")
+        ue::Event::BurstSent {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("sent {size} of {stream} in data session {session}")
         }
-        ue::Event::BurstNotSent { session, reason } => {
-            format!("could not send traffic in data session {session}: {reason}")
+        ue::Event::TrafficOrdered { session, stream } => {
+            format!("asked a host to send {stream} in data session {session}")
         }
-        ue::Event::TrafficReceived { session, amount } => {
-            format!("got {} of traffic in data session {session}", size(*amount))
+        ue::Event::TrafficReceived {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("got {size} of {stream} in data session {session}")
         }
+        ue::Event::TrafficRepeated {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("got {size} of {stream} again in data session {session}")
+        }
+        ue::Event::BurstNotSent {
+            session,
+            stream,
+            reason,
+        } => format!("could not send traffic of {stream} in data session {session}: {reason}"),
         ue::Event::UsesSecondGnb { gnb } => format!("uses {} too", name(names, *gnb)),
         ue::Event::LostSecondGnb => "lost its second gNB".to_owned(),
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
+        ue::Event::Moves { from, to } => format!("leaves {from} for {to}"),
+        ue::Event::NotMoved => "cannot move, because it has no place".to_owned(),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Vanished => "vanished without a word".to_owned(),
         ue::Event::CameBack => "is back after it vanished".to_owned(),
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
+        ue::Event::AboveRate { session, amount } => format!(
+            "did not send {}, because data session {session} may not send more",
+            size(*amount)
+        ),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }
@@ -1874,6 +1944,51 @@ timeline:
             "has a changed data session 1: up to 2 Mbit/s to the phone and 1 Mbit/s from it, \
              flow 2 with 5QI 1 and at least 64 kbit/s to it and 32 kbit/s from it"
         );
+    }
+
+    #[test]
+    fn tells_which_stream_traffic_belongs_to() {
+        let session = PduSessionId::new(2).unwrap();
+        let stream: std::sync::Arc<str> = "video".into();
+        let amount = Amount {
+            packets: 3,
+            octets: 4000,
+        };
+        for (event, text) in [
+            (
+                Event::BurstSent {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "sent 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficOrdered {
+                    session,
+                    stream: stream.clone(),
+                },
+                "asked a host to send video in data session 2",
+            ),
+            (
+                Event::TrafficReceived {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficRepeated {
+                    session,
+                    stream,
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video again in data session 2",
+            ),
+        ] {
+            assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
+        }
     }
 
     /// No scenario leads to some of these.

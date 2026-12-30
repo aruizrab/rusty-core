@@ -307,7 +307,7 @@ pub(crate) fn source_container() -> ngap::SourceContainer {
         cell: here.cell,
     };
     ngap::SourceContainer {
-        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: ngap::NasPdu(rrc::handover_preparation(false).to_vec()),
         sessions: vec![
             ngap::SessionToMove {
                 session: session(5),
@@ -1523,6 +1523,12 @@ fn xnap_end_of_second() -> Vec<xnap::Message> {
             second_id,
             cause: NO_RESOURCES,
             diagnostics: Some(diagnostics()),
+        }
+        .into(),
+        xnap::ActivityNotification {
+            first_id,
+            second_id,
+            activity: Some(xnap::Activity::Reactivated),
         }
         .into(),
     ]

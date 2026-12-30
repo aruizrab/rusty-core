@@ -12,6 +12,7 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 use std::time::Duration;
 
+use rusty_core_radio::Mobility;
 use rusty_core_types::{Dnn, GnbId, PduSessionId, Plmn, Snssai, Supi, Tac};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
@@ -32,12 +33,13 @@ mod start;
 mod timeline;
 mod traffic;
 mod user_plane;
+mod value;
 
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
-pub use file::{Added, Growth, OpenScenario};
+pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
@@ -46,13 +48,16 @@ pub use live::{
 pub use profile::{Mix, Portion, Profile};
 pub use protection::{Protection, RadioProtection, UserTraffic};
 pub use radio::{Movement, Radio, Site};
-pub use server::{ServerConfiguration, TlsFiles};
+pub use server::{RunLimitsConfiguration, ServerConfiguration, TlsFiles};
 pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };
-pub use traffic::{Device, GroupTraffic, Timing};
+pub use traffic::{
+    BurstSize, Device, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key,
+};
 pub use user_plane::{Upf, UpfChoice};
+pub use value::Value;
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -349,6 +354,8 @@ pub enum Action {
     NetworkCloseSession(PduSessionId),
     /// The phone sends one ping.
     Ping(Ping),
+    /// The phone moves like this from now on.
+    Move(Mobility),
     /// The phone does what no honest one does. Until it registers again, nobody can say in
     /// which state it is.
     Misbehave(Misbehavior),
@@ -472,6 +479,10 @@ pub struct Size {
     pub points: usize,
     /// Roughly how often a phone turns until the scenario ends, at most.
     pub turns: u64,
+    /// How many other gNBs all gNBs have to know together, at most, because phones can go there.
+    pub neighbors: u64,
+    /// The streams of traffic that all phones have together.
+    pub streams: u64,
 }
 
 /// A format of the event table. Each has the same rows.
@@ -516,6 +527,11 @@ pub struct Name(#[schemars(regex(pattern = r"^[a-z0-9-]{1,63}$"))] String);
 impl Name {
     /// The most characters that a name has.
     const MAX_LENGTH: usize = 63;
+
+    /// One of our own, which has to be valid.
+    pub(crate) fn known(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 
     /// The name as text.
     #[must_use]
