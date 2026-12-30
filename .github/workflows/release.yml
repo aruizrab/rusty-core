@@ -21,6 +21,7 @@ on:
       - .github/workflows/release.yml
       - scripts/build-release-image.sh
       - scripts/check-image.sh
+      - scripts/crate-licenses.sh
       - scripts/install-release-tools.sh
       - scripts/package-release.sh
       - scripts/use-containerd-images.sh
@@ -99,9 +100,7 @@ jobs:
         id: tools
         if: github.event_name == 'pull_request'
         with:
-          path: |
-            ~/.cargo/bin/cargo-about
-            ~/.cargo/bin/cargo-cyclonedx
+          path: ~/.cargo/bin/cargo-cyclonedx
           key: release-tools-${{ matrix.runner }}-${{ hashFiles('scripts/install-release-tools.sh', 'rust-toolchain.toml') }}
       - run: scripts/install-release-tools.sh
         if: steps.tools.outputs.cache-hit != 'true'

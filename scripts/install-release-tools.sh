@@ -4,5 +4,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo install cargo-about --version 0.9.3 --features cli --locked
 cargo install cargo-cyclonedx --version 0.5.10 --locked
