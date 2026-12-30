@@ -252,6 +252,7 @@ fn wrong_numbers_end_the_connections_that_they_name() {
         ] {
             let mut network = Network {
                 sim: network.sim.clone(),
+                smfs: network.smfs.clone(),
                 ..network
             };
             let log = network.n2(message);

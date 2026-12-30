@@ -61,30 +61,36 @@ pub struct Udm {
     /// The latest authentication of each phone in each network.
     auth_events: BTreeMap<Supi, SmallMap<ServingNetworkName, AuthEvent>>,
     /// The AMF that serves each phone.
-    serving_amfs: BTreeMap<Supi, ServingAmf>,
-    /// The SMF that serves each data session of a phone. A phone without any has no
+    serving_amfs: BTreeMap<Supi, Serving<Guami>>,
+    /// The SMF that serves each data session of a phone. A phone that never had any has no
     /// entry.
-    serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, ServingSmf>>,
-    /// What AMFs and AUSFs told it, because a late copy would undo what came after it. A copy of
-    /// a question does no harm: it changes nothing, or only skips a sequence number. What SMFs tell
-    /// it is not here yet (issue #690).
+    serving_smfs: BTreeMap<Supi, SmallMap<PduSessionId, Serving<ServingSmf>>>,
+    /// What AMFs, AUSFs and SMFs told it, because a late copy would undo what came after it. A copy
+    /// of a question does no harm: it changes nothing, or only skips a sequence number.
     answered: AnsweredRequests<Result<(), Error>>,
     /// When these AMFs and SMFs started.
     peers: Peers,
 }
 
-/// An AMF that serves a phone.
+/// Who serves something of a phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct ServingAmf {
-    guami: Guami,
-    /// Who said so, and with which request. An older one of the same AMF comes too late.
+struct Serving<T> {
+    /// `None` if nobody does any more. That has to be known too, because the request that said the
+    /// opposite before can still arrive.
+    by: Option<T>,
+    /// Who said so, and with which request. An older one of the same function comes too late.
     said_by: (NodeId, RequestId),
 }
 
-impl ServingAmf {
-    /// The numbers of different AMFs say nothing about their order.
-    fn is_newer_than(&self, (amf, request): (NodeId, RequestId)) -> bool {
-        self.said_by.0 == amf && self.said_by.1 > request
+impl<T> Serving<T> {
+    /// This request says that nobody does.
+    const fn nobody(said_by: (NodeId, RequestId)) -> Self {
+        Self { by: None, said_by }
+    }
+
+    /// The numbers of different functions say nothing about their order.
+    fn is_newer_than(&self, (sender, request): (NodeId, RequestId)) -> bool {
+        self.said_by.0 == sender && self.said_by.1 > request
     }
 }
 
@@ -192,13 +198,13 @@ impl Udm {
     /// The AMF that serves a phone, if any does.
     #[must_use]
     pub fn serving_amf(&self, supi: Supi) -> Option<Guami> {
-        Some(self.serving_amfs.get(&supi)?.guami)
+        self.serving_amfs.get(&supi)?.by
     }
 
     /// The SMF that serves a data session of a phone.
     #[must_use]
     pub fn serving_smf(&self, supi: Supi, session: PduSessionId) -> Option<&ServingSmf> {
-        self.serving_smfs.get(&supi)?.get(&session)
+        self.serving_smfs.get(&supi)?.get(&session)?.by.as_ref()
     }
 
     /// Does what a request says, unless it is a copy. Returns the result, also of the first one for
@@ -287,11 +293,11 @@ impl Udm {
         let said_by = (amf, request.id);
         let known = self.serving_amfs.get(&supi);
         if known.is_some_and(|known| known.is_newer_than(said_by)) {
-            // It serves the phone all the same.
+            // What it said later counts.
             return Ok(());
         }
-        self.serving_amfs
-            .insert(supi, ServingAmf { guami, said_by });
+        let by = Some(guami);
+        self.serving_amfs.insert(supi, Serving { by, said_by });
         ctx.emit(|| Event::AmfRegistered { supi, guami });
         Ok(())
     }
@@ -301,7 +307,7 @@ impl Udm {
     fn forget_former_amf(&mut self, amf: NodeId, guami: Guami, ctx: &mut Ctx<'_, Self>) {
         ctx.emit(|| Event::PeerRestarted(amf));
         self.serving_amfs.retain(|supi, known| {
-            let is_served = known.guami != guami;
+            let is_served = known.by != Some(guami);
             if !is_served {
                 ctx.emit(|| Event::AmfDeregistered(*supi));
             }
@@ -314,8 +320,8 @@ impl Udm {
         ctx.emit(|| Event::PeerRestarted(smf));
         self.serving_smfs.retain(|&supi, of_phone| {
             of_phone.retain(|&session, known| {
-                let is_served = known.smf != smf;
-                if !is_served {
+                let is_served = known.said_by.0 != smf;
+                if !is_served && known.by.is_some() {
                     ctx.emit(|| Event::SmfDeregistered { supi, session });
                 }
                 is_served
@@ -347,16 +353,25 @@ impl Udm {
             // The one that serves the phone now may be the same AMF, after its restart.
             Life::Former => return Err(Error::ContextNotFound),
         }
-        let known = self.serving_amfs.get(&supi).ok_or(Error::ContextNotFound)?;
+        let said_by = (amf, request.id);
+        let known = self.serving_amfs.entry(supi);
+        let known = known.or_insert(Serving::nobody(said_by));
+        let Some(by) = known.by else {
+            // The registration can still be on its way.
+            if !known.is_newer_than(said_by) {
+                *known = Serving::nobody(said_by);
+            }
+            return Err(Error::ContextNotFound);
+        };
         let set = |guami: Guami| (guami.plmn, guami.amf.region(), guami.amf.set());
-        if set(known.guami) != set(guami) {
+        if set(by) != set(guami) {
             return Err(Error::InvalidGuami);
         }
-        if known.is_newer_than((amf, request.id)) {
+        if known.is_newer_than(said_by) {
             // The phone has registered again since.
             return Err(Error::ContextNotFound);
         }
-        self.serving_amfs.remove(&supi);
+        *known = Serving::nobody(said_by);
         ctx.emit(|| Event::AmfDeregistered(supi));
         Ok(())
     }
@@ -365,7 +380,7 @@ impl Udm {
     fn register_smf(
         &mut self,
         smf: NodeId,
-        request: &RegisterSmf,
+        request: &Request<RegisterSmf>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
         let RegisterSmf {
@@ -375,7 +390,7 @@ impl Udm {
             ref dnn,
             plmn,
             recovery_time,
-        } = *request;
+        } = request.operation;
         let subscriber = self.subscribers.get(&supi).ok_or(Error::UserNotFound)?;
         if subscriber.sessions(slice, dnn).is_none() {
             return Err(Error::DnnNotAllowed);
@@ -391,8 +406,15 @@ impl Udm {
             dnn: dnn.clone(),
             plmn,
         };
+        let said_by = (smf, request.id);
         let of_phone = self.serving_smfs.entry(supi).or_default();
-        of_phone.insert(session, serving);
+        let known = of_phone.get(&session);
+        if known.is_some_and(|known| known.is_newer_than(said_by)) {
+            // What it said later counts.
+            return Ok(());
+        }
+        let by = Some(serving);
+        of_phone.insert(session, Serving { by, said_by });
         ctx.emit(|| Event::SmfRegistered { supi, session, smf });
         Ok(())
     }
@@ -402,14 +424,14 @@ impl Udm {
     fn deregister_smf(
         &mut self,
         smf: NodeId,
-        request: &DeregisterSmf,
+        request: &Request<DeregisterSmf>,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<(), Error> {
         let DeregisterSmf {
             supi,
             session,
             recovery_time,
-        } = *request;
+        } = request.operation;
         if !self.subscribers.contains_key(&supi) {
             return Err(Error::UserNotFound);
         }
@@ -418,13 +440,19 @@ impl Udm {
             Life::New => self.forget_former_smf(smf, ctx),
             Life::Former => return Err(Error::ContextNotFound),
         }
-        let of_phone = (self.serving_smfs.get_mut(&supi)).ok_or(Error::ContextNotFound)?;
-        if of_phone.get(&session).is_none_or(|known| known.smf != smf) {
+        let said_by = (smf, request.id);
+        let of_phone = self.serving_smfs.entry(supi).or_default();
+        let is_served = match of_phone.get(&session) {
+            Some(known) if known.is_newer_than(said_by) => return Err(Error::ContextNotFound),
+            Some(Serving { by: Some(by), .. }) if by.smf != smf => {
+                return Err(Error::ContextNotFound);
+            }
+            known => known.is_some_and(|known| known.by.is_some()),
+        };
+        // Also if there is nothing to end, because the registration can still be on its way.
+        of_phone.insert(session, Serving::nobody(said_by));
+        if !is_served {
             return Err(Error::ContextNotFound);
-        }
-        of_phone.remove(&session);
-        if of_phone.is_empty() {
-            self.serving_smfs.remove(&supi);
         }
         ctx.emit(|| Event::SmfDeregistered { supi, session });
         Ok(())
@@ -491,16 +519,20 @@ impl Node for Udm {
                 refused
             }
             Message::RegisterSmf(request) => {
-                let result = self.register_smf(from, &request.operation, ctx);
+                let (result, refused) = self.once(from, request.id, ctx.now(), |udm| {
+                    udm.register_smf(from, &request, ctx)
+                });
                 let response = request.respond(result);
                 ctx.send(from, Message::RegisterSmfResponse(response));
-                result.err()
+                refused
             }
             Message::DeregisterSmf(request) => {
-                let result = self.deregister_smf(from, &request.operation, ctx);
+                let (result, refused) = self.once(from, request.id, ctx.now(), |udm| {
+                    udm.deregister_smf(from, &request, ctx)
+                });
                 let response = request.respond(result);
                 ctx.send(from, Message::DeregisterSmfResponse(response));
-                result.err()
+                refused
             }
             Message::GetAccessData(request) => {
                 let result = self.access_data(&request.operation);

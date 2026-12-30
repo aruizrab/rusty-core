@@ -1,6 +1,6 @@
 //! The AMF, and a way to play the phone, the gNB, the AUSF and the UDM.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use rusty_core_amf::{
     Amf, Config, Event, Failure, Limits, Message as Sent, PERIODIC_UPDATE, SmfChoice,
@@ -17,9 +17,11 @@ use rusty_core_codec::{
         UeContextReleaseComplete, UplinkNasTransport, UserLocation,
     },
     sbi::{
-        self, Challenge,
+        self, Challenge, Request, RequestId, Response,
+        namf::{self, N1N2MessageTransfer},
         nausf::{self, AuthCtxId, Authentication, Confirmation, Method},
         neir, nnssf, npcf,
+        nsmf::{self, SmContextRef},
         nudm::{self, AccessData, SubscribedSlices},
     },
     session::Ambr,
@@ -30,7 +32,7 @@ use rusty_core_crypto::{
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
 use rusty_core_sim::Sim;
-use rusty_core_types::{GnbId, Snssai, Supi, Tac, Tai};
+use rusty_core_types::{GnbId, PduSessionId, Snssai, Supi, Tac, Tai};
 
 pub(crate) const AMF: NodeId = NodeId::new(1, 0);
 pub(crate) const GNB: NodeId = NodeId::new(2, 0);
@@ -44,6 +46,11 @@ pub(crate) const SMF: NodeId = NodeId::new(5, 0);
 pub(crate) const OTHER_SMF: NodeId = NodeId::new(5, 1);
 pub(crate) const NSSF: NodeId = NodeId::new(6, 0);
 pub(crate) const PCF: NodeId = NodeId::new(7, 0);
+
+/// Stands in a [`N1N2MessageTransfer`] for the context that the SMF named last for the session.
+pub(crate) const CURRENT: SmContextRef = SmContextRef(u64::MAX);
+/// Stands for the number of any [`N1N2MessageTransfer`] in the answer to it.
+pub(crate) const TRANSFER: RequestId = RequestId(7);
 
 /// The number that the gNB gives the first phone.
 pub(crate) const RAN_ID: RanUeNgapId = RanUeNgapId(5);
@@ -161,6 +168,8 @@ pub(crate) struct Log {
     /// To the SMF of slice 1.
     pub smf: Vec<Sent>,
     pub other_smf: Vec<Sent>,
+    /// The numbers of the messages of SMFs that have their answer.
+    pub transfers: Vec<RequestId>,
     pub nssf: Vec<nnssf::Message>,
     pub eir: Vec<neir::Message>,
     pub pcf: Vec<npcf::Message>,
@@ -188,7 +197,14 @@ impl Observer<Amf> for Log {
                         OTHER_SMF => &mut self.other_smf,
                         _ => panic!("{to:?} is no SMF"),
                     };
-                    log.push(message.clone());
+                    let mut message = message.clone();
+                    if let Sent::Namf(namf::Message::N1N2MessageTransferResponse(response)) =
+                        &mut message
+                    {
+                        self.transfers.push(response.id);
+                        response.id = TRANSFER;
+                    }
+                    log.push(message);
                 }
             },
             EventKind::Reported(report) => match report {
@@ -253,6 +269,17 @@ pub(crate) struct Network {
     pub connections: u64,
     /// The number of the last subscription to the slices.
     pub subscription: Option<sbi::RequestId>,
+    pub smfs: Smfs,
+}
+
+/// What the SMFs know.
+#[derive(Clone, Default)]
+pub(crate) struct Smfs {
+    /// The sessions that they were asked to open.
+    asked: BTreeMap<RequestId, PduSessionId>,
+    contexts: BTreeMap<PduSessionId, SmContextRef>,
+    /// How many messages they sent on their own.
+    transfers: u64,
 }
 
 /// The number that the gNB gives a phone. Both sides count up, so the numbers of the AMF
@@ -346,6 +373,7 @@ impl Network {
             id: 1.try_into().unwrap(),
             connections: 0,
             subscription: None,
+            smfs: Smfs::default(),
         };
         network.n2_from(GNB, setup(1, "999-70"));
         network.n2_from(OTHER_GNB, setup(2, "999-70"));
@@ -362,10 +390,36 @@ impl Network {
     }
 
     pub(crate) fn send(&mut self, from: NodeId, message: Sent) -> Log {
+        if let Sent::Nsmf(nsmf::Message::CreateSmContextResponse(Response { id, result })) =
+            &message
+            && let Some((session, created)) = self.smfs.asked.get(id).zip(result.as_ref().ok())
+        {
+            self.smfs.contexts.insert(*session, created.context);
+        }
         let mut log = Log::default();
         self.sim.send(from, AMF, message, &mut log);
         self.sim.run_until(self.sim.now(), &mut log);
+        for message in log.smf.iter().chain(&log.other_smf) {
+            if let Sent::Nsmf(nsmf::Message::CreateSmContext(request)) = message {
+                self.smfs
+                    .asked
+                    .insert(request.id, request.operation.session);
+            }
+        }
         log
+    }
+
+    /// An SMF has something on its own.
+    pub(crate) fn transfer(&mut self, smf: NodeId, mut operation: N1N2MessageTransfer) -> Log {
+        if operation.context == CURRENT
+            && let Some(known) = self.smfs.contexts.get(&operation.session)
+        {
+            operation.context = *known;
+        }
+        self.smfs.transfers += 1;
+        let id = RequestId(self.smfs.transfers);
+        let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
+        self.send(smf, Sent::Namf(message))
     }
 
     pub(crate) fn wait(&mut self, time: Duration) -> Log {

@@ -3,7 +3,8 @@
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::time::Duration;
 
-use rusty_core_node::Time;
+use rusty_core_codec::sbi::RequestId;
+use rusty_core_node::{NodeId, Time};
 use rusty_core_types::{PduSessionId, SmallMap};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,8 @@ pub(crate) enum Client {
 struct Pending {
     task: Task,
     client: Client,
+    /// The message of the SMF that asked for it. `None` if the AMF had asked the SMF.
+    asked_by: Option<RequestId>,
     since: Time,
 }
 
@@ -50,6 +53,8 @@ struct RadioSession {
     pending: VecDeque<Pending>,
     /// What sets the session up again once the gNB has confirmed that it let go of it.
     next: Option<Box<Delivery>>,
+    /// The latest message that an SMF sent the phone about it, over this connection.
+    for_phone: Option<(NodeId, RequestId)>,
 }
 
 impl RadioSession {
@@ -94,8 +99,27 @@ impl RadioSessions {
         }
     }
 
+    /// Records what an SMF sent the phone about a session that the gNB has.
+    pub(crate) fn told_phone(&mut self, session: PduSessionId, by: (NodeId, RequestId)) {
+        if let Some(radio) = self.sessions.get_mut(&session) {
+            radio.for_phone = Some(by);
+        }
+    }
+
+    /// The latest message that this SMF sent the phone about a session.
+    pub(crate) fn last_for_phone(&self, session: PduSessionId, smf: NodeId) -> Option<RequestId> {
+        let (from, id) = self.sessions.get(&session)?.for_phone?;
+        (from == smf).then_some(id)
+    }
+
     /// Records that the gNB was told to do something.
-    pub(crate) fn told(&mut self, session: PduSessionId, task: Task, client: Client, now: Time) {
+    pub(crate) fn told(
+        &mut self,
+        session: PduSessionId,
+        task: Task,
+        (client, asked_by): (Client, Option<RequestId>),
+        now: Time,
+    ) {
         let mut radio = self.sessions.remove(&session).unwrap_or_default();
         radio
             .pending
@@ -103,6 +127,7 @@ impl RadioSessions {
         radio.pending.push_back(Pending {
             task,
             client,
+            asked_by,
             since: now,
         });
         if task == Task::Release {
@@ -185,14 +210,14 @@ impl RadioSessions {
             .is_some_and(RadioSession::is_set_up)
     }
 
-    /// Records an answer of the gNB. Returns who wants to know it, or `None` if the gNB was
-    /// not told to do this.
+    /// Records an answer of the gNB. Returns who wants to know it, and which message of the SMF it
+    /// answers, or `None` if the gNB was not told to do this.
     pub(crate) fn answered(
         &mut self,
         session: PduSessionId,
         task: Task,
         succeeded: bool,
-    ) -> Option<Client> {
+    ) -> Option<(Client, Option<RequestId>)> {
         let radio = self.sessions.get_mut(&session)?;
         let position = radio.pending.iter().position(|told| told.task == task)?;
         // The gNB never answered what came before.
@@ -208,6 +233,6 @@ impl RadioSessions {
         if radio.pending.is_empty() && !radio.is_there && radio.next.is_none() {
             self.sessions.remove(&session);
         }
-        Some(told.client)
+        Some((told.client, told.asked_by))
     }
 }

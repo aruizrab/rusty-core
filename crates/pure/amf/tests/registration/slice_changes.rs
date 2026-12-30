@@ -17,8 +17,8 @@ use rusty_core_crypto::NasAlgorithm;
 
 use crate::{
     data_sessions::{
-        self, FIRST, SECOND, answer_creation, assert_sent_back, creation, given_up, gnb_set_up,
-        items, offer, releases, say, wish,
+        self, FIRST, SECOND, activated, answer_creation, answer_update, assert_sent_back, creation,
+        given_up, gnb_set_up, items, offer, releases, say, wish,
     },
     deregistration,
     handover::{answer_all, arrived, commanded, let_go, prepare, updates},
@@ -920,6 +920,106 @@ fn a_change_waits_for_the_end_of_a_handover() {
             told,
             Ok(nas::Message::ConfigurationUpdateCommand(_))
         ));
+    }
+}
+
+/// What the phone reads in the messages to its gNB, in this order.
+fn read(phone: &mut SecurityContext, log: &Log) -> Vec<nas::Message> {
+    let nas = log.n2.iter().filter_map(|message| match message {
+        ngap::Message::DownlinkNasTransport(transport) => Some(&transport.nas.0),
+        _ => None,
+    });
+    nas.map(|octets| phone.open(octets).unwrap()).collect()
+}
+
+/// The request ends the handover. The phone reads the answer first, also if that has to wait for
+/// an SMF.
+#[test]
+fn a_change_follows_the_answer_to_a_service_request_during_a_handover() {
+    for has_to_wait in [false, true] {
+        for is_commanded in [false, true] {
+            let (mut network, mut phone) = movable();
+            data_sessions::open(&mut network, &mut phone, 7, SmContextRef(3));
+            if is_commanded {
+                commanded(&mut network);
+            } else {
+                prepare(&mut network);
+            }
+            only(&mut network, &["1"]).assert_silent();
+            let request = nas::ServiceRequest {
+                kind: nas::ServiceType::Data,
+                uplink_data: has_to_wait.then(|| [data_sessions::session(7)].into()),
+                ..service::wish(&network, Some(&[5, 6, 7]))
+            };
+            let mut log = network.uplink(protected(&mut phone, request));
+            if has_to_wait {
+                assert_eq!(read(&mut phone, &log), []);
+                let asked = updates(&log.smf);
+                log = answer_update(&mut network, asked.last().unwrap(), Ok(activated(7)));
+            }
+            let told = read(&mut phone, &log);
+            let [
+                nas::Message::ServiceAccept(_),
+                nas::Message::ConfigurationUpdateCommand(command),
+            ] = &told[..]
+            else {
+                panic!("unexpected {told:?}");
+            };
+            assert_eq!(command.allowed_slices, Some(slices(&["1"])));
+            let log = confirm(&mut network, &mut phone);
+            assert_eq!(log.reported, [changed_to(&network, &["1"])]);
+            let log = network.wait(PHONE_TIMEOUT * 9);
+            assert_eq!(read(&mut phone, &log), []);
+        }
+    }
+}
+
+/// The answer has the slices already, so there is nothing more to say.
+#[test]
+fn a_change_comes_with_the_answer_to_an_update_during_a_handover() {
+    let (mut network, mut phone) = movable();
+    prepare(&mut network);
+    only(&mut network, &["1"]).assert_silent();
+    let request = RegistrationRequest {
+        requested_slices: Some(slices(&["1", "2"])),
+        ..changed(&network, None)
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    let told = read(&mut phone, &log);
+    let [nas::Message::RegistrationAccept(accept)] = &told[..] else {
+        panic!("unexpected {told:?}");
+    };
+    assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
+    network
+        .uplink(protected(&mut phone, RegistrationComplete))
+        .assert_silent();
+    network.wait(PHONE_TIMEOUT * 9).assert_silent();
+    assert_eq!(allowed(&network), slices(&["1"]));
+}
+
+/// New keys wait for the end of a handover too, and for the answer to what ended it.
+#[test]
+fn new_keys_follow_a_request_during_a_handover() {
+    for updates in [false, true] {
+        let (mut network, mut phone) = movable();
+        prepare(&mut network);
+        age(&mut network, &mut phone, (1 << 24) - 1000);
+        let log = network.uplink(protected(&mut phone, RegistrationComplete));
+        log.assert_silent();
+        let mut log = if updates {
+            let log = network.uplink(protected(&mut phone, changed(&network, None)));
+            let told = read(&mut phone, &log);
+            assert!(matches!(told[..], [nas::Message::RegistrationAccept(_)]));
+            network.uplink(protected(&mut phone, RegistrationComplete))
+        } else {
+            let wish = service::wish(&network, Some(&[5, 6]));
+            let log = network.uplink(protected(&mut phone, wish));
+            let told = read(&mut phone, &log);
+            assert!(matches!(told[..], [nas::Message::ServiceAccept(_)]));
+            log
+        };
+        log.n2.clear();
+        offer_new_keys(&mut network, &mut phone, &log);
     }
 }
 
