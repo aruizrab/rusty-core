@@ -770,7 +770,6 @@ impl Gnb {
         if has_moved && self.forwards.is_away(downlink) {
             // Something may still come from the gNB before, too, and goes first.
             self.end_soon(downlink, ctx);
-            self.forwards.settle(downlink, ctx.now());
             return;
         }
         self.forwards.replaced.retain(|_, it| it.by != downlink);
