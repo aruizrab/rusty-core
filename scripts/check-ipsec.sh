@@ -86,6 +86,11 @@ for end in "core-ipsec $core" "gnb-ipsec $radio"; do
 done
 ok
 
+# After a crash of its machine, that brings the link back. The log has the line only if the core's end did not wait for a
+# packet.
+connects_itself() { [[ $(compose logs --no-color core-ipsec) == *"initiating 'n2-n3'"* ]]; }
+wait_for "the core's end connects as soon as it runs" connects_itself
+
 phone=imsi-999700000000001
 wait_for "a phone registers, opens a session and pings" pings "$phone"
 step="it gets 1 MB by TCP"
