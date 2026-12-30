@@ -23,6 +23,7 @@ mod events;
 mod faults;
 mod file;
 mod groups;
+mod limits;
 mod live;
 mod presets;
 mod profile;
@@ -43,6 +44,10 @@ pub use events::{
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario, duration};
 pub use groups::{Group, Member, traffic_end};
+pub use limits::{
+    CellChange, CellLimits, LimitChange, Limited, LinkChange, LinkLimits, NetworkLimits, NewLimit,
+    Quantity,
+};
 pub use live::{
     Access, Block, Configuration, HomeNetworkKeySection, InvalidBlock, KeyFile, Limits,
     LiveCapture, N2, N6, SctpChoice, SubscriberSection,
@@ -79,6 +84,9 @@ pub struct Scenario {
     /// What the radio is like. If absent, every phone hears its gNB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<Radio>,
+    /// What cells and links can carry.
+    #[serde(skip_serializing_if = "NetworkLimits::is_default")]
+    pub limits: NetworkLimits,
     /// Simulated base stations by name.
     pub gnbs: BTreeMap<Name, Gnb>,
     /// Simulated phones that the file lists one by one, by name.
@@ -175,6 +183,10 @@ pub struct Gnb {
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<Site>,
+    /// What its cell carries, its links to the core, and what it sends to other gNBs. If absent, what
+    /// [`Scenario::limits`] says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Limited>,
     /// What it cannot do for the packets of phones.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub cannot_protect: BTreeSet<RadioProtection>,

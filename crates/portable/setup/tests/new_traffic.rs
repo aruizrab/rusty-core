@@ -92,9 +92,8 @@ fn run(steps: &str) -> Log {
     let yaml = format!("{NETWORK}{steps}");
     let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
     let mut simulation = Simulation::new(&scenario).unwrap();
-    let names = simulation.names.iter();
     let mut log = Log {
-        names: names.map(|(id, name)| (*id, name.to_string())).collect(),
+        names: simulation.names.clone(),
         ..Log::default()
     };
     let end = Time::ZERO.after(scenario.stop.at);
@@ -247,9 +246,8 @@ fn a_host_hears_of_an_end_after_the_core_was_away() {
     );
     let yaml = yaml.replace("count: 3", "count: 1");
     let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
-    let names = simulation.names.iter();
     let mut log = Log {
-        names: names.map(|(id, name)| (*id, name.to_string())).collect(),
+        names: simulation.names.clone(),
         ..Log::default()
     };
     // It would never get to the end.

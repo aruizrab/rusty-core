@@ -474,6 +474,12 @@ impl ProfileFile {
         self.traffic.is_some()
     }
 
+    /// Whether they move by themselves if they have a place.
+    pub(super) fn moves(&self) -> bool {
+        let mobility = self.mobility.as_ref();
+        mobility.is_some_and(|mobility| !mobility.value.is_still())
+    }
+
     /// Whether they do so as soon as they have the session of `open_session_after`.
     pub(super) fn sends_at_once(&self) -> bool {
         let mut used = self.used_sessions().into_iter();

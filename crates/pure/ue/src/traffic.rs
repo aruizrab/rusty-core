@@ -18,7 +18,7 @@ use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi, mix};
 use serde::{Deserialize, Serialize};
 
-use crate::arrivals::Arrivals;
+use crate::arrivals::{Arrival, Arrivals};
 use crate::unsent::What;
 use crate::{App, Ctx, Event, Phone, SendFailure, State, Timer, Traffic};
 
@@ -34,6 +34,8 @@ pub struct TrafficCounts {
     pub received: Amount,
     /// What came again.
     pub repeated: Amount,
+    /// What came so late that it does not know whether it came before.
+    pub too_late: Amount,
     /// How many bursts it could not send.
     pub bursts_not_sent: u64,
 }
@@ -207,12 +209,12 @@ impl OwnTraffic {
         self.counts
     }
 
-    /// How many streams it has, and how many gaps it remembers in all of them.
+    /// How many streams it has, and how much it remembers of what is missing in all of them.
     pub(crate) fn size(&self) -> [usize; 2] {
         let layers = core::iter::once(&self.own).chain(self.changes.iter().map(|(_, it)| it));
         let streams: usize = layers.map(|layer| layer.progress.len()).sum();
-        let gaps = self.lines.iter().map(|it| it.arrivals.len());
-        [streams.max(self.lines.len()), gaps.sum()]
+        let missing = self.lines.iter().map(|it| it.arrivals.len());
+        [streams.max(self.lines.len()), missing.sum()]
     }
 
     /// The number of the first packet that each line ever gets. Another phone that had its address
@@ -846,28 +848,41 @@ impl Phone {
         };
         let of_line =
             packets.start.saturating_sub(line.first)..packets.end.saturating_sub(line.first);
-        let is_new = !line.arrivals.has_any(of_line.clone());
-        if is_new && line.late.start <= packets.start && packets.end <= line.late.end {
+        let arrival = line.arrivals.look(&of_line);
+        if arrival == Arrival::First
+            && line.late.start <= packets.start
+            && packets.end <= line.late.end
+        {
             counts.wanted = counts.wanted.plus(amount);
         }
         let received = counts.received.plus(amount);
-        if !is_new {
-            counts.repeated = counts.repeated.plus(amount);
-            ctx.emit(|| Event::TrafficRepeated {
-                session,
-                stream,
-                amount,
-            });
-        } else if received.octets <= counts.wanted.octets {
-            counts.received = received;
-            line.arrivals.add(of_line);
-            ctx.emit(|| Event::TrafficReceived {
-                session,
-                stream,
-                amount,
-            });
-        } else {
-            return false;
+        match arrival {
+            Arrival::Again => {
+                counts.repeated = counts.repeated.plus(amount);
+                ctx.emit(|| Event::TrafficRepeated {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::TooLate => {
+                counts.too_late = counts.too_late.plus(amount);
+                ctx.emit(|| Event::TrafficTooLate {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::First if received.octets <= counts.wanted.octets => {
+                counts.received = received;
+                line.arrivals.add(&of_line);
+                ctx.emit(|| Event::TrafficReceived {
+                    session,
+                    stream,
+                    amount,
+                });
+            }
+            Arrival::First => return false,
         }
         // The host does not know yet that the stream has ended.
         let mut ending = own.ending.iter_mut();

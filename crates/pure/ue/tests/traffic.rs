@@ -584,7 +584,9 @@ fn a_new_order_leaves_out_what_may_still_come_of_the_old_one() {
     // Only one of them is counted from now on.
     let before = bench.counts().wanted.packets;
     assert_eq!(before, 2 * part);
-    bench.wait(30 * SECOND);
+    bench.wait(2 * SECOND);
+    assert_eq!(bench.counts().wanted.packets, before + part);
+    bench.wait(28 * SECOND);
     let more = bench.counts().wanted.packets - before;
     assert!((19 * part..=22 * part).contains(&more), "{more}");
 }

@@ -57,6 +57,8 @@ pub struct Expected {
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
+    /// Whether the network has limits, from the start or because of a step, so that nobody can say what happens.
+    pub has_limits: bool,
     now: Now,
 }
 
@@ -122,6 +124,7 @@ impl Expected {
         let mut expected = Self {
             traffic,
             refused,
+            has_limits: scenario.has_limits(),
             ..Self::default()
         };
         expected.expect_outages(scenario);
@@ -138,6 +141,7 @@ impl Expected {
         now: Time,
     ) {
         self.refused.extend(refused);
+        self.has_limits |= all.has_limits();
         self.traffic.extend(traffic);
         self.expect_outages(all);
         if self.now.time == now {

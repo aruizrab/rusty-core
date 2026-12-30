@@ -12,10 +12,12 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::Value as Json;
 use serde_saphyr::Location;
 
-use super::drawn::{
-    self, Drawn, FirstFile, PacketCount, PacketLength, SizeText, Unit, drawn, problem_of,
+use super::drawn::{self, Drawn, FirstFile, PacketCount, PacketLength, Unit, drawn, problem_of};
+use super::{
+    DEFAULT_SESSION, Problems, Time,
+    values::{Rate, Size},
+    without_default,
 };
-use super::{DEFAULT_SESSION, Problems, Time, values::Rate, without_default};
 use crate::{
     BurstSize, FirstBurst, GroupStream, Name, Value,
     traffic::octets_until_next,
@@ -78,8 +80,8 @@ struct BurstFile {
     #[schemars(default, with = "Drawn<PacketLength>", transform = without_default)]
     octets: Option<Drawn<PacketLength>>,
     /// How much it is in all, such as "500kB". It fills as many packets as it needs.
-    #[schemars(default, with = "Drawn<SizeText>", transform = without_default)]
-    size: Option<Drawn<SizeText>>,
+    #[schemars(default, with = "Drawn<Size>", transform = without_default)]
+    size: Option<Drawn<Size>>,
     /// As much as this rate gives until the next burst, such as "4Mbps".
     #[schemars(default, with = "Drawn<Rate>", transform = without_default)]
     rate: Option<Drawn<Rate>>,

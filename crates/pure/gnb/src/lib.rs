@@ -103,7 +103,10 @@ pub use message::{
 };
 pub use sessions::DataSession;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec::Vec,
+};
 use core::{net::Ipv4Addr, time::Duration};
 
 use rusty_core_codec::{
@@ -283,6 +286,9 @@ pub struct Gnb {
     lost_between_gnbs: BTreeMap<NodeId, Amount>,
     /// The same for phones that are not here yet, or did not come.
     lost_before_arrival: Amount,
+    /// The phones that did not get a session because the gNB does not reach its UPF.
+    #[serde(default)]
+    out_of_reach: BTreeSet<NodeId>,
     forwards: Forwards,
     /// The phones that use another gNB too.
     #[serde(default)]
@@ -304,6 +310,7 @@ impl Gnb {
             config,
             lost_between_gnbs: BTreeMap::new(),
             lost_before_arrival: Amount::default(),
+            out_of_reach: BTreeSet::new(),
             forwards: Forwards::default(),
             seconds: Seconds::default(),
             guests: Guests::default(),
@@ -362,6 +369,12 @@ impl Gnb {
         self.lost_before_arrival
     }
 
+    /// The phones that wanted to use a data session here since the start, although this gNB does not
+    /// reach the UPF of the session. It carried nothing here.
+    pub fn out_of_reach(&self) -> impl Iterator<Item = NodeId> {
+        self.out_of_reach.iter().copied()
+    }
+
     fn request_setup(&mut self, ctx: &mut Ctx<'_>) {
         self.setup = Setup::Requested;
         self.send_n2(self.config.setup_request(), ctx);
@@ -396,6 +409,13 @@ impl Gnb {
     }
 
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
+        if let Uplink::Connect {
+            attempt: Some(attempt),
+            ..
+        } = uplink
+        {
+            ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
+        }
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
@@ -406,6 +426,7 @@ impl Gnb {
                 s_tmsi,
                 nas,
                 can_use_two,
+                attempt: _,
             } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
