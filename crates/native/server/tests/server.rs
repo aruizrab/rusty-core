@@ -479,6 +479,7 @@ async fn grpc_plays_a_run_and_streams_its_events() {
     assert_ne!(hello.version, "");
     let create = CreateRunRequest {
         scenario: PING.to_owned(),
+        ..CreateRunRequest::default()
     };
     let run: Run = call(&mut client, "CreateRun", &create).await.unwrap();
 
@@ -507,6 +508,7 @@ async fn grpc_plays_a_run_and_streams_its_events() {
     assert_eq!(error.unwrap_err().code(), Code::InvalidArgument);
     let long = CreateRunRequest {
         scenario: "x".repeat(4 << 20),
+        ..CreateRunRequest::default()
     };
     let error = call::<Run>(&mut client, "CreateRun", &long).await;
     assert_eq!(error.unwrap_err().code(), Code::OutOfRange);

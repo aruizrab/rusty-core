@@ -16,15 +16,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use prost::Message;
+use rusty_core_control::Control;
 use rusty_core_control::v1alpha1::{self as api, step_request::To};
-use rusty_core_control::{Control, Limits};
-use rusty_core_dataset::{Known, Recorder};
+use rusty_core_dataset::{Known, ReachedLimit, Recorder};
 use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Snapshot};
 use rusty_core_setup::AnyNode;
 
 use crate::{
-    cannot_write_output, identity, judge, load, note_nothing_is_recorded, print, print_recorded,
+    cannot_write_output, identity, judge,
+    limits::{RunLimits, Stopped},
+    load_within, note_nothing_is_recorded, print, print_recorded,
     record::{Options, Recording},
     sim::{Printer, conclude},
 };
@@ -52,18 +54,31 @@ const WAIT: Duration = Duration::from_millis(50);
 const FRAME: Duration = Duration::from_millis(20);
 
 /// Plays a scenario from its start, and records it if there is a directory.
-pub(crate) fn play(path: &Path, directory: Option<&Path>) -> Result<(), String> {
-    let (scenario, _) = load(path)?;
-    let core = Core::new("CreateRun", &api::CreateRunRequest { scenario });
+pub(crate) fn play(path: &Path, directory: Option<&Path>, limits: RunLimits) -> Result<(), String> {
+    let (scenario, ..) = load_within(path, &limits)?;
+    let create = api::CreateRunRequest {
+        scenario,
+        ..api::CreateRunRequest::default()
+    };
+    let core = Core::new("CreateRun", &create, limits);
     let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
     session(path, core, false, directory)
 }
 
 /// Goes on from a snapshot. As a fork, the run names the saved one as its parent.
-pub(crate) fn restore(path: &Path, directory: Option<&Path>, is_fork: bool) -> Result<(), String> {
+pub(crate) fn restore(
+    path: &Path,
+    directory: Option<&Path>,
+    is_fork: bool,
+    limits: RunLimits,
+) -> Result<(), String> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
     let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
-    let core = Core::new("RestoreRun", &api::RestoreRunRequest { snapshot });
+    let restore = api::RestoreRunRequest {
+        snapshot,
+        ..api::RestoreRunRequest::default()
+    };
+    let core = Core::new("RestoreRun", &restore, limits);
     session(
         path,
         core.map_err(|error| explain(&error))?,
@@ -79,15 +94,20 @@ struct Core {
     /// The name of the run.
     run: String,
     since: Instant,
+    limits: RunLimits,
+    /// The limit that the recording has reached.
+    full: Option<ReachedLimit>,
 }
 
 impl Core {
     /// With the run that this call makes.
-    fn new(method: &str, request: &impl Message) -> Result<Self, String> {
+    fn new(method: &str, request: &impl Message, limits: RunLimits) -> Result<Self, String> {
         let mut core = Self {
-            control: Control::new(Limits::NONE),
+            control: Control::new(limits.of_core()),
             run: String::new(),
             since: Instant::now(),
+            limits,
+            full: None,
         };
         let made: api::Run = core.call(method, request, &mut ())?;
         core.run = made.run;
@@ -112,6 +132,11 @@ impl Core {
         self.control.advance_watched(now, SLICE, &mut observer)
     }
 
+    /// Why the run cannot go on, if it has reached a limit.
+    fn stopped(&self) -> Option<Stopped> {
+        self.control.reached(&self.run).or(self.full).map(Stopped)
+    }
+
     fn playback(&self) -> &Playback {
         let playback = self.control.playback(&self.run);
         playback.expect("nobody else can delete the run")
@@ -126,12 +151,18 @@ impl Core {
         interrupted: &AtomicBool,
     ) -> Result<(), String> {
         let mut known = Known::new(self.playback().simulation());
-        while match &mut recording {
-            Some(recording) => self.advance(&mut recording.observer()),
-            None => self.advance(&mut ()),
-        }
-        .is_some()
-        {
+        loop {
+            let next = match &mut recording {
+                Some(recording) => self.advance(&mut recording.observer()),
+                None => self.advance(&mut ()),
+            };
+            let recorded = recording.as_mut();
+            if let Some(limit) = recorded.and_then(|it| self.limits.too_large(it)) {
+                return Err(Stopped(limit).to_string());
+            }
+            if next.is_none() {
+                break;
+            }
             // It stops right after each change that it repeats.
             if let Some(recording) = &mut recording
                 && let Some(news) = known.learn(self.playback().simulation())
@@ -233,6 +264,11 @@ fn session(
     };
     if let Some(recorder) = recording.recorder() {
         playback.describe(recorder).map_err(cannot_record)?;
+        if let Some(Stopped(limit)) = core.stopped() {
+            // Also if it was the last step that went beyond the limit.
+            recorder.stopped_at(playback.moment());
+            recorder.reached(limit);
+        }
     }
     // A run that did not end as it should is worth keeping too.
     let end = Some(playback.simulation());
@@ -413,7 +449,16 @@ impl Session<'_> {
             recording.flush();
         }
         let problem = self.recording.as_mut().and_then(Recording::problem);
-        problem.map_or(Ok(done), |error| Err(format!("cannot record: {error}")))
+        if let Some(error) = problem {
+            return Err(format!("cannot record: {error}"));
+        }
+        let recording = self.recording.as_mut();
+        self.core.full = recording.and_then(|it| self.core.limits.too_large(it));
+        // Whoever plays it cannot do anything more.
+        match self.core.stopped() {
+            Some(stopped) => Err(stopped.to_string()),
+            None => Ok(done),
+        }
     }
 
     /// Plays until the run ends or somebody enters something, and returns that.

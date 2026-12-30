@@ -25,8 +25,8 @@ Open [Start a release candidate](https://github.com/aruizrab/rusty-core/actions/
 tap **Run workflow**, keep the branch `main`, and tap the green button. After about
 10 minutes the pre-release is under [Releases](https://github.com/aruizrab/rusty-core/releases).
 
-It has the newest commit of `main`, whose CI must have passed. The workflow finds the
-version and the number. If the candidate has a bug, fix it on `main` and start the next one.
+It has the newest commit of `main`, whose CI must have passed. `scripts/main-state.sh` says whether
+`main` passes. The workflow finds the version and the number. If the candidate has a bug, fix it on `main` and start the next one.
 
 The tag names a commit beside `main` that changes only the version, the changelog and the
 [skill for AI agents](ai-agents.md), which is made from the documentation. So
@@ -46,8 +46,11 @@ From the merge until the release is published, the quick start names a file that
    wrote the pull request.
 2. When the checks have passed, after about 10 minutes, tap **Squash and merge**. Other
    pull requests wait from step 1 until the tag exists: a merge to `main` before yours makes this
-   pull request again, and you would start over. One after it can cancel the waiting run that
-   makes the tag.
+   pull request again, and you would start over. During the
+   [trial](../GOVERNANCE.md#trial-landing-without-being-up-to-date) GitHub does not refuse a pull request that is behind `main`,
+   so look first that nothing landed after it was made. Otherwise it usually publishes nothing and has to be
+   [taken back](#if-something-goes-wrong). After yours, the checks of a later merge could finish before those of the release
+   and fail, because its tag is not there yet.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit
@@ -80,8 +83,7 @@ or opens a new one.
 - **The build fails by chance:** open the run and tap **Re-run failed jobs**. Nothing is
   published before all files are signed and uploaded.
 - **The code of a candidate has to change:** fix `main` and start the next one.
-- **The merge made no release:** open the CI run of the merged commit and re-run it. A later
-  merge can cancel a waiting run.
+- **The merge made no release:** open the CI run of the merged commit and re-run it.
 - **CI of the merged commit cannot pass, or its release workflow cannot:** the release was never
   published, so take it back. The maintainer deletes its draft under
   [Releases](https://github.com/aruizrab/rusty-core/releases) and its tag under
