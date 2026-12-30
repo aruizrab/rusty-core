@@ -98,6 +98,7 @@ impl Told {
             Order::Phone(Command::OpenSession { .. } | Command::Ping { .. }) => Self::UseSession,
             Order::Phone(
                 Command::CloseSession(_)
+                | Command::StopWanting(_)
                 | Command::Move { .. }
                 | Command::Deregister
                 | Command::SwitchOff
@@ -214,7 +215,7 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
-            Order::Phone(Command::Move { .. }) | Order::Move { .. } => {}
+            Order::Phone(Command::Move { .. } | Command::StopWanting(_)) | Order::Move { .. } => {}
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }

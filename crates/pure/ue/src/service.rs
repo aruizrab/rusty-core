@@ -18,6 +18,7 @@ use crate::{
     barring::wait_for_core,
     data_session::Wanted,
     refusals::{forbids_area, is_about_area},
+    retries::Retries,
 };
 
 /// How long T3517 runs (TS 24.501 §10.2).
@@ -76,16 +77,14 @@ pub(crate) enum Errand {
 }
 
 impl Errand {
-    fn fail(&self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+    fn fail(self, reason: SessionFailure, retries: &mut Retries, ctx: &mut Ctx<'_>) {
         match self {
-            Self::Open(Wanted { session, .. }) => ctx.emit(|| Event::SessionNotOpened {
-                session: *session,
-                reason,
-            }),
-            Self::Close(session) => ctx.emit(|| Event::SessionNotClosed {
-                session: *session,
-                reason,
-            }),
+            Self::Open(wanted) => {
+                let session = wanted.session;
+                ctx.emit(|| Event::SessionNotOpened { session, reason });
+                retries.failed(wanted, reason);
+            }
+            Self::Close(session) => ctx.emit(|| Event::SessionNotClosed { session, reason }),
             // T3580 or T3582 goes on, and with it the next attempt.
             Self::Repeat(_) => {}
         }
@@ -114,11 +113,16 @@ impl Service {
     }
 
     /// Gives up what the phone wanted. What waits in the phone to be sent fails with it.
-    pub(crate) fn fail_errands(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+    pub(crate) fn fail_errands(
+        &mut self,
+        reason: SessionFailure,
+        retries: &mut Retries,
+        ctx: &mut Ctx<'_>,
+    ) {
         self.uplink_data.clear();
         self.is_called = false;
         for errand in core::mem::take(&mut self.errands) {
-            errand.fail(reason, ctx);
+            errand.fail(reason, retries, ctx);
         }
     }
 }
@@ -175,12 +179,25 @@ impl Registered {
         service.is_some_and(|service| matches!(service.limit, Limit::Pausing(_)))
     }
 
+    /// Whether the phone may ask for something of its own.
+    pub(crate) fn may_ask(&self) -> bool {
+        let service = self.service.as_ref();
+        service.is_none_or(|service| matches!(service.limit, Limit::None))
+    }
+
     /// Remembers what the phone needs a connection for. [`Phone::stay`] asks for one.
-    pub(crate) fn needs_connection(&mut self, errand: Errand, ctx: &mut Ctx<'_>) {
+    pub(crate) fn needs_connection(
+        &mut self,
+        errand: Errand,
+        retries: &mut Retries,
+        ctx: &mut Ctx<'_>,
+    ) {
         let service = self.service.get_or_insert_default();
         match service.limit {
-            Limit::Pausing(_) => errand.fail(SessionFailure::Pausing, ctx),
-            Limit::Barred { cause, .. } => errand.fail(SessionFailure::ServiceRejected(cause), ctx),
+            Limit::Pausing(_) => errand.fail(SessionFailure::Pausing, retries, ctx),
+            Limit::Barred { cause, .. } => {
+                errand.fail(SessionFailure::ServiceRejected(cause), retries, ctx);
+            }
             Limit::None => service.errands.push(errand),
         }
     }
@@ -238,6 +255,16 @@ impl Registered {
         service.is_some_and(|it| core::mem::take(&mut it.is_called))
     }
 
+    /// Keeps only those sessions to open for which this holds.
+    pub(crate) fn retain_opening(&mut self, mut keep: impl FnMut(&mut Wanted) -> bool) {
+        if let Some(service) = &mut self.service {
+            service.errands.retain_mut(|errand| match errand {
+                Errand::Open(wanted) => keep(wanted),
+                Errand::Close(_) | Errand::Repeat(_) => true,
+            });
+        }
+    }
+
     fn wants_service(&self) -> bool {
         let service = self.service.as_ref();
         service.is_some_and(|it| {
@@ -248,10 +275,15 @@ impl Registered {
     }
 
     /// The service request ended without success. The attempts still count.
-    pub(crate) fn stop_asking(&mut self, reason: SessionFailure, ctx: &mut Ctx<'_>) {
+    pub(crate) fn stop_asking(
+        &mut self,
+        reason: SessionFailure,
+        retries: &mut Retries,
+        ctx: &mut Ctx<'_>,
+    ) {
         if let Some(service) = self.service.as_mut().filter(|it| it.is_asking()) {
             service.stop_asking(ctx);
-            service.fail_errands(reason, ctx);
+            service.fail_errands(reason, retries, ctx);
             if service.attempts == 0 && matches!(service.limit, Limit::None) {
                 self.service = None;
             }
@@ -280,10 +312,10 @@ impl Registered {
 
     /// The registration ends, and all that belongs to it. Returns what the phone can use for
     /// the next one.
-    pub(crate) fn end(self, ctx: &mut Ctx<'_>) -> Known {
+    pub(crate) fn end(self, retries: &mut Retries, ctx: &mut Ctx<'_>) -> Known {
         if let Some(mut service) = self.service {
             service.stop(ctx);
-            service.fail_errands(SessionFailure::RegistrationEnded, ctx);
+            service.fail_errands(SessionFailure::RegistrationEnded, retries, ctx);
         }
         if let Some(update) = self.update {
             update.stop(ctx);
@@ -291,7 +323,7 @@ impl Registered {
         if let Some(timer) = self.periodic {
             ctx.cancel_timer(timer);
         }
-        self.sessions.end(ctx);
+        self.sessions.end(retries, ctx);
         Known {
             guti: self.guti,
             security: self.session.end(ctx),
@@ -447,7 +479,7 @@ impl Phone {
                 }
             }
         }
-        registered.end(ctx)
+        registered.end(&mut self.retries, ctx)
     }
 
     /// The network serves the phone (§5.6.1.4.1).
@@ -474,7 +506,9 @@ impl Phone {
         }
         registered.connected = true;
         ctx.emit(|| Event::ServiceAccepted);
-        registered.sessions.keep_only(accept.sessions.as_ref(), ctx);
+        registered
+            .sessions
+            .keep_only(accept.sessions.as_ref(), &mut self.retries, ctx);
         self.do_errands(registered, *service, ctx);
     }
 
@@ -521,7 +555,9 @@ impl Phone {
         } = reject;
         ctx.emit(|| Event::ServiceRejected(cause));
         if registered.session.is_protected() {
-            registered.sessions.keep_only(sessions.as_ref(), ctx);
+            registered
+                .sessions
+                .keep_only(sessions.as_ref(), &mut self.retries, ctx);
         }
         if let Some(wait) = wait_for_core(cause, wait) {
             // The phone asks again after this if it still wants something.
@@ -543,7 +579,8 @@ impl Phone {
         if let Some(service) = &mut registered.service {
             service.attempts = 0;
         }
-        registered.stop_asking(SessionFailure::ServiceRejected(cause), ctx);
+        let reason = SessionFailure::ServiceRejected(cause);
+        registered.stop_asking(reason, &mut self.retries, ctx);
         self.refused(registered, ctx)
     }
 
@@ -581,7 +618,7 @@ impl Phone {
             | GmmCause::PlmnNotAllowed
             | GmmCause::TrackingAreaNotAllowed
             | GmmCause::ServingNetworkNotAuthorized => {
-                registered.end(ctx);
+                registered.end(&mut self.retries, ctx);
                 self.reset_attempts(ctx);
                 ctx.emit(|| Event::Deregistered(Departure::Removed(Some(cause))));
                 if let Some(after) = doubted {
@@ -600,7 +637,7 @@ impl Phone {
             | GmmCause::N1ModeNotAllowed
             | GmmCause::RestrictedServiceArea
             | GmmCause::NotAuthorizedForCag => {
-                Self::fail_waiting(&mut registered, cause, ctx);
+                self.fail_waiting(&mut registered, cause, ctx);
                 if cause == GmmCause::RestrictedServiceArea {
                     // It does so once the network has ended the connection.
                     registered.needs_update();
@@ -641,7 +678,7 @@ impl Phone {
         if !matches!(service.limit, Limit::None) {
             // It only answered a call, and had not asked for anything.
         } else if service.attempts >= MAX_ATTEMPTS {
-            service.fail_errands(SessionFailure::NoAnswer, ctx);
+            service.fail_errands(SessionFailure::NoAnswer, &mut self.retries, ctx);
             service.limit = Limit::Pausing(ctx.set_timer(PAUSE, Timer::ServicePause));
         } else {
             service.uplink_data.extend(asked.into_iter().flatten());
