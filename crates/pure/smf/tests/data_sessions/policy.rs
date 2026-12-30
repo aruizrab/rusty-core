@@ -177,7 +177,8 @@ impl Core {
             &transfer_in(sent.next().unwrap()),
             Ok(Transferred::Initiated),
         );
-        core.gnb_says(context, gnb_is_ready()).0.unwrap();
+        let (_, sent) = core.gnb_says(context, gnb_is_ready());
+        core.registered(&sent);
         core.reported();
         (core, context)
     }
@@ -340,14 +341,17 @@ fn the_pcf_can_refuse_a_session() {
     }
 }
 
-/// The phone has an answer before it asks again. What the PCF says then is out of date.
+/// The phone has an answer before it asks again. What the PCF says then is out of date, but it has to
+/// say it, because otherwise nobody would know what it has to forget.
 #[test]
 fn a_silent_pcf_does_not_keep_the_phone_waiting() {
     for decision in [Ok(rule(100, 9)), Err(npcf::Error::UserUnknown)] {
         let mut core = with_pcf();
         let request = core.asked();
         core.network.run(SECONDS * 9);
-        assert_eq!(core.sent(), []);
+        // The question or its answer may be lost.
+        let again = npcf::Message::CreateSmPolicy(request.clone()).into();
+        assert_eq!(core.sent(), [(PCF, again)]);
         core.network.run(SECONDS);
         let refusal = core.created().unwrap_err();
         assert_eq!(refusal.error, nsmf::Error::PeerNotResponding);
@@ -359,6 +363,8 @@ fn a_silent_pcf_does_not_keep_the_phone_waiting() {
             sent.iter()
                 .all(|(to, message)| *to == PCF && deletes(message))
         );
+        core.network.run(SECONDS * 600);
+        assert_eq!(core.sent(), []);
     }
 }
 
@@ -370,7 +376,9 @@ fn the_udm_and_the_pcf_share_the_time() {
     core.network.run(SECONDS * 6);
     core.answer_question(Ok(subscription()));
     core.sent_one();
-    core.network.run(SECONDS * 4);
+    core.network.run(SECONDS * 3);
+    core.sent_one();
+    core.network.run(SECONDS);
     assert_eq!(
         core.created().unwrap_err().error,
         nsmf::Error::PeerNotResponding

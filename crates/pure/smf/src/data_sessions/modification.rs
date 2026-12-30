@@ -135,7 +135,10 @@ impl Smf {
             recovery_time: self.recovery_time,
         };
         let request = |id| npcf::Message::CreateSmPolicy(Request { id, operation }).into();
-        self.ask(id, pcf, request, ctx);
+        // The PCF can know the session although its answer is lost. So this goes on also if the session
+        // ends meanwhile, and then the answer names what the PCF has to forget.
+        let question = self.tell_until_answered(pcf, request, ctx);
+        self.wait_for(id, pcf, question);
         true
     }
 
@@ -150,6 +153,7 @@ impl Smf {
         }
         match message {
             npcf::Message::CreateSmPolicyResponse(response) => {
+                self.was_answered(from, response.id, ctx);
                 match (self.answer_to(from, response.id), response.result) {
                     (Some(id), result) => self.policy_answered(id, result, ctx),
                     // Nobody waits for it any more, so nobody would ever delete it. But the
@@ -168,8 +172,9 @@ impl Smf {
                 self.apply_policy(context, ctx);
             }
             npcf::Message::UpdateSmPolicyResponse(response) => self.report_answered(&response, ctx),
-            // The session is gone, whatever the PCF says.
-            npcf::Message::DeleteSmPolicyResponse(_) => {}
+            npcf::Message::DeleteSmPolicyResponse(response) => {
+                self.was_answered(from, response.id, ctx);
+            }
             npcf::Message::CreateSmPolicy(_)
             | npcf::Message::UpdateSmPolicy(_)
             | npcf::Message::UpdateNotifyResponse(_)
@@ -289,7 +294,7 @@ impl Smf {
         };
         let operation = DeleteSmPolicy { policy, used };
         let request = |id| npcf::Message::DeleteSmPolicy(Request { id, operation }).into();
-        self.tell(pcf, request, ctx);
+        self.tell_until_answered(pcf, request, ctx);
     }
 
     /// Changes the session if the PCF wants something else than what it has, and if nothing else

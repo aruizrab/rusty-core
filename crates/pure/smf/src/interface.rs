@@ -12,7 +12,7 @@ use rusty_core_codec::{
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        namf, npcf,
+        RequestId, namf, npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
@@ -141,6 +141,8 @@ pub enum Timer {
     /// A tunnel from the old gNB of this data session to the new one takes too long, or is not needed any
     /// more.
     Relay(SmContextRef),
+    /// Somebody has to answer this request, or gets it again.
+    Repeat(RequestId),
 }
 
 impl From<Unanswered> for Timer {

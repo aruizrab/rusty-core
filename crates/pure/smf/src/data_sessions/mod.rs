@@ -8,6 +8,7 @@ mod protection;
 mod quiet;
 mod relay;
 mod release;
+mod repeating;
 mod suspend;
 mod updates;
 mod usage;
@@ -45,6 +46,7 @@ use handover::Handover;
 use modification::{Notice, Policy};
 use relay::Relay;
 use release::Release;
+use repeating::Repeated;
 use usage::Counting;
 
 /// All data sessions of an SMF, and what they need.
@@ -58,12 +60,14 @@ pub(crate) struct DataSessions {
     pools: BTreeMap<Snssai, BTreeMap<Dnn, BTreeMap<NodeId, Pool>>>,
     /// Requests to other functions on whose answers a session depends.
     questions: BTreeMap<RequestId, Question>,
-    /// What AMFs asked. A copy of that must not be carried out again.
-    requested: AnsweredRequests<()>,
+    /// What AMFs asked, with the answers, because an AMF repeats what it got no answer to.
+    requested: AnsweredRequests<Box<nsmf::Message>>,
     /// Requests to AMFs to call phones for which packets wait.
     calls: BTreeMap<RequestId, SmContextRef>,
     /// What sessions use, if the PCF wants to know.
     counting: Counting,
+    /// What the SMF sends again until it is answered.
+    repeated: BTreeMap<RequestId, Repeated>,
     /// Names the next context or request.
     next_id: u64,
 }
@@ -98,8 +102,8 @@ struct DataSession {
     user_plane: Option<Seid>,
     /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
     for_gnb: Option<Transfer>,
-    /// Whether the UDM was told that this SMF serves the session.
-    is_registered: bool,
+    /// The request that told the UDM that this SMF serves the session.
+    registration: Option<RequestId>,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
     /// A handover, which can only go on while the session is active.
@@ -428,10 +432,11 @@ impl Smf {
         | nsmf::Message::UpdateSmContext(Request { id, .. })
         | nsmf::Message::ReleaseSmContext(Request { id, .. }) = message
         {
-            let arrival = self.data_sessions.requested.receive(from, id, ctx.now());
-            if arrival != Arrival::New {
-                // The answer to the first one does for both.
-                return ctx.emit(|| Event::Ignored);
+            match self.data_sessions.requested.receive(from, id, ctx.now()) {
+                Arrival::New => {}
+                // The answer follows, and does for both.
+                Arrival::Open => return ctx.emit(|| Event::Ignored),
+                Arrival::Answered(answer) => return ctx.send(from, (*answer).into()),
             }
         }
         match message {
@@ -449,11 +454,20 @@ impl Smf {
                     })
                 };
                 let response = request.respond(result);
-                let response = nsmf::Message::ReleaseSmContextResponse(response);
-                ctx.send(from, response.into());
+                let asker = Asker {
+                    node: from,
+                    request: request.id,
+                    after: None,
+                };
+                self.answer_amf(
+                    asker,
+                    nsmf::Message::ReleaseSmContextResponse(response),
+                    ctx,
+                );
             }
-            // The session is gone, whatever the AMF says.
-            nsmf::Message::NotifySmContextStatusResponse(_) => {}
+            nsmf::Message::NotifySmContextStatusResponse(response) => {
+                self.was_answered(from, response.id, ctx);
+            }
             nsmf::Message::CreateSmContextResponse(_)
             | nsmf::Message::UpdateSmContextResponse(_)
             | nsmf::Message::ReleaseSmContextResponse(_)
@@ -511,12 +525,14 @@ impl Smf {
                 }
             }
             nudm::Message::RegisterSmfResponse(Response { id, result }) => {
+                self.was_answered(from, id, ctx);
                 if let Some(context) = self.answer_to(from, id) {
                     self.registration_answered(context, result, ctx);
                 }
             }
-            // The session is gone, whatever the UDM says.
-            nudm::Message::DeregisterSmfResponse(_) => {}
+            nudm::Message::DeregisterSmfResponse(response) => {
+                self.was_answered(from, response.id, ctx);
+            }
             _ => ctx.emit(|| Event::Ignored),
         }
     }
@@ -543,6 +559,11 @@ impl Smf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let id = self.tell(to, message, ctx);
+        self.wait_for(context, to, id);
+    }
+
+    /// The session depends on the answer to this, and not on what was asked before.
+    fn wait_for(&mut self, context: SmContextRef, to: NodeId, id: RequestId) {
         let Some(session) = self.data_sessions.contexts.get_mut(&context) else {
             return;
         };
@@ -740,14 +761,17 @@ impl Smf {
         if let Some(timer) = data.timer {
             ctx.cancel_timer(timer);
         }
-        if data.is_registered {
+        if let Some(registration) = data.registration {
             let operation = DeregisterSmf {
                 supi,
                 session,
                 recovery_time: self.recovery_time,
             };
             let request = |id| nudm::Message::DeregisterSmf(Request { id, operation }).into();
-            self.tell(self.config.udm, request, ctx);
+            let udm = self.config.udm;
+            self.tell_until_answered(udm, request, ctx);
+            // A copy of the registration that arrives long after this would bring the session back.
+            self.was_answered(udm, registration, ctx);
         }
         let is_counted = self.stop_counting(id, ctx);
         if let Some(policy) = data.policy.as_ref().filter(|_| !is_counted) {
@@ -786,7 +810,7 @@ impl Smf {
             };
             let request =
                 |id| nsmf::Message::NotifySmContextStatus(Request { id, operation }).into();
-            self.tell(data.amf, request, ctx);
+            self.tell_until_answered(data.amf, request, ctx);
         }
         ctx.emit(|| match end {
             End::Refused(cause) => Event::DataSessionRefused {
@@ -820,7 +844,7 @@ const fn update_error(error: nsmf::Error) -> NotUpdated {
 /// Everything that answers an AMF says when this SMF started, unless the context proves it.
 impl Smf {
     fn answer_creation(
-        &self,
+        &mut self,
         to: Asker,
         result: Result<SmContextRef, (nsmf::Error, Option<NasContainer>)>,
         ctx: &mut Ctx<'_, Self>,
@@ -839,11 +863,11 @@ impl Smf {
         };
         let id = to.request;
         let response = nsmf::Message::CreateSmContextResponse(Response { id, result });
-        ctx.send(to.node, response.into());
+        self.answer_amf(to, response, ctx);
     }
 
     fn answer_update(
-        &self,
+        &mut self,
         to: Asker,
         result: Result<Updated, NotUpdated>,
         ctx: &mut Ctx<'_, Self>,
@@ -856,6 +880,14 @@ impl Smf {
         });
         let id = to.request;
         let response = nsmf::Message::UpdateSmContextResponse(Response { id, result });
-        ctx.send(to.node, response.into());
+        self.answer_amf(to, response, ctx);
+    }
+
+    /// Answers an AMF, and keeps the answer for a copy of its request, because it may get lost.
+    fn answer_amf(&mut self, to: Asker, answer: nsmf::Message, ctx: &mut Ctx<'_, Self>) {
+        let Asker { node, request, .. } = to;
+        let copy = Box::new(answer.clone());
+        self.data_sessions.requested.answer(node, request, copy);
+        ctx.send(node, answer.into());
     }
 }

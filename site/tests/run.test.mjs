@@ -85,9 +85,12 @@ test("messages can be lost one after the other", async () => {
 test("a fault whose message is gone does not wait for another one", async () => {
   // Without a data session at 12 s, the packet of that time does not come.
   const packet = lose(whole, 10, ["gnb-1", "upf"]);
-  const broken = await run([packet, lose(whole, 10, ["amf", "smf"])]);
+  // The phone asks again only after 16 s, and the AMF would after 2 s.
+  const asked = whole.steps.findIndex(({ name }) => name === "Create SM context");
+  const wish = whole.steps.slice(0, asked).findLast((step) => isAt(step, ["gnb-1", "amf"]));
+  const broken = await run([packet, losing(whole, wish)]);
   assert.equal(struckBy(broken, 0), undefined);
-  assert.equal(struckBy(broken, 1).name, "Create SM context");
+  assert.equal(struckBy(broken, 1).name, wish.name);
   assert.equal(broken.steps.filter(({ lost }) => lost).length, 1);
 });
 

@@ -21,6 +21,7 @@ mod path_switch;
 mod policy;
 mod reachability;
 mod recovery;
+mod repeating;
 mod reset;
 mod restart;
 mod service;

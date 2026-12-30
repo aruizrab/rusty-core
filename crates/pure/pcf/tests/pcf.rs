@@ -91,13 +91,19 @@ impl Observer<Pcf> for Log {
     }
 }
 
-struct Network(Sim<Pcf>);
+struct Network(Sim<Pcf>, u64);
 
 impl Network {
     fn new() -> Self {
         let mut sim = Sim::new(1);
         sim.insert(PCF, Pcf::new(), Time::ZERO).unwrap();
-        Self(sim)
+        Self(sim, 100)
+    }
+
+    /// The number of the next question.
+    fn next(&mut self) -> RequestId {
+        self.1 += 1;
+        RequestId(self.1)
     }
 
     fn send(&mut self, from: NodeId, message: impl Into<Sent>) -> Log {
@@ -134,7 +140,8 @@ impl Network {
         about: (NodeId, u32, u8, u8),
         second: u64,
     ) -> (Result<SmPolicy, Error>, Vec<Event>) {
-        self.ask_with(ID, recovery_time, about, second)
+        let id = self.next();
+        self.ask_with(id, recovery_time, about, second)
     }
 
     /// The same with this number of the request.
@@ -389,9 +396,10 @@ fn keeps_nothing_about_sessions_that_are_gone() {
     let state = |network: &Network| {
         let pcf = network.0.node(PCF).unwrap();
         let mut state = serde_json::to_value(pcf).unwrap();
-        // How many there were, and when their SMF started.
+        // How many there were, when their SMF started, and the questions of the last minute.
         let state_of = state.as_object_mut().unwrap();
-        state_of.retain(|key, _| !key.starts_with("next") && key != "peers");
+        let others = ["peers", "questions"];
+        state_of.retain(|key, _| !key.starts_with("next") && !others.contains(&key.as_str()));
         state
     };
     let empty = state(&Network::new());
@@ -543,11 +551,35 @@ fn requests_of_the_same_moment_keep_their_order() {
     assert_eq!(notices[0].1.operation.policy, other.reference);
 }
 
+/// An SMF repeats its question, and a copy can be slower than what ends the session.
+#[test]
+fn a_late_copy_does_not_bring_a_session_back() {
+    let mut network = Network::new();
+    let first = network.create(1, 1, 1);
+    // The answer says what holds now.
+    network.change(1, SLOW);
+    network.1 -= 1;
+    let again = network.create(1, 1, 1);
+    assert_eq!(again.reference, first.reference);
+    assert_ne!(again.decision, first.decision);
+    assert_eq!(network.delete(first.reference), Ok(()));
+    network.1 -= 1;
+    let error = Error::LateOverlappingRequest;
+    let refused = (Err(error), vec![Event::Refused(error)]);
+    assert_eq!(network.ask(SMF, 1, 1, 1, 0), refused);
+    assert_eq!(network.sessions(), 0);
+    // Another SMF can use the same number.
+    network.1 -= 1;
+    network.create_from(OTHER_SMF, 1, 1, 1);
+    assert_eq!(network.sessions(), 1);
+}
+
 /// The answer may have been lost, or the request arrived twice.
 #[test]
 fn the_same_request_again_gets_the_same_answer() {
     let mut network = Network::new();
     let first = network.create(1, 1, 1);
+    network.1 -= 1;
     assert_eq!(network.create(1, 1, 1), first);
     assert_eq!(network.sessions(), 1);
     let notices = network.change(1, SLOW);
@@ -639,7 +671,8 @@ mod phones {
         about: (u32, Option<Ambr>),
         second: u64,
     ) -> (Result<AmPolicy, AmError>, Vec<Event>) {
-        ask_with(network, ID, life, amf, about, second)
+        let id = network.next();
+        ask_with(network, id, life, amf, about, second)
     }
 
     /// The same with this number of the request.
@@ -784,6 +817,7 @@ mod phones {
         let mut network = Network::new();
         let subscribed = Some(ambr(5000, 9000));
         let first = create(&mut network, AMF, 1, subscribed);
+        network.1 -= 1;
         assert_eq!(create(&mut network, AMF, 1, subscribed), first);
         let moved = create(&mut network, OTHER_AMF, 1, subscribed);
         assert_ne!(moved.reference, first.reference);
@@ -818,6 +852,19 @@ mod phones {
             ue_ambr: Some(ambr(5000, 2000)),
         };
         assert_eq!(sent[0].1.operation, expected);
+    }
+
+    /// The same for a phone.
+    #[test]
+    fn a_late_copy_does_not_bring_a_phone_back() {
+        let mut network = Network::new();
+        let first = create(&mut network, AMF, 1, None);
+        assert_eq!(delete(&mut network, first.reference), Ok(()));
+        network.1 -= 1;
+        let error = AmError::LateOverlappingRequest;
+        let refused = (Err(error), vec![Event::AmfRefused(error)]);
+        assert_eq!(ask(&mut network, AMF, 1, None, 0), refused);
+        assert_eq!(count(&network), 0);
     }
 
     /// The phone came back in the moment in which it left.
