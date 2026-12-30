@@ -17,7 +17,7 @@ use rusty_core_codec::{
         SetupRequestTransfer, Transfer, Tunnel, TunnelAddress, UeSecurityCapabilities, VisitedCell,
     },
     rrc,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, Protected, SessionType},
     traffic::TunnelDatagram,
     xnap::{self, CauseRadioNetwork, HandoverRequest, History, UeContext},
 };
@@ -106,6 +106,10 @@ pub(crate) fn decode(octets: &[u8]) -> ngap::Message {
 
 pub(crate) fn config() -> Config {
     Config {
+        protects: Protected {
+            integrity: true,
+            ciphering: true,
+        },
         amf: AMF,
         amf_address: TunnelAddress::V4([192, 0, 2, 3].into()),
         cell: Cell {
@@ -270,6 +274,7 @@ pub(crate) fn uplink() -> Tunnel {
 pub(crate) fn wanted() -> SetupRequestTransfer {
     let rate = BitRate::new(1_000_000).unwrap();
     SetupRequestTransfer {
+        security: None,
         ambr: Some(Ambr {
             downlink: rate,
             uplink: rate,
@@ -325,6 +330,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
         uplink,
         session_type,
         flows,
+        security,
     } = wanted();
     let algorithms = 0xC000;
     HandoverRequest {
@@ -348,6 +354,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
             chaining_count: 0.try_into().unwrap(),
             ambr: ambr.unwrap(),
             sessions: vec![xnap::SessionToSetUp {
+                security,
                 session: session(5),
                 slice: config().slices[0],
                 ambr,

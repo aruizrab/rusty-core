@@ -78,7 +78,14 @@ pub(crate) fn connected() -> Bench {
 }
 
 pub(crate) fn connected_with(inactivity_timer: Option<Duration>) -> Bench {
-    let mut bench = not_connected(inactivity_timer);
+    connected_as(Config {
+        inactivity_timer,
+        ..config()
+    })
+}
+
+pub(crate) fn connected_as(config: Config) -> Bench {
+    let mut bench = start(gnb(config));
     for node in [OTHER_GNB, THIRD_GNB] {
         connect_over_xn(&mut bench, node);
     }
@@ -87,14 +94,16 @@ pub(crate) fn connected_with(inactivity_timer: Option<Duration>) -> Bench {
 
 /// The other gNBs have not answered yet.
 pub(crate) fn not_connected(inactivity_timer: Option<Duration>) -> Bench {
-    start(gnb(inactivity_timer))
-}
-
-fn gnb(inactivity_timer: Option<Duration>) -> Gnb {
-    let config = Config {
-        neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, other(3))].into(),
+    start(gnb(Config {
         inactivity_timer,
         ..config()
+    }))
+}
+
+fn gnb(config: Config) -> Gnb {
+    let config = Config {
+        neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, other(3))].into(),
+        ..config
     };
     Gnb::new(config).unwrap()
 }
@@ -110,7 +119,7 @@ fn start(gnb: Gnb) -> Bench {
 
 /// The gNB has crashed and started again, and everybody is connected to it again.
 pub(crate) fn restarted(before: &Bench) -> Bench {
-    let mut gnb = gnb(None);
+    let mut gnb = gnb(config());
     gnb.restart_after(before.gnb());
     let mut bench = start(gnb);
     for node in [OTHER_GNB, THIRD_GNB] {
@@ -302,6 +311,7 @@ pub(crate) fn accept(bench: &mut Bench) -> u16 {
 pub(crate) fn switch_request() -> Did {
     let config = config();
     let transfer = PathSwitchTransfer {
+        security: None,
         downlink: Tunnel {
             address: TunnelAddress::V4(config.n3_address),
             teid: Teid(1),
@@ -331,7 +341,10 @@ pub(crate) fn switch_request() -> Did {
 }
 
 pub(crate) fn switched() -> PathSwitchRequestAcknowledge {
-    let transfer = PathSwitchedTransfer { uplink: None };
+    let transfer = PathSwitchedTransfer {
+        security: None,
+        uplink: None,
+    };
     PathSwitchRequestAcknowledge {
         amf_ue_id: amf_id(7),
         ran_ue_id: HERE,
@@ -369,7 +382,12 @@ pub(crate) fn arrived_at(mut bench: Bench) -> Bench {
                 phone,
                 ran_ue_id: HERE
             }),
-            Did::Reported(Event::SessionSetUp { phone, session }),
+            Did::Reported(Event::SessionSetUp {
+                protected: None,
+                wanted: None,
+                phone,
+                session
+            }),
         ]
     );
     bench.save_and_load();
@@ -400,6 +418,7 @@ pub(crate) const GUEST_KEY: [u8; 32] = [0x11; 32];
 pub(crate) fn guest_session(number: u8) -> SessionToAdd {
     let wanted = wanted();
     SessionToAdd(SessionToSetUp {
+        security: wanted.security,
         session: session(number),
         slice: config().slices[0],
         ambr: wanted.ambr,
@@ -476,4 +495,34 @@ pub(crate) fn for_the_phone(number: u8) -> Did {
         packet: packet(),
     };
     Did::ToPhone(PHONE, downlink)
+}
+
+/// The AMF wants this gNB to take over a phone.
+pub(crate) fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::HandoverRequest {
+    let over_xn = handover_request();
+    let container = ngap::SourceContainer {
+        rrc: ngap::NasPdu(rrc::handover_preparation(true).to_vec()),
+        sessions: vec![],
+        target: over_xn.target,
+        history: over_xn.history.unwrap().0,
+    };
+    ngap::HandoverRequest {
+        amf_ue_id: amf_id(7),
+        handover_type: ngap::HandoverType::Within5g,
+        cause: Some(ngap::Cause::RadioNetwork(
+            ngap::CauseRadioNetwork::HandoverDesirableForRadioReason,
+        )),
+        ue_ambr: over_xn.context.ambr,
+        security_capabilities: CAPABILITIES,
+        security_context: SecurityContext {
+            chaining_count: ngap::ChainingCount::default(),
+            next_hop: KGnb::from_bytes(NEXT_HOP),
+        },
+        has_new_key: false,
+        nas: None,
+        sessions,
+        allowed_slices: config().slices,
+        container: container.encode().unwrap(),
+        guami: over_xn.guami,
+    }
 }

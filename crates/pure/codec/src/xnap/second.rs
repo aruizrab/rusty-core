@@ -12,7 +12,7 @@ use rusty_core_types::{PduSessionId, Qfi};
 use super::{
     Cause, Forwarding, RefusedSession, SessionToSetUp,
     elements::{
-        FailedFlow, MAX_BEARERS, PRIORITIES, read_forwarding_offer, write_forwarding_offer,
+        FailedFlow, MAX_BEARERS, PRIORITIES, Policy, read_forwarding_offer, write_forwarding_offer,
     },
 };
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
         elements::message_list,
         session::{MAX_FLOWS, MAX_SESSIONS, read_treatment},
     },
-    session::Ambr,
+    session::{Ambr, Protected},
 };
 
 message_list! {
@@ -41,8 +41,8 @@ fn only_at_second([at_second, at_first]: [bool; 2]) -> Read<()> {
 
 /// A session that the second gNB has to serve (`PDUSessionToBeAddedAddReq-Item`, with §9.2.1.5).
 ///
-/// It says the same as for a handover, in another order. Rules for the protection of its traffic
-/// count as not understood here too, and the part of the network that the UPF is in is dropped.
+/// It says the same as for a handover, in another order. The part of the network that the UPF is in
+/// is dropped here too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionToAdd(pub SessionToSetUp);
 
@@ -91,15 +91,14 @@ impl Aper for SessionToAdd {
                 } else {
                     Vec::new()
                 };
-                if has_security {
-                    return Err(Unreadable::NotUnderstood);
-                }
+                let security = from.optional(has_security)?.map(|Policy(policy)| policy);
                 Ok(Self(SessionToSetUp {
                     session,
                     slice,
                     ambr,
                     uplink,
                     session_type,
+                    security,
                     flows: flows.map(|FlowToAdd(flow)| flow).collect(),
                     forwarding,
                 }))
@@ -113,12 +112,14 @@ impl Aper for SessionToAdd {
         session.session.write(to)?;
         session.slice.write(to)?;
         session.ambr.iter().try_for_each(|ambr| ambr.write(to))?;
-        begin_sequence(to, [false, !session.forwarding.is_empty(), false]);
+        let has_security = session.security.is_some();
+        begin_sequence(to, [false, !session.forwarding.is_empty(), has_security]);
         session.uplink.write(to)?;
         session.session_type.write(to)?;
         let flows: Vec<_> = session.flows.iter().copied().map(FlowToAdd).collect();
         write_list(&flows, MAX_FLOWS, to)?;
-        write_forwarding_offer(&session.forwarding, to)
+        write_forwarding_offer(&session.forwarding, to)?;
+        (session.security.iter()).try_for_each(|policy| Policy(*policy).write(to))
     }
 }
 
@@ -134,6 +135,8 @@ pub struct AddedSession {
     pub forwarding: Option<Forwarding>,
     /// The flows that the second gNB does not take, and why, at most 64.
     pub failed_flows: Vec<(Qfi, Option<Cause>)>,
+    /// How the second gNB protects the packets. It has to say so if something was only preferred.
+    pub protected: Option<Protected>,
 }
 
 impl Aper for AddedSession {
@@ -142,9 +145,9 @@ impl Aper for AddedSession {
             let session = Aper::read(from)?;
             only_at_second(kinds)?;
             from.sequence(
-                |from, [has_bearers, has_forwarding, has_failed, has_security]| {
+                |from, [has_bearers, has_forwarding, has_failed, is_protected]| {
                     let downlink = Aper::read(from)?;
-                    if has_bearers || has_security {
+                    if has_bearers {
                         return Err(Unreadable::NotUnderstood);
                     }
                     let forwarding = from.optional(has_forwarding)?;
@@ -161,6 +164,7 @@ impl Aper for AddedSession {
                         failed_flows: failed
                             .map(|FailedFlow(flow, cause)| (flow, cause))
                             .collect(),
+                        protected: from.optional(is_protected)?,
                     })
                 },
             )
@@ -171,15 +175,19 @@ impl Aper for AddedSession {
         begin_sequence(to, [true, false]);
         self.session.write(to)?;
         let has_failed = !self.failed_flows.is_empty();
-        begin_sequence(to, [false, self.forwarding.is_some(), has_failed, false]);
+        let is_protected = self.protected.is_some();
+        begin_sequence(
+            to,
+            [false, self.forwarding.is_some(), has_failed, is_protected],
+        );
         self.downlink.write(to)?;
         (self.forwarding.iter()).try_for_each(|forwarding| forwarding.write(to))?;
-        if !has_failed {
-            return Ok(());
+        if has_failed {
+            let failed = self.failed_flows.iter();
+            let failed: Vec<_> = (failed.map(|(flow, cause)| FailedFlow(*flow, *cause))).collect();
+            write_list(&failed, MAX_FLOWS, to)?;
         }
-        let failed = self.failed_flows.iter();
-        let failed: Vec<_> = (failed.map(|(flow, cause)| FailedFlow(*flow, *cause))).collect();
-        write_list(&failed, MAX_FLOWS, to)
+        (self.protected.iter()).try_for_each(|protected| protected.write(to))
     }
 }
 

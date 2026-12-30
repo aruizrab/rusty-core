@@ -19,7 +19,7 @@ interface Lane {
 }
 
 /** From the radio to the data network, as a message travels. */
-const ORDER = ["amf", "ausf", "udm", "nssf", "pcf", "smf", "upf"];
+const ORDER = ["amf", "ausf", "udm", "eir", "nssf", "pcf", "smf", "upf"];
 
 function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<number, number> } {
   const nodes = new Set<number>();

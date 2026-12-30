@@ -71,6 +71,7 @@ fn to_first(message: impl Into<xnap::Message>) -> Did {
 
 fn added(number: u8, tunnel: u32) -> AddedSession {
     AddedSession {
+        protected: None,
         session: session(number),
         downlink: Tunnel {
             address: TunnelAddress::V4(config().n3_address),

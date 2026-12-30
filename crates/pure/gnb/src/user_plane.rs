@@ -14,7 +14,10 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message, connections::Connection};
+use crate::{
+    Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message, connections::Connection,
+    sessions::NO_WAY,
+};
 
 impl DataSession {
     fn has_flow(&self, flow: Qfi) -> bool {
@@ -165,7 +168,7 @@ impl Gnb {
             return;
         }
         if let Some(connection) = self.connections.of_ran_id(id) {
-            self.let_go(connection, session, ctx);
+            self.let_go(connection, session, NO_WAY, ctx);
         } else {
             self.guest_lost_uplink(id, session, ctx);
         }

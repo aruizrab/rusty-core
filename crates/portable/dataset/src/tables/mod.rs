@@ -744,6 +744,7 @@ fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
         | Uplink::LostSecond { .. }
         | Uplink::Listen(_)
         | Uplink::StopListening(_)
+        | Uplink::Silence
         | Uplink::Release) => in_words("radio", tagged(uplink)?),
     })
 }

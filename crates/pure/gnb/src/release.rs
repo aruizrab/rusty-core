@@ -25,6 +25,9 @@ use crate::{
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 /// At this expiry the gNB forgets the phone, instead of asking again. Our choice.
 const LAST_EXPIRY: u8 = 5;
+/// After how long without a signal the gNB takes a phone for gone. TS 38.331 leaves that to the
+/// gNB. Our choice.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Gnb {
     /// Ends the connection of a phone that is gone, and asks the AMF to end it too
@@ -70,6 +73,23 @@ impl Gnb {
         }
         report_release(phone, ran_ue_id, reason, ctx);
         true
+    }
+
+    /// The signal of a phone is gone. The gNB waits, because it can come back.
+    pub(crate) fn hears_nothing(&self, phone: NodeId, ctx: &mut Ctx<'_>) {
+        // Otherwise it is not here yet, or the core let it go already.
+        if let Some(connection) = self.connections.of_phone(phone) {
+            // The first of several timers ends the connection, and the others find none.
+            ctx.set_timer(SILENCE_TIMEOUT, Timer::Silence(connection.ran_id));
+        }
+    }
+
+    /// A phone that connected again meanwhile has another number.
+    pub(crate) fn silence_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        let connection = self.connections.of_ran_id(id);
+        if let Some(phone) = connection.and_then(|connection| connection.phone) {
+            self.lose(phone, ReleaseReason::PhoneSilent, ctx);
+        }
     }
 
     fn request_release(

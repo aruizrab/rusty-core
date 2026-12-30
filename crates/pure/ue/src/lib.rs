@@ -133,6 +133,7 @@ mod slices;
 mod traffic;
 mod unsent;
 mod update;
+mod vanishing;
 mod waits;
 
 pub use data_session::DataSession;
@@ -173,6 +174,7 @@ use slices::Slices;
 use traffic::OwnTraffic;
 use unsent::{Unsent, What};
 use update::{Update, UpdateEvery};
+use vanishing::Vanished;
 use waits::Waits;
 
 type Ctx<'a> = rusty_core_node::Ctx<'a, Phone>;
@@ -275,6 +277,8 @@ struct Deregistered {
     register_elsewhere: bool,
     /// Runs while a phone that is switched off still has a radio connection.
     power_off: Option<TimerId>,
+    /// Only if it vanished and is still away.
+    vanished: Option<Vanished>,
 }
 
 /// What a phone waits for before it registers.
@@ -462,6 +466,7 @@ impl Phone {
     }
 
     fn handle_command(&mut self, command: Command, ctx: &mut Ctx<'_>) {
+        self.come_back(&command, ctx);
         match command {
             Command::Register => {
                 self.forget_wanted(ctx);
@@ -482,6 +487,7 @@ impl Phone {
                     phone.leave_network(state, true, ctx)
                 });
             }
+            Command::Vanish { keeps_keys } => self.vanish(keeps_keys, ctx),
             Command::OpenSession {
                 session,
                 session_type,
@@ -932,6 +938,10 @@ impl Phone {
 
     /// A registered phone without a connection waits for the network to call it (TS 38.304 §7.1).
     fn listen_if_idle(&mut self, ctx: &mut Ctx<'_>) {
+        if self.has_vanished() {
+            // The gNB does not learn that it calls nobody.
+            return;
+        }
         let wanted = match &self.state {
             State::Registered(registered) if !registered.has_radio() => {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
@@ -1015,6 +1025,10 @@ impl Node for Phone {
             Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.handle_command(command, ctx),
+                Message::Downlink(downlink) if self.has_vanished() => {
+                    Self::miss(from, &downlink, ctx);
+                }
+                Message::NotSent(_) if self.has_vanished() => {}
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
