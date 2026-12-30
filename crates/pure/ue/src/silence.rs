@@ -40,7 +40,7 @@ impl Phone {
     }
 
     pub(crate) fn hears_nothing_from(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
-        if !ctx.is_off(gnb) || !self.noticed_gnbs().any(|own| own == gnb) {
+        if !ctx.is_silent(gnb) || !self.noticed_gnbs().any(|own| own == gnb) {
             return;
         }
         if self.gnb != gnb {
@@ -56,7 +56,7 @@ impl Phone {
     /// The gNB is on again. It has forgotten its connections, but a phone learns that only when it uses its
     /// own.
     pub(crate) fn hears_again(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
-        if self.gnb == gnb && !ctx.is_off(gnb) {
+        if self.gnb == gnb && !ctx.is_silent(gnb) {
             // The gNB does not know who listens.
             self.listening = None;
             self.hears_its_gnb(ctx);
@@ -77,7 +77,7 @@ impl Phone {
         self.reach = Reach::Open;
         let at = self.gnb;
         // The phone can have gone to another one meanwhile.
-        if !ctx.is_off(at) {
+        if !ctx.is_silent(at) {
             return;
         }
         if self.has_radio() {
@@ -89,7 +89,7 @@ impl Phone {
                 self.handle_downlink(Downlink::Release, ctx);
             }
         }
-        if !self.has_radio() && ctx.is_off(self.gnb) && self.uses_radio() {
+        if !self.has_radio() && ctx.is_silent(self.gnb) && self.uses_radio() {
             self.look_for_cell(ctx);
         }
     }
@@ -97,7 +97,7 @@ impl Phone {
     /// The gNB of a phone without a connection is off.
     fn look_for_cell(&mut self, ctx: &mut Ctx<'_>) {
         self.choose_gnb(ctx);
-        if ctx.is_off(self.gnb) {
+        if ctx.is_silent(self.gnb) {
             self.lose_cell(ctx);
             return;
         }
@@ -120,7 +120,7 @@ impl Phone {
 
     /// Goes on if there was no gNB, and there is one now.
     pub(crate) fn find_cell(&mut self, ctx: &mut Ctx<'_>) {
-        if self.reach == Reach::None && !ctx.is_off(self.gnb) {
+        if self.reach == Reach::None && !ctx.is_silent(self.gnb) {
             self.has_cell(ctx);
             self.check_area(ctx);
             self.try_again(ctx);

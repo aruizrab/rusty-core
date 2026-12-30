@@ -67,6 +67,11 @@ pub trait Underway {
     fn is_off(&self, _peer: NodeId) -> bool {
         false
     }
+
+    /// See [`Ctx::is_silent`].
+    fn is_silent(&self, peer: NodeId) -> bool {
+        self.is_off(peer)
+    }
 }
 
 /// Nothing waits on its way.
@@ -130,13 +135,20 @@ impl<'a, N: Node> Ctx<'a, N> {
         self.underway.last_with(peer)
     }
 
-    /// Whether another node is off, or on without sending yet, so that nobody hears it. Only a node that would really notice
-    /// that may ask, such as a phone that listens for a cell.
+    /// Whether another node is off, so that no connection to it can be set up. Only a node that would
+    /// really notice that may ask.
     ///
     /// Like the time, this is no event.
     #[must_use]
     pub fn is_off(&self, peer: NodeId) -> bool {
         self.underway.is_off(peer)
+    }
+
+    /// Like [`Self::is_off`], but also if the other node is on and sends nothing by radio yet. It is for
+    /// those who listen for it, such as a phone that looks for a cell.
+    #[must_use]
+    pub fn is_silent(&self, peer: NodeId) -> bool {
+        self.underway.is_silent(peer)
     }
 
     /// The current time. It does not advance while an input is handled.

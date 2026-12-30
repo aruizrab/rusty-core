@@ -945,7 +945,9 @@ impl Phone {
             return;
         }
         let wanted = match &self.state {
-            State::Registered(registered) if !registered.has_radio() && !ctx.is_off(self.gnb) => {
+            State::Registered(registered)
+                if !registered.has_radio() && !ctx.is_silent(self.gnb) =>
+            {
                 registered.guti.map(|guti| (self.gnb, guti.s_tmsi()))
             }
             _ => None,
@@ -954,7 +956,7 @@ impl Phone {
             return;
         }
         if let Some((gnb, identity)) = self.listening
-            && !ctx.is_off(gnb)
+            && !ctx.is_silent(gnb)
         {
             ctx.send(gnb, Message::Uplink(Uplink::StopListening(identity)));
         }

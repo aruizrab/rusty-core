@@ -104,8 +104,8 @@ pub trait Hook<N: Node>: Clone + Serialize + DeserializeOwned {
         None
     }
 
-    /// Whether this node is on, but nobody hears it yet. It counts as off when another node asks
-    /// [`Ctx::is_off`](rusty_core_node::Ctx::is_off). Messages still reach it.
+    /// Whether this node is on, but nobody hears it yet, for a node that asks
+    /// [`Ctx::is_silent`](rusty_core_node::Ctx::is_silent). Messages still reach it.
     fn is_silent(&self, _node: NodeId) -> bool {
         false
     }

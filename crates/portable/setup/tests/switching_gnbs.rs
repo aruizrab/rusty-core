@@ -63,6 +63,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(Event::Gnb(event)) => match event {
                 gnb::Event::SetupComplete { .. } => "ready",
                 gnb::Event::SwitchingOff => "leaving",
+                gnb::Event::XnSetUp { .. } => "over Xn",
                 gnb::Event::XnNotAnswered { .. } => "not answered",
                 _ => return,
             },
@@ -145,6 +146,25 @@ fn a_gnb_is_off_until_a_step_switches_it_on() {
     let (_, log) = run(&["on: {at: 0s, for: 1min, who: gnb-2, do: switch_on}"]);
     assert_eq!(log.times("gnb-2", "ready"), [0]);
     assert_eq!(log.times("gnb-2", "off"), [60_000]);
+}
+
+/// Neither has to wait until the other one asks again.
+#[test]
+fn gnbs_that_start_together_connect_at_once() {
+    let yaml = MOVING.replacen("  middle:\n", "  middle:\n    on_at_start: false\n", 1);
+    let yaml = yaml.replacen("  east:\n", "  east:\n    on_at_start: false\n", 1);
+    let on = "timeline:\n  on: {at: 5s, who: [middle, east], do: switch_on}\n";
+    let mut simulation = ready(&yaml.replacen("timeline:\n", on, 1));
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(Duration::from_secs(10));
+    simulation.sim.run_until(end, &mut log);
+    for gnb in ["middle", "east"] {
+        // The one in the west does not know that they are on, so they ask after a second.
+        assert_eq!(log.times(gnb, "over Xn"), [5000, 6000], "{gnb}");
+    }
 }
 
 /// The newest step says when the gNB is back.

@@ -77,13 +77,13 @@ impl Phone {
     /// moves looks for a better gNB first, as it does whenever it connects.
     pub(crate) fn has_to_wait(&mut self, ctx: &mut Ctx<'_>) -> bool {
         let is_full = matches!(self.reach, Reach::Full(_));
-        if !is_full && !ctx.is_off(self.gnb) {
+        if !is_full && !ctx.is_silent(self.gnb) {
             self.has_cell(ctx);
             return false;
         }
         let before = self.gnb;
         self.choose_gnb(ctx);
-        if ctx.is_off(self.gnb) {
+        if ctx.is_silent(self.gnb) {
             self.lose_cell(ctx);
             return true;
         }
