@@ -8,6 +8,23 @@ says how a new section is made.
 
 ## [Unreleased]
 
+A scenario can name typical phones by [presets](docs/presets.md), and cells and links can have [limits](docs/scenarios.md#limits-of-the-network),
+so that messages wait and get lost as in a busy network. Phones give their radio back when nothing goes through a data session,
+and wait if a core says that it is busy.
+
+**If you used 0.4.0:**
+
+- **Scenario files** stay in `format: 2`, and only those with the key `device` need changes. `rusty-core validate` says what to
+  write instead, such as `profile: simple_phone/1`.
+- **Snapshots** that 0.4.0 saved cannot be restored.
+- **Events:** a run with data sessions has some more rows than in 0.4.0, also with the same seed, because the core now has timers with
+  which it repeats its requests. The columns stay the same. The message `Heard` is new: a gNB answers with it if a phone
+  connects again while something from its old connection is still on the way.
+- **Phones that were added to a live run** are now in the table `phones`, and the column `preset` is filled.
+- **Control API:** `registered_phones` and `data_sessions` no longer count phones that the core has given up.
+
+Everything that is new or different:
+
 ## [0.4.0] - 2026-12-30
 
 Rusty Core can be installed with one command, and everything that happens in a scenario is now a step with a name. Phones can
