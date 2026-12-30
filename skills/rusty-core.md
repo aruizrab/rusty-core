@@ -126,10 +126,11 @@ rusty-core batch --seeds 1-20 --record runs/many my.yaml
 ```
 
 - `sim` prints a line for each message. With many phones, that is too much to read, so send it to a file.
-- **Exit code 0 is not the whole answer.** 1 means that a phone or gNB did not get what it should. But with a step that
-  interferes with messages or nodes (`drop`, `delay`, `change`, `duplicate`, `restart`, `disconnect`), a run exits with 0 even
-  then, and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be
-  long, because it names each phone.
+- **Exit code 0 is not the whole answer.** 1 means that a phone or gNB did not get what it should, or that a step that is
+  not `optional` never began or was cut short. But with a step that interferes with messages or nodes (`drop`, `delay`,
+  `change`, `duplicate`, `restart`, `disconnect`), a run exits with 0 even if phones or gNBs did not get what they should,
+  and its last lines say what would be wrong without such steps. Read these lines, and report them. The line can be long,
+  because it names each phone.
 - A run never overwrites a recording. Choose a new name, and do not delete an old recording without asking.
 - For more than about 10,000 phones or much traffic, look at `references/docs/performance.md` first.
 - To go through a run step by step from a script: `printf 'to 1.5\nmessage 3\nend\n' | rusty-core play my.yaml`.

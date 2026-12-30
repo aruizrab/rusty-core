@@ -195,7 +195,7 @@ impl Amf {
             return self.authenticate(id, SupiOrSuci::Supi(supi), request, None, ctx);
         }
         let k_gnb = security.k_gnb();
-        self.register_in_udm(id, request, k_gnb, ctx);
+        self.check_device(id, request, k_gnb, ctx);
     }
 
     /// Handles a request that arrives when the connection had one already
@@ -357,6 +357,9 @@ impl Amf {
         match (step, message) {
             (Step::Identity(request), nas::Message::IdentityResponse(response)) => {
                 self.receive_identity(id, response, request, ctx);
+            }
+            (Step::DeviceIdentity { request, k_gnb }, nas::Message::IdentityResponse(response)) => {
+                self.receive_device(id, &response, request, k_gnb, ctx);
             }
             (
                 Step::Answer {

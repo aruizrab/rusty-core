@@ -16,6 +16,7 @@
 
 mod antennas;
 mod between;
+mod changes;
 mod ciphering;
 mod core;
 mod expected;
@@ -25,6 +26,7 @@ mod keys;
 mod limits;
 mod live;
 mod measurements;
+mod names;
 mod nodes;
 mod outcome;
 mod pairs;
@@ -32,6 +34,7 @@ mod simulation;
 mod subscribers;
 mod timeline;
 mod user_plane;
+mod waiting;
 
 pub use antennas::{Antenna, Reach, antennas};
 pub use between::Between;
@@ -45,7 +48,8 @@ pub use limits::{CellLimits, Limit, LimitEvent, LinkKind, LinkLimits, NetworkLim
 pub use live::{LiveCore, outside_address, outside_name};
 pub use measurements::{Measured, Measurement, Part};
 pub use nodes::{AnyNode, Event, Message, Timer};
-pub use outcome::Totals;
+pub use outcome::{Totals, cut_short};
 pub use simulation::{SetupError, Simulation, signaling_address};
 pub use subscribers::subscribers;
 pub use timeline::{Change, StepEvent, StepName, TIMELINE, TIMELINE_NAME};
+pub use waiting::Missing;

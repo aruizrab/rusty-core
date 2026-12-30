@@ -326,7 +326,19 @@ impl DecodeError {
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid GTP-U packet: {self:?}")
+        f.write_str("invalid GTP-U packet: ")?;
+        f.write_str(match self {
+            Self::TooShort => "it is shorter than its header",
+            Self::Version => "it is not of version 1 of the protocol",
+            Self::Length => "its length is not what its header says",
+            Self::ExtensionHeader => "an extension header has a wrong length",
+            Self::NotUnderstood { extension, .. } => {
+                return write!(f, "it needs extension header {extension}, which is unknown");
+            }
+            Self::Container => "its PDU session container is cut off or of an unknown kind",
+            Self::MessageType(kind) => return write!(f, "its type {kind} is unknown"),
+            Self::Element => "an element is missing or cannot be read",
+        })
     }
 }
 
