@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use rusty_core_dataset::{Dataset, Known, Recorder};
 use rusty_core_node::Time;
-use rusty_core_playback::{Playback, Restoring, Snapshot, Until};
+use rusty_core_playback::{Playback, Rest, Restoring, Snapshot, Until};
 use serde_json::{Value, json};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
@@ -73,7 +73,9 @@ impl Recorded {
     }
 
     fn finish(mut self) -> Dataset<Vec<u8>> {
-        self.playback.describe(&mut self.recorder).unwrap();
+        self.playback
+            .describe(&mut self.recorder, Rest::Never)
+            .unwrap();
         self.recorder
             .finish(Some(self.playback.simulation()))
             .unwrap()
