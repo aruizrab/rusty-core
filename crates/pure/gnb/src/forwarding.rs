@@ -154,11 +154,11 @@ enum Use {
 /// A datagram, and where it came from.
 type Waiting = (Link, NodeId, TunnelDatagram);
 
-/// What an old gNB does with the packets that still come for a session.
+/// What a gNB does with packets for a session that another gNB has now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassedOn {
-    /// The phone that has left.
-    pub phone: NodeId,
+    /// The phone, if this gNB knows it.
+    pub phone: Option<NodeId>,
     /// The tunnel in which the packets come.
     pub tunnel: Teid,
     /// The new gNB, or a UPF that sends them there.

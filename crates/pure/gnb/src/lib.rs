@@ -393,7 +393,7 @@ impl Gnb {
         })
     }
 
-    /// The tunnels whose packets it passes on, because the phone has left.
+    /// The tunnels whose packets it passes on, because another gNB has the session now.
     pub fn passed_on(&self) -> impl Iterator<Item = PassedOn> {
         self.forwards.away()
     }
