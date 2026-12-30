@@ -285,6 +285,8 @@ fn rejects_changes_that_make_no_sense() {
             "the cell of town usually has no `phones`, so there is no share of it".to_owned(),
         ),
         (on("amf", ", delay: 1ms"), "amf", no_gnb("amf")),
+        // It says nothing about the keys of a cell, because this is none.
+        (on("amf", ", rate: 5Mbps"), "amf", no_gnb("amf")),
         (
             on("[village, town]", ", delay: 1ms"),
             "[village",
