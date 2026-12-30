@@ -2,7 +2,7 @@
 //! `scripts/check-wireshark.sh`, after the name of its protocol. NAS messages are inside an NGAP message, once in
 //! the open and once protected without encryption. Those that can start a connection
 //! are there a third time, protected for that. Session messages are inside a NAS
-//! message.
+//! message. What a gNB tells the next one about a phone is there on its own.
 
 #[path = "../tests/common/samples.rs"]
 #[expect(
@@ -14,6 +14,7 @@ mod samples;
 use rusty_core_codec::{
     nas::{DlNasTransport, Message as Nas, NasContainer, SecurityContext, Side},
     ngap::{DownlinkNasTransport, Message, NasPdu},
+    rrc,
 };
 use rusty_core_crypto::{NasAlgorithm, key::KAmf};
 
@@ -55,6 +56,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     for message in samples::xnap() {
         print("xnap", &message.encode()?);
+    }
+    for can_use_two in [false, true] {
+        print("nr-rrc", rrc::handover_preparation(can_use_two));
     }
     Ok(())
 }

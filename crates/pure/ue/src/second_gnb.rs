@@ -36,6 +36,19 @@ impl Phone {
         (second.arrival.is_none()).then_some((second.gnb, &second.sessions))
     }
 
+    /// Where the packets of a session go.
+    pub(crate) fn gnb_for(&self, session: PduSessionId) -> NodeId {
+        let second = self.second_gnb();
+        let second = second.filter(|(_, sessions)| sessions.contains(&session));
+        second.map_or(self.gnb, |(gnb, _)| gnb)
+    }
+
+    pub(crate) fn can_use_two(&self) -> bool {
+        self.moving
+            .as_ref()
+            .is_some_and(|moving| moving.can_use_two())
+    }
+
     pub(crate) fn is_second_gnb(&self, gnb: NodeId) -> bool {
         let moving = self.moving.as_ref();
         let second = moving.and_then(|moving| moving.second.as_ref());
@@ -81,6 +94,15 @@ impl Phone {
         ctx.send(gnb, Message::Uplink(arrive));
     }
 
+    /// The second gNB does not have this session any more. If it is new or comes back, it is at the
+    /// first one.
+    pub(crate) fn leaves_second(&mut self, session: PduSessionId) {
+        let moving = self.moving.as_mut();
+        if let Some(second) = moving.and_then(|moving| moving.second.as_mut()) {
+            second.sessions.retain(|known| *known != session);
+        }
+    }
+
     /// The second gNB has these sessions from now on.
     pub(crate) fn second_serves(&mut self, sessions: Vec<PduSessionId>, ctx: &mut Ctx<'_>) {
         let moving = self.moving.as_mut();
@@ -103,7 +125,7 @@ impl Phone {
     }
 
     /// The second gNB says something.
-    pub(crate) fn hear_second(&mut self, downlink: &Downlink, ctx: &mut Ctx<'_>) {
+    pub(crate) fn hear_second(&mut self, downlink: Downlink, ctx: &mut Ctx<'_>) {
         let moving = self.moving.as_mut();
         let Some(second) = moving.and_then(|moving| moving.second.as_mut()) else {
             return;
@@ -114,6 +136,14 @@ impl Phone {
                 second.arrival = None;
                 ctx.cancel_timer(timer);
                 ctx.emit(|| Event::UsesSecondGnb { gnb });
+            }
+            (
+                Downlink::Data {
+                    session, packet, ..
+                },
+                _,
+            ) => {
+                self.receive_packet(session, &packet, ctx);
             }
             (Downlink::Release | Downlink::NoConnection, _) => self.lose_second(ctx),
             _ => ctx.emit(|| Event::Unexpected { from: gnb }),

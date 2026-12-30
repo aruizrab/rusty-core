@@ -83,6 +83,9 @@ pub struct Movement {
     /// When another cell is so much better that the phone tells its gNB, while it has a
     /// connection.
     pub handover: A3Event,
+    /// Whether it can use a second gNB.
+    #[serde(default)]
+    pub can_use_two: bool,
 }
 
 /// How long a phone keeps away from the areas where it was refused. TS 24.501 §5.3.13 allows 12 to
@@ -130,6 +133,10 @@ impl Moving {
     fn position(&mut self, now: Time) -> Position {
         let now = if self.has_left { now } else { Time::ZERO };
         self.movement.route.position(now)
+    }
+
+    pub(crate) const fn can_use_two(&self) -> bool {
+        self.movement.can_use_two
     }
 
     pub(crate) fn new(movement: Movement) -> Self {
@@ -460,17 +467,16 @@ impl Phone {
 
     /// The phone left a gNB before this was sent, so the new one gets it, if there is one.
     pub(crate) fn send_there(&self, left: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
-        if self.gnb == left || !self.has_radio() {
-            return;
-        }
-        let can_go = match &uplink {
-            Uplink::Nas(_) => true,
-            Uplink::Data { session, .. } => self.way_out(*session).is_ok(),
+        let to = match &uplink {
+            Uplink::Nas(_) => self.gnb,
+            Uplink::Data { session, .. } if self.way_out(*session).is_ok() => {
+                self.gnb_for(*session)
+            }
             // Only the old one has a use for the others.
-            _ => false,
+            _ => return,
         };
-        if can_go {
-            ctx.send(self.gnb, Message::Uplink(uplink));
+        if to != left && self.has_radio() {
+            ctx.send(to, Message::Uplink(uplink));
         }
     }
 
