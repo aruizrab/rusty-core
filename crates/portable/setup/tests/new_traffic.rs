@@ -230,7 +230,7 @@ fn no_packet_is_lost_by_quick_changes() {
 }
 
 /// While the AMF is away, a phone can't tell a host that a stream has ended. It does not ask for a
-/// connection again and again. The host hears of the end when the phone registers the next time.
+/// connection again and again. The host hears of the end when the phone opens the session anew.
 #[test]
 fn a_host_hears_of_an_end_after_the_core_was_away() {
     let yaml = format!(
@@ -241,7 +241,8 @@ fn a_host_hears_of_an_end_after_the_core_was_away() {
     traffic: {{news: {{every: 100ms, downlink: {{packets: 1, octets: 500}}}}}}
   crash: {{at: 20s, who: amf, do: restart}}
   silence: {{at: 20001ms, who: crowd-1, do: change_traffic, traffic: none}}
-  notice: {{at: 30s, who: crowd-1, do: ping}}
+  again: {{at: 30s, who: crowd-1, do: register}}
+  more: {{at: 31s, who: crowd-1, do: open_session}}
 "
     );
     let yaml = yaml.replace("count: 3", "count: 1");
