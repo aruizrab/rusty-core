@@ -478,7 +478,7 @@ struct Sessions {
     failures: BTreeMap<nsmf::Error, Counter>,
     /// Requests that the SMF has not answered yet.
     #[serde(with = "pairs")]
-    asked: BTreeMap<RequestId, Asked>,
+    asked: BTreeMap<RequestId, Session>,
     /// Sessions that the SMF agreed to and that are not open yet.
     #[serde(with = "pairs")]
     opening: BTreeMap<SmContextRef, Session>,
@@ -497,14 +497,6 @@ struct OfSlice {
     requests: Counter,
     creations: Counter,
     times: Times,
-}
-
-/// A request to create a session.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct Asked {
-    session: Session,
-    /// How many copies of it arrived that the SMF has not answered yet. It answers each one.
-    copies: u32,
 }
 
 /// A session that is being set up.
@@ -527,7 +519,7 @@ impl Sessions {
             asked: now.time,
             ready: None,
         };
-        self.asked.insert(id, Asked { session, copies: 0 });
+        self.asked.insert(id, session);
     }
 
     fn received(&mut self, message: &nsmf::Message, now: Now) {
@@ -535,13 +527,6 @@ impl Sessions {
             nsmf::Message::CreateSmContext(request) => {
                 let slice = self.slices.entry(request.operation.slice).or_default();
                 slice.requests.add(1, now);
-                // A copy can arrive after the answer to the first one.
-                if !self.asked.contains_key(&request.id) {
-                    self.asked(request.id, &request.operation, now);
-                }
-                if let Some(asked) = self.asked.get_mut(&request.id) {
-                    asked.copies += 1;
-                }
             }
             nsmf::Message::UpdateSmContext(request)
                 if matches!(request.operation.gnb, Some(nsmf::FromGnb::SetUp(_))) =>
@@ -556,14 +541,9 @@ impl Sessions {
 
     /// The SMF answered a request.
     fn answered(&mut self, id: RequestId, result: Result<SmContextRef, nsmf::Error>, now: Now) {
-        let Some(asked) = self.asked.get_mut(&id) else {
-            return; // The SMF only answers what it was asked.
+        let Some(session) = self.asked.remove(&id) else {
+            return; // The SMF only answers what it was asked, and only once.
         };
-        let session = asked.session;
-        asked.copies = asked.copies.saturating_sub(1);
-        if asked.copies == 0 {
-            self.asked.remove(&id);
-        }
         match result {
             Ok(context) => {
                 let slice = self.slices.entry(session.slice).or_default();

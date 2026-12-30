@@ -337,12 +337,16 @@ fn names_the_sessions_of_a_lost_phone() {
     let did = bench.amf(set_up(vec![good(8)]));
     assert_eq!(did, [answer(&[], &[(8, cause)])]);
     let did = bench.amf(release(&[5]));
-    assert!(matches!(
-        did[..],
-        [Did::ToAmf(
-            ngap::Message::PduSessionResourceReleaseResponse(_)
-        )]
-    ));
+    assert!(
+        matches!(
+            did[..],
+            [
+                Did::ToAmf(ngap::Message::NasNonDeliveryIndication(_)),
+                Did::ToAmf(ngap::Message::PduSessionResourceReleaseResponse(_)),
+            ]
+        ),
+        "{did:?}"
+    );
 }
 
 #[test]

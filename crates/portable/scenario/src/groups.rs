@@ -129,6 +129,17 @@ impl Scenario {
         self.phones.len() as u64 + in_groups.sum::<u64>()
     }
 
+    /// The permanent identities of the phones whose devices the register does not allow.
+    pub fn with_prohibited_devices(&self) -> impl Iterator<Item = Supi> {
+        let eir = self.network.eir.iter();
+        eir.flat_map(|eir| &eir.prohibited).flat_map(|name| {
+            let phone = self.phones.get(name).map(|phone| phone.supi);
+            let group = self.groups.get(name).into_iter();
+            let group = group.flat_map(|group| (0..group.count).map(|index| group.supi(index)));
+            phone.into_iter().chain(group)
+        })
+    }
+
     /// The identity of the phone with this name, also if it is in a group, and what the core knows
     /// about it.
     #[must_use]

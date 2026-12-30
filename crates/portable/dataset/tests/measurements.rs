@@ -407,13 +407,11 @@ fn phones_with_traffic_come_back_after_a_restart() {
     );
 }
 
-/// The SMF gives up the first session when the second copy of the request arrives, and answers
-/// both. The first answer is lost here, so the AMF goes on with the session.
+/// The copy is a request that the SMF received, but there is one session.
 #[test]
-fn a_request_that_arrives_twice_is_answered_twice() {
+fn a_request_that_arrives_twice_opens_one_session() {
     let faults = "timeline:
-  double: {at: 0s, do: duplicate, who: {interface: sbi, from: amf, to: smf}, count: 1}
-  lost: {at: 2s, do: drop, who: {interface: sbi, from: smf, to: amf}, count: 1}";
+  double: {at: 0s, do: duplicate, who: {interface: sbi, from: amf, to: smf}, count: 1}";
     let run = run(&changed(PING, "timeline:", faults));
     let opened = run
         .events
@@ -423,7 +421,7 @@ fn a_request_that_arrives_twice_is_answered_twice() {
     let second = |name| run.values(name).into_iter().find(|(end, _)| *end == 2);
     assert_eq!(second("SM.PduSessionCreationReq"), Some((2, 2)));
     assert_eq!(second("SM.PduSessionCreationSucc"), Some((2, 1)));
-    assert_eq!(second("SM.PduSessionCreationFail"), Some((2, 1)));
+    assert_eq!(second("SM.PduSessionCreationFail"), None);
     assert_eq!(second("SM.SessionNbrMax"), Some((2, 1)));
     assert_eq!(
         run.values("SM.SessionNbrMean")[2..],

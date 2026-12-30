@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Name,
-    faults::{NSSF, PCF},
+    faults::{EIR, NSSF, PCF},
 };
 
 /// An event, in the words of the event tables. What is absent can be anything.
@@ -154,7 +154,7 @@ const UDM: Kind = Kind::Other("udm");
 const SMF: Kind = Kind::Other("smf");
 const THE_NSSF: Kind = Kind::Other(NSSF);
 const THE_PCF: Kind = Kind::Other(PCF);
-const EIR: Kind = Kind::Other("eir");
+const THE_EIR: Kind = Kind::Other(EIR);
 
 /// What the recording calls the one who tells the others what to do.
 pub(crate) const TIMELINE: &str = "timeline";
@@ -282,11 +282,13 @@ pub const EXCHANGES: &[Exchange] = &[
             "InitialContextSetupResponse",
             "InitialUeMessage",
             "N2Lost",
+            "NasNonDeliveryIndication",
             "NgReset",
             "NgResetAcknowledge",
             "NgSetupRequest",
             "PathSwitchRequest",
             "PduSessionResourceModifyResponse",
+            "PduSessionResourceNotify",
             "PduSessionResourceReleaseResponse",
             "PduSessionResourceSetupResponse",
             "UeContextModificationFailure",
@@ -463,10 +465,15 @@ pub const EXCHANGES: &[Exchange] = &[
         ],
     ),
     exchange(EventInterface::Nnssf, THE_NSSF, AMF, &["Notify"]),
-    exchange(EventInterface::Neir, AMF, EIR, &["CheckEquipmentIdentity"]),
     exchange(
         EventInterface::Neir,
-        EIR,
+        AMF,
+        THE_EIR,
+        &["CheckEquipmentIdentity"],
+    ),
+    exchange(
+        EventInterface::Neir,
+        THE_EIR,
         AMF,
         &["CheckEquipmentIdentityResponse"],
     ),
@@ -776,7 +783,7 @@ pub const REPORTS: &[Reports] = &[
         ],
     },
     Reports {
-        node: EIR,
+        node: THE_EIR,
         names: &["Checked", "Ignored"],
     },
     Reports {
