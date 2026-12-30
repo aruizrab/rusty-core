@@ -966,6 +966,8 @@ fn a_phone_goes_where_it_is_told() {
 #[test]
 fn a_phone_that_is_off_moves_too() {
     let mut bench = Bench::with(moving_config());
+    // It has not been on, so it is still where its way begins.
+    bench.wait(Duration::from_secs(5));
     assert_eq!(bench.send(USER, go(1000)), [leaves(0, 1000)]);
     bench.wait(Duration::from_secs(5));
     assert_eq!(bench.send(USER, go(0)), [leaves(500, 0)]);

@@ -190,7 +190,10 @@ impl StepFile {
             problems.add(mobility.referenced, message.to_owned());
             return;
         }
-        mobility.value.check(problems);
+        mobility.value.check(
+            |key| format!("`{key}` belongs next to `mobility`"),
+            problems,
+        );
         if let Some(speed) = &self.speed {
             let message = "write this `speed` into `mobility`".to_owned();
             problems.add(speed.referenced, message);

@@ -311,6 +311,8 @@ struct Handovers {
     failed: Vec<gnb::Event>,
     /// Connections that ended for another reason than a handover.
     lost: Vec<gnb::ReleaseReason>,
+    /// Where steps sent phones.
+    goals: Vec<(NodeId, Position)>,
     /// How often a gNB asked for a handover on each path.
     paths: [u32; 2],
     /// How often a gNB heard that nothing more comes in a tunnel. Over Xn, both gNBs do.
@@ -345,6 +347,9 @@ impl Observer<AnyNode> for Handovers {
                 _ => {}
             },
             EventKind::Reported(Event::Phone(ue::Event::PingAnswered { .. })) => self.answers += 1,
+            EventKind::Reported(Event::Phone(ue::Event::Moves { to, .. })) => {
+                self.goals.push((event.node, *to));
+            }
             EventKind::Sent { message, .. } => {
                 let is_forwarded = matches!(message.with_keys(), Message::XnU(_));
                 self.forwarded += u32::from(is_forwarded);
@@ -1114,6 +1119,13 @@ fn a_step_leads_phones_to_another_gnb_during_heavy_traffic() {
             let phone = node(&simulation, phone);
             assert!(log.done.contains(&(phone, east)), "{phone}");
         }
+        // Each visitor goes to a place of its own.
+        let visitors = simulation.names.iter();
+        let visitors = visitors.filter(|(_, name)| name.starts_with("visitors-"));
+        let visitors: BTreeSet<_> = visitors.map(|(id, _)| id).collect();
+        let goals = log.goals.iter().filter(|(id, _)| visitors.contains(id));
+        let goals: BTreeSet<_> = goals.map(|(_, to)| (to.x, to.y)).collect();
+        assert_eq!((visitors.len(), goals.len()), (20, 20));
         assert_eq!(log.paths[usize::from(!over_xn)], 0);
         assert!(log.paths[usize::from(over_xn)] >= 6);
     }

@@ -455,6 +455,17 @@ fn rejects_ways_that_cannot_be() {
             &["needs the key `area` in this step"],
         ),
         (
+            &format!("who: bus, do: move, mobility: {{model: random_waypoint}}, area: {area}"),
+            &["the model `random_waypoint` needs the key `speed`"],
+        ),
+        (
+            &format!(
+                "who: bus, do: move, mobility: {{model: random_waypoint, speed: 1m/s, area: {area}}}, \
+                 area: {area}"
+            ),
+            &["`area` belongs next to `mobility`"],
+        ),
+        (
             &format!("who: bus, do: move, {random}, area: {area}, speed: 2m/s"),
             &["write this `speed` into `mobility`"],
         ),

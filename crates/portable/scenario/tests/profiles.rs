@@ -575,6 +575,28 @@ fn copies_count_how_often_their_own_phones_turn() {
     assert_eq!(copy(100), expected);
 }
 
+/// Limits have to see what steps make of the way of phones, also those that come later.
+#[test]
+fn steps_count_how_far_they_lead_and_how_often_phones_turn() {
+    let place = "count: 1, area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}, mobility: {model: still}";
+    let start = Growth::start(&with(place, "")).unwrap();
+    let before = start.size();
+    let step = |keys: &str| {
+        let step = format!("timeline: {{s: {{at: 2s, who: g, do: move, {keys}}}}}");
+        start.with(&step).unwrap().size()
+    };
+    let path = step(
+        "mobility: {model: path, speed: 1m/s}, \
+         points: [{x: 0, y: 0}, {x: 1, y: 0}, {x: 2, y: 0}, {x: 3, y: 0}, {x: 4, y: 0}]",
+    );
+    assert_eq!((path.points, before.points < 5), (5, true));
+    let around = step(
+        "mobility: {model: random_waypoint, speed: 1m/s}, \
+         area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}",
+    );
+    assert!(around.turns > before.turns, "{}", around.turns);
+}
+
 /// What only phones with a profile would do that nobody has cannot be wrong.
 #[test]
 fn a_profile_that_nobody_gets_cannot_be_wrong() {

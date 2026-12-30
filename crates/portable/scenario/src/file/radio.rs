@@ -351,8 +351,9 @@ impl MobilityFile {
         (model.name(), key)
     }
 
-    /// Reports keys that are missing, or that mean nothing with this model.
-    pub(super) fn check(&self, problems: &mut Problems) {
+    /// Reports keys that are missing, or that mean nothing with this model. `belongs` says where a key
+    /// about the place should be instead.
+    pub(super) fn check(&self, belongs: fn(&str) -> String, problems: &mut Problems) {
         let model = self.model.value.0;
         for (key, at) in [
             ("area", self.area.as_ref().map(|area| area.referenced)),
@@ -362,7 +363,7 @@ impl MobilityFile {
             ),
         ] {
             if let Some(at) = at {
-                problems.add(at, belongs_into_group(key));
+                problems.add(at, belongs(key));
             }
         }
         if model == ModelWord::Still {

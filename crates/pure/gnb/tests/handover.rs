@@ -1337,4 +1337,15 @@ fn an_operator_hears_why_a_phone_stays() {
         panic!("it says why");
     };
     assert_eq!((phone, why), (OTHER_PHONE, WhyNoHandover::NoConnection));
+
+    let mut bench = with_session();
+    let command = Command::HandOver {
+        phone: PHONE,
+        to: OTHER_GNB,
+        hears: false,
+    };
+    assert_eq!(
+        bench.send(NodeId::new(0, 0), Message::Command(command)),
+        [not_started(OTHER_GNB, WhyNoHandover::NotHeard)]
+    );
 }
