@@ -256,6 +256,11 @@ impl GroupFile {
         self.gnbs.value.len()
     }
 
+    /// Whether its phones may use this gNB.
+    pub(super) fn uses(&self, name: &Name) -> bool {
+        self.gnbs.value.iter().any(|gnb| gnb.value == *name)
+    }
+
     /// The gNBs that its phones use, or the one with this number.
     pub(super) fn used_gnbs(&self, number: Option<u32>) -> Gnbs<'_> {
         let gnbs = &self.gnbs.value;
@@ -291,10 +296,9 @@ impl GroupFile {
 impl File {
     /// Whether phones can go from one gNB to the other.
     pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
-        self.groups.values().any(|group| {
-            let has = |name: &Name| group.gnbs.value.iter().any(|gnb| gnb.value == *name);
-            group.place().is_some() && has(one) && has(other)
-        })
+        self.groups
+            .values()
+            .any(|group| group.place().is_some() && group.uses(one) && group.uses(other))
     }
 
     pub(super) fn check_groups(&self, problems: &mut Problems) {
