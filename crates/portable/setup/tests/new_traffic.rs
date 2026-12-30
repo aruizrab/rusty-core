@@ -48,6 +48,9 @@ struct Log {
     orders: usize,
     ends: Vec<u128>,
     pushed: Vec<u128>,
+    /// How many bursts and orders a phone could not send, and how many packets it did not expect.
+    not_sent: usize,
+    unexpected: usize,
     names: BTreeMap<NodeId, String>,
 }
 
@@ -61,6 +64,10 @@ impl Observer<AnyNode> for Log {
             }
             EventKind::Reported(Event::Phone(ue::Event::BurstSent { stream, .. })) => {
                 self.sent.push((at, name, stream.to_string()));
+            }
+            EventKind::Reported(Event::Phone(ue::Event::BurstNotSent { .. })) => self.not_sent += 1,
+            EventKind::Reported(Event::Phone(ue::Event::PacketDropped { .. })) => {
+                self.unexpected += 1;
             }
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => self.undone.push(at),
             EventKind::Reported(Event::DataNetwork(event)) => match event {
@@ -308,4 +315,147 @@ fn a_phone_repeats_an_end_that_got_lost() {
     };
     assert!((13_000..14_000).contains(&end), "{end}");
     assert!(log.pushed.iter().all(|at| *at <= end));
+}
+
+/// Runs a single phone with these streams of its own, this timer and these steps, also with faults. Returns
+/// what would be wrong without them, too.
+fn run_one(own: &str, idle: &str, steps: &str) -> (Log, Vec<String>) {
+    let yaml = format!(
+        r#"
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ["1"]}}
+gnbs: {{g1: {{id: 000001/24, tracking_area: "000001"{idle}}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [g1]
+    open_session_after: 100ms
+    traffic: {{{own}}}
+capture: {{interfaces: []}}
+stop: {{at: 300s}}
+timeline:
+  join: {{at: 1s, who: g, do: register}}
+{steps}"#
+    );
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Time::ZERO.after(scenario.stop.at);
+    simulation.sim.run_until(end, &mut log);
+    let mut wrong = simulation.outcome().1;
+    wrong.extend(simulation.wrong_steps());
+    (log, wrong)
+}
+
+/// A step that begins with a packet of a burst comes at the time of that burst. All of it counts, and so
+/// does what comes later.
+#[test]
+fn a_change_at_the_moment_of_a_burst_loses_nothing() {
+    for size in [
+        "packets: 3, octets: 1000",
+        "size: {each_time: {from: 1kB, to: 9kB}}",
+    ] {
+        for nth in 1..=8 {
+            let (log, wrong) = run_one(
+                &format!("own: {{every: 1s, downlink: {{{size}}}}}"),
+                "",
+                &format!(
+                    "  c:
+    {{when: {{kind: reported, node: g-1, name: TrafficReceived, nth: {nth}}}, at: 2s, who: g, do: change_traffic,
+     traffic: {{up: {{every: 1s, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 1000}}}}}}}}
+"
+                ),
+            );
+            assert_eq!(wrong, [""; 0], "{size} {nth}");
+            assert_eq!(log.unexpected, 0, "{size} {nth}");
+        }
+    }
+}
+
+/// The change hides both kinds of streams from their start on. They come when they would without it.
+#[test]
+fn a_change_from_before_the_session_shifts_nothing() {
+    let own = "push: {every: 60s, downlink: {packets: 1, octets: 100}}, up: {every: 60s, uplink: {packets: 1, octets: 100}}";
+    let (without, _) = run_one(own, "", "");
+    let quiet = "  quiet: {at: 500ms, for: 30s, who: g, do: change_traffic, traffic: none}\n";
+    let (log, wrong) = run_one(own, "", quiet);
+    assert_eq!(wrong, [""; 0]);
+    assert_eq!(log.pushed, [61_100, 121_100, 181_100, 241_100]);
+    assert_eq!(log.pushed, without.pushed);
+    assert_eq!(log.bursts("g-1", "up"), without.bursts("g-1", "up"));
+}
+
+/// Two changes at once while the phone sleeps. What it wanted to tell hosts for the first leaves room for the
+/// second.
+#[test]
+fn a_sleeping_phone_orders_all_streams_of_the_last_change() {
+    let streams = |name: &str, count: usize, every: &str| {
+        let streams = (1..=count).map(|number| {
+            format!("{name}{number}: {{every: {every}, downlink: {{packets: 1, octets: 100}}}}")
+        });
+        streams.collect::<Vec<_>>().join(", ")
+    };
+    for count in [12, 32] {
+        let step = format!(
+            "  new: {{at: 10s, every: 90s, for: 90s, times: 3, who: g, do: change_traffic, traffic: {{{}}}}}\n",
+            streams("new", count, "20s")
+        );
+        let (log, wrong) = run_one(
+            &streams("own", count, "60s"),
+            ", inactivity_timer: 5s",
+            &step,
+        );
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(log.not_sent, 0);
+        for at in [120_000, 140_000, 160_000, 180_000] {
+            let near = log.pushed.iter().filter(|it| (at..at + 100).contains(*it));
+            assert_eq!(near.count(), count, "at {at}");
+        }
+    }
+}
+
+/// A phone orders a stream whose bursts are overdue, and changes at that moment. The host never sends them, so
+/// the phone does not wait for them.
+#[test]
+fn a_change_at_the_moment_of_an_order_leaves_nothing_missing() {
+    for (kind, wait) in [("change", "0s"), ("change", "1ms"), ("home", "0s")] {
+        let action = match kind {
+            "change" => "do: change_traffic, traffic: none",
+            _ => "do: resume_habits",
+        };
+        let (_, wrong) = run_one(
+            "own: {every: 50ms, downlink: {packets: 1, octets: 100}}",
+            ", inactivity_timer: 5s",
+            &format!(
+                "  quiet: {{at: 10s, for: 20s, who: g, do: change_traffic, traffic: none}}
+  slow: {{at: 25s, for: 20s, who: {{interface: n2}}, do: delay, by: 200ms}}
+  c: {{when: {{kind: reported, node: g-1, name: TrafficOrdered, nth: 1}}, at: 28s, wait: {wait}, who: g, {action}}}
+"
+            ),
+        );
+        assert_eq!(wrong, [""; 0], "{kind} {wait}");
+    }
+}
+
+/// A host that does not hear of the end sends for long. The port stays with its stream meanwhile.
+#[test]
+fn a_port_is_not_free_while_something_comes() {
+    let (log, _) = run_one(
+        "own: {every: 1s, uplink: {packets: 1, octets: 100}}",
+        "",
+        "  news: {at: 10s, for: 10001ms, who: g, do: change_traffic, traffic: {news: {every: 1s, downlink: {packets: 1, octets: 1000}}}}
+  lost: {at: 20s, for: 15s, who: {interface: n3, to: upf}, do: drop}
+  two:
+    {at: 32s, who: g, do: change_traffic,
+     traffic: {a: {every: 1s, downlink: {packets: 1, octets: 50}}, b: {every: 1s, uplink: {packets: 1, octets: 50}}}}
+",
+    );
+    assert!(log.pushed.contains(&34_000));
+    assert_eq!(log.unexpected, 0);
 }

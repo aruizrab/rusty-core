@@ -109,6 +109,8 @@ struct Line {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ordered {
     schedule: Schedule,
+    /// When it was ordered.
+    at: Time,
     /// The part that was counted last begins here, and has so many packets.
     from: Place,
     counted: Amount,
@@ -263,7 +265,13 @@ impl OwnTraffic {
     }
 
     /// Counts what a host sends from this place on, or a part of it, and goes on in time.
-    fn count(&mut self, stream: u8, schedule: Schedule, from: Place, ctx: &mut Ctx<'_>) {
+    fn count(
+        &mut self,
+        stream: u8,
+        (schedule, at): (Schedule, Time),
+        from: Place,
+        ctx: &mut Ctx<'_>,
+    ) {
         let Some(line) = self.progress(stream).map(|progress| progress.line) else {
             return;
         };
@@ -276,6 +284,7 @@ impl OwnTraffic {
         if let Some(progress) = self.progress(stream) {
             progress.ordered = Some(Box::new(Ordered {
                 schedule,
+                at,
                 from,
                 counted,
                 rest,
@@ -396,11 +405,8 @@ impl OwnTraffic {
                 continue;
             }
             // What would have come from now on is not wanted any more.
-            let until_now = Schedule {
-                until: now,
-                ..ordered.schedule
-            };
-            let came = until_now.count(ordered.from).0;
+            let line = self.lines.get(usize::from(progress.line));
+            let came = ordered.came(line, ctx.now());
             let too_much = ordered.counted.minus(came);
             self.counts.wanted = self.counts.wanted.minus(too_much);
             let mut packets = 0..0;
@@ -433,6 +439,33 @@ impl OwnTraffic {
             });
         }
         before
+    }
+}
+
+impl Ordered {
+    /// What the host sent until now of the part that was counted last. If a change comes at the moment of a
+    /// burst, only what arrived tells whether that was sent. It is the same with bursts that were overdue
+    /// when they were ordered, if the change comes at that moment.
+    fn came(&self, line: Option<&Line>, now: Time) -> Amount {
+        let until_now = Schedule {
+            until: now.since(Time::ZERO),
+            ..self.schedule
+        };
+        let came = if self.at == now {
+            Amount::default()
+        } else {
+            until_now.count(self.from).0
+        };
+        let arrived = line.map_or(0, |line| {
+            let start = line.wanted.saturating_sub(self.counted.packets);
+            let end = line.first.saturating_add(line.arrivals.end());
+            end.saturating_sub(start)
+        });
+        if arrived > came.packets {
+            self.schedule.count_packets(self.from, arrived)
+        } else {
+            came
+        }
     }
 }
 
@@ -566,6 +599,8 @@ impl Phone {
         let before = own.hide(ctx);
         change(&mut own.changes);
         own.shown = own.shown.saturating_add(1);
+        // What still waits for the streams before would only take the places of others.
+        self.unsent.retain(|unsent| !unsent.is_burst());
         own.give_lines(&before, ctx.now());
         let layer = own.layer();
         ctx.emit(|| Event::TrafficChanged {
@@ -609,11 +644,12 @@ impl Phone {
         let ordered = own.progress(stream).and_then(|it| it.ordered.take());
         if let Some(Ordered {
             schedule,
+            at,
             rest: Some((place, _)),
             ..
         }) = ordered.map(|ordered| *ordered)
         {
-            own.count(stream, schedule, place, ctx);
+            own.count(stream, (schedule, at), place, ctx);
         }
     }
 
@@ -746,9 +782,6 @@ impl Phone {
             ctx.cancel_timer(timer);
             line.wanted = line.wanted.saturating_add(LEFT_OUT);
         }
-        if progress.place.burst == 0 && progress.revision == 0 {
-            progress.place.at = ctx.now().since(Time::ZERO);
-        }
         let schedule = Schedule {
             stream: app.stream,
             key: progress.key,
@@ -776,7 +809,7 @@ impl Phone {
         if self.count_sent(number, sent, None)
             && let Some(own) = &mut self.traffic
         {
-            own.count(stream, schedule, schedule.beginning(), ctx);
+            own.count(stream, (schedule, ctx.now()), schedule.beginning(), ctx);
             ctx.emit(|| Event::TrafficOrdered {
                 session,
                 stream: name,
@@ -855,6 +888,10 @@ impl Phone {
                 && ending.packets.contains(&number)
         });
         let Some(ending) = ending else { return };
+        // As long as something comes, its port is not free for another stream.
+        if let Some(line) = own.lines.get_mut(usize::from(line)) {
+            line.hidden_at = ctx.now();
+        }
         let is_time = match ending.told {
             Told::Failed => true,
             Told::At(told) => ctx.now().since(told) >= STILL_COMES,

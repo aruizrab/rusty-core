@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::traffic::Due;
 use crate::{Ctx, Event, Phone, SendFailure, State};
 
-/// How much can wait at once. This is our choice.
+/// How much can wait at once, and as many ends of streams. Those are apart, because a phone says an end
+/// again if it has to, but not a burst or an order. This is our choice.
 const MAX_WAITING: usize = 32;
 
 /// Something that waits to be sent.
@@ -30,6 +31,17 @@ pub(crate) enum What {
     Traffic(Due),
 }
 
+impl Unsent {
+    /// Whether it is for a stream that is shown, and not the end of one.
+    pub(crate) const fn is_burst(&self) -> bool {
+        matches!(self.what, What::Traffic(Due::Burst { .. }))
+    }
+
+    const fn is_end(&self) -> bool {
+        matches!(self.what, What::Traffic(Due::End(_)))
+    }
+}
+
 impl Phone {
     /// Sends something, now or as soon as the session has a user plane.
     pub(crate) fn send_in(&mut self, session: PduSessionId, what: What, ctx: &mut Ctx<'_>) {
@@ -44,7 +56,8 @@ impl Phone {
             return self.send_or_fail(unsent, ctx);
         }
         // The phone asks for the user plane in any case, for what comes later.
-        if self.unsent.len() < MAX_WAITING {
+        let like_it = |other: &&Unsent| other.is_end() == unsent.is_end();
+        if self.unsent.iter().filter(like_it).count() < MAX_WAITING {
             self.unsent.push(unsent);
         } else {
             self.send_or_fail(unsent, ctx);
