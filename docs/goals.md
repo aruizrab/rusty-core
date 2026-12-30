@@ -242,10 +242,7 @@ Antennas and frequency bands are not part of a profile, because they would chang
 
 Cells, links and core functions can get a limit. When too much arrives, it waits, is slowed down, dropped or refused, as the scenario says. Without limits, nothing changes: a scenario that does not ask for congestion has none, and its dataset stays the same.
 
-Messages can also need time on their way through a network that is not full: always the same, or a time that varies, as
-in a real network, in a range or usually short and sometimes much longer. That can be set for each kind of link, also
-between core functions, and for single gNBs and UPFs. Messages stay in order where the real link keeps them in order,
-the same seed gives the same times, and such delays alone do not switch off the check of how a run ends.
+Messages can also need time on their way through a network that is not full: always the same, or a time that varies, as in a real network, in a range or usually short and sometimes much longer. That can be set for cells and each kind of link, also between core functions, and for single gNBs and UPFs. Messages stay in order where the real link keeps them in order, and the same seed gives the same times. Delays that stay far below the timers of the network do not switch off the check of how a run ends.
 
 Ready-made settings mimic real life, such as a normal day, a crowded place and a core that is too small. Each names the measurements that it comes from. Every number in them can be changed. They are a model, not a measurement of a certain network.
 
