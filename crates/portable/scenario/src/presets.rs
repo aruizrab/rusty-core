@@ -186,9 +186,15 @@ struct New {
     others: String,
 }
 
+/// Line and column, which the types of the YAML library can say but not compare.
+fn place(at: Location) -> (u64, u64) {
+    (at.line(), at.column())
+}
+
 /// A profile with everything that its preset says, to be read as a type.
 pub(crate) struct Merged {
     pub(crate) node: Node,
+    /// In the order of their places.
     new: Vec<New>,
 }
 
@@ -238,6 +244,7 @@ impl Presets {
             problems,
         };
         let merged = merge.keys(own, base);
+        new.sort_unstable_by_key(|new| place(new.at));
         profile.value = Yaml::Map(merged);
         Some(Merged { node: profile, new })
     }
@@ -254,9 +261,9 @@ impl Merged {
 
     /// Says what the preset has if a key is missing in something that it does not have.
     pub(crate) fn explain_missing(&self, at: Location, message: &mut String) {
-        let is_there = |new: &&New| (new.at.line(), new.at.column()) == (at.line(), at.column());
+        let found = (self.new).binary_search_by_key(&place(at), |new| place(new.at));
         if (message.starts_with("missing field") || message.contains("needs the key"))
-            && let Some(New { others, .. }) = self.new.iter().find(is_there)
+            && let Some(New { others, .. }) = found.ok().and_then(|found| self.new.get(found))
         {
             message.push_str(", because the preset has only ");
             message.push_str(others);
@@ -324,8 +331,10 @@ impl Merge<'_> {
                 self.problems.add(key.referenced, message);
             }
         }
+        // No key comes twice in `own`, so this need not look at what it adds.
+        let count = base.len();
         for (key, value) in own.iter().filter(|(_, value)| !is_out(value)) {
-            let place = place(&base, key);
+            let place = place(base.get(..count).unwrap_or_default(), key);
             let Some((_, old)) = place.and_then(|place| base.get_mut(place)) else {
                 base.push((key.clone(), value.clone()));
                 continue;

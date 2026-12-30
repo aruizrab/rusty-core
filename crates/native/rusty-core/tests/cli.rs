@@ -122,7 +122,10 @@ fn lists_and_prints_presets() {
         let profile = text(&["presets", name]);
         let title = format!("# {name}: {}.\n", about.trim());
         assert!(profile.starts_with(&title), "{profile}");
-        assert!(profile.contains(&format!("\nbased_on: {name}\n")), "{profile}");
+        assert!(
+            profile.contains(&format!("\nbased_on: {name}\n")),
+            "{profile}"
+        );
     }
 
     let output = run(&["presets", "simple_phone"]);

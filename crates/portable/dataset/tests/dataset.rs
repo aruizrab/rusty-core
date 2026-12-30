@@ -1525,8 +1525,8 @@ fn a_dataset_has_the_values_of_presets() {
     let again = record(&full, ());
     assert!(!again.files.contains_key("scenario-full.yaml"));
     for (name, file) in &again.files {
-        let is_about_the_file = ["scenario.yaml", "manifest.json"].contains(&name.as_str())
-            || name.ends_with(".pcapng");
+        let is_about_the_file =
+            ["scenario.yaml", "manifest.json"].contains(&&**name) || name.ends_with(".pcapng");
         assert!(is_about_the_file || dataset.files[name] == *file, "{name}");
     }
     let hash = |dataset| json(dataset, "manifest.json")["scenario"].clone();
