@@ -1270,6 +1270,13 @@ impl Timeline {
         }
         let is_reaction = self.reacted == Some(self.now);
         expected.told(self.now, is_reaction, phone, order);
+        if let Some(command) = order.for_phone() {
+            self.due.push_back(Due::Told {
+                cause,
+                to: phone,
+                message: command.into(),
+            });
+        }
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
     }
