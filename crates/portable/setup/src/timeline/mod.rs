@@ -12,6 +12,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
-use steps::{Does, Habit, Members, Pace, Planned};
+use steps::{Does, Members, Pace, Planned, habit};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
@@ -156,7 +157,8 @@ pub(crate) struct Addition {
     /// See [`Scenario::ranks`]. They come after those that a run has already.
     ranks: Vec<u32>,
     waiters: Waiters,
-    habits: ByPhone<Habit>,
+    /// After how long phones open a data session by themselves once they register.
+    habits: ByPhone<Duration>,
     /// The profile of each phone with one.
     profiles: ByPhone<Name>,
     /// How the nodes start that one of the steps can restart.
@@ -187,16 +189,9 @@ impl Addition {
             let portions = group.portions.iter();
             let names = portions.map(|portion| portion.name.clone()).collect();
             profiles.insert_mixed(row, mix.clone(), names);
-            let own = group.portions.iter().map(|portion| {
-                let Some(wait) = portion.profile.open_session_after else {
-                    return Ok(None);
-                };
-                let traffic = portion.profile.traffic.as_ref();
-                let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
-                let until = scenario.traffic_end();
-                Ok(Some(Habit::new(wait, traffic, to, until)))
-            });
-            habits.insert_mixed(row, mix, own.collect::<Result<_, SetupError>>()?);
+            let portions = group.portions.iter();
+            let waits = portions.map(|portion| portion.profile.open_session_after);
+            habits.insert_mixed(row, mix, waits.collect());
         }
         let find = |name: &Name| {
             if name.as_str() == TIMELINE_NAME {
@@ -239,7 +234,8 @@ pub(crate) struct Timeline {
     ranks: Vec<u32>,
     waiting: Waiting,
     changes: Changes,
-    habits: ByPhone<Habit>,
+    /// After how long phones open a data session by themselves once they register.
+    habits: ByPhone<Duration>,
     /// The profile of each phone with one.
     profiles: ByPhone<Name>,
     gnbs: Vec<NodeId>,
@@ -353,7 +349,8 @@ enum Happens {
 #[derive(Clone, Serialize, Deserialize)]
 struct Line {
     step: u32,
-    undoes: bool,
+    /// Which round of the step this is, from 1. `None` if the step is undone.
+    round: Option<u32>,
     /// The event that says so, once it has a number.
     cause: Option<EventId>,
     /// The next one last.
@@ -498,7 +495,7 @@ impl Timeline {
                     found.push((Some(place.at), *step, None));
                 }
                 Happens::Next(line) => {
-                    let line = self.lines.get(line).filter(|line| !line.undoes);
+                    let line = self.lines.get(line).filter(|line| line.round.is_some());
                     let Some(line) = line else { continue };
                     // `cut_short` has everything after the end.
                     let left = line.left.iter().rev();
@@ -949,7 +946,7 @@ impl Timeline {
             let next_round = Happens::NextRound(round.saturating_add(1), number, nodes);
             self.enqueue(now.after(every), Turn::Begun, self.rank(number), next_round);
         }
-        self.announce(number, false, times, message, of_each);
+        self.announce(number, Some(round), times, message, of_each);
         Some(self.say(
             number,
             TIMELINE,
@@ -999,7 +996,9 @@ impl Timeline {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
             self.enqueue(next, Turn::Begun, self.rank(number), next_stage);
         }
-        self.announce(number, false, times, None, lasts.map(|(lasts, _)| lasts));
+        // Nobody is in two stages.
+        let lasts = lasts.map(|(lasts, _)| lasts);
+        self.announce(number, Some(1), times, None, lasts);
         let members = nodes.len();
         Some(self.say(
             number,
@@ -1036,7 +1035,7 @@ impl Timeline {
                 // If newer ones count, nothing goes back.
                 let message = self.changes.end(number)?;
                 if !is_replaced {
-                    self.announce(number, true, vec![(self.now, node)], Some(message), None);
+                    self.announce(number, None, vec![(self.now, node)], Some(message), None);
                 }
                 node
             }
@@ -1047,11 +1046,11 @@ impl Timeline {
             Does::ChangeLimits => {
                 let node = step.who.first();
                 if let Some((gnb, message)) = links.limits.step(self.now, number, false) {
-                    self.announce(number, true, vec![(self.now, gnb)], Some(message), None);
+                    self.announce(number, None, vec![(self.now, gnb)], Some(message), None);
                 }
                 node.unwrap_or(TIMELINE)
             }
-            Does::Tell(_) | Does::Restart | Does::Disconnect => TIMELINE,
+            Does::Tell(_) | Does::HandOver(_) | Does::Restart | Does::Disconnect => TIMELINE,
         };
         Some(self.say(number, node, StepEvent::Undone(name)))
     }
@@ -1069,7 +1068,7 @@ impl Timeline {
         if !is_due {
             return None;
         }
-        self.announce(number, true, vec![(self.now, phone)], None, None);
+        self.announce(number, None, vec![(self.now, phone)], None, None);
         Some(self.say(number, phone, StepEvent::Undone(name)))
     }
 
@@ -1087,7 +1086,7 @@ impl Timeline {
     fn announce(
         &mut self,
         step: u32,
-        undoes: bool,
+        round: Option<u32>,
         left: Vec<(Time, NodeId)>,
         message: Option<Message>,
         lasts: Option<Duration>,
@@ -1095,13 +1094,17 @@ impl Timeline {
         let Some((first, _)) = left.last() else {
             return;
         };
-        let turn = if undoes { Turn::Undone } else { Turn::Begun };
+        let turn = if round.is_some() {
+            Turn::Begun
+        } else {
+            Turn::Undone
+        };
         let line = self.next_number;
         self.enqueue(*first, turn, self.rank(step), Happens::Next(line));
         self.announced = Some(line);
         let line_of_step = Line {
             step,
-            undoes,
+            round,
             cause: None,
             left,
             message,
@@ -1121,7 +1124,7 @@ impl Timeline {
         let Some(line) = self.lines.get_mut(&number) else {
             return;
         };
-        let (step, undoes, cause) = (line.step, line.undoes, line.cause);
+        let (step, round, cause) = (line.step, line.round, line.cause);
         let (message, lasts) = (line.message.clone(), line.lasts);
         let next = line.left.pop();
         if let Some((at, _)) = line.left.last() {
@@ -1132,16 +1135,16 @@ impl Timeline {
         }
         match (next, message) {
             (Some((_, to)), Some(message)) => {
-                if !undoes {
-                    self.apply(step, to, cause, nodes, expected);
+                if let Some(round) = round {
+                    self.apply((step, round), to, cause, nodes, expected);
                 }
                 self.due.push_back(Due::Told { cause, to, message });
             }
-            (Some((_, node)), None) if undoes => {
-                self.tell(node, &Order::Phone(Command::Register), cause, expected);
-            }
             (Some((_, node)), None) => {
-                self.apply(step, node, cause, nodes, expected);
+                let Some(round) = round else {
+                    return self.tell(node, &Order::Phone(Command::Register), cause, expected);
+                };
+                self.apply((step, round), node, cause, nodes, expected);
                 if let Some(end) = lasts.map(|lasts| self.now.after(lasts))
                     && end < self.stop
                 {
@@ -1154,10 +1157,10 @@ impl Timeline {
         }
     }
 
-    /// Does to this node what the step says.
+    /// Does to this node what the step says in this round.
     fn apply(
         &mut self,
-        number: u32,
+        (number, round): (u32, u32),
         node: NodeId,
         cause: Option<EventId>,
         nodes: &dyn Nodes<AnyNode>,
@@ -1172,7 +1175,21 @@ impl Timeline {
         }
         let step = number;
         match does {
-            Does::Tell(order) => self.tell(node, &order, cause, expected),
+            Does::Tell(order) => self.tell(node, &order.in_round(round), cause, expected),
+            Does::HandOver(to) => {
+                if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
+                    let message = gnb::Command::HandOver {
+                        phone: node,
+                        to,
+                        hears: phone.can_hear(to),
+                    };
+                    self.due.push_back(Due::Told {
+                        cause,
+                        to: phone.gnb(),
+                        message: Message::GnbCommand(message),
+                    });
+                }
+            }
             Does::Set(setting) => {
                 let (to, message) = (node, self.changes.begin(step, &setting));
                 self.due.push_back(Due::Told { cause, to, message });
@@ -1226,9 +1243,9 @@ impl Timeline {
             }
         }
         if *order == Order::Phone(Command::Register)
-            && let Some(habit) = self.habits.get(phone)
+            && let Some(&wait) = self.habits.get(phone)
         {
-            let at = self.now.after(habit.wait);
+            let at = self.now.after(wait);
             let number = self.enqueue(at, Turn::Habits, 0, Happens::Opens(phone, cause));
             self.opening.insert(phone, (number, self.now));
         }
@@ -1238,14 +1255,9 @@ impl Timeline {
         self.due.push_back(Due::Told { cause, to, message });
     }
 
-    /// A phone opens its data session by itself, and sends what it always sends.
+    /// A phone opens its data session by itself.
     fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
-        let habit = self.habits.get(phone);
-        let orders = habit.map(|habit| habit.orders(self.seed, phone, self.now));
-        let orders: Vec<_> = orders.into_iter().flatten().collect();
-        for order in orders {
-            self.tell(phone, &order, cause, expected);
-        }
+        self.tell(phone, &habit(), cause, expected);
     }
 
     /// What else is in the queue for this moment.

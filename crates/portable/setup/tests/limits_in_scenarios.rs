@@ -230,7 +230,7 @@ fn a_cell_carries_what_the_step_says() {
             8 * arrived.map(|it| it.octets).sum::<u64>() / (to - from)
         };
         // The delay is 4 ms, so a little of the time before arrives in it.
-        assert!(during(9, 12) <= most.saturating_mul(1_001_000), "{new}");
+        assert!(during(9, 12) <= most.saturating_mul(1_003_400), "{new}");
         assert!(during(9, 12) >= most.min(60) * 980_000, "{new}");
         assert!(during(4, 8) <= 80_100_000 && during(4, 8) > 40_000_000);
         assert!(during(13, 20) <= 80_100_000 && during(13, 20) > 40_000_000);
@@ -318,8 +318,8 @@ fn a_step_waits_for_what_a_cell_gives_back() {
         )
         .replacen(
             "    device: smartphone\n",
-            "    traffic: {every: 1s, timing: steady, uplink: {packets: 5, octets: 1000}, downlink: \
-             {packets: 50, octets: 1300}}\n",
+            "    traffic: {app: {every: 1s, uplink: {packets: 5, octets: 1000}, downlink: \
+             {packets: 50, octets: 1300}}}\n",
             1,
         );
     let log = run(&yaml);

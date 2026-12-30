@@ -97,7 +97,7 @@ mod xn_handover;
 
 pub use message::{
     Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, ReleaseReason,
-    Timer, Uplink,
+    Timer, Uplink, WhyNoHandover,
 };
 pub use sessions::DataSession;
 

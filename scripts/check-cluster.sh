@@ -102,7 +102,8 @@ echo "stopped $stopped after $before of $each runs"
 ((before < each)) || fail "the pod was stopped too late to show anything"
 
 for ((i = 0; ; i++)); do
-  ended=$(kubectl get job rusty-core-batch --output jsonpath='{.status.conditions[?(@.status=="True")].type}')
+  # One question that gets no answer is no reason to give up.
+  ended=$(kubectl get job rusty-core-batch --output jsonpath='{.status.conditions[?(@.status=="True")].type}' || true)
   [[ $ended != *Fail* ]] || fail "the Job failed"
   [[ $ended != *Complete* ]] || break
   ((i < 600)) || fail "the Job did not end within ten minutes"

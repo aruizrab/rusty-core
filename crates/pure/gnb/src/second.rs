@@ -34,7 +34,8 @@ use rusty_core_types::PduSessionId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Command, Ctx, Downlink, Event, Gnb, Message, Timer,
+    Command, Ctx, Downlink, Event, Gnb, Message, Timer, WhyNoHandover,
+    handover::Reason,
     xn::{WRONG_STATE, send_xn},
 };
 
@@ -271,6 +272,14 @@ impl Gnb {
         match command {
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
             Command::TakePhones(most) => self.set_most_phones(most),
+            Command::HandOver { phone, to, hears } => {
+                let is_possible = hears.then_some(()).ok_or(WhyNoHandover::NotHeard);
+                let started =
+                    is_possible.and_then(|()| self.hand_over(phone, to, Reason::Operator, ctx));
+                if let Err(why) = started {
+                    ctx.emit(|| Event::HandoverNotStarted { phone, to, why });
+                }
+            }
             Command::AddSecond {
                 phone,
                 gnb,
