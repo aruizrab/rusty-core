@@ -14,14 +14,15 @@ use rusty_core_codec::{
     ngap::{self, CriticalityDiagnostics, QosFlow, RanUeNgapId, Transfer, Tunnel},
     rrc::{self, SecondGnbCommand},
     xnap::{
-        AddedSession, AdmittedSession, Cause, CauseMisc, CauseRadioNetwork, Changed, NotAdded,
-        NotChanged, Outcome, PhoneChange, RefusedSession, ReleasedSessions, SNodeAdditionRequest,
-        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
-        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
-        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
-        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
-        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
-        SNodeReleaseRequired, Sender, SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
+        Activity, ActivityNotification, AddedSession, AdmittedSession, Cause, CauseMisc,
+        CauseRadioNetwork, CauseTransport, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+        RefusedSession, ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
+        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
+        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
+        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
+        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, Sender,
+        SessionToAdd, SessionToChange, UeContextRelease, UeXnapId,
     },
 };
 use rusty_core_crypto::key::KGnb;
@@ -65,6 +66,9 @@ struct Guest {
     stage: Stage,
     /// Runs in each stage but one.
     timer: Option<TimerId>,
+    /// Whether the first gNB has heard that the guest sends and gets nothing here.
+    #[serde(default)]
+    is_quiet: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +116,15 @@ impl Guests {
     /// How many are here.
     pub(crate) fn here(&self) -> usize {
         self.phones.len()
+    }
+
+    pub(crate) fn id_of(&self, phone: NodeId) -> Option<RanUeNgapId> {
+        self.phones.get(&phone).copied()
+    }
+
+    /// The guest with this number, if it has come.
+    pub(crate) fn phone_of(&self, id: RanUeNgapId) -> Option<NodeId> {
+        self.all.get(&id)?.phone
     }
 
     /// The guest that another gNB talks about. It may not know the number from here yet.
@@ -254,6 +267,7 @@ impl Gnb {
             phone: None,
             stage: EXPECTED,
             timer: None,
+            is_quiet: false,
         };
         guest.enter(id, EXPECTED, ctx);
         self.guests.all.insert(id, guest);
@@ -290,11 +304,13 @@ impl Gnb {
         // The request has come twice. Both answers are the same, because the first gNB takes the one
         // that it gets first, and that can be this one.
         let known = known.into_iter().filter_map(|known| {
+            let data = self.sessions.get(id, known.session)?;
             Some(AddedSession {
                 session: known.session,
-                downlink: self.tunnel_to(self.sessions.get(id, known.session)?.downlink),
+                downlink: self.tunnel_to(data.downlink),
                 forwarding: None,
                 failed_flows: Vec::new(),
+                protected: data.report(),
             })
         });
         let known: Vec<_> = known.collect();
@@ -307,11 +323,13 @@ impl Gnb {
                 forwarding,
                 ..
             } = admitted;
+            let data = self.sessions.get(id, session)?;
             Some(AddedSession {
                 session,
-                downlink: self.tunnel_to(self.sessions.get(id, session)?.downlink),
+                downlink: self.tunnel_to(data.downlink),
                 forwarding,
                 failed_flows,
+                protected: data.report(),
             })
         });
         (added.chain(known).collect(), refused.collect())
@@ -364,6 +382,32 @@ impl Gnb {
         self.guests.phones.insert(phone, id);
         ctx.send(phone, Message::Downlink(Downlink::Arrived));
         ctx.emit(|| Event::GuestArrived { phone });
+        self.use_connection(id, ctx);
+    }
+
+    /// A guest has not sent or got anything for a while. Only the first gNB can let it go (§8.3.11.2).
+    pub(crate) fn guest_is_quiet(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        self.report_activity(id, Activity::Inactive, ctx);
+    }
+
+    /// If this is a guest that was quiet, it is not any more.
+    pub(crate) fn guest_wakes_up(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
+        self.report_activity(id, Activity::Reactivated, ctx);
+    }
+
+    fn report_activity(&mut self, id: RanUeNgapId, activity: Activity, ctx: &mut Ctx<'_>) {
+        let is_quiet = activity == Activity::Inactive;
+        let guest = self.guests.all.get_mut(&id);
+        let Some(guest) = guest.filter(|it| it.is_quiet != is_quiet) else {
+            return;
+        };
+        guest.is_quiet = is_quiet;
+        let report = ActivityNotification {
+            first_id: guest.first_id,
+            second_id: guest.second_id,
+            activity: Some(activity),
+        };
+        send_xn(guest.first, report, ctx);
     }
 
     /// The first gNB changes something (§8.3.3.2). If this gNB has asked for a change, that one refuses
@@ -468,12 +512,29 @@ impl Gnb {
         true
     }
 
+    /// A UPF does not know the tunnel of a session of a guest any more. TS 23.527 §5.3.3.1 leaves out
+    /// what a second gNB does. It gives the session back, so that the first one finds out as well when
+    /// the phone sends something there, and tells the core. If the first gNB is busy, the next packet
+    /// makes this one ask again.
+    pub(crate) fn guest_lost_uplink(
+        &mut self,
+        id: RanUeNgapId,
+        session: PduSessionId,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if let Some(phone) = self.guests.phone_of(id) {
+            let cause = Cause::Transport(CauseTransport::TransportResourceUnavailable);
+            self.give_back(phone, &[session], cause, ctx);
+        }
+    }
+
     /// Gives sessions of a guest back to its first gNB (§8.3.4.2). Returns whether the gNB can ask
     /// for that now.
     pub(crate) fn give_back(
         &mut self,
         phone: NodeId,
         sessions: &[PduSessionId],
+        cause: Cause,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let Some((id, guest)) = self.guests.served(phone) else {
@@ -489,7 +550,7 @@ impl Gnb {
         let request = SNodeModificationRequired {
             first_id: guest.first_id,
             second_id: guest.second_id,
-            cause: Some(Cause::RadioNetwork(CauseRadioNetwork::ReduceLoad)),
+            cause: Some(cause),
             released: Some(ReleasedSessions(sessions.clone())),
         };
         send_xn(guest.first, request, ctx);
@@ -648,7 +709,8 @@ impl Gnb {
             ctx.emit(|| Event::Unexpected { from: gnb });
             return;
         }
-        // Also if the guest is gone already, because an earlier answer may be lost.
+        // Also if the guest is gone already, because an earlier answer may be lost. That is our choice:
+        // §8.3.6.4 says to ignore a request about a phone that is not here.
         let answer = SNodeReleaseRequestAcknowledge {
             first_id,
             second_id: number.or(second_id),
@@ -668,6 +730,7 @@ impl Gnb {
         let guest = guest.clone();
         self.guests.leave(&guest, id);
         self.remove_sessions(id, false, ctx);
+        self.connections.note_quiet(id);
         if was_served {
             let (gnb, phone) = (guest.first, guest.phone);
             ctx.emit(|| Event::GuestLeft { gnb, phone });

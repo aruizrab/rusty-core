@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::thread::{self, JoinHandle};
 
-use rusty_core_dataset::{Missing, Needed};
+use rusty_core_dataset::{Missing, Needed, News};
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, OwnedEvent, RunEvent};
 use rusty_core_setup::{Event, Message, Timer};
@@ -62,6 +62,8 @@ impl Queue {
 enum Item {
     Event(OwnedEvent<Message, Timer, Event>),
     Missing(Missing),
+    /// What was added to the run. `None` once it is recorded.
+    News(Option<News>),
 }
 
 /// The end of the run. At the other end is a thread with the [`Keeper`].
@@ -147,6 +149,11 @@ impl Beside {
         true
     }
 
+    /// Takes what was added to the run, in its place between the events.
+    pub(super) fn learn(&mut self, news: News) {
+        self.batch.push(Item::News(Some(news)));
+    }
+
     /// Whether this event is missing. A gap only begins between two batches, and only ends once
     /// there is much room again, so that there are few long ones and not many short ones.
     fn has_gap(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> bool {
@@ -216,13 +223,19 @@ fn record(
     done: &Sender<Vec<Item>>,
     waiting: &AtomicUsize,
 ) -> Keeper {
-    for batch in batches {
-        for item in &batch {
+    for mut batch in batches {
+        for item in &mut batch {
             match item {
                 Item::Event(event) => keeper.event(&event.get()),
                 Item::Missing(missing) => keeper.missed(*missing),
+                Item::News(news) => {
+                    if let Some(news) = news.take() {
+                        keeper.learn(news);
+                    }
+                }
             }
         }
+        keeper.measure();
         // At the end of the run, nobody wants it any more.
         drop(done.send(batch));
         waiting.fetch_sub(1, Ordering::Relaxed);
@@ -250,8 +263,9 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use rusty_core_dataset::Recorder;
+    use rusty_core_dataset::{Known, Recorder};
     use rusty_core_node::{Observer, Time};
+    use rusty_core_playback::{Playback, Until};
     use rusty_core_scenario::Scenario;
     use rusty_core_setup::{AnyNode, Simulation};
     use serde_json::Value;
@@ -315,6 +329,37 @@ mod tests {
         assert_eq!(checksum("beside", Some(Queue::SIMULATION)), here);
         assert_eq!(checksum("beside-wait", Some(Queue::live(false))), here);
         assert_eq!(checksum("beside-skip", Some(Queue::live(true))), here);
+    }
+
+    #[test]
+    fn whichever_thread_records_learns_what_is_added() {
+        const ADDED: &str = "
+phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}
+timeline: {late-registers: {at: 0s, who: late, do: register}}
+";
+        let recorded = |name, beside| {
+            let directory = directory(name);
+            let mut run = Playback::new(TRAFFIC).unwrap();
+            let mut known = Known::new(run.simulation());
+            let (_, mut recording) = start(&directory, beside);
+            for second in 1..=3 {
+                let until = Until::Time(seconds(second));
+                run.advance(until, u64::MAX, &mut recording.observer());
+                let added = ADDED.replace("late", &format!("late-{second}"));
+                let added = added.replace("901", &format!("90{second}"));
+                run.change(&added, &mut recording.observer()).unwrap();
+                recording.learn(known.learn(run.simulation()).unwrap());
+            }
+            let until = Until::Time(Time::MAX);
+            run.advance(until, u64::MAX, &mut recording.observer());
+            run.describe(recording.recorder().unwrap()).unwrap();
+            let completed = recording.finish(Some(run.simulation())).unwrap();
+            fs::remove_dir_all(directory).unwrap();
+            completed.checksum
+        };
+        let here = recorded("news-here", None);
+        assert_eq!(recorded("news-beside", Some(Queue::SIMULATION)), here);
+        assert_eq!(recorded("news-skip", Some(Queue::live(true))), here);
     }
 
     /// Counts the events that should be in the recording.
@@ -420,7 +465,7 @@ mod tests {
             Item::Event(event) => {
                 matches!(event.get().kind, EventKind::Reported(Event::Measured(_)))
             }
-            Item::Missing(_) => false,
+            Item::Missing(_) | Item::News(_) => false,
         };
         assert!(waits.clone().all(is_measured));
         recording.finish(None).unwrap();

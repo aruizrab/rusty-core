@@ -11,7 +11,7 @@ use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
 
-use crate::manifest::Moment;
+use crate::manifest::{Moment, ReachedLimit};
 use crate::node_name;
 
 /// Version of the report.
@@ -32,6 +32,8 @@ pub(crate) struct Captured {
 pub(crate) struct Lost {
     /// Where the run ended, if that was before its scenario did.
     pub stopped: Option<Moment>,
+    /// The limit at which it ended, if it was at one.
+    pub reached_limit: Option<ReachedLimit>,
     /// How many events were not recorded, because the run did not wait.
     pub missing: u64,
 }
@@ -212,7 +214,10 @@ impl Seen {
         if let Some(moment) = lost.stopped {
             problems.add(|| {
                 let at = moment.time;
-                format!("the run was stopped at {at} s, before its scenario ended")
+                let why = lost
+                    .reached_limit
+                    .map_or_else(String::new, |limit| format!(" at the limit of {limit}"));
+                format!("the run was stopped{why} at {at} s, before its scenario ended")
             });
         }
         for capture in captured {
@@ -311,11 +316,6 @@ impl Seen {
     }
 }
 
-/// Whether a step gets in the way of nodes that do what they should.
-fn is_interfered(end: &Simulation) -> bool {
-    end.steps.iter().any(|step| step.interferes)
-}
-
 /// Whether the run ended as its scenario says. A run that was stopped did not get there.
 fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
     if stopped.is_some() {
@@ -326,7 +326,7 @@ fn outcome(end: &Simulation, stopped: Option<Moment>) -> Check {
         found.add(|| wrong);
     }
     // With interference, nobody can say what should happen.
-    if is_interfered(end) {
+    if end.has_interference() {
         Check::new(Found::default(), found)
     } else {
         Check::new(found, Found::default())
@@ -435,8 +435,8 @@ mod tests {
     #[test]
     fn a_gap_makes_a_dataset_invalid() {
         let lost = Lost {
-            stopped: None,
             missing: 3,
+            ..Lost::default()
         };
 
         let report = Seen::default().judge(&[], lost, None);

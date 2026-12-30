@@ -59,7 +59,14 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), Failure> {
     let server = server.map_err(cannot_listen)?;
     let address = server.address().map_err(cannot_listen)?;
     print(format_args!("listening at {scheme}://{address}\n{shown}\n"))?;
-    server.run(Control::new(Limits::default()), end());
+    let usual = Limits::default();
+    let control = Control::new(Limits {
+        events: parsed.limits.events.unwrap_or(usual.events),
+        time: parsed.limits.time.unwrap_or(usual.time),
+        memory_octets: parsed.limits.memory.unwrap_or(usual.memory_octets),
+        ..usual
+    });
+    server.run(control, end());
     Ok(())
 }
 

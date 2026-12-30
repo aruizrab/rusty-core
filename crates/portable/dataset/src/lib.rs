@@ -12,6 +12,7 @@ mod capture;
 mod decrypt;
 mod keys;
 mod manifest;
+mod news;
 mod openmetrics;
 mod pcapng;
 mod private;
@@ -40,7 +41,8 @@ use capture::{N1Capture, SctpCapture, UdpCapture};
 use decrypt::{Copy, Decrypter};
 use keys::{Authentications, KeyLog};
 use manifest::{Hashing, Manifest};
-pub use manifest::{Missing, Moment, Parent};
+pub use manifest::{Missing, Moment, Parent, ReachedLimit};
+pub use news::{Known, News, with_timeline};
 pub use openmetrics::CurrentMetrics;
 use openmetrics::OpenMetrics;
 use private::Privacy;
@@ -63,7 +65,10 @@ const XN_U: &str = "xn-u.pcapng";
 const KEYS: &str = "keys.json";
 const JSONL: &str = "events.jsonl";
 const PARQUET: &str = "events.parquet";
+const PHONES_JSONL: &str = "phones.jsonl";
+const PHONES_PARQUET: &str = "phones.parquet";
 const METRICS: &str = "metrics.txt";
+const SNAPSHOT: &str = "snapshot.json";
 const VALIDATION: &str = "validation.json";
 const MANIFEST: &str = "manifest.json";
 
@@ -74,7 +79,8 @@ const PFCP_PORT: u16 = 8805;
 
 /// Writes every event of a run, and what else the scenario wants to have recorded.
 ///
-/// Let it watch the run from the start, then call [`Recorder::finish`].
+/// Let it watch the run from the start, then call [`Recorder::finish`]. If somebody changes the run
+/// in between, call [`Recorder::learn`] before it goes on.
 ///
 /// It creates each file with `F`, which gets the name.
 pub struct Recorder<W: Write + Send, F> {
@@ -136,6 +142,15 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        for format in tables {
+            let name = match format {
+                TableFormat::Jsonl => PHONES_JSONL,
+                TableFormat::Parquet => PHONES_PARQUET,
+            };
+            let file = Hashing::new((recorder.create)(name)?);
+            let file = tables::write_phones(scenario, *format, file)?;
+            recorder.complete(name, file)?;
+        }
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);
             recorder.keys = Some(KeyLog::new(scenario, file)?);
@@ -198,7 +213,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let tables = Tables::new(rows, jsonl, parquet)?;
         Ok(Self {
             create,
-            names,
+            names: with_timeline(names),
             addresses,
             manifest,
             files: BTreeMap::new(),
@@ -282,6 +297,23 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         self.manifest.stopped = Some(moment);
     }
 
+    /// Says that the recording ends because of this limit, whether the run goes on or not.
+    pub const fn reached(&mut self, limit: ReachedLimit) {
+        self.manifest.reached_limit = Some(limit);
+    }
+
+    /// Says that something was added to the run so many times. `snapshot` is the content of a file
+    /// that has all of it, and where the run is now. The dataset gets it, because the scenario alone
+    /// gives another run.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be written.
+    pub fn changed(&mut self, times: usize, snapshot: &str) -> io::Result<()> {
+        self.manifest.changes = times;
+        self.write(SNAPSHOT, snapshot.as_bytes())
+    }
+
     /// Completes the dataset. `end` is the simulation that was recorded, as it is now. A core
     /// for radios outside has none, so much less is checked. The manifest comes last, so a
     /// dataset without a whole one is not complete.
@@ -293,6 +325,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         std::mem::replace(&mut self.result, Ok(()))?;
         let lost = Lost {
             stopped: self.manifest.stopped,
+            reached_limit: self.manifest.reached_limit,
             missing: self.manifest.missing.iter().map(Missing::events).sum(),
         };
         let report = self.seen.judge(&self.captured(), lost, end);
@@ -382,6 +415,18 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
 }
 
 impl<W: Write + Send, F> Recorder<W, F> {
+    /// Learns what was added to the run, before anything of it is in an event.
+    pub fn learn(&mut self, news: News) {
+        let News { steps, names } = news;
+        if let Some(tables) = &mut self.tables {
+            tables.add_steps(steps);
+        }
+        if let Some(keys) = &mut self.keys {
+            keys.learn(names.iter().map(|(id, name)| (*id, name.as_str())));
+        }
+        self.names.extend(names);
+    }
+
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {

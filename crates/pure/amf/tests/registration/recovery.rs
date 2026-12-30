@@ -629,6 +629,11 @@ fn renew(network: &mut Network, old: &mut SecurityContext, asked: &Log) -> (Secu
     (new, log)
 }
 
+fn times_still_registered(log: &Log) -> usize {
+    let still = |event: &&Event| matches!(event, Event::StillRegistered(_));
+    log.reported.iter().filter(still).count()
+}
+
 /// Like [`renew`], until the phone was told to use the new keys. Returns those.
 pub(crate) fn offer_new_keys(
     network: &mut Network,
@@ -649,6 +654,8 @@ pub(crate) fn offer_new_keys(
     let answer = nas::AuthenticationResponse::ResStar(RES_STAR);
     let asked = network.uplink(protected(old, answer));
     let log = network.confirm(&asked, Ok(genuine_again()));
+    // It proved who it is with its old keys already.
+    assert_eq!(times_still_registered(&log), 0);
     let mut new = phone_with(&new_k_amf(), NasAlgorithm::Aes);
     new.open(log.nas()).unwrap();
     new
@@ -698,6 +705,7 @@ fn a_returning_phone_gets_new_keys_before_its_counters_wrap_around() {
     network.leave();
     age(&mut network, &mut old, (1 << 24) - 1000);
     let asked = network.connect_in(1, old.protect_initial(request.clone()).unwrap());
+    assert_eq!(times_still_registered(&asked), 1);
     let (mut new, asked) = renew(&mut network, &mut old, &asked);
     assert!(matches!(asked.udm[..], [nudm::Message::RegisterAmf(_)]));
     let asked = network.answer_registration(&asked, Ok(()));

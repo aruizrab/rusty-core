@@ -20,6 +20,8 @@ use self::{
     links::Links,
     load::{Load, cut, packet, sent_over},
 };
+pub(crate) use load::encoded_octets;
+
 use crate::{Event, Message};
 
 mod fullness;
@@ -486,17 +488,20 @@ impl Limits {
         let Some(has_left) = has_left else {
             return;
         };
+        // A gNB goes on sending to a phone that is silent, because it does not know yet.
+        let is_silent = matches!(carried.message, Message::Uplink(Uplink::Silence));
         let mut is_old = false;
-        if !matches!(carried.message, Message::Uplink(Uplink::Release)) {
+        if !is_silent && !matches!(carried.message, Message::Uplink(Uplink::Release)) {
             let newest = self.arrived_with.entry(phone).or_insert(carried.cause);
             is_old = carried.cause < *newest;
             *newest = carried.cause.max(*newest);
         }
         // Only cells in which something waits have to act.
-        let left = self
-            .wakes
-            .iter()
-            .filter(|&&(_, gnb, _)| has_left(gnb, carried.to) && (!is_old || gnb == carried.to));
+        let left = self.wakes.iter().filter(|&&(_, gnb, direction)| {
+            has_left(gnb, carried.to)
+                && (!is_old || gnb == carried.to)
+                && (!is_silent || direction == Direction::Up)
+        });
         // In the order of the cells. This type of set exists already, so it adds little to the program.
         let mut in_order = BTreeSet::new();
         in_order.extend(left.map(|&(_, gnb, direction)| (now, gnb, direction)));
@@ -725,7 +730,7 @@ fn returned(
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
     match carried.message {
         Message::Uplink(Uplink::Arrive { stays: false, .. }) => Some(|gnb, to| gnb != to),
-        Message::Uplink(Uplink::Release) => Some(|gnb, to| gnb == to),
+        Message::Uplink(Uplink::Release | Uplink::Silence) => Some(|gnb, to| gnb == to),
         // It drops what it had.
         Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
         _ => None,
@@ -735,7 +740,9 @@ const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> 
 /// The gNB, the phone and the direction of a message on the radio. Those that no radio has take no part.
 const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)> {
     match carried.message {
-        Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Release) => None,
+        Message::Uplink(
+            Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence | Uplink::Release,
+        ) => None,
         Message::Uplink(_) => Some((carried.to, carried.from, Direction::Up)),
         Message::Downlink(_) => Some((carried.from, carried.to, Direction::Down)),
         _ => None,
@@ -825,7 +832,11 @@ mod tests {
     }
 
     fn sim() -> Sim<AnyNode, Between> {
-        let cells = BTreeMap::from([(GNB, LIMITS)]);
+        sim_with(LIMITS)
+    }
+
+    fn sim_with(limits: CellLimits) -> Sim<AnyNode, Between> {
+        let cells = BTreeMap::from([(GNB, limits)]);
         let limits = NetworkLimits {
             cells,
             ..NetworkLimits::default()
@@ -1023,6 +1034,35 @@ mod tests {
         assert_eq!(sim.waiting(), 0);
     }
 
+    /// What it still had to say is gone, but its gNB goes on.
+    #[test]
+    fn who_vanishes_says_nothing_more() {
+        let [one, _] = PHONES;
+        let mut sim = sim_with(CellLimits {
+            uplink: LIMITS.downlink,
+            ..LIMITS
+        });
+        sim.send(GNB, one, data(5), &mut ());
+        for _ in 0..2 {
+            let nas = NasPdu(vec![0; 100]);
+            sim.send(one, GNB, Message::Uplink(Uplink::Nas(nas)), &mut ());
+        }
+        let mut seen = Log::default();
+        sim.send(one, GNB, Message::Uplink(Uplink::Silence), &mut seen);
+        sim.run_until(Time::from_nanos(100_000_000), &mut seen);
+        let expected = [
+            (0, "returned 0"),
+            (0, "returned 0"),
+            (0, "signaling"),
+            (0, "signaling"),
+            (0, "signaling"),
+            (4000, "waited 3200"),
+            (7000, "5 packets"),
+        ];
+        assert_eq!(seen.0, said(expected));
+        assert_eq!(sim.waiting(), 0);
+    }
+
     #[test]
     fn a_large_burst_arrives_in_parts() {
         let [one, other] = PHONES;
@@ -1073,6 +1113,7 @@ mod tests {
             cause: RrcEstablishmentCause::MoData,
             s_tmsi: None,
             nas: NasPdu(Vec::new()),
+            can_use_two: false,
         };
         let arrive = Uplink::Arrive {
             identity: 1,

@@ -91,7 +91,7 @@ fn not_forwarded() -> Vec<FlowToMove> {
 fn required(history: Vec<VisitedCell>) -> Did {
     let transfer = HandoverRequiredTransfer::default().encode().unwrap();
     let container = SourceContainer {
-        rrc: NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: NasPdu(rrc::handover_preparation(true).to_vec()),
         sessions: vec![SessionToMove {
             session: session(5),
             flows: flows(),
@@ -641,7 +641,7 @@ fn to_take_over(number: u8, transfer: &SetupRequestTransfer) -> SessionToTakeOve
 
 fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
     let container = SourceContainer {
-        rrc: NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: NasPdu(rrc::handover_preparation(true).to_vec()),
         sessions: vec![],
         target: cell(1),
         history: vec![visited(cell(2), 100); 16],
@@ -678,6 +678,7 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
 fn expecting(bench: &mut Bench) -> u16 {
     let done = bench.amf(request(vec![to_take_over(5, &wanted())]));
     let accepted = HandoverAcceptedTransfer {
+        protected: None,
         downlink: Tunnel {
             address: TunnelAddress::V4([192, 0, 2, 1].into()),
             teid: Teid(1),
@@ -732,7 +733,12 @@ fn a_phone_comes_from_another_gnb() {
             Did::ToPhone(PHONE, Downlink::Arrived),
             Did::ToAmf(notify.into()),
             Did::Reported(Event::PhoneArrived { phone, ran_ue_id }),
-            Did::Reported(Event::SessionSetUp { phone, session }),
+            Did::Reported(Event::SessionSetUp {
+                protected: None,
+                wanted: None,
+                phone,
+                session
+            }),
         ]
     );
     let downlink = |did: &Did| matches!(did, Did::ToPhone(PHONE, Downlink::Data { .. }));
@@ -750,6 +756,31 @@ fn a_phone_comes_from_another_gnb() {
     let mut history = vec![visited(cell(2), 100); 16];
     history[0] = visited(cell(1), 60);
     assert_eq!(container.history, history);
+}
+
+/// Each gNB tells the next one whether the phone can use two gNBs (TS 38.331 §11.2.2).
+#[test]
+fn what_a_phone_can_do_goes_with_it() {
+    for can_use_two in [false, true] {
+        let rrc = NasPdu(rrc::handover_preparation(can_use_two).to_vec());
+        let mut request = request(vec![to_take_over(5, &wanted())]);
+        let container = SourceContainer::decode(&request.container.0).unwrap();
+        let container = SourceContainer {
+            rrc: rrc.clone(),
+            ..container
+        };
+        request.container = container.encode().unwrap();
+        let mut bench = Bench::ready();
+        bench.amf(request);
+        bench.phone(PHONE, arrive(1));
+        bench.save_and_load();
+        let done = bench.phone(PHONE, BETTER);
+        let Did::ToAmf(Ngap::HandoverRequired(required)) = &done[0] else {
+            panic!("{done:?}");
+        };
+        let container = SourceContainer::decode(&required.container.0).unwrap();
+        assert_eq!(container.rrc, rrc);
+    }
 }
 
 /// Also if the AMF gave the gNB a wrong next hop, so that the right phone has another key.
@@ -892,7 +923,6 @@ fn a_phone_without_a_session_that_works_is_refused() {
             }),
         ]
     };
-    let none = failed(CauseRadioNetwork::HoFailureInTarget5gcNgranNodeOrTargetSystem);
     let without_limit = SetupRequestTransfer {
         ambr: None,
         ..wanted()
@@ -901,7 +931,9 @@ fn a_phone_without_a_session_that_works_is_refused() {
     let bad = to_take_over(5, &without_limit);
     let twice = to_take_over(6, &wanted());
     let sessions = vec![bad.clone(), twice.clone(), twice];
-    assert_eq!(bench.amf(request(sessions)), refusal(none));
+    // It says why the first one does not.
+    let why = failed(CauseRadioNetwork::InvalidQosCombination);
+    assert_eq!(bench.amf(request(sessions)), refusal(why));
     assert_eq!(bench.gnb().known_phones(), 0);
 
     // One that works is enough, and the SMF learns about the other one.
@@ -1167,6 +1199,7 @@ fn a_new_gnb_wants_what_is_offered() {
         teid,
     };
     let expected = HandoverAcceptedTransfer {
+        protected: None,
         downlink: tunnel(NEW),
         forwarding: Some(tunnel(FORWARDED)),
         flows: flows(),

@@ -17,7 +17,10 @@ use rusty_core_codec::{
     nas::{self, sm},
     ngap,
     sbi::Challenge,
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, SessionType, SscMode},
+    session::{
+        Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates, Protected,
+        Protection, SecurityPolicy, SessionType, SscMode, TrafficProtection,
+    },
     xnap,
 };
 use rusty_core_types::{
@@ -285,6 +288,35 @@ fn tunnel() -> impl Strategy<Value = ngap::Tunnel> {
     })
 }
 
+fn protection() -> impl Strategy<Value = Protection> {
+    select(&[
+        Protection::Required,
+        Protection::Preferred,
+        Protection::NotNeeded,
+    ])
+}
+
+fn security_policy() -> impl Strategy<Value = SecurityPolicy> {
+    let rate = || select(&[CheckedRate::Kbps64, CheckedRate::Full]);
+    let rates = (rate(), rate()).prop_map(|(uplink, downlink)| CheckedRates { uplink, downlink });
+    (protection(), protection(), of(rates)).prop_map(|(integrity, ciphering, rates)| {
+        SecurityPolicy {
+            wanted: TrafficProtection {
+                integrity,
+                ciphering,
+            },
+            rates,
+        }
+    })
+}
+
+fn protected() -> impl Strategy<Value = Protected> {
+    (any::<bool>(), any::<bool>()).prop_map(|(integrity, ciphering)| Protected {
+        integrity,
+        ciphering,
+    })
+}
+
 pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupRequestTransfer> {
     let arp = (1..=15_u8, any::<[bool; 2]>()).prop_map(|(level, [may_preempt, preemptable])| Arp {
         priority: ArpPriority::new(level).unwrap(),
@@ -299,25 +331,34 @@ pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupReque
             arp,
         },
     );
-    (of(ngap_ambr()), tunnel(), session_type(), vec(flow, 1..=64)).prop_map(
-        |(ambr, uplink, session_type, flows)| ngap::SetupRequestTransfer {
-            ambr,
-            uplink,
-            session_type,
-            flows,
-        },
+    (
+        of(ngap_ambr()),
+        tunnel(),
+        session_type(),
+        of(security_policy()),
+        vec(flow, 1..=64),
     )
+        .prop_map(
+            |(ambr, uplink, session_type, security, flows)| ngap::SetupRequestTransfer {
+                security,
+                ambr,
+                uplink,
+                session_type,
+                flows,
+            },
+        )
 }
 
 pub(crate) fn setup_response_transfer() -> impl Strategy<Value = ngap::SetupResponseTransfer> {
     let failed = vec((flow(0), cause()), 0..=64);
-    (tunnel(), vec(flow(0), 1..=64), failed).prop_map(|(downlink, flows, failed_flows)| {
-        ngap::SetupResponseTransfer {
+    (tunnel(), of(protected()), vec(flow(0), 1..=64), failed).prop_map(
+        |(downlink, protected, flows, failed_flows)| ngap::SetupResponseTransfer {
+            protected,
             downlink,
             flows,
             failed_flows,
-        }
-    })
+        },
+    )
 }
 
 pub(crate) fn modify_request_transfer() -> impl Strategy<Value = ngap::ModifyRequestTransfer> {
@@ -377,13 +418,17 @@ pub(crate) fn handover_accepted_transfer() -> impl Strategy<Value = ngap::Handov
 {
     let failed = vec((flow(0), cause()), 0..=64);
     let bearers = bearer_forwarding();
-    (tunnel(), of(tunnel()), moved_flows(), failed, bearers).prop_map(
-        |(downlink, forwarding, flows, failed_flows, bearers)| ngap::HandoverAcceptedTransfer {
-            downlink,
-            forwarding,
-            flows,
-            failed_flows,
-            bearers,
+    let tunnels = (tunnel(), of(tunnel()));
+    (tunnels, of(protected()), moved_flows(), failed, bearers).prop_map(
+        |((downlink, forwarding), protected, flows, failed_flows, bearers)| {
+            ngap::HandoverAcceptedTransfer {
+                protected,
+                downlink,
+                forwarding,
+                flows,
+                failed_flows,
+                bearers,
+            }
         },
     )
 }
@@ -1543,6 +1588,7 @@ fn xnap_session() -> impl Strategy<Value = xnap::SessionToSetUp> {
     );
     parts.prop_map(
         |(session, slice, transfer, forwarding)| xnap::SessionToSetUp {
+            security: transfer.security,
             session,
             slice,
             ambr: transfer.ambr,
@@ -1737,9 +1783,11 @@ fn xnap_added() -> impl Strategy<Value = xnap::AddedSession> {
         tunnel(),
         of(xnap_forwarding()),
         xnap_failed_flows(),
+        of(protected()),
     );
     parts.prop_map(
-        |(session, downlink, forwarding, failed_flows)| xnap::AddedSession {
+        |(session, downlink, forwarding, failed_flows, protected)| xnap::AddedSession {
+            protected,
             session,
             downlink,
             forwarding,
@@ -1926,7 +1974,7 @@ fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
     let target = (plmn(), gnb_id()).prop_map(|(plmn, gnb)| ngap::GlobalGnbId { plmn, gnb });
     let released = of(vec(session(), 1..=256));
     let parts = (ids, xnap_cause(), target, released, nas_octets());
-    (parts, 0..7_u8).prop_map(
+    (parts, 0..8_u8).prop_map(
         |(((first_id, second_id, is_known), reason, target, released, octets), kind)| {
             let known = is_known.then_some(second_id);
             let cause = Some(reason);
@@ -1969,6 +2017,16 @@ fn xnap_rest_of_two() -> impl Strategy<Value = xnap::Message> {
                     target: xnap::Sender(target),
                     cause,
                     container: octets.into(),
+                }
+                .into(),
+                6 => xnap::ActivityNotification {
+                    first_id,
+                    second_id,
+                    activity: Some(if is_known {
+                        xnap::Activity::Inactive
+                    } else {
+                        xnap::Activity::Reactivated
+                    }),
                 }
                 .into(),
                 _ => xnap::SNodeReconfigurationComplete {

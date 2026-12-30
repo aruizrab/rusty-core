@@ -60,7 +60,7 @@ service ControlService {
   }
 
   // Makes another run that is in the same place and has the same past. It is paused, and what
-  // happens in one changes nothing in the other.
+  // happens in one changes nothing in the other. It has the same limits, but its own time.
   rpc ForkRun(ForkRunRequest) returns (Run) {
     option (google.api.http) = {post: "/v1alpha1/runs/{run}:fork" body: "*"};
   }
@@ -156,12 +156,32 @@ message Limits {
   uint32 phone_steps = 11;
   // How often something can be added to one run.
   uint32 changes = 12;
+  // Events in one run. A run with more fails, as with the two that follow.
+  uint64 events = 13;
+  // For how many seconds of real time one run may play or be restored. While it is paused, none pass.
+  uint64 seconds = 14;
+  // How much memory one run may take, roughly: its phones, what waits in it and the events that are kept.
+  uint64 memory_octets = 15;
+}
+
+// Limits of one run, each at least 1 and at most as in Limits, which counts for those that are absent.
+message RunLimits {
+  // Phones, with those that are added later.
+  optional uint32 phones = 1;
+  // Events. A run with more fails, as with the two that follow, and `problem` names the limit.
+  optional uint64 events = 2;
+  // Seconds of real time in which it plays or is restored. While it is paused, none pass.
+  optional uint64 seconds = 3;
+  // Octets of memory for its phones, what waits in it and the events that are kept, roughly.
+  optional uint64 memory_octets = 4;
 }
 
 message CreateRunRequest {
   // The content of a scenario file, as in docs/scenarios.md. Its section `capture` changes
   // nothing here but how often the core measures.
   string scenario = 1;
+  // To allow less than this core does.
+  RunLimits limits = 2;
 }
 
 // One simulation.
@@ -195,6 +215,8 @@ message Run {
   string parent = 15;
   // How often something was added to it. If it is not 0, the scenario alone gives another run.
   uint32 changes = 16;
+  // What it may use.
+  RunLimits limits = 17;
 }
 
 enum RunState {
@@ -258,9 +280,10 @@ message ChangeRunRequest {
   string run = 1;
   // A piece of a scenario file as in docs/scenarios.md, in YAML or JSON, with at least one of the
   // sections `phones`, `groups`, `timeline` and `copies`. The last one is only for changes:
-  // `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. New phones do
-  // nothing until a step tells them to. All times count from now. Steps can be about every phone
-  // and group of the run.
+  // `copies: {new: {of: old, count: 5}}` adds a group like one that the run has. It can also have
+  // `profiles` for its groups, which can use those of the run too. New phones do nothing until a
+  // step tells them to. All times count from now. Steps can be about every phone and group of the
+  // run.
   string change = 2;
 }
 
@@ -287,6 +310,8 @@ message SavedRun {
 message RestoreRunRequest {
   // The content of the file.
   string snapshot = 1;
+  // To allow less than this core does. A saved run knows no limits.
+  RunLimits limits = 2;
 }
 
 message ListNodesRequest {

@@ -8,33 +8,38 @@
 
 mod common;
 
+use core::time::Duration;
+
 use common::{
-    Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, arrive_with, config, connect, flow,
-    session,
+    Bench, Did, GNB, OTHER_GNB, OTHER_PHONE, PHONE, THIRD_GNB, UPF, arrive_with, config, connect,
+    flow, session,
     xn::{
         GUEST_KEY as KEY, about, accept as accept_handover, after, arrive as arrive_for_good,
-        connected, guest_request as request, guest_session as to_add, not_connected, radio,
-        unexpected, with_session, xn,
+        connected, connected_with, for_the_phone, from_phone, from_upf, guest_request as request,
+        guest_session as to_add, not_connected, radio, unexpected, unknown_tunnel, with_session,
+        xn,
     },
 };
 use rusty_core_codec::{
-    ngap::{KGnb, Transfer, Tunnel, TunnelAddress},
+    gtpu::Packet,
+    ngap::{KGnb, RanUeNgapId, Transfer, Tunnel, TunnelAddress},
     rrc::{self, SecondGnbCommand},
     xnap::{
-        self, AddedSession, Cause, CauseProtocol, CauseRadioNetwork, Changed, NotAdded, NotChanged,
-        Outcome, PhoneChange, RefusedSession, ReleasedSessions, SNodeAdditionRequest,
-        SNodeAdditionRequestAcknowledge, SNodeAdditionRequestReject, SNodeChangeConfirm,
-        SNodeChangeRefuse, SNodeChangeRequired, SNodeModificationConfirm, SNodeModificationRefuse,
-        SNodeModificationRequest, SNodeModificationRequestAcknowledge,
-        SNodeModificationRequestReject, SNodeModificationRequired, SNodeReconfigurationComplete,
-        SNodeReleaseConfirm, SNodeReleaseRequest, SNodeReleaseRequestAcknowledge,
-        SNodeReleaseRequired, SessionToAdd, SessionToChange, SessionToSetUp, UeContextRelease,
-        UeXnapId, XnSetupRequest,
+        self, Activity, ActivityNotification, AddedSession, Cause, CauseProtocol,
+        CauseRadioNetwork, CauseTransport, Changed, NotAdded, NotChanged, Outcome, PhoneChange,
+        RefusedSession, ReleasedSessions, SNodeAdditionRequest, SNodeAdditionRequestAcknowledge,
+        SNodeAdditionRequestReject, SNodeChangeConfirm, SNodeChangeRefuse, SNodeChangeRequired,
+        SNodeModificationConfirm, SNodeModificationRefuse, SNodeModificationRequest,
+        SNodeModificationRequestAcknowledge, SNodeModificationRequestReject,
+        SNodeModificationRequired, SNodeReconfigurationComplete, SNodeReleaseConfirm,
+        SNodeReleaseRequest, SNodeReleaseRequestAcknowledge, SNodeReleaseRequired, SessionToAdd,
+        SessionToChange, SessionToSetUp, UeContextRelease, UeXnapId, XnSetupRequest,
     },
 };
 use rusty_core_crypto::key;
-use rusty_core_gnb::{Command, DataSession, Downlink, Event, Message, Uplink};
-use rusty_core_node::NodeId;
+use rusty_core_gnb::{Command, DataSession, Downlink, DropReason, Event, Message, Timer, Uplink};
+use rusty_core_node::{Ctx, Effect, EventId, Input, Node, NodeId, Time, Underway};
+use rusty_core_sim::{Randomness, Seed};
 use rusty_core_types::{PduSessionId, Teid};
 use serde_json::json;
 
@@ -66,6 +71,7 @@ fn to_first(message: impl Into<xnap::Message>) -> Did {
 
 fn added(number: u8, tunnel: u32) -> AddedSession {
     AddedSession {
+        protected: None,
         session: session(number),
         downlink: Tunnel {
             address: TunnelAddress::V4(config().n3_address),
@@ -177,7 +183,7 @@ fn assert_forgotten(bench: &mut Bench) {
     assert_eq!(state["sessions"]["sessions"], json!([]));
     assert_eq!(state["handovers"]["coming"], json!({}));
     assert_eq!(bench.gnb().guests().count(), 0);
-    let later = bench.0.now().after(core::time::Duration::from_secs(100));
+    let later = bench.0.now().after(Duration::from_secs(100));
     assert_eq!(bench.run_until(later), []);
 }
 
@@ -754,6 +760,32 @@ fn the_gnb_gives_sessions_back() {
     assert_eq!(give_back(&mut bench, &[5, 6]), [IGNORED]);
 }
 
+/// The first gNB finds out by itself when the phone sends something there.
+#[test]
+fn the_gnb_gives_back_what_the_upf_lost() {
+    let mut bench = serving();
+    let lost = || Did::Reported(Event::TunnelLost(Teid(500)));
+    let gives_back = || {
+        to_first(SNodeModificationRequired {
+            first_id: FIRST,
+            second_id: HERE,
+            cause: Some(Cause::Transport(
+                CauseTransport::TransportResourceUnavailable,
+            )),
+            released: Some(ReleasedSessions(some(&[5]))),
+        })
+    };
+    let again = || [lost(), gives_back()];
+    assert_eq!(bench.send(UPF, unknown_tunnel()), again());
+    // The answer is on its way.
+    assert_eq!(bench.send(UPF, unknown_tunnel()), [lost()]);
+    // The first gNB is busy, so this one asks again after the next packet.
+    xn(&mut bench, OTHER_GNB, NOT_TAKEN_BACK);
+    assert_eq!(bench.send(UPF, unknown_tunnel()), again());
+    xn(&mut bench, OTHER_GNB, TAKEN_BACK);
+    assert_serves(&bench, &[6]);
+}
+
 fn in_doubt() -> [Did; 3] {
     let unspecified = CauseRadioNetwork::Unspecified;
     [unexpected(OTHER_GNB), LEFT, to_first(stops(unspecified))]
@@ -925,8 +957,7 @@ fn a_phone_that_makes_this_its_first_gnb_is_no_guest() {
     let mut bench = serving();
     let done = bench.phone(PHONE, Uplink::Release);
     assert_eq!(done, [LEFT, to_first(stops(lost))]);
-    let done = bench.phone(PHONE, Uplink::Release);
-    assert_eq!(done, [unexpected(PHONE)]);
+    assert_eq!(bench.phone(PHONE, Uplink::Release), []);
 
     // It comes from its first gNB for good.
     let mut bench = connected();
@@ -978,4 +1009,136 @@ fn guests_have_their_own_numbers() {
     assert_eq!(done, expected);
     assert_eq!(bench.gnb().known_phones(), 1);
     assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
+}
+
+fn dropped(reason: DropReason) -> Did {
+    Did::Reported(Event::PacketDropped(reason))
+}
+
+/// TS 37.340 §4.2.2: the second gNB has a tunnel of its own and does not need the first.
+#[test]
+fn a_guest_sends_and_gets_packets() {
+    let mut bench = serving();
+    let done = bench.phone(PHONE, from_phone(6));
+    let [Did::ToUpf(datagram)] = &done[..] else {
+        panic!("{done:?}");
+    };
+    let sent = Packet::decode(&datagram.octets).unwrap();
+    // The tunnel that the first gNB named.
+    assert_eq!(sent.teid, Teid(500));
+    assert_eq!(bench.send(UPF, from_upf(1)), [for_the_phone(5)]);
+    assert_eq!(bench.send(UPF, from_upf(2)), [for_the_phone(6)]);
+
+    // The first gNB has that session, and the phone does not know it yet.
+    let done = bench.phone(PHONE, from_phone(7));
+    assert_eq!(done, [dropped(DropReason::UnknownSession)]);
+}
+
+#[test]
+fn only_a_guest_that_is_here_sends_and_gets_packets() {
+    let unknown = [
+        Did::ToPhone(PHONE, Downlink::NoConnection),
+        dropped(DropReason::UnknownSession),
+    ];
+    let mut bench = expecting();
+    assert_eq!(bench.phone(PHONE, from_phone(5)), unknown);
+    let between = [dropped(DropReason::BetweenGnbs)];
+    assert_eq!(bench.send(UPF, from_upf(1)), between);
+
+    // The first gNB ends it, and the phone does not know that yet.
+    let mut bench = serving();
+    xn(&mut bench, OTHER_GNB, stop(Some(HERE)));
+    assert_eq!(bench.phone(PHONE, from_phone(5)), unknown);
+    let done = bench.send(UPF, from_upf(1));
+    assert!(!done.contains(&for_the_phone(5)), "{done:?}");
+}
+
+fn says(activity: Activity) -> Did {
+    to_first(ActivityNotification {
+        first_id: FIRST,
+        second_id: HERE,
+        activity: Some(activity),
+    })
+}
+
+/// TS 38.423 §8.3.11.2.
+#[test]
+fn the_first_gnb_hears_when_a_guest_is_quiet() {
+    let quiet = [says(Activity::Inactive)];
+    let mut bench = expecting_in(connected_with(Some(Duration::from_secs(10))));
+    // It has not come yet, so it cannot be quiet.
+    bench.run_until(after(1));
+    // The first gNB knows that it is awake now.
+    let done = bench.phone(PHONE, arrive(1, KEY));
+    assert_eq!(done, [welcome(), ARRIVED]);
+    xn(&mut bench, OTHER_GNB, complete(Outcome::Applied(None)));
+    // One that never sends anything is quiet too.
+    let mut silent = Bench(bench.0.clone());
+    assert_eq!(silent.run_until(after(10)), []);
+    assert_eq!(silent.run_until(after(11)), quiet);
+    assert_eq!(bench.run_until(after(5)), []);
+    assert_eq!(bench.phone(PHONE, from_phone(5)).len(), 1);
+    assert_eq!(bench.run_until(after(14)), []);
+    assert_eq!(bench.run_until(after(15)), quiet);
+    // It says so once.
+    assert_eq!(bench.run_until(after(60)), []);
+    bench.save_and_load();
+
+    let done = bench.phone(PHONE, from_phone(5));
+    assert!(matches!(done[0], Did::ToUpf(_)), "{done:?}");
+    assert_eq!(done[1..], [says(Activity::Reactivated)]);
+    assert_eq!(bench.phone(PHONE, from_phone(5)).len(), 1);
+    assert_eq!(bench.run_until(after(69)), []);
+    assert_eq!(bench.run_until(after(70)), quiet);
+    // A packet for the phone counts too.
+    let expected = [for_the_phone(5), says(Activity::Reactivated)];
+    assert_eq!(bench.send(UPF, from_upf(1)), expected);
+
+    // Nobody hears that one is quiet that is gone, even if its first gNB has not said yet that it
+    // may be forgotten.
+    let done = xn(&mut bench, OTHER_GNB, stop(Some(HERE)));
+    assert!(done.contains(&LEFT), "{done:?}");
+    let state = serde_json::to_value(bench.gnb()).unwrap();
+    assert_eq!(state["connections"]["last_used"], json!([]));
+    assert_eq!(bench.run_until(after(100)), []);
+}
+
+/// Something for the guest left its full cell at this moment.
+struct LeftCell(Time);
+
+impl Underway for LeftCell {
+    fn last_with(&self, peer: NodeId) -> Option<Time> {
+        (peer == PHONE).then_some(self.0)
+    }
+}
+
+#[test]
+fn a_guest_is_not_quiet_while_something_for_it_waits_in_the_cell() {
+    let mut bench = expecting_in(connected_with(Some(Duration::from_secs(10))));
+    bench.phone(PHONE, arrive(1, KEY));
+    xn(&mut bench, OTHER_GNB, complete(Outcome::Applied(None)));
+    let id = Timer::Inactivity(RanUeNgapId(0));
+    for (left_cell, is_quiet) in [(after(0), true), (after(7), false)] {
+        let mut gnb = bench.gnb().clone();
+        let mut effects = vec![];
+        let mut random = Seed(1).stream(GNB);
+        let mut next_id = EventId::default();
+        let underway = LeftCell(left_cell);
+        let mut ctx = Ctx::new(
+            after(10),
+            GNB,
+            Seed::draw(&mut random),
+            &mut next_id,
+            &mut effects,
+            true,
+        )
+        .with_underway(&underway);
+        gnb.handle(Input::Timer(id), &mut ctx);
+        let set = effects.iter().find_map(|effect| match effect {
+            Effect::SetTimer { id, .. } => Some(id.at()),
+            _ => None,
+        });
+        assert_eq!(set, (!is_quiet).then_some(after(17)));
+        assert_eq!(effects.len(), 1, "{effects:?}");
+    }
 }

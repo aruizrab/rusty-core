@@ -5,6 +5,7 @@
 mod jsonl;
 mod labels;
 pub(crate) mod parquet;
+mod phones;
 mod variant;
 
 use std::borrow::Cow;
@@ -23,7 +24,7 @@ use rusty_core_codec::{
 };
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
-use rusty_core_scenario::NamedStep;
+use rusty_core_scenario::{NamedStep, Scenario, TableFormat};
 use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -85,6 +86,19 @@ pub struct Content {
     pub octets: Option<Vec<u8>>,
     /// JSON.
     pub data: Option<String>,
+}
+
+/// Writes the table of phones in this format.
+pub(crate) fn write_phones<W: Write + Send>(
+    scenario: &Scenario,
+    format: TableFormat,
+    out: W,
+) -> io::Result<W> {
+    let rows = phones::rows(scenario);
+    match format {
+        TableFormat::Jsonl => jsonl::write_phones(out, rows),
+        TableFormat::Parquet => parquet::write_phones(out, rows),
+    }
 }
 
 /// What a node sent, without what must not be recorded.
@@ -376,6 +390,11 @@ impl<W: Write + Send> Tables<W> {
         })
     }
 
+    /// As [`Rows::add_steps`].
+    pub(crate) fn add_steps(&mut self, steps: Vec<NamedStep>) {
+        self.rows.add_steps(steps);
+    }
+
     /// `sent` is what a node sent, without what must not be recorded, if the event is that.
     /// `identities` replaces those outside of octets.
     pub(crate) fn add(
@@ -663,34 +682,7 @@ impl Sent {
             Message::NssfCommand(command) => in_words("command", tagged(command)?),
             Message::PcfCommand(command) => in_words("command", tagged(command)?),
             Message::GnbCommand(command) => in_words("command", tagged(command)?),
-            Message::Uplink(uplink) => match uplink {
-                Uplink::Connect { cause, s_tmsi, nas } => {
-                    let mut content = on_n1(mem::take(&mut nas.0));
-                    content.data = present([("cause", json!(cause)), ("s_tmsi", json!(s_tmsi))])?;
-                    content
-                }
-                Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
-                Uplink::Data {
-                    session,
-                    flow,
-                    packet: IpPacket { octets, stands_for },
-                } => {
-                    let mut content = on_wire("radio", Some("Data"), mem::take(octets));
-                    content.data = present([
-                        ("session", json!(session)),
-                        ("flow", json!(flow)),
-                        ("stands_for", json!(stands_for)),
-                    ])?;
-                    content
-                }
-                uplink @ (Uplink::HearsBetter(_)
-                | Uplink::Arrive { .. }
-                | Uplink::UsesSecond { .. }
-                | Uplink::LostSecond { .. }
-                | Uplink::Listen(_)
-                | Uplink::StopListening(_)
-                | Uplink::Release) => in_words("radio", tagged(uplink)?),
-            },
+            Message::Uplink(uplink) => uplink_content(uplink)?,
             Message::Downlink(downlink) => match downlink {
                 Downlink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
                 Downlink::Data {
@@ -732,6 +724,48 @@ impl Sent {
             },
         })
     }
+}
+
+/// It takes the octets out of the message, because it is the last to read them.
+fn uplink_content(uplink: &mut Uplink) -> io::Result<Content> {
+    Ok(match uplink {
+        Uplink::Connect {
+            cause,
+            s_tmsi,
+            nas,
+            can_use_two,
+        } => {
+            let mut content = on_n1(mem::take(&mut nas.0));
+            content.data = present([
+                ("cause", json!(cause)),
+                ("s_tmsi", json!(s_tmsi)),
+                ("can_use_two", json!(can_use_two.then_some(true))),
+            ])?;
+            content
+        }
+        Uplink::Nas(nas) => on_n1(mem::take(&mut nas.0)),
+        Uplink::Data {
+            session,
+            flow,
+            packet: IpPacket { octets, stands_for },
+        } => {
+            let mut content = on_wire("radio", Some("Data"), mem::take(octets));
+            content.data = present([
+                ("session", json!(session)),
+                ("flow", json!(flow)),
+                ("stands_for", json!(stands_for)),
+            ])?;
+            content
+        }
+        uplink @ (Uplink::HearsBetter(_)
+        | Uplink::Arrive { .. }
+        | Uplink::UsesSecond { .. }
+        | Uplink::LostSecond { .. }
+        | Uplink::Listen(_)
+        | Uplink::StopListening(_)
+        | Uplink::Silence
+        | Uplink::Release) => in_words("radio", tagged(uplink)?),
+    })
 }
 
 fn nanoseconds(duration: Duration) -> Value {

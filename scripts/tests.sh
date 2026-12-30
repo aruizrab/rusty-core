@@ -271,6 +271,7 @@ ln -s ../entry "$specs/changelog/2.md"
 expect "a link is refused" refused "$(entry 1.md '- One\n')"
 rm "$specs/changelog/2.md"
 
+root=$PWD
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"
@@ -450,3 +451,76 @@ expect "so does an update that fails and says so only when asked" "slow update,g
 expect "the last mirror gets the time it needs" "slow download,good download,last download" \
   "$(packages "*" download "sleep 2" download x)"
 expect "a package that no mirror has is an error" failed "$(packages "*" download "exit 100" download x | head -n 1)"
+
+# Cargo with two crates, of which the second has what $files says.
+crates=$(mktemp -d)
+export crates
+mkdir "$crates"/{a,b}
+echo "Text one" >"$crates/a/LICENSE"
+# shellcheck disable=SC2317,SC2329 # The script under test calls it.
+cargo() {
+  if [[ $1 == metadata ]]; then
+    jq -n --arg crates "$crates" '{packages: [("a", "b") | {name: ., version: "1.0.0", source: "registry", manifest_path: "\($crates)/\(.)/Cargo.toml"}]}'
+  else
+    printf '%s\n' "ours v1.0.0 (/here)" "a v1.0.0" "b v1.0.0 (proc-macro)" "a v1.0.0"
+  fi
+}
+export -f cargo
+licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
+mkdir "$crates/b/tests"
+echo "Notice" | tee "$crates/b/NOTICE" "$crates/b/COPYRIGHT" >"$crates/b/tests/LICENSE"
+echo " " >"$crates/b/LICENSE"
+expect "a notice, an empty file and the license of a part are no license" "error: b v1.0.0 has no license text" "$(licenses)"
+rm -r "$crates/b/"{COPYRIGHT,LICENSE,tests}
+cp "$crates/a/LICENSE" "$crates/b/LICENSE-MIT"
+mkdir "$crates/b/c" "$crates/b/.licenses"
+echo "Text five" >"$crates/b/.licenses/Somebody-MIT"
+echo "Text six: Permission is hereby granted" >"$crates/b/THANKS.md"
+echo "Text two" >"$crates/b/c/COPYING"
+echo "Text three" >"$crates/b/NOTICE"
+echo "Text four" >"$crates/b/ThirdPartyNotices.txt"
+expect "each text is there once, below all that have it" \
+  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: .licenses/Somebody-MIT ,Text five,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: THANKS.md ,Text six: Permission is hereby granted,  b v1.0.0: ThirdPartyNotices.txt ,Text four,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
+printf '// Copyright (c) A\n// All of it.\n\n// What it does.\nfn f() {}\n' >"$crates/b/one.rs"
+printf '#![no_std]\n/* Portions\n * copyright B */\nint f;\n' >"$crates/b/two.c"
+cp "$crates/b/one.rs" "$crates/b/three.rs"
+printf '%s\n' '# Copyright 2015, C' 'code;' >"$crates/b/four.pl"
+printf 'About it.\n\nCopyright 2017 D\n\nRead the copyright.\n' >"$crates/b/README.md"
+expect "comments that name who has the copyright are there once" \
+  "  b v1.0.0:,Copyright 2017 D,,  b v1.0.0:,# Copyright 2015, C,,  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
+  "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+unset -f cargo
+
+# A gh that knows runs on main, given as: workflow, commit, conclusion, event if it is not a push. The newest comes
+# first. Instead of a conclusion, "first" is a run that is not finished, and "again" one that runs again.
+state() {
+  export runs
+  runs=$(printf '%s\n' "$@")
+  # shellcheck disable=SC2317,SC2329 # The script under test calls it.
+  gh() {
+    jq -Rn --arg path "$2" '{workflow_runs: [inputs | split(" ") | (.[2] | IN("first", "again")) as $runs
+      | {name: .[0], head_sha: .[1], conclusion: (if $runs then null else .[2] end), event: (.[3] // "push"),
+        status: (if $runs then "in_progress" else "completed" end), run_attempt: (if .[2] == "again" then 2 else 1 end),
+        created_at: "2027-01-0\(9 - input_line_number)", head_commit: {message: "t\n\nmore"}, html_url: "u"}
+      | select(.name as $name | $path | contains("/\($name | ascii_downcase).yml/"))] | reverse}' <<<"$runs"
+  }
+  export -f gh
+  { "$root/scripts/main-state.sh" 2>&1 || echo refused; } | grep -oE 'passes.*|[A-Za-z]+ fails.*|no run of CI|refused' | paste -sd ,
+  unset -f gh
+}
+expect "main passes while newer checks run" "passes. Checks still run for 2 of its commits." \
+  "$(state "CI c first" "Security c first" "CI b first" "CI a success" "Security a success")"
+expect "a later commit that passes repairs main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI c success" "CI b failure" "CI a success")"
+expect "the first commit that fails is named, for each workflow" "CI fails since b t,Security fails since c t,refused" \
+  "$(state "CI d first" "CI c failure" "Security c timed_out" "CI b failure" "Security b success" "CI a success")"
+expect "a cancelled run does not count as passed" "CI fails since b t,refused" "$(state "CI b cancelled" "CI a success")"
+expect "a failed run that runs again does not hide the failure" "CI fails since b t,refused" "$(state "CI b again" "CI a success")"
+expect "Cluster counts too" "Cluster fails since a t,refused" "$(state "CI b success" "Cluster a failure")"
+expect "and a run that somebody started can repair it" "passes. Checks still run for 0 of its commits." \
+  "$(state "Cluster b success workflow_dispatch" "CI b success" "Cluster a failure")"
+expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
+expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
+  "$(state "CI f failure pull_request" "CI a success")"
+expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"

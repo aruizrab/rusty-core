@@ -270,7 +270,7 @@ fn lines_are_those_of_the_piece() {
         ),
         (
             "\n\nstop: {at: 1s}",
-            "3 unknown field `stop`, expected one of `phones`, `groups`, `copies`, `timeline`",
+            "3 unknown field `stop`, expected one of `phones`, `groups`, `profiles`, `copies`, `timeline`",
         ),
         (
             "timeline:\n  go: {at: 1ms, who: nobody, do: register}",
@@ -461,12 +461,12 @@ fn the_size_is_known_before_anything_is_added() {
     let group = |count: u32, mobility: &str| {
         format!(
             "{{count: {count}, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
-             mobility: {{{mobility}}}}}"
+             {mobility}}}"
         )
     };
-    let path = "model: path, speed: 36km/h, points: [{x: 0, y: 0}, {x: 100, y: 0}, {x: 0, y: 0}]";
-    let area =
-        "model: random_waypoint, speed: 36km/h, area: {from: {x: 0, y: 0}, to: {x: 1, y: 0}}";
+    let path = "mobility: {model: path, speed: 36km/h}, \
+                points: [{x: 0, y: 0}, {x: 100, y: 0}, {x: 0, y: 0}]";
+    let area = "mobility: {model: random_waypoint, speed: 36km/h}, area: {from: {x: 0, y: 0}, to: {x: 1, y: 0}}";
     // Nobody has looked yet whether it makes sense.
     let piece = format!(
         "phones: {{a: {{supi: imsi-999700000000901, gnb: nowhere}}}}\n\
@@ -480,9 +480,15 @@ fn the_size_is_known_before_anything_is_added() {
     assert_eq!(found.faults, start.faults + 1);
     assert_eq!(found.points, 3);
     assert_eq!(found.listed_gnbs, start.listed_gnbs + 2);
+    // Each of the two groups that move goes to one gNB. The one at the start does not move.
+    assert_eq!((start.neighbors, found.neighbors), (0, 2));
     let slow = size(&format!("groups: {{b: {}}}", group(20, path)));
     assert_eq!(slow.turns, 360, "every ten seconds");
     assert!(found.turns > 10_000, "{found:?}");
+    // All go to both, which are the same for each group.
+    let to_both = |count| group(count, path).replace("[gnb-1]", "[gnb-1, gnb-2]");
+    let both = size(&format!("groups: {{b: {}, c: {}}}", to_both(1), to_both(2)));
+    assert_eq!(both.neighbors, 4);
     let problem = base.with("phones: 3").err().unwrap();
     assert_eq!((problem.line, problem.column), (1, 9));
 }
@@ -557,6 +563,7 @@ timeline: {go: {at: 1ms, who: a-5, do: deregister}}",
     for (name, count, first) in [("a", 5, 401), ("b", 2, 406), ("c", 1, 200)] {
         let mut expected = original.clone();
         expected.count = count;
+        expected.portions[0].until = count;
         expected.first_supi = format!("imsi-999700000000{first}").parse().unwrap();
         assert_eq!(new.groups[name], expected, "{name}");
     }

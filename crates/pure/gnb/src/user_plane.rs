@@ -5,14 +5,19 @@ use core::net::IpAddr;
 
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
-    ngap::{Cause, CauseRadioNetwork, NasNonDeliveryIndication, NasPdu, TunnelAddress},
+    ngap::{
+        Cause, CauseRadioNetwork, NasNonDeliveryIndication, NasPdu, RanUeNgapId, TunnelAddress,
+    },
     traffic::{IpPacket, TunnelDatagram},
 };
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message};
+use crate::{
+    Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message, connections::Connection,
+    sessions::NO_WAY,
+};
 
 impl DataSession {
     fn has_flow(&self, flow: Qfi) -> bool {
@@ -30,34 +35,33 @@ impl Gnb {
         packet: &IpPacket,
         ctx: &mut Ctx<'_>,
     ) {
-        match self.put_in_tunnel(phone, session, flow, packet) {
+        let connection = self.connections.of_phone(phone);
+        let guest = || self.guests.id_of(phone);
+        let Some(id) = connection.map(|it| it.ran_id).or_else(guest) else {
+            // It missed that its connection ended.
+            ctx.send(phone, Message::Downlink(Downlink::NoConnection));
+            ctx.emit(|| Event::PacketDropped(DropReason::UnknownSession));
+            return;
+        };
+        match self.put_in_tunnel(id, session, flow, packet) {
             Ok((upf, datagram)) => {
                 ctx.send(upf, Message::N3(datagram));
-                if let Some(connection) = self.connections.of_phone(phone) {
-                    self.use_connection(connection.ran_id, ctx);
-                }
+                self.use_connection(id, ctx);
             }
-            Err(reason) => {
-                // It missed that its connection ended.
-                if self.connections.of_phone(phone).is_none() {
-                    ctx.send(phone, Message::Downlink(Downlink::NoConnection));
-                }
-                ctx.emit(|| Event::PacketDropped(reason));
-            }
+            Err(reason) => ctx.emit(|| Event::PacketDropped(reason)),
         }
     }
 
     /// The datagram with a packet of a phone, and the UPF that gets it.
     fn put_in_tunnel(
         &self,
-        phone: NodeId,
+        id: RanUeNgapId,
         session: PduSessionId,
         flow: Qfi,
         packet: &IpPacket,
     ) -> Result<(NodeId, TunnelDatagram), DropReason> {
-        let mut sessions = self.data_sessions(phone);
-        let found = sessions.find(|(id, _)| *id == session);
-        let (_, session) = found.ok_or(DropReason::UnknownSession)?;
+        let session = self.sessions.get(id, session);
+        let session = session.ok_or(DropReason::UnknownSession)?;
         if !session.has_flow(flow) {
             return Err(DropReason::UnknownFlow);
         }
@@ -164,7 +168,9 @@ impl Gnb {
             return;
         }
         if let Some(connection) = self.connections.of_ran_id(id) {
-            self.let_go(connection, session, ctx);
+            self.let_go(connection, session, NO_WAY, ctx);
+        } else {
+            self.guest_lost_uplink(id, session, ctx);
         }
     }
 
@@ -250,6 +256,7 @@ impl Gnb {
             return;
         };
         let phone = self.connections.of_ran_id(ran_id).and_then(|it| it.phone);
+        let phone = phone.or_else(|| self.guests.phone_of(ran_id));
         let Some(phone) = phone.filter(|_| !self.handovers.has_left(ran_id)) else {
             self.lose_between_gnbs(phone, inner.amount(), ctx);
             return;
@@ -276,11 +283,26 @@ impl Gnb {
         self.use_connection(ran_id, ctx);
     }
 
+    /// Passes a message of the AMF on, or gives it back if the phone is not here any more. The AMF may
+    /// not know that yet.
+    pub(crate) fn send_nas(&self, connection: Connection, nas: NasPdu, ctx: &mut Ctx<'_>) {
+        let is_here = !self.handovers.has_left(connection.ran_id);
+        if let Some(phone) = connection.phone.filter(|_| is_here) {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        } else {
+            self.report_not_delivered(connection, nas, ctx);
+        }
+    }
+
     /// The AMF decides what to do with a message that did not reach the phone (TS 38.413 §8.6.4).
-    fn report_not_delivered(&self, phone: NodeId, nas: NasPdu, ctx: &mut Ctx<'_>) {
-        let connection = self.connections.of_phone(phone);
-        let Some((ran_ue_id, amf_ue_id)) = connection.and_then(|it| Some((it.ran_id, it.amf_id?)))
-        else {
+    pub(crate) fn report_not_delivered(
+        &self,
+        connection: Connection,
+        nas: NasPdu,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let ran_ue_id = connection.ran_id;
+        let Some(amf_ue_id) = connection.amf_id else {
             return;
         };
         let cause = if self.handovers.has_left(ran_ue_id) {
@@ -306,7 +328,12 @@ impl Gnb {
                 flow,
                 packet,
             } => (session, flow, packet),
-            Downlink::Nas(nas) => return self.report_not_delivered(phone, nas, ctx),
+            Downlink::Nas(nas) => {
+                if let Some(connection) = self.connections.of_phone(phone) {
+                    self.report_not_delivered(connection, nas, ctx);
+                }
+                return;
+            }
             // For anything else it is too late.
             _ => return,
         };

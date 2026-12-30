@@ -6,7 +6,8 @@
 rusty-core play scenarios/one-ping.yaml runs/played
 ```
 
-Without a directory, nothing is recorded. Enter commands, one on each line:
+Without a directory, nothing is recorded. [Limits](scenarios.md#limits), such as `--max-events 1000000`, end a run that goes
+beyond them. Enter commands, one on each line:
 
 | Command | Does |
 |---|---|
@@ -55,8 +56,8 @@ nothing is recorded and there is no directory.
 - **It can come from a stranger.** It can do no more than a scenario can, which includes to run for long or
   to need much memory. A damaged one, or one that somebody edited, is refused. But the checksum does not say who made it:
   whoever knows how can change the scenario or the named parent, and make a checksum that fits.
-- **It cannot hold changes.** The [control API](control-api.md) can add phones and faults to a run. What it saves then can
-  only be restored there, because `restore` could not record such a run as a dataset.
+- **It holds changes.** The [control API](control-api.md) can add phones and faults to a run. `restore` repeats what was added
+  at the same places, and [the dataset](datasets.md#runs-that-somebody-changed) has it too.
 
 ## Fork
 

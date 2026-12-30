@@ -170,6 +170,20 @@ pub(super) const fn packet(message: &Message) -> Option<&IpPacket> {
     }
 }
 
+/// The octets that a message really has, however many it stands for. What has no encoded form counts with
+/// nothing.
+pub(crate) fn encoded_octets(message: &Message) -> usize {
+    match message {
+        Message::N3(datagram) | Message::XnU(datagram) => datagram.octets.len(),
+        Message::UplinkNotSent(Uplink::Data { packet, .. })
+        | Message::DownlinkNotSent(Downlink::Data { packet, .. }) => packet.octets.len(),
+        _ => match packet(message) {
+            Some(packet) => packet.octets.len(),
+            None => usize::try_from(signaling_octets(message)).unwrap_or(usize::MAX),
+        },
+    }
+}
+
 /// Only NAS messages are encoded on the radio, so nothing else there has a size.
 fn signaling_octets(message: &Message) -> u64 {
     let octets = match message {

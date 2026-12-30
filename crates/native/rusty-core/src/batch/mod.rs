@@ -26,6 +26,7 @@ use program::Program;
 use store::{Left, Record, Store};
 
 use crate::failure::{Failure, Kind};
+use crate::limits::{RunLimits, Stopped};
 use crate::{STACK, cannot_write_output, problems_in, record, sim};
 
 /// What to run, as the command line says it.
@@ -152,13 +153,9 @@ impl Batch {
     /// # Errors
     ///
     /// If anything failed. The other runs are done even then, unless the output cannot be written.
-    pub(crate) fn run(&self) -> Result<(), Failure> {
+    pub(crate) fn run(&self, limits: &RunLimits) -> Result<(), Failure> {
         let sources = self.sources()?;
-        let count = self
-            .seeds_per_file()
-            .and_then(|seeds| seeds.checked_mul(sources.len()))
-            .ok_or_else(|| Failure::wrong("these are more runs than this machine can count"))?;
-        let count = self.part.map_or(count, |part| part.count(count));
+        let count = self.count(&sources)?;
         let program = self.then.as_deref().map(Program::find).transpose();
         let program = program.map_err(Failure::wrong)?;
         let store = self.directory.as_deref().map(Store::open).transpose()?;
@@ -180,6 +177,7 @@ impl Batch {
             |index| {
                 self.run_one(
                     &sources,
+                    limits,
                     target.as_ref(),
                     self.in_batch(index),
                     jobs.min(count),
@@ -279,6 +277,15 @@ impl Batch {
         problems.join("\n")
     }
 
+    /// How many runs this part has.
+    fn count(&self, sources: &[Source]) -> Result<usize, Failure> {
+        let count = self
+            .seeds_per_file()
+            .and_then(|seeds| seeds.checked_mul(sources.len()))
+            .ok_or_else(|| Failure::wrong("these are more runs than this machine can count"))?;
+        Ok(self.part.map_or(count, |part| part.count(count)))
+    }
+
     /// The place in the whole batch of a run of this part.
     fn in_batch(&self, index: usize) -> usize {
         self.part.map_or(index, |part| part.index + index * part.of)
@@ -347,36 +354,36 @@ impl Batch {
     fn run_one(
         &self,
         sources: &[Source],
+        limits: &RunLimits,
         target: Option<&Target>,
         index: usize,
         jobs: usize,
     ) -> Result<Ended, Failure> {
         let (source, seed) = self.find(sources, index);
         let yaml = source.yaml.as_ref().map_err(Clone::clone)?;
+        let ours = limits.check(yaml).map_err(Failure::ran)?;
         let parsed = match seed {
             Some(seed) => Scenario::parse_with_seed(yaml, seed),
             None => Scenario::parse(yaml).map(|scenario| (yaml.clone(), scenario)),
         };
         let (yaml, scenario) =
             parsed.map_err(|problems| Failure::ran(problems_in(&problems, "", "; ")))?;
-        let simulated = scenario.stop.at;
+        let end = Time::ZERO.after(scenario.stop.at);
         let Some(Target { store, program }) = target else {
             let mut simulation =
                 Simulation::new(&scenario).map_err(|error| Failure::ran(error.to_string()))?;
-            simulation
-                .sim
-                .run_until(Time::ZERO.after(simulated), &mut ());
-            let (text, is_right) = outcome(&scenario, &simulation);
+            let ended = ours.run(&mut simulation.sim, end, None, ());
+            let (text, is_right) = outcome(&simulation, ended);
             return Ok(Ended {
                 text,
                 is_right,
                 is_valid: true,
-                simulated: Some(simulated),
+                simulated: Some(simulation.sim.now().since(Time::ZERO)),
                 left: None,
             });
         };
         let name = self.name(sources, index);
-        if let Some(found) = store.find(&name, &scenario)? {
+        if let Some(found) = store.find(&name, &scenario, limits)? {
             let left = self.hand_over(&name, &scenario, store, program.as_ref());
             return Ok(ended(&found, None, left));
         }
@@ -389,20 +396,20 @@ impl Batch {
             &yaml,
             &record::Options::simulation(jobs),
             &mut simulation,
-            |it, seen| {
-                let end = Time::ZERO.after(simulated);
-                it.sim.run_until(end, &mut seen.observer());
-            },
+            |it, seen| ours.run(&mut it.sim, end, Some(seen), ()),
         );
         // Half a dataset is of no use, and the disk may be full.
-        let ((), completed) = recorded.map_err(|error| {
+        let (stopped, completed) = recorded.map_err(|error| {
             store.discard(&name);
             format!("cannot record in {}: {error}", directory.display())
         })?;
-        let (text, is_right) = outcome(&scenario, &simulation);
-        let record = Record::new(&name, &scenario, is_right, text, completed);
+        let cut_by = stopped.is_err().then(|| limits.to_string());
+        let (text, is_right) = outcome(&simulation, stopped);
+        let mut record = Record::new(&name, &scenario, is_right, text, completed);
+        record.cut_by = cut_by;
         let record = store.keep(record)?;
         let left = self.hand_over(&name, &scenario, store, program.as_ref());
+        let simulated = simulation.sim.now().since(Time::ZERO);
         Ok(ended(&record, Some(simulated), left))
     }
 
@@ -423,10 +430,13 @@ impl Batch {
 }
 
 /// What there is to say about a run at its end, and whether it ended as it should.
-fn outcome(scenario: &Scenario, simulation: &Simulation) -> (String, bool) {
+fn outcome(simulation: &Simulation, ended: Result<(), Stopped>) -> (String, bool) {
+    if let Err(stopped) = ended {
+        return (stopped.to_string(), false);
+    }
     let (totals, wrong) = simulation.outcome();
     let wrong = sim::Wrong::new(simulation, wrong);
-    let (failed, excused) = wrong.judge(scenario);
+    let (failed, excused) = wrong.judge(simulation);
     let shorten = |wrong: &[String]| match wrong {
         [] => None,
         [first] => Some(first.clone()),

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusty_core_dataset::{Missing, Recorder};
+use rusty_core_dataset::{Missing, News, ReachedLimit, Recorder};
 use rusty_core_node::{Observer, RunEvent};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
@@ -34,6 +34,7 @@ pub(crate) struct Recording {
     place: Option<Place>,
     /// Whether events are missing.
     has_gaps: bool,
+    size: Size,
 }
 
 /// Where the events of a run become files.
@@ -50,14 +51,34 @@ struct Keeper {
     directory: PathBuf,
     started_at: SystemTime,
     started: Instant,
-    /// How many octets its files have so far.
-    size: Arc<AtomicU64>,
+    size: Size,
     limit: Option<u64>,
     /// What completing it gave, if it is complete because it was full.
     full: Option<io::Result<Completed>>,
 }
 
 type FileRecorder = Recorder<BufWriter<Counted>, Create>;
+
+/// How many octets a recording has.
+#[derive(Clone, Default)]
+pub(crate) struct Size {
+    /// Those of its files so far.
+    written: Arc<AtomicU64>,
+    /// Those that are written at the end, as far as somebody has looked.
+    waiting: Arc<AtomicU64>,
+}
+
+impl Size {
+    pub(crate) fn octets(&self) -> u64 {
+        self.written.load(Ordering::Relaxed) + self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// How much memory is needed for what is written at the end, roughly. Nearly all of it are measurements,
+    /// which take a fourth of what their text has.
+    pub(crate) fn memory(&self) -> u64 {
+        self.waiting.load(Ordering::Relaxed) / 4
+    }
+}
 
 /// How to record.
 pub(crate) struct Options {
@@ -260,8 +281,8 @@ impl Recording {
         };
         let directory = directory.to_owned();
         let files = directory.clone();
-        let size = Arc::<AtomicU64>::default();
-        let sum = Arc::clone(&size);
+        let size = Size::default();
+        let sum = Arc::clone(&size.written);
         let create: Create = Box::new(move |name| {
             let file = File::create_new(files.join(name))?;
             let size = Arc::clone(&sum);
@@ -273,7 +294,7 @@ impl Recording {
                 directory: directory.clone(),
                 started_at: SystemTime::now(),
                 started: Instant::now(),
-                size,
+                size: size.clone(),
                 limit,
                 full: None,
             };
@@ -297,6 +318,7 @@ impl Recording {
             above,
             place: Some(place),
             has_gaps: false,
+            size,
         })
     }
 
@@ -305,11 +327,28 @@ impl Recording {
         self
     }
 
+    /// Learns what was added to the run, before that goes on.
+    pub(crate) fn learn(&mut self, news: News) {
+        match &mut self.place {
+            Some(Place::Here(keeper)) => keeper.learn(news),
+            Some(Place::Beside(beside)) => beside.learn(news),
+            None => {}
+        }
+    }
+
     /// Records what was seen so far, unless that is happening already.
     pub(crate) fn flush(&mut self) {
-        if let Some(Place::Beside(beside)) = &mut self.place {
-            beside.flush();
+        match &mut self.place {
+            Some(Place::Beside(beside)) => beside.flush(),
+            Some(Place::Here(keeper)) => keeper.measure(),
+            None => {}
         }
+    }
+
+    /// To look at its size, which is a moment behind. Up to 16 MiB of rows for the event table in Parquet are
+    /// missing.
+    pub(crate) fn size(&self) -> Size {
+        self.size.clone()
     }
 
     /// Waits until everything is recorded that was seen so far. The rest is then recorded on this
@@ -409,9 +448,18 @@ impl Keeper {
     fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         if let Some(recorder) = &mut self.recorder {
             recorder.event(event);
-            if self.is_full() {
+            if let Some(limit) = self.limit.filter(|_| self.is_full()) {
+                if let Some(recorder) = &mut self.recorder {
+                    recorder.reached(ReachedLimit::RecordingOctets(limit));
+                }
                 self.full = Some(self.finish(None));
             }
+        }
+    }
+
+    fn learn(&mut self, news: News) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.learn(news);
         }
     }
 
@@ -426,10 +474,17 @@ impl Keeper {
     /// counted.
     fn is_full(&self) -> bool {
         self.limit.is_some_and(|limit| {
-            let size = self.size.load(Ordering::Relaxed);
+            let size = self.size.written.load(Ordering::Relaxed);
             let recorder = self.recorder.as_ref();
             recorder.is_some_and(|it| it.problem().is_none() && size + it.waiting() >= limit)
         })
+    }
+
+    /// Lets others know how much is written at the end.
+    fn measure(&self) {
+        if let Some(recorder) = &self.recorder {
+            (self.size.waiting).store(recorder.waiting(), Ordering::Relaxed);
+        }
     }
 
     /// Completes the files, unless that has happened already.
