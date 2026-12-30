@@ -710,11 +710,11 @@ impl ChangeFile<'_> {
         }
     }
 
-    /// Whether it sets something for which messages can wait.
+    /// Whether it sets a rate of a cell or link.
     pub(super) fn has_rate(&self) -> bool {
         let rates = [self.downlink, self.uplink, self.rate];
         let mut rates = rates.into_iter().filter_map(new);
-        rates.any(|rate| rate != NewLimit::None) || self.of_function.makes_wait()
+        rates.any(|rate| rate != NewLimit::None)
     }
 
     /// Reports what makes no sense for a cell or link that has these limits without the step. `of` names it. Another

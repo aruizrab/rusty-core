@@ -8,7 +8,7 @@ use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::functions::{Count, FunctionChangeFile, Room, UserPlaneChangeFile};
+use super::functions::{Count, FunctionChangeFile, MakesWait, Room, UserPlaneChangeFile};
 use super::limits::{ChangeFile, Changed, ChangedSchema, Phones, Place, Usual};
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
@@ -1220,12 +1220,11 @@ impl File {
                 continue;
             }
             let limits = step.limits();
-            let mut others = self.timeline.values();
-            let may_get_rate = others.any(|other| {
+            let like = self.timeline.values().filter(|other| {
                 let other_place = other.limited(is_function);
-                let is_like = other_place.is_some_and(|other| other.is_like(&place));
-                is_like && other.limits().has_rate()
+                other_place.is_some_and(|other| other.is_like(&place))
             });
+            let may_get_rate = like.clone().any(|other| other.limits().has_rate());
             let is_upf = matches!(place, Place::Function(name) if self.is_upf(name.as_str()));
             limits.check_keys(place, is_upf, step.action.referenced, problems);
             match place {
@@ -1238,7 +1237,9 @@ impl File {
                 Place::Function(name) => {
                     if let Some(kind) = self.function(name) {
                         let usual = functions.get(name);
-                        (limits.of_function).check((name, kind), usual, may_get_rate, problems);
+                        let steps = like.map(|step| step.limits().of_function.makes_wait());
+                        let steps = steps.fold(MakesWait::default(), MakesWait::or);
+                        (limits.of_function).check((name, kind), usual, steps, problems);
                     }
                 }
                 Place::Links {

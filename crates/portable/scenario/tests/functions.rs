@@ -233,11 +233,41 @@ fn rejects_changes_that_make_no_sense() {
     ] {
         rejects(&step(change), word, message);
     }
-    // Another step can make messages wait.
-    let both = step("who: smf, queue: 5").replacen(
-        "timeline:\n",
-        "timeline:\n  t: {at: 1s, who: smf, do: change_limits, time: 1ms}\n",
-        1,
+}
+
+/// Messages wait for time, and user packets for a speed. Both can come from another step.
+#[test]
+fn a_queue_in_a_step_needs_something_that_waits_there() {
+    let with = |change, other| {
+        let other = format!("timeline:\n  other: {{at: 1s, do: change_limits, {other}}}\n");
+        step(change).replacen("timeline:\n", &other, 1)
+    };
+    parse(&with("who: smf, queue: 5", "who: smf, time: 1ms"));
+    parse(&with(
+        "who: upf, user_plane: {queue: 5kB}",
+        "who: upf, user_plane: {packets: 5}",
+    ));
+
+    let useless =
+        |needs| format!("nothing ever waits here without {needs}, so this queue does nothing");
+    let time = useless("`time` or `times`, or with `at_once: none`");
+    let speed = useless("`packets` or `rate`");
+    for yaml in [
+        // Nothing is ever handled there for long.
+        step("who: ausf, at_once: 3, queue: 5"),
+        with("who: smf, queue: 5", "who: smf, time: 0s"),
+        with("who: smf, queue: 5", "who: ausf, time: 1ms"),
+        // A maximum speed is only for user packets.
+        with("who: upf, queue: 5", "who: upf, user_plane: {packets: 5}")
+            .replace("time: 1ms", "time: 0s"),
+    ] {
+        rejects(&yaml, "5}", &time);
+    }
+    let yaml = with("who: upf, user_plane: {queue: 5kB}", "who: upf, time: 1ms");
+    let yaml = yaml.replace(
+        ", user_plane: {packets: 20000, rate: 1Gbps, queue: 2MB}",
+        "",
     );
-    parse(&both);
+    let yaml = yaml.replace("\"20%\"", "none");
+    rejects(&yaml, "5kB", &speed);
 }

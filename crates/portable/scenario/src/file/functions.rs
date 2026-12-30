@@ -212,7 +212,7 @@ impl FunctionFile {
             value: OrNone::Is(_),
             referenced: at,
         }) = &self.queue
-            && !can_wait(&limits)
+            && !MakesWait::of(&limits).makes_messages_wait()
         {
             problems.add(*at, useless_queue(NEEDS_TIME));
         }
@@ -233,10 +233,40 @@ impl FunctionFile {
 }
 
 /// Whether a message can have to wait.
-fn can_wait(limits: &FunctionLimits) -> bool {
-    let takes_time = limits.time.is_some_and(|time| !time.is_zero())
-        || limits.times.iter().any(|(_, time)| !time.is_zero());
-    takes_time && limits.at_once.is_some()
+/// What makes messages or user packets wait at a function.
+#[derive(Clone, Copy, Default)]
+pub(super) struct MakesWait {
+    /// Messages take time.
+    time: bool,
+    /// Only so many messages are handled at once.
+    at_once: bool,
+    /// User packets have a maximum speed.
+    speed: bool,
+}
+
+impl MakesWait {
+    fn of(limits: &FunctionLimits) -> Self {
+        Self {
+            time: limits.time.is_some_and(|time| !time.is_zero())
+                || limits.times.iter().any(|(_, time)| !time.is_zero()),
+            at_once: limits.at_once.is_some(),
+            speed: has_speed(&limits.user_plane),
+        }
+    }
+
+    /// What one of both has.
+    pub(super) const fn or(self, other: Self) -> Self {
+        Self {
+            time: self.time || other.time,
+            at_once: self.at_once || other.at_once,
+            speed: self.speed || other.speed,
+        }
+    }
+
+    /// The queue for user packets is another one.
+    const fn makes_messages_wait(self) -> bool {
+        self.time && self.at_once
+    }
 }
 
 const fn has_speed(limits: &UserPlaneLimits) -> bool {
@@ -341,24 +371,24 @@ impl FunctionChangeFile<'_> {
         }
     }
 
-    /// Whether messages can have to wait because of it, or user packets.
-    pub(super) fn makes_wait(&self) -> bool {
+    /// What messages and user packets have to wait for because of it.
+    pub(super) fn makes_wait(&self) -> MakesWait {
         let time = new(self.time).filter(|time| *time != NewLimit::Is(Duration::ZERO));
-        is_there(time) || is_there(new(self.at_once)) || self.has_speed()
-    }
-
-    fn has_speed(&self) -> bool {
         let user_plane = self.change().user_plane;
-        is_there(user_plane.packets) || is_there(user_plane.rate)
+        MakesWait {
+            time: is_there(time),
+            at_once: is_there(new(self.at_once)),
+            speed: is_there(user_plane.packets) || is_there(user_plane.rate),
+        }
     }
 
-    /// Reports what makes no sense for this function, whose limits these are without the step. Another step may make
-    /// messages or packets wait.
+    /// Reports what makes no sense for this function, whose limits these are without the step. `steps` is what all
+    /// steps for it can make messages and packets wait for.
     pub(super) fn check(
         &self,
         (name, kind): (&Name, Kind),
         usual: Option<&FunctionLimits>,
-        others_make_wait: bool,
+        steps: MakesWait,
         problems: &mut Problems,
     ) {
         let none = FunctionFile::default().limits();
@@ -404,9 +434,7 @@ impl FunctionChangeFile<'_> {
                 let message = "the queue of a function is a number of messages, such as 5000";
                 problems.add(queue.referenced, message.to_owned());
             } else if matches!(queue.value, Changed::Is(_))
-                && !others_make_wait
-                && !self.makes_wait()
-                && !can_wait(usual)
+                && !MakesWait::of(usual).or(steps).makes_messages_wait()
             {
                 problems.add(queue.referenced, useless_queue(NEEDS_TIME));
             }
@@ -414,7 +442,7 @@ impl FunctionChangeFile<'_> {
         if let Some(queue) = written.and_then(|written| written.queue.as_ref())
             && let Changed::Is(size) = queue.value
         {
-            let has_speed = self.has_speed() || others_make_wait || has_speed(&packets);
+            let has_speed = steps.speed || has_speed(&packets);
             check_packets(queue.referenced, size.0, has_speed, problems);
         }
     }
