@@ -44,8 +44,9 @@ struct Log {
     changed: Vec<(u128, String, String)>,
     sent: Vec<(u128, String, String)>,
     undone: Vec<u128>,
-    /// How often a host was told to begin a stream or to end it, and when it sent something by itself.
+    /// How often a host was told to begin a stream, when to end one, and when it sent something by itself.
     orders: usize,
+    ends: Vec<u128>,
     pushed: Vec<u128>,
     names: BTreeMap<NodeId, String>,
 }
@@ -64,6 +65,7 @@ impl Observer<AnyNode> for Log {
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => self.undone.push(at),
             EventKind::Reported(Event::DataNetwork(event)) => match event {
                 data_network::Event::TrafficOrdered { .. } => self.orders += 1,
+                data_network::Event::TrafficEnded { .. } => self.ends.push(at),
                 data_network::Event::TrafficSent { .. } => self.pushed.push(at),
                 _ => {}
             },
@@ -263,11 +265,47 @@ fn a_host_hears_of_an_end_after_the_core_was_away() {
         "stuck at {:?}",
         simulation.sim.now()
     );
-    // One for the start, and one for the end.
-    assert_eq!(log.orders, 2);
+    assert_eq!((log.orders, log.ends.len()), (1, 1));
     assert!(
         log.pushed
             .last()
             .is_some_and(|at| (20_100..32_000).contains(at))
     );
+}
+
+/// The packet that ends a stream can get lost, here on a full link. The phone says it again as it still hears
+/// the stream, but only then.
+#[test]
+fn a_phone_repeats_an_end_that_got_lost() {
+    let limits = "limits: {links: {n3: {rate: 2Mbps, queue: 3kB}}}\ngnbs:";
+    let run = |limits: &str| {
+        let yaml = format!(
+            "{NETWORK}  both:
+    at: 10s
+    who: phone-1
+    do: change_traffic
+    traffic:
+      up: {{every: 100ms, uplink: {{size: 50kB}}}}
+      news: {{every: 200ms, downlink: {{packets: 1, octets: 100}}}}
+  silence: {{at: 12s, who: phone-1, do: change_traffic, traffic: none}}
+"
+        );
+        let yaml = yaml.replace("gnbs:\n  gnb-1", &format!("{limits}\n  gnb-1"));
+        // Nothing else comes from a host.
+        let yaml = yaml.replace(", downlink: {packets: 2, octets: 200}", "");
+        let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
+        let mut log = Log::default();
+        let end = Time::ZERO.after(Duration::from_secs(60));
+        simulation.sim.run_until(end, &mut log);
+        log
+    };
+    let log = run("gnbs:");
+    assert_eq!(log.ends, [12_000]);
+
+    let log = run(limits);
+    let [end] = log.ends[..] else {
+        panic!("{:?}", log.ends);
+    };
+    assert!((13_000..14_000).contains(&end), "{end}");
+    assert!(log.pushed.iter().all(|at| *at <= end));
 }

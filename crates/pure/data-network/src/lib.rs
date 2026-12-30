@@ -87,6 +87,11 @@ pub enum Event {
         /// The phone.
         by: Ipv4Addr,
     },
+    /// A phone told the host that a stream has ended.
+    TrafficEnded {
+        /// The phone.
+        by: Ipv4Addr,
+    },
     /// The host sent test traffic, because it was asked to or because a phone had ordered it.
     TrafficSent {
         /// Who gets it.
@@ -195,7 +200,15 @@ impl DataNetwork {
 
     fn receive_order(&mut self, order: &Order, upf: NodeId, ctx: &mut Ctx<'_, Self>) {
         let phone = order.source;
-        ctx.emit(|| Event::TrafficOrdered { by: *phone.ip() });
+        let by = *phone.ip();
+        let has_ended = order.schedule.until <= order.schedule.start;
+        ctx.emit(|| {
+            if has_ended {
+                Event::TrafficEnded { by }
+            } else {
+                Event::TrafficOrdered { by }
+            }
+        });
         let Schedule { key, revision, .. } = order.schedule;
         if let Some(known) = self.pushes.get(&key.stream) {
             if (known.schedule.key.turn, known.schedule.revision) >= (key.turn, revision) {

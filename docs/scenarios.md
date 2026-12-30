@@ -724,8 +724,11 @@ timeline:
   group with [`real_packets`](#traffic) keep to what the seed chose for them.
 - **No packet is lost or counts twice** because of a change. What was asked for before still arrives and counts. If a host
   sends by itself, the phone tells it to stop, and what comes until then counts too.
-- A phone without a connection asks for one to tell the host that. If it can't, the host goes on sending until the phone
-  hears from it or opens the session anew.
+- A phone without a connection asks for one to tell the host that. If it can't, or if what it says gets lost, it says it
+  again when it still hears that stream more than a second later, or when it opens the session anew.
+- **At the very moment of a change**, what is due then in the traffic of before may still be sent.
+- **`validate` does not check whether each of these phones opens the session.** Phones in `phones` only do so if a step
+  says so.
 - The [event tables](datasets.md#traffic-that-changes) say when each phone changed.
 
 ### Phones that vanish
@@ -1305,7 +1308,8 @@ nobody knows whether it is new or a copy, so it counts as neither. The phone rep
 says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
-second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
+second, and so on. After a step has [changed the traffic](#other-traffic-during-a-run), streams have other ports, up to 50255,
+because packets for those of before may still come. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
 of the phones have the name of the stream.
 
 ## Limits of the network

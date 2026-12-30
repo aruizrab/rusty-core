@@ -821,6 +821,7 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "Dropped",
             "PingAnswered",
+            "TrafficEnded",
             "TrafficOrdered",
             "TrafficReceived",
             "TrafficSent",

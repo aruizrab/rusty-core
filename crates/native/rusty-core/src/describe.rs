@@ -1284,6 +1284,9 @@ fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, Stri
         data_network::Event::TrafficOrdered { by } => {
             format!("sends {by} traffic from now on, as it asked")
         }
+        data_network::Event::TrafficEnded { by } => {
+            format!("ends a stream of traffic to {by}, as it asked")
+        }
         data_network::Event::TrafficSent { to, amount } => {
             format!("sent {} of traffic to {to}", size(*amount))
         }

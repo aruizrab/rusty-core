@@ -54,7 +54,7 @@ pub(crate) struct OwnTraffic {
     begun: u64,
     /// What arrives at each port, also for streams that ended.
     lines: Vec<Line>,
-    /// Streams of hosts that ended, and of which the host does not know that yet.
+    /// Streams of hosts that ended, as long as they do not begin again.
     ending: Vec<Ending>,
     counts: TrafficCounts,
 }
@@ -124,12 +124,28 @@ struct Ending {
     line: u8,
     /// Without anything to send.
     schedule: Schedule,
-    /// Whether the phone tried to send it in this session, or is about to.
-    is_due: bool,
-    /// Whether it could not. It tries again if the host still sends, but never at once, or it would ask for
-    /// a connection again and again while there is none.
-    has_failed: bool,
+    told: Told,
+    /// The numbers of the packets of the stream, as those of its line.
+    packets: Range<u64>,
 }
+
+/// Whether a phone told a host that a stream has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Told {
+    /// It does when the data session is open.
+    NotYet,
+    /// It is about to.
+    Due,
+    /// It could not. It tries again if the host still sends, but never at once, or it would ask for a
+    /// connection again and again while there is none.
+    Failed,
+    /// It did then. That can get lost, so it says it again if the host still sends much later.
+    At(Time),
+}
+
+/// How long packets of a stream may still come before a phone tells the host again that it has ended. This is
+/// our choice.
+const STILL_COMES: Duration = Duration::from_secs(1);
 
 /// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
 /// one, which the host goes on with until it knows. This is our choice, more than can come until then.
@@ -387,10 +403,12 @@ impl OwnTraffic {
             let came = until_now.count(ordered.from).0;
             let too_much = ordered.counted.minus(came);
             self.counts.wanted = self.counts.wanted.minus(too_much);
+            let mut packets = 0..0;
             if let Some(line) = self.lines.get_mut(usize::from(progress.line)) {
                 let end = line.wanted.saturating_sub(too_much.packets);
                 line.wanted = end.saturating_add(LEFT_OUT);
                 line.late = end..line.wanted;
+                packets = line.first..line.wanted;
             }
             let revision = ordered.schedule.revision.saturating_add(1);
             if progress.runs {
@@ -410,8 +428,8 @@ impl OwnTraffic {
                     revision,
                     ..ordered.schedule
                 },
-                is_due: false,
-                has_failed: false,
+                told: Told::NotYet,
+                packets,
             });
         }
         before
@@ -453,11 +471,13 @@ impl Phone {
         }
         let mut ends = Vec::new();
         for ending in &mut own.ending {
+            if matches!(ending.told, Told::At(_)) {
+                continue;
+            }
             if !is_open(ending.session) {
-                ending.is_due = false;
-                ending.has_failed = false;
-            } else if !ending.is_due {
-                ending.is_due = true;
+                ending.told = Told::NotYet;
+            } else if ending.told == Told::NotYet {
+                ending.told = Told::Due;
                 ends.push((ending.session, Due::End(ending.schedule.key.stream)));
             }
         }
@@ -629,7 +649,7 @@ impl Phone {
             Due::End(stream) => {
                 let ending = own.ending.iter_mut();
                 for ending in ending.filter(|ending| ending.schedule.key.stream == stream) {
-                    ending.has_failed = true;
+                    ending.told = Told::Failed;
                 }
                 return;
             }
@@ -772,26 +792,26 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) {
         let Some(own) = &mut self.traffic else { return };
-        let place = (own.ending.iter())
-            .position(|ending| ending.is_due && ending.schedule.key.stream == stream);
         // It may have begun again meanwhile.
-        let Some(place) = place else { return };
-        let ending = own.ending.remove(place);
+        let mut ending = own.ending.iter_mut();
+        let ending =
+            ending.find(|ending| ending.told == Told::Due && ending.schedule.key.stream == stream);
+        let Some(ending) = ending else { return };
+        let line = ending.line;
         let order = Order {
-            source: SocketAddrV4::new(from, port_of(ending.line)),
+            source: SocketAddrV4::new(from, port_of(line)),
             destination: SocketAddrV4::new(ending.host, ORDER_PORT),
             schedule: ending.schedule,
         };
+        // Unless it is more than the session may send.
+        ending.told = Told::Failed;
         let sent = self.send_packet(session, flow, order.encode(), ctx);
-        if self.count_sent(ending.line, sent, None) {
+        if !self.count_sent(line, sent, None) {
             return;
         }
-        // It is more than the session may send.
-        if let Some(own) = &mut self.traffic {
-            own.ending.push(Ending {
-                has_failed: true,
-                ..ending
-            });
+        let ending = (self.traffic.iter_mut()).flat_map(|own| own.ending.iter_mut());
+        for ending in ending.filter(|ending| ending.schedule.key.stream == stream) {
+            ending.told = Told::At(ctx.now());
         }
     }
 
@@ -806,6 +826,45 @@ impl Phone {
             }
         }
         sent.packets > 0
+    }
+
+    /// Tells the host again that a stream has ended if this packet shows that it does not know that.
+    pub(crate) fn end_again(
+        &mut self,
+        session: PduSessionId,
+        packet: &IpPacket,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let Some(own) = self.traffic.as_mut().filter(|own| !own.ending.is_empty()) else {
+            return;
+        };
+        let first_number = own.first_number();
+        let Some(load) = LoadPacket::decode(&packet.octets) else {
+            return;
+        };
+        let (Some(line), Some(number)) = (
+            stream_of(load.destination.port()),
+            load.number.checked_sub(first_number),
+        ) else {
+            return;
+        };
+        let ending = own.ending.iter_mut().find(|ending| {
+            ending.session == session
+                && ending.line == line
+                && ending.host == *load.source.ip()
+                && ending.packets.contains(&number)
+        });
+        let Some(ending) = ending else { return };
+        let is_time = match ending.told {
+            Told::Failed => true,
+            Told::At(told) => ctx.now().since(told) >= STILL_COMES,
+            Told::NotYet | Told::Due => false,
+        };
+        if is_time {
+            ending.told = Told::Due;
+            let due = Due::End(ending.schedule.key.stream);
+            self.send_in(session, What::Traffic(due), ctx);
+        }
     }
 
     /// Takes a packet if it is traffic that the phone asked for. If it came before, it only counts
@@ -883,14 +942,6 @@ impl Phone {
                 });
             }
             Arrival::First => return false,
-        }
-        // The host does not know yet that the stream has ended.
-        let mut ending = own.ending.iter_mut();
-        let ending = ending.find(|ending| ending.has_failed && usize::from(ending.line) == index);
-        if let Some(ending) = ending {
-            ending.has_failed = false;
-            let due = Due::End(ending.schedule.key.stream);
-            self.send_in(session, What::Traffic(due), ctx);
         }
         true
     }
