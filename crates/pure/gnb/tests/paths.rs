@@ -99,9 +99,9 @@ impl Core {
     }
 
     fn refuses(&mut self, bench: &mut Bench) -> Vec<String> {
-        let mut request = self.0.take().unwrap();
-        request.sessions.clear();
-        let done = bench.amf(confirm_all(&request));
+        let mut answer = confirm_all(&self.0.take().unwrap());
+        answer.failed = answer.modified.take();
+        let done = bench.amf(answer);
         self.note(&done);
         brief(&done)
     }
@@ -815,7 +815,67 @@ mod first {
         third_serves(&mut bench, &mut core);
         assert_eq!(brief(&bench.run_until(after(31))), [""; 0]);
         let done = brief(&bench.run_until(after(32)));
-        assert_eq!(done, ["5 refused", "6 refused", "core, send 5:2/7 6:2/8"]);
+        assert_eq!(done, ["core, send 5:2/7 6:2/8"]);
+    }
+
+    /// The core may send the packets in the new tunnels or in the old ones. The gNB takes them in both, until an
+    /// answer says that the core has done it. A refusal does not say what it did before.
+    #[test]
+    fn the_gnb_asks_until_it_knows_the_tunnel() {
+        let (mut bench, mut core) = shared();
+        release(&mut bench, &mut core);
+        says(&mut bench, OTHER_GNB, stopped());
+        for second in (30..=330).step_by(30) {
+            core.0 = None;
+            let done = bench.run_until(after(second));
+            core.note(&done);
+            // What came in the new tunnel has waited for what may come in the old one.
+            assert_eq!(brief(&done)[0], "core, send 5:1/3 6:1/5", "{second}");
+            let done = brief(&bench.run_until(after(second + 29)));
+            assert!(!done.iter().any(|did| did.contains("refused")), "{done:?}");
+            let sequence = u8::try_from(second / 30).unwrap();
+            for tunnel in [1, 3] {
+                let done = upf(&mut bench, packet(tunnel, sequence));
+                assert!(!done.iter().any(|did| did.contains("lost")), "{done:?}");
+            }
+        }
+        assert_eq!(core.refuses(&mut bench), [""; 0]);
+        assert_eq!(brief(&bench.run_until(after(388))), [""; 0]);
+        let done = bench.run_until(after(389));
+        core.note(&done);
+        assert_eq!(brief(&done), ["core, send 5:1/3 6:1/5"]);
+        let done = core.answers(&mut bench);
+        assert_eq!(done, ["5 at own", "6 at own", "other, forget"]);
+        assert_eq!(brief(&bench.run_until(after(500))), [""; 0]);
+        assert_eq!(upf(&mut bench, packet(1, 1)), ["lost, UnknownTunnel"]);
+        assert_eq!(upf(&mut bench, packet(3, 99)), ["phone gets 99"]);
+    }
+
+    /// An answer names all sessions of its request, so this one belongs to another request.
+    #[test]
+    fn an_answer_has_to_name_all_sessions() {
+        let (mut bench, mut core) = shared();
+        let mut answer = confirm_all(core.0.as_ref().unwrap());
+        answer.modified.as_mut().unwrap().pop();
+        assert_eq!(brief(&bench.amf(answer.clone())), [""; 0]);
+        answer.failed = answer.modified.take();
+        assert_eq!(brief(&bench.amf(answer)), [""; 0]);
+        assert_eq!(core.answers(&mut bench), ["5 at other", "6 at other"]);
+    }
+
+    /// The first answer was a refusal, and the gNB is about to ask again, so nothing is open.
+    #[test]
+    fn a_second_answer_does_not_count() {
+        let (mut bench, mut core) = moved();
+        release(&mut bench, &mut core);
+        says(&mut bench, OTHER_GNB, stopped());
+        let answer = confirm_all(core.0.as_ref().unwrap());
+        core.refuses(&mut bench);
+        assert_eq!(brief(&bench.amf(answer)), [""; 0]);
+        assert_eq!(
+            brief(&bench.run_until(after(1))),
+            ["core, send 5:1/3 6:1/5"]
+        );
     }
 
     /// The UPF has sent a packet in the new tunnel although the core refuses.

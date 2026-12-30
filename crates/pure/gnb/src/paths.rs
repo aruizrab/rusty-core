@@ -43,8 +43,11 @@ const CORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the gNB waits before it asks again for packets that have to come back to it, because it
 /// cannot do without them. Our choice.
 const PAUSE: Duration = Duration::from_secs(1);
-/// How often the gNB asks the core. Our choice.
+/// How often the gNB asks the core before it changes its mind. Our choice.
 const CORE_TRIES: u8 = 3;
+/// How long a session that came back keeps its old tunnel after each request to the core, if no end marker
+/// comes. Our choice: until the gNB asks again if there is no answer, and a little longer.
+const OLD_TUNNEL: Duration = Duration::from_secs(40);
 
 /// The end of a tunnel from the UPF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,9 @@ pub(crate) struct Paths {
     /// The sessions of which packets went on to the second gNB.
     given: BTreeSet<PduSessionId>,
     asked: Option<Asked>,
+    /// The sessions of which the gNB does not know where the core sends their packets, because it got no
+    /// answer. Only a yes ends that. After a no, all is as before, which it does not know either.
+    unsure: BTreeSet<PduSessionId>,
     /// The sessions that the core does not send where they belong.
     refused: BTreeSet<PduSessionId>,
     /// The gNBs that have stopped to be the second one, and still pass packets on.
@@ -73,6 +79,8 @@ pub(crate) struct Paths {
 struct Asked {
     /// After a refusal, only what the gNB is about to ask for again.
     wanted: BTreeMap<PduSessionId, End>,
+    /// Whether that is so.
+    is_refused: bool,
     timer: TimerId,
     tries: u8,
 }
@@ -83,12 +91,14 @@ impl Paths {
             elsewhere,
             given,
             asked,
+            unsure,
             refused,
             stopped,
         } = self;
         elsewhere.is_empty()
             && given.is_empty()
             && asked.is_none()
+            && unsure.is_empty()
             && refused.is_empty()
             && stopped.is_empty()
     }
@@ -177,7 +187,7 @@ impl Gnb {
             let downlink = self.sessions.new_tunnel(&self.forwards);
             self.sessions.change_downlink(id, session, downlink);
             self.forwards.note_end(before, false);
-            self.end_later(before, CORE_TIMEOUT, ctx);
+            self.end_later(before, OLD_TUNNEL, ctx);
             let forwarding = self.accept_forwarding(&flows, &flows, (Link::Xn, downlink));
             addresses.extend(forwarding.map(|forwarding| SessionForwarding {
                 session,
@@ -221,18 +231,12 @@ impl Gnb {
         let is_asked = (self.seconds.paths.get(&id)).is_some_and(|paths| paths.asked.is_some());
         // The next second gNB gets the packets once the phone is there.
         if !is_moving && !is_asked && !self.seconds.is_awaited(id) {
-            self.ask_core(id, 1, &BTreeSet::new(), ctx);
+            self.ask_core(id, 1, ctx);
         }
     }
 
     /// Also names the sessions of which the gNB is not sure where the core sends their packets.
-    fn ask_core(
-        &mut self,
-        id: RanUeNgapId,
-        tries: u8,
-        unsure: &BTreeSet<PduSessionId>,
-        ctx: &mut Ctx<'_>,
-    ) {
+    fn ask_core(&mut self, id: RanUeNgapId, tries: u8, ctx: &mut Ctx<'_>) {
         let connection = self.connections.of_ran_id(id);
         let Some(amf_ue_id) = connection.and_then(|connection| connection.amf_id) else {
             return;
@@ -251,7 +255,7 @@ impl Gnb {
             });
             let there = there.unwrap_or(own);
             let now = paths.elsewhere.get(&session).copied().unwrap_or(own);
-            let is_wrong = there != now || unsure.contains(&session);
+            let is_wrong = there != now || paths.unsure.contains(&session);
             (is_wrong && !paths.is_refused(session)).then_some((session, there))
         });
         let wanted: BTreeMap<_, _> = wanted.collect();
@@ -278,12 +282,23 @@ impl Gnb {
         };
         self.send_n2(request, ctx);
         let timer = ctx.set_timer(CORE_TIMEOUT, Timer::Paths(id));
-        if let Some(paths) = self.seconds.paths.get_mut(&id) {
-            paths.asked = Some(Asked {
-                wanted,
-                timer,
-                tries,
-            });
+        let Some(paths) = self.seconds.paths.get_mut(&id) else {
+            return;
+        };
+        // Until the core answers, packets can come in the old tunnels as well.
+        let coming_back = wanted.iter().filter(|(_, end)| end.gnb.is_none());
+        let old = coming_back.filter_map(|(session, _)| paths.elsewhere.get(session));
+        let old: Vec<_> = (old.filter(|end| end.gnb.is_none()))
+            .map(|end| end.tunnel.teid)
+            .collect();
+        paths.asked = Some(Asked {
+            wanted,
+            is_refused: false,
+            timer,
+            tries,
+        });
+        for downlink in old {
+            self.end_later(downlink, OLD_TUNNEL, ctx);
         }
     }
 
@@ -297,34 +312,41 @@ impl Gnb {
         let Some(id) = connection.map(|connection| connection.ran_id) else {
             return;
         };
+        // The gNB keeps the tunnel to the UPF, which never changes.
+        let sessions = |items: &Option<Vec<SessionItem>>| -> BTreeSet<_> {
+            let items = items.iter().flatten();
+            items.map(|item| item.session).collect()
+        };
+        let (modified, failed) = (sessions(&answer.modified), sessions(&answer.failed));
+        // The AMF reports the result for each session. If one is missing, this answers another request.
+        let is_answer = |asked: &mut Asked| {
+            let mut wanted = asked.wanted.keys();
+            !asked.is_refused && wanted.all(|it| modified.contains(it) || failed.contains(it))
+        };
         let paths = self.seconds.paths.get_mut(&id);
-        let Some(asked) = paths.and_then(|paths| paths.asked.take()) else {
+        let Some(asked) = paths.and_then(|paths| paths.asked.take_if(is_answer)) else {
             self.unexpected(ctx);
             return;
         };
         ctx.cancel_timer(asked.timer);
-        // The gNB keeps the tunnel to the UPF, which never changes.
-        let modified = answer.modified.iter().flatten().map(|item| item.session);
-        let modified: BTreeSet<_> = modified.collect();
+        let has_more_tries = asked.tries < CORE_TRIES;
         let mut again = BTreeMap::new();
         for (session, end) in asked.wanted {
             if modified.contains(&session) {
                 self.path_moved(id, session, end, ctx);
-            } else if end.gnb.is_none() && asked.tries < CORE_TRIES {
+            } else if end.gnb.is_none() && (has_more_tries || self.has_to_ask_on(id, session)) {
                 again.insert(session, end);
             } else {
                 self.path_refused(id, session, end, ctx);
             }
         }
-        if let Some(paths) = self
-            .seconds
-            .paths
-            .get_mut(&id)
-            .filter(|_| !again.is_empty())
-        {
+        let paths = self.seconds.paths.get_mut(&id);
+        if let Some(paths) = paths.filter(|_| !again.is_empty()) {
+            let pause = if has_more_tries { PAUSE } else { CORE_TIMEOUT };
             paths.asked = Some(Asked {
                 wanted: again,
-                timer: ctx.set_timer(PAUSE, Timer::Paths(id)),
+                is_refused: true,
+                timer: ctx.set_timer(pause, Timer::Paths(id)),
                 tries: asked.tries,
             });
         }
@@ -332,38 +354,45 @@ impl Gnb {
         self.settle_paths(id, ctx);
     }
 
+    /// Whether the gNB cannot give up, because it does not know in which tunnel the packets of this session come.
+    fn has_to_ask_on(&self, id: RanUeNgapId, session: PduSessionId) -> bool {
+        let paths = self.seconds.paths.get(&id);
+        paths.is_some_and(|it| it.unsure.contains(&session) && !it.given.contains(&session))
+    }
+
     /// The core did not answer, because either message may be lost, or it refused. The gNB asks again.
+    ///
+    /// The core may have done what it was asked, so silence is no refusal. If the packets were to go to the
+    /// second gNB, the session comes back after the last try. For packets that have to come back, the gNB
+    /// asks until it gets an answer.
     pub(crate) fn core_expired(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         let is_moving = self.handovers.is_under_way(id);
-        let paths = self.seconds.paths.get_mut(&id);
-        let Some(mut asked) = paths.and_then(|paths| paths.asked.take()) else {
+        let Some(paths) = self.seconds.paths.get_mut(&id) else {
+            return;
+        };
+        let Some(mut asked) = paths.asked.take() else {
             return;
         };
         if is_moving {
             // Not now, see `settle_paths`.
             asked.timer = ctx.set_timer(PAUSE, Timer::Paths(id));
-            if let Some(paths) = self.seconds.paths.get_mut(&id) {
-                paths.asked = Some(asked);
-            }
+            paths.asked = Some(asked);
             return;
         }
-        if let Some(paths) = self.seconds.paths.get_mut(&id) {
-            // Perhaps the core sends them there, and only its answer is lost. Then they have to come back.
-            let there = asked.wanted.iter().filter(|(_, end)| end.gnb.is_some());
-            for (session, end) in there {
-                paths.elsewhere.entry(*session).or_insert(*end);
-            }
+        if !asked.is_refused {
+            paths.unsure.extend(asked.wanted.keys());
         }
         if asked.tries < CORE_TRIES {
             // The next second gNB can be on its way to take over. Then that asks.
             if !self.seconds.is_awaited(id) {
-                let unsure = asked.wanted.into_keys().collect();
-                self.ask_core(id, asked.tries + 1, &unsure, ctx);
+                self.ask_core(id, asked.tries + 1, ctx);
             }
             return;
         }
         for (session, end) in asked.wanted {
-            self.path_refused(id, session, end, ctx);
+            if end.gnb.is_some() {
+                self.path_refused(id, session, end, ctx);
+            }
         }
         self.go_on(id, ctx);
         self.settle_paths(id, ctx);
@@ -376,6 +405,7 @@ impl Gnb {
         let Some((data, paths)) = data.zip(paths) else {
             return;
         };
+        paths.unsure.remove(&session);
         let downlink = data.downlink;
         let is_own = end.gnb.is_none() && end.tunnel.teid == downlink;
         let before = if is_own {
@@ -424,7 +454,7 @@ impl Gnb {
         let is_given = paths.given.contains(&session);
         if end.gnb.is_some() && is_given {
             paths.refused.insert(session);
-            if !paths.elsewhere.contains_key(&session) {
+            if !paths.elsewhere.contains_key(&session) && !paths.unsure.contains(&session) {
                 // Nothing goes there, so nothing has to come back.
                 paths.given.remove(&session);
                 self.stop_forwarding(downlink, ctx);
@@ -458,6 +488,7 @@ impl Gnb {
             return;
         };
         paths.given.remove(&session);
+        paths.unsure.remove(&session);
         paths.refused.remove(&session);
         if let Some(End { gnb: None, tunnel }) = paths.elsewhere.remove(&session) {
             self.stop_forwarding(tunnel.teid, ctx);

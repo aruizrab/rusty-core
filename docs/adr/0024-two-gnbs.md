@@ -93,10 +93,14 @@ The simulated radio has no layers. A phone and a gNB exchange whole messages and
   seconds.
 - If the core refuses to send packets to the second gNB, the session goes back. If it refuses to
   send them back to the first, that one asks up to three times, a second apart, and then gives up.
-- If the core does not answer, the first gNB asks up to three times, 30 seconds apart. It never takes
-  silence for a refusal: the core may have moved the packets, so if they were to go to the second gNB,
-  the session goes back and the first gNB asks for its packets. If the core does not answer that three
-  times either, the first gNB gives up, and the phone may get nothing more in this session.
+- If the core does not answer, the first gNB asks again every 30 seconds. It never takes silence for a
+  refusal, because the core may have moved the packets. If they were to go to the second gNB, the session
+  goes back after three times. For packets that have to come back, the first gNB asks until it gets an
+  answer, and takes them in the old tunnel and in the new one until then.
+- An answer has to name all sessions of the request (TS 38.413 §8.2.5.2). If it does not, it belongs to
+  another request, and the first gNB goes on waiting. Requests have no numbers, so if a scenario delays a
+  copy of a request until after a later one, the core takes the copy for the newest wish. The packets then
+  go to the wrong gNB. SCTP does not let that happen.
 
 **Quiet phones**
 

@@ -568,37 +568,63 @@ fn packets_follow_a_phone_that_goes_while_they_change_sides() {
     }
 }
 
-/// The core has sent the packets elsewhere, or has never heard that it should, and the gNB cannot know which.
+/// The core has sent the packets elsewhere, or has never heard that it should, and the gNB cannot know which. The
+/// phone uses the second gNB until the end, or only for a short time.
 #[test]
 fn packets_follow_after_lost_answers() {
+    // After the fourth one, the AMF ends the session, because its SMF is silent.
     let ways = [
-        "{interface: sbi, from: smf, to: amf}",
-        "{interface: n2, from: amf, to: west}",
-        "{interface: n2, from: west, to: amf}",
+        ("{interface: sbi, from: smf, to: amf}", 3),
+        ("{interface: n2, from: amf, to: west}", 4),
+        ("{interface: n2, from: west, to: amf}", 4),
     ];
-    for way in ways {
-        for count in 1..=3 {
-            let loss =
-                format!("timeline:\n  loss: {{at: 6s, who: {way}, do: drop, count: {count}}}\n");
-            let yaml = slow_network().replace("timeline:\n", &loss);
-            let mut simulation = simulation(&yaml);
-            let node = |name: &str| {
-                let mut names = simulation.names.iter();
-                *names.find(|(_, it)| *it == name).expect("a node").0
-            };
-            let [phone, west, east] = ["bus-1", "west", "east"].map(node);
-            let add = Command::AddSecond {
-                phone,
-                gnb: east,
-                sessions: vec![],
-            };
-            let mut found = Seen::default();
-            wait(&mut simulation, 6500, &mut found);
-            let message = gnb::Message::Command(add).into();
-            simulation.sim.send(west, west, message, &mut found);
-            wait(&mut simulation, 150_000, &mut found);
-            assert!(found.0.contains("SecondGnbAdded"));
-            answered(&mut simulation, &BTreeSet::from([phone]), 1100);
+    for (way, most) in ways {
+        for count in 1..=most {
+            let loss = format!("  loss: {{at: 6s, who: {way}, do: drop, count: {count}}}\n");
+            for release_after in [None, Some(100), Some(5000), Some(29_000), Some(45_000)] {
+                packets_follow_after(&loss, 6500, release_after);
+            }
         }
     }
+}
+
+/// Also if messages come twice.
+#[test]
+fn packets_follow_after_late_copies() {
+    let who = "{interface: n2}";
+    let copies = format!("  copies: {{at: 6s, who: {who}, do: duplicate, for: 5s, by: 50ms}}\n");
+    for release_after in (0..200).step_by(10) {
+        packets_follow_after(&copies, 6500, Some(release_after));
+    }
+}
+
+fn packets_follow_after(fault: &str, start: u64, release_after: Option<u64>) {
+    let yaml = slow_network().replace("timeline:\n", &format!("timeline:\n{fault}"));
+    let mut simulation = simulation(&yaml);
+    let node = |name: &str| {
+        let mut names = simulation.names.iter();
+        *names.find(|(_, it)| *it == name).expect("a node").0
+    };
+    let [phone, west, east] = ["bus-1", "west", "east"].map(node);
+    let add = Command::AddSecond {
+        phone,
+        gnb: east,
+        sessions: vec![],
+    };
+    let mut found = Seen::default();
+    wait(&mut simulation, start, &mut found);
+    let message = gnb::Message::Command(add).into();
+    simulation.sim.send(west, west, message, &mut found);
+    if let Some(millis) = release_after {
+        wait(&mut simulation, millis, &mut found);
+        let message = gnb::Message::Command(Command::ReleaseSecond { phone }).into();
+        simulation.sim.send(west, west, message, &mut found);
+    }
+    wait(&mut simulation, 150_000, &mut found);
+    if release_after.is_none_or(|millis| millis >= 100) {
+        assert!(found.0.contains("SecondGnbAdded"), "{fault}");
+    }
+    let phone = BTreeSet::from([phone]);
+    let gnbs = ping(&mut simulation, &phone, 1100);
+    assert!(!gnbs.is_empty(), "{fault} {release_after:?}");
 }
