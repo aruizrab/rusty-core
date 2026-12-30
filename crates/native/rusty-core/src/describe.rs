@@ -1667,7 +1667,7 @@ fn released(why: gnb::ReleaseReason) -> String {
         gnb::ReleaseReason::PhoneLost => "the phone dropped the connection",
         gnb::ReleaseReason::PhoneSilent => "nothing was heard of the phone any more",
         gnb::ReleaseReason::NotReached => "it rested, and nothing was heard of it any more",
-        gnb::ReleaseReason::MissedRest => "it did not hear that it should rest",
+        gnb::ReleaseReason::MissedRest => "it went on although it should rest",
         gnb::ReleaseReason::Reconnected => "the phone connected again",
         gnb::ReleaseReason::Mismatch => "the AMF knows it by other numbers",
         gnb::ReleaseReason::NotAccepted => "the AMF did not accept its first message",

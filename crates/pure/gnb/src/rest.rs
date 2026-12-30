@@ -176,13 +176,17 @@ impl Gnb {
         }
     }
 
-    /// Lets a quiet phone rest, if the AMF gave what that needs and nothing is under way. Returns
-    /// whether it does.
+    /// Lets a quiet phone rest, if the AMF gave what that needs, nothing is under way and the phone has a
+    /// radio bearer for data (TS 38.331 §5.3.8.2). Returns whether it does.
     fn let_rest(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> bool {
         // A phone that came over Xn waits by itself: until its path is switched, the AMF has said nothing.
         let is_busy = self.handovers.stage(id).is_some() || self.seconds.is_used(id);
+        let has_session = self.sessions.of(id).next().is_some();
         let phone = self.connections.of_ran_id(id).and_then(|it| it.phone);
-        let Some((phone, every)) = phone.zip(self.may_rest(id)).filter(|_| !is_busy) else {
+        let Some((phone, every)) = phone
+            .zip(self.may_rest(id))
+            .filter(|_| has_session && !is_busy)
+        else {
             return false;
         };
         // Both gNBs could keep what they have (TS 37.340 §10.8). Ours start over when there is traffic.

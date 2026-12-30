@@ -219,6 +219,20 @@ impl Gnb {
         }
     }
 
+    /// The second gNB of a phone says now that the phone is quiet. It does not say since when. If it waits as
+    /// long as this gNB would for a guest, the phone used it until then.
+    pub(crate) fn note_use_at_second(&mut self, id: RanUeNgapId, now: Time) {
+        let limits = [self.config.inactivity_timer, self.config.rest_after];
+        let (Some(waited), Some(last_used)) = (
+            limits.into_iter().flatten().min(),
+            self.connections.last_used(id),
+        ) else {
+            return;
+        };
+        let at_second = Time::ZERO.after(now.since(Time::ZERO).saturating_sub(waited));
+        self.connections.use_now(id, last_used.max(at_second));
+    }
+
     /// The second gNB of a phone has said whether it hears of it. If neither does, the phone can go.
     pub(crate) fn second_has_reported(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) {
         let limit = self.config.inactivity_timer;

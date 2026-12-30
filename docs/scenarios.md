@@ -877,6 +877,7 @@ that it is back at once and the core has nothing to do. If something comes for i
   fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
 - A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
+- A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).
 - A phone does not rest while it uses a second gNB, or while a handover goes on.
 - With `report_rests: true` in the section `network`, each gNB tells the core whenever a phone starts or stops resting (TS
   38.413 §8.3.5).
@@ -916,6 +917,9 @@ this moment can be lost too, because the core does not yet wait until the UPF ha
 ([#381](https://github.com/aruizrab/rusty-core/issues/381)). When only a session goes quiet, that takes slow links. With
 traffic that a host begins, the run fails then. If the `inactivity_timer`, `open_session_after` and `every` are all the
 same, change one of them a little.
+With `rest_after`, the gNB still takes what comes within 60 ms after its command to rest. If the cell has a
+[`delay`](#limits-of-the-network) of more than 30 ms, a phone can send something that comes later. That is lost too,
+and the phone connects anew.
 
 A phone without a connection connects every hour to say that it is still there. If the core hears nothing for four
 minutes longer than that, it does not call the phone any more. After the same time once more, it gives the phone up and

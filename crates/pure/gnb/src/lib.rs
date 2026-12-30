@@ -80,9 +80,10 @@
 //! - Packets for a phone with two gNBs still all come through the first one (issue #742), and nothing
 //!   in a scenario makes a phone use two (issue #743). A handover ends the use of a second gNB,
 //!   although TS 37.340 §10.7 could keep it.
-//! - A second gNB without [`Config::inactivity_timer`] never says that a phone is quiet, so the
-//!   first one does not let it go. One with a shorter time than the first says it earlier, and then the
-//!   phone goes earlier too, because each gNB only tells whether its own time has passed.
+//! - A second gNB with neither [`Config::inactivity_timer`] nor [`Config::rest_after`] never says that a
+//!   phone is quiet, so the first one does not let it go. Each gNB only tells whether its own time has
+//!   passed, and the first one takes it for the same as here. If it is not, the phone goes or
+//!   rests earlier or later.
 
 #![no_std]
 

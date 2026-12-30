@@ -1556,6 +1556,40 @@ fn a_phone_that_rests_leaves_its_second_gnb() {
     assert_eq!(second(&bench), None);
 }
 
+/// The second gNB says that a phone is quiet when the phone could rest there. For the end of its connection,
+/// that is too early.
+#[test]
+fn a_phone_that_was_quiet_at_its_second_gnb_rests_before_it_goes() {
+    let quiet_at_second = |can_rest: bool| {
+        let bench = connected_as(Config {
+            rest_after: Some(Duration::from_secs(2)),
+            inactivity_timer: Some(Duration::from_secs(10)),
+            ..config()
+        });
+        let mut bench = common::xn::with_session_on(bench);
+        bench.amf(set_up(vec![good(6)]));
+        if can_rest {
+            bench.amf(may_rest());
+        }
+        let mut bench = share(bench, &[5]);
+        assert_eq!(bench.run_until(after(20)), []);
+        let done = xn(&mut bench, OTHER_GNB, activity(Activity::Inactive));
+        assert_eq!(done, []);
+        bench
+    };
+    // It was last used 2 s before, so its time is over 8 s later.
+    let mut stays = quiet_at_second(false);
+    let done = stays.run_until(after(27));
+    assert!(!is_let_go(&done), "{done:?}");
+    let done = stays.run_until(after(30));
+    assert!(is_let_go(&done), "{done:?}");
+
+    let done = quiet_at_second(true).run_until(after(22));
+    assert!(!is_let_go(&done), "{done:?}");
+    let rests = |did: &Did| matches!(did, Did::ToPhone(_, Downlink::Rest { .. }));
+    assert!(done.iter().any(rests), "{done:?}");
+}
+
 fn may_rest() -> ngap::UeContextModificationRequest {
     let identity: rusty_core_types::STmsi = "004100000001".parse().unwrap();
     ngap::UeContextModificationRequest {

@@ -927,6 +927,9 @@ impl Gnb {
             return;
         };
         second.is_quiet = activity == Activity::Inactive;
+        if second.is_quiet {
+            self.note_use_at_second(id, ctx.now());
+        }
         self.second_has_reported(id, ctx);
     }
 

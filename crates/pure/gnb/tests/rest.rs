@@ -209,6 +209,20 @@ fn a_quiet_phone_rests() {
     assert_eq!(bench.run_until(at(3 + HALF_AN_HOUR)), []);
 }
 
+/// TS 38.331 §5.3.8.2.
+#[test]
+fn only_a_phone_with_a_data_session_rests() {
+    let mut bench = Bench::with_phone_and(7, restful());
+    bench.amf(context(&[HERE], None));
+    assert_eq!(bench.run_until(at(5)), []);
+    bench.amf(set_up(vec![good(1)]));
+    assert_eq!(bench.run_until(at(7)), rest());
+    // The only one gives its radio back.
+    let mut bench = bench_with(restful(), None);
+    bench.amf(release(&[1]));
+    assert_eq!(bench.run_until(at(20)), []);
+}
+
 /// The AMF has to support it, and the phone has to be registered in the area of the gNB.
 #[test]
 fn a_phone_rests_only_where_it_may() {
@@ -218,6 +232,7 @@ fn a_phone_rests_only_where_it_may() {
 
     let mut elsewhere = Bench::with_phone_and(7, restful());
     elsewhere.amf(context(&[ELSEWHERE], None));
+    elsewhere.amf(set_up(vec![good(1)]));
     assert_eq!(elsewhere.run_until(at(5)), []);
     // It has updated its registration.
     let did = elsewhere.amf(modification(Some(assistance(&[HERE])), None));
