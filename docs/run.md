@@ -237,7 +237,7 @@ Ubuntu 24.04, use the same files, but nobody tried them on real machines yet.
 
 In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.20`. Put yours in their place.
 
-1. On a machine that is neither of the two, make the certificates. This needs the package `strongswan-pki`.
+1. On a machine that is neither of the two, make the certificates. This needs `openssl` 3.
 
    ```sh
    deploy/ipsec/certificates links 10.200.53.11 10.200.53.20
@@ -253,24 +253,26 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
    ```
 
 3. Copy `core.conf` to `/etc/swanctl/swanctl.conf` on the machine of the core, and `radio.conf` to the same place on that of
-   the gNB. On both, copy `strongswan.conf` to `/etc/strongswan.d/radio-links.conf` and `firewall.nft` to
-   `/etc/radio-links.nft`, and add the line `include "/etc/radio-links.nft"` at the end of `/etc/nftables.conf`.
+   the gNB. On both, copy `strongswan.conf` to `/etc/strongswan.d/radio-links.conf`, `firewall.nft` to
+   `/etc/radio-links.nft` and `radio-links.service` to `/etc/systemd/system`.
 4. On both, start it, now and with the machine:
 
    ```sh
-   sudo systemctl enable nftables strongswan
-   sudo systemctl restart nftables strongswan
+   sudo systemctl enable --now radio-links strongswan
+   sudo systemctl restart strongswan
    ```
 
 Then start the core and the gNB. `sudo swanctl --list-sas` shows the connection once the gNB sent something, and `sudo nft
 list table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
-  still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run.
+  still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own
+  rules and changes no others. But whatever deletes all rules, such as `nft flush ruleset`, deletes these too. Then
+  `sudo systemctl restart radio-links` brings them back.
 - For another gNB, make its certificate with the same command and directory, and add a second connection with its address
   to `core.conf`.
-- A certificate is valid for a year. The command makes a new one, and `sudo systemctl reload strongswan` loads it. The two
-  check each other's every day.
+- A certificate is valid for a year. For a new one, run the command again, copy the files to that machine as in step 1, and
+  run `sudo systemctl reload strongswan` there. The two check each other's every day.
 - To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
   certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
 - Between the two, nothing may change addresses, such as a router with NAT.
@@ -298,7 +300,7 @@ scrape_configs:
 **Whoever reaches the port can read the measurements**, without a password or encryption. They say how many phones and
 sessions there are, by slice, and how much traffic, but not who the phones are. By default only the same machine reaches
 it. To open it to others, name an address of the machine that they reach, or `0.0.0.0` for all, and let a firewall or a
-[tunnel](#who-may-attach) decide who gets there. The core then warns when it starts. At most 16 can ask at the same time.
+tunnel of your own decide who gets there. The core then warns when it starts. At most 16 can ask at the same time.
 
 ## What a recording says about people
 

@@ -51,9 +51,17 @@ pings() { # phone
 on_the_wire() { # filter for tcpdump
   docker exec "$wire" tcpdump -n -r /tmp/wire.pcap "$1" 2>/dev/null
 }
-dropped_by_core() {
-  compose exec --no-TTY core-ipsec nft list table inet radio_links |
-    awk '/chain in/ { inside = 1 } /chain out/ { inside = 0 } inside && /packets/ { for (i = 1; i < NF; i++) if ($i == "packets") sum += $(i + 1) } END { print sum }'
+is_not_on_the_wire() { # filter for tcpdump
+  local found
+  # Without the capture, there would be nothing either.
+  [[ $(docker inspect --format '{{.State.Running}}' "$wire") == true ]]
+  found=$(on_the_wire "$1")
+  [[ -z $found ]] || { echo "$found" | head -n 20 >&2; return 1; }
+}
+# How many packets the firewall dropped.
+dropped() { # container, in or out
+  compose exec --no-TTY "$1" nft list chain inet radio_links "$2" |
+    awk '/packets/ { for (i = 1; i < NF; i++) if ($i == "packets") sum += $(i + 1) } END { print sum }'
 }
 # A machine that has no certificate, at an address of its own.
 stranger() { compose exec --no-TTY server "$@"; }
@@ -69,6 +77,15 @@ docker run --detach --name "$wire" --network host rusty-core-server \
   tcpdump -i "br-$bridge" -U -w /tmp/wire.pcap >/dev/null
 compose up --detach
 
+step="the certificates say what they are for (TS 33.310 §6.1.3)"
+for end in "core-ipsec $core" "gnb-ipsec $radio"; do
+  read -r container address <<<"$end"
+  text=$(compose exec --no-TTY "$container" openssl x509 -in /etc/swanctl/x509/machine.pem -noout \
+    -ext keyUsage,subjectAltName </dev/null)
+  [[ $text == *"Key Usage: critical"*"Digital Signature"* && $text == *"IP Address:$address"* ]]
+done
+ok
+
 phone=imsi-999700000000001
 wait_for "a phone registers, opens a session and pings" pings "$phone"
 step="it gets 1 MB by TCP"
@@ -79,26 +96,28 @@ ok
 step="everything between the core and the radio is encrypted"
 between="host $core and host $radio"
 (($(on_the_wire "$between and esp" | wc -l) > 100))
-plain=$(on_the_wire "ip and $between and not esp and not udp port 500 and not udp port 4500")
-[[ -z $plain ]] || { echo "$plain" | head -n 20 >&2; false; }
+is_not_on_the_wire "ip and $between and not esp and not udp port 500 and not udp port 4500"
 ok
 
 step="the core hears nothing from a machine without a certificate"
-before=$(dropped_by_core)
+before=$(dropped core-ipsec in)
 if stranger socat -u OPEN:/dev/null "SCTP-CONNECT:$core:38412,connect-timeout=3" 2>/dev/null; then false; fi
 stranger sh -c "echo stranger | socat -u - UDP-SENDTO:$core:2152"
-after=$(dropped_by_core)
+after=$(dropped core-ipsec in)
 ((after >= before + 2)) || { echo "dropped $before before, $after after" >&2; false; }
-[[ -z $(on_the_wire "src host $core and sctp") ]]
+is_not_on_the_wire "src host $core and sctp"
 ok
 
 step="nothing goes unencrypted without strongSwan either"
+before=$(dropped gnb-ipsec out)
 for end in core-ipsec gnb-ipsec; do
   compose exec --no-TTY "$end" sh -c "ip xfrm policy flush && ip xfrm state flush" # As if it had ended.
 done
 if pings "$phone" >/dev/null 2>&1; then false; fi
 sleep 2
-[[ -z $(on_the_wire "$between and (sctp or udp port 2152)") ]]
+after=$(dropped gnb-ipsec out)
+((after > before)) # Otherwise nobody tried.
+is_not_on_the_wire "$between and (sctp or udp port 2152)"
 ok
 
 trap - EXIT
