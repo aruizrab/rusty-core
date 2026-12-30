@@ -549,6 +549,7 @@ mod tests {
 
     const CHAINED: &str = include_str!("../../../../scenarios/chained-upfs.yaml");
 
+    type Capture = (&'static str, fn(&mut InMemory));
     type InMemory = Recorder<Vec<u8>, fn(&str) -> io::Result<Vec<u8>>>;
 
     /// A recorder of a whole run that captures all interfaces, before it finishes.
@@ -568,7 +569,7 @@ mod tests {
         let yaml = CHAINED.replace("[n3, n4, n9]", "[n1, n2, n3, n4, n9, xn]");
         assert_ne!(yaml, CHAINED);
         let scenario = Scenario::parse(&yaml).unwrap();
-        let captures: [(&str, fn(&mut InMemory)); 5] = [
+        let captures: [Capture; 5] = [
             (N1, |it| it.n1 = None),
             (N2, |it| it.n2 = None),
             (N3, |it| it.n3 = None),
