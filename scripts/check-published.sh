@@ -2,7 +2,7 @@
 # Do with a published release what the readme, docs/container.md and the quick start of that
 # release tell its users, on the architecture of this machine. Best on a new one.
 # Needs curl, jq, a signed-in gh, Docker, tshark 4.2 or later and the client of DuckDB, and a clone
-# with the tag. Releases before v0.3.0 have no image, and another way to verify.
+# with the tag. It works for v0.3.0-rc.2 and later ones.
 # Usage: scripts/check-published.sh <tag>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,12 +11,10 @@ tag=${1:?}
 arch=$(uname -m)
 work=$(mktemp -d)
 server=''
-trap '[[ -z $server ]] || kill "$server"; docker rm --force check-published >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
-for file in README.md docs/container.md docs/quick-start.md; do
+trap '[[ -z $server ]] || kill "$server" || true; docker rm --force check-published >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+for file in README.md docs/container.md docs/control-api.md docs/quick-start.md; do
   git show "refs/tags/$tag:$file" >"$work/$(basename "$file")"
 done
-serves=true # Releases before v0.3.0-rc.2 do not.
-git show "refs/tags/$tag:docs/control-api.md" >"$work/control-api.md" || serves=false
 
 # Prints one of the blocks of commands below a heading.
 block() { # file, heading, number
@@ -39,20 +37,26 @@ follow() { # file, heading, option for each verification...
 # Does what docs/control-api.md shows with a server that is starting, and calls it over gRPC too.
 control() { # file with the output of the server, name of the server
   local token block
+  rm -f "$work/headers" # Of the server before.
   for _ in {1..100}; do
     token=$(sed -n 's/^token //p' "$1")
     [[ -z $token ]] || break
     sleep 0.1
   done
-  block=$(block control-api.md "Try it" 2 | sed "s/^token=[^ ]*/token=$token/")
-  (cd "$work/$name" && bash -euo pipefail -c "$block") >"$work/answers"
-  grep --quiet '"phone-1","RegistrationRequest"' "$work/answers" || { cat "$1" "$work/answers" >&2; exit 1; }
-  # An empty message, and only a call that worked ends with status 0.
-  printf '\0\0\0\0\0' | curl --silent --show-error --http2-prior-knowledge --data-binary @- --output /dev/null \
-    --dump-header "$work/headers" --header "Authorization: Bearer $token" \
-    --header "Content-Type: application/grpc" --header "TE: trailers" \
-    http://127.0.0.1:5117/rusty_core.control.v1alpha1.ControlService/Hello
-  grep --quiet '^grpc-status: 0' "$work/headers" || { cat "$work/headers" >&2; exit 1; }
+  block=$(block control-api.md "Try it" 2 | sed "s/^token=[^ ]*/token=$token/; s/curl /curl --fail-with-body /")
+  # The call over gRPC has an empty message. Only a call that worked ends with status 0.
+  if ! (cd "$work/$name" && bash -euo pipefail -c "$block") >"$work/answers" ||
+    ! grep --quiet '"phone-1","RegistrationRequest"' "$work/answers" ||
+    ! printf '\0\0\0\0\0' | curl --silent --show-error --http2-prior-knowledge --data-binary @- \
+      --output /dev/null --dump-header "$work/headers" --header "Authorization: Bearer $token" \
+      --header "Content-Type: application/grpc" --header "TE: trailers" \
+      http://127.0.0.1:5117/rusty_core.control.v1alpha1.ControlService/Hello ||
+    ! grep --quiet '^grpc-status: 0' "$work/headers"; then
+    cat "$1" "$work/answers" >&2
+    [[ ! -e $work/headers ]] || cat "$work/headers" >&2
+    echo "error: $2 does not answer as docs/control-api.md says" >&2
+    exit 1
+  fi
   echo "$2 answers over REST and gRPC"
 }
 
@@ -89,15 +93,13 @@ version=$("$work/$name/rusty-core" --version)
 [[ $version == "rusty-core ${tag#v}+"* ]] || { echo "error: $tag has $version" >&2; exit 1; }
 PROGRAM=$work/$name scripts/check-quick-start.sh "$work/quick-start.md"
 
-if $serves; then
-  : >"$work/server"
-  "$work/$name/rusty-core" serve >"$work/server" 2>&1 &
-  server=$!
-  control "$work/server" "the program"
-  kill "$server"
-  wait "$server"
-  server=''
-fi
+: >"$work/server"
+"$work/$name/rusty-core" serve >"$work/server" 2>&1 &
+server=$!
+control "$work/server" "the program"
+kill "$server"
+wait "$server"
+server=''
 
 image=ghcr.io/aruizrab/rusty-core:$tag
 docker pull "$image"
@@ -105,13 +107,11 @@ follow container.md Verify
 follow container.md Verify "--predicate-type https://cyclonedx.org/bom"
 [[ $(docker run --rm "$image" --version) == "$version" ]] || { echo "error: the image has another program" >&2; exit 1; }
 docker run --rm "$image" sim scenarios/one-ping.yaml | tail -n 1
-if $serves; then
-  : >"$work/server"
-  docker run --detach --name check-published --network host "$image" serve >/dev/null
-  docker logs --follow check-published >"$work/server" 2>&1 &
-  control "$work/server" "the image"
-  docker stop check-published >/dev/null
-fi
+: >"$work/server"
+docker run --detach --name check-published --network host "$image" serve >/dev/null
+docker logs --follow check-published >"$work/server" 2>&1 &
+control "$work/server" "the image"
+docker stop check-published >/dev/null
 steps=$(block container.md "Connect simulators" 1)
 if [[ $steps == tag=* ]]; then # Up to v0.3.0, it built the image.
   steps=tag=$tag$'\n'${steps#*$'\n'}

@@ -12,8 +12,9 @@ permissions: {}
 
 # The run of a draft has a group of its own. Otherwise the run that starts when it is ready would
 # cancel it, which leaves a failed check, and wait until the last job of the draft has a machine.
+# So has each commit on main, because GitHub cancels a waiting run when another one of its group comes.
 concurrency:
-  group: ci-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: ci-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}${{ github.event_name == 'push' && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -199,6 +200,10 @@ jobs:
   scale:
     name: Speed and memory with 100,000 phones
     if: ${{ !github.event.pull_request.draft }}
+    # On main one waits for the other, because each adds a line to the history that the one before it kept.
+    concurrency:
+      group: scale-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+      queue: max # Cancels none that waits.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
