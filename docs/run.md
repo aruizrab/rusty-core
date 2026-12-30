@@ -22,8 +22,9 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
 20 MiB larger because some of it is written only at the end, and the core goes on and says so.
 
-If the machine has more than one processor, a thread of its own writes the recording, so the core hardly gets slower.
-Up to about 60 MiB of events can wait for it, for example while the disk is busy. If more come, `allow_gaps` in the
+If the machine has more than one processor, a thread of its own writes the recording, so the core slows down much
+less. [How much](performance.md#recording-in-real-time) depends on the traffic and on what is recorded. Up to about
+60 MiB of events can wait for the thread, for example while the disk is busy. If more come, `allow_gaps` in the
 configuration decides:
 
 - `false`: the core waits, so the recording is complete, but phones notice the wait.
@@ -111,12 +112,13 @@ If you may change the network of the machine, a [TUN device](#a-tun-device) carr
 
 **Phones reach only public addresses.** Closed are private networks, the machine itself with all of its addresses, the
 addresses where clouds and clusters tell their machines secrets, such as `169.254.169.254`, and all other special ranges
-(IETF RFC 6890 §2.2.2). To open more, list addresses or ranges under `allow`:
+(IETF RFC 6890 §2.2.2). To open more, list addresses or ranges under `allow`. When the program starts, it warns that
+phones can reach real networks, and names these entries:
 
 - A range opens only what it is about: `192.168.1.0/24` opens that network, but `0.0.0.0/0` opens nothing more.
 - An address of the machine itself has to be there on its own, such as `192.168.1.5`, also if its network is open.
-  With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which ones these are. Then every
-  address needs an entry of its own.
+  So `127.0.0.0/8` opens nothing. With the setting `net.ipv4.ip_nonlocal_bind` of Linux, the program cannot tell which
+  ones these are. Then every address needs an entry of its own.
 - The addresses under [`gnbs`](#who-may-attach) need such an entry too. The UDP port 2152, where gNBs take packets for
   phones, is closed at every address, because a gNB could take what a phone sends there for a packet of the core. If you
   open the network of your gNBs, list them.

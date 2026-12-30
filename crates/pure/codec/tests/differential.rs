@@ -914,6 +914,15 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             UserLocationInformation(location()),
         ),
         build_ngap!(
+            NASNonDeliveryIndication,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            NAS_PDU(NAS.to_vec()),
+            Cause(Cause::radioNetwork(
+                CauseRadioNetwork::xn_handover_triggered
+            )),
+        ),
+        build_ngap!(
             InitialContextSetupRequest,
             AMF_UE_NGAP_ID(AMF_UE_ID),
             RAN_UE_NGAP_ID(RAN_UE_ID),
@@ -1101,6 +1110,20 @@ fn theirs() -> Vec<NGAPPDU<'static>> {
             ])),
             UserLocationInformation(location()),
             CriticalityDiagnostics(diagnostics()),
+        ),
+        build_ngap!(
+            PDUSessionResourceNotify,
+            AMF_UE_NGAP_ID(AMF_UE_ID),
+            RAN_UE_NGAP_ID(RAN_UE_ID),
+            PDUSessionResourceReleasedListNot(PDUSessionResourceReleasedListNot(vec![
+                PDUSessionResourceReleasedItemNot {
+                    pdu_session_id: PDUSessionID(5),
+                    pdu_session_resource_notify_released_transfer: release_command_transfer()
+                        .into(),
+                    ie_extensions: None,
+                }
+            ])),
+            UserLocationInformation(location()),
         ),
         build_ngap!(
             NGReset,
@@ -1374,5 +1397,7 @@ proptest! {
         check!(command, HandoverCommandTransfer);
         let command = ours::ReleaseCommandTransfer { cause };
         check!(command, PDUSessionResourceReleaseCommandTransfer);
+        // It has the same fields.
+        check!(command, PDUSessionResourceNotifyReleasedTransfer);
     }
 }

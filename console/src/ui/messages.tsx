@@ -2,7 +2,7 @@ import { useSignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { lineHeight } from "../canvas/touch.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
-import { groupOf, lineOf, neverArrived } from "../run/view.ts";
+import { endOfLost, groupOf, lineOf, neverArrived } from "../run/view.ts";
 import { choose, current, phone, play, shown } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
 import { Shape } from "./marks.tsx";
@@ -284,7 +284,12 @@ function Line(props: {
           return <line key={lane} class="lane" x1={at} x2={at} y1="0" y2="100%" />;
         })}
         {isMessage && to !== undefined && from !== to ? (
-          <Arrow from={kind === kinds.sent ? from : to} to={kind === kinds.sent ? to : from} isLost={isLost} />
+          <Arrow
+            from={kind === kinds.sent ? from : to}
+            to={kind === kinds.sent ? to : from}
+            lane={100 / lanes}
+            isLost={isLost}
+          />
         ) : (
           <svg x={`${from}%`} y="50%" overflow="visible" aria-hidden="true">
             <Dot kind={kind as number} />
@@ -321,19 +326,27 @@ function Aside({ run, row, isLost }: { run: Run; row: number; isLost: boolean })
   return <i>{node}</i>;
 }
 
-function Arrow({ from, to, isLost }: { from: number; to: number; isLost: boolean }) {
+function Arrow({ from, to, lane, isLost }: { from: number; to: number; lane: number; isLost: boolean }) {
   const isRight = to > from;
-  const end = isLost ? (from + to) / 2 : to;
+  const end = isLost ? endOfLost(from, to, lane) : to;
+  const tip = isRight ? "M0 0-8-4.5V4.5Z" : "M0 0 8-4.5V4.5Z";
   return (
     <>
       <line class="arrow" x1={`${from}%`} x2={`${end}%`} y1="50%" y2="50%" />
+      {isLost && (
+        <g class="missed">
+          <line class="arrow" x1={`${end}%`} x2={`${to}%`} y1="50%" y2="50%" />
+        </g>
+      )}
       <svg x={`${end}%`} y="50%" overflow="visible" aria-hidden="true">
-        {isLost ? (
-          <path class="cross" d="M-4-4 4 4M4-4-4 4" />
-        ) : (
-          <path class="tip" d={isRight ? "M0 0-8-4.5V4.5Z" : "M0 0 8-4.5V4.5Z"} />
-        )}
+        {isLost ? <path class="cross" d="M-4-4 4 4M4-4-4 4" /> : <path class="tip" d={tip} />}
       </svg>
+      {/* Above the cross, because in a narrow list there is no room for both. */}
+      {isLost && (
+        <svg class="missed" x={`${to}%`} y="50%" overflow="visible" aria-hidden="true">
+          <path class="tip" d={tip} />
+        </svg>
+      )}
       <svg x={`${from}%`} y="50%" overflow="visible" aria-hidden="true">
         <circle class="tip" r="2.5" />
       </svg>

@@ -1306,7 +1306,7 @@ fn repeats_requests_only_four_times() {
     // The phone gets none, and tries again only after a while.
     let has_none: fn(&mut Bench, &[Did]) -> Vec<Did> = |bench, did| {
         service_request(bench, did);
-        assert_eq!(bench.radio(Downlink::Reject), NOTHING);
+        assert_eq!(bench.radio(Downlink::Reject { wait: None }), NOTHING);
         assert_eq!(bench.wait(TIMER.checked_sub(MOMENT).unwrap()), NOTHING);
         bench.wait(MOMENT)
     };
@@ -1444,9 +1444,10 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
     let silent = SessionFailure::NoAnswer;
     assert_eq!(did, [not_opened(2, silent), Did::Left, no_answer()]);
 
-    assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+    let pausing = SessionFailure::Pausing;
+    assert_eq!(bench.ask(2), [not_opened(2, pausing)]);
     assert_eq!(bench.wait(T3525.saturating_sub(MOMENT)), NOTHING);
-    assert_eq!(bench.close(1), [not_closed(1, silent)]);
+    assert_eq!(bench.close(1), [not_closed(1, pausing)]);
     assert_eq!(bench.wait(MOMENT), NOTHING);
 
     // The attempts still count, so the next one is followed by a pause again, however often.
@@ -1455,7 +1456,7 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
         service_request(&mut bench, &did);
         let did = bench.wait(T3517);
         assert_eq!(did[0], not_opened(2, silent));
-        assert_eq!(bench.ask(2), [not_opened(2, silent)]);
+        assert_eq!(bench.ask(2), [not_opened(2, pausing)]);
         bench.wait(T3525);
     }
 
@@ -1473,7 +1474,10 @@ fn asks_for_a_service_five_times_and_makes_a_pause() {
 #[test]
 fn gives_up_a_service_request_without_a_connection() {
     for (downlink, reason) in [
-        (Downlink::Reject, SessionFailure::NotConnected),
+        (
+            Downlink::Reject { wait: None },
+            SessionFailure::NotConnected,
+        ),
         (Downlink::Release, SessionFailure::ConnectionLost),
     ] {
         let mut bench = asking();

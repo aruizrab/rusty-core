@@ -58,6 +58,21 @@ pub fn random_below(rng: &mut dyn Rng, bound: u64) -> u64 {
     }
 }
 
+/// What a runtime knows about messages of the node that handles an input, if they can wait on their way.
+pub trait Underway {
+    /// See [`Ctx::last_underway`].
+    fn last_with(&self, peer: NodeId) -> Option<Time>;
+}
+
+/// Nothing waits on its way.
+struct Nothing;
+
+impl Underway for Nothing {
+    fn last_with(&self, _peer: NodeId) -> Option<Time> {
+        None
+    }
+}
+
 /// The only way for a node to reach anything outside its own state.
 pub struct Ctx<'a, N: Node> {
     now: Time,
@@ -66,6 +81,7 @@ pub struct Ctx<'a, N: Node> {
     rng: &'a mut dyn Rng,
     next_id: &'a mut EventId,
     effects: &'a mut Vec<Effect<N::Message, N::Timer, N::Event>>,
+    underway: &'a dyn Underway,
 }
 
 impl<'a, N: Node> Ctx<'a, N> {
@@ -89,7 +105,24 @@ impl<'a, N: Node> Ctx<'a, N> {
             rng,
             next_id,
             effects,
+            underway: &Nothing,
         }
+    }
+
+    /// Says what waits on its way. Only runtimes in which something can wait need this.
+    #[must_use]
+    pub fn with_underway(self, underway: &'a dyn Underway) -> Self {
+        Self { underway, ..self }
+    }
+
+    /// When the last message between this node and another one was sent out completely, if messages wait
+    /// in between, such as in a radio cell that is full. It is now as long as one is there. `None` if
+    /// nothing waits there, or never did.
+    ///
+    /// Like the time, this is no event.
+    #[must_use]
+    pub fn last_underway(&self, peer: NodeId) -> Option<Time> {
+        self.underway.last_with(peer)
     }
 
     /// The current time. It does not advance while an input is handled.
@@ -195,6 +228,7 @@ impl<'a, N: Node> Ctx<'a, N> {
             rng: &mut *self.rng,
             next_id: &mut *self.next_id,
             effects: &mut effects,
+            underway: self.underway,
         });
         self.effects
             .extend(effects.into_iter().map(|effect| match effect {

@@ -512,6 +512,27 @@ fn a_change_of_the_sessions_stops_the_preparation() {
     ));
 }
 
+/// The UPF lost the session. A phone that has not left yet stays, and one that has left has the
+/// session at the new gNB, which finds out by itself.
+#[test]
+fn a_session_that_the_upf_lost_does_not_move() {
+    let teid = common::uplink().teid;
+    let lost = Did::Reported(Event::TunnelLost(teid));
+    let cause = failed(CauseRadioNetwork::HandoverCancelled);
+    let mut bench = with_session();
+    bench.phone(PHONE, BETTER);
+    let did = bench.send(UPF, no_such_tunnel(teid));
+    assert_eq!(did[..3], [lost, cancel(cause), stays(cause)]);
+    assert!(matches!(
+        did.last(),
+        Some(Did::ToAmf(Ngap::PduSessionResourceNotify(_)))
+    ));
+
+    let mut bench = sent_away();
+    let lost = Did::Reported(Event::TunnelLost(teid));
+    assert_eq!(bench.send(UPF, no_such_tunnel(teid)), [lost]);
+}
+
 /// Session changes to a rate.
 fn faster(number: u8) -> PduSessionResourceModifyRequest {
     let transfer = ModifyRequestTransfer {
@@ -936,6 +957,25 @@ fn a_request_that_cannot_be_understood_is_a_refusal() {
     assert_eq!(*reported, HandoverCause::N2(cause));
 }
 
+#[test]
+fn a_full_gnb_takes_no_phone() {
+    let mut bench = Bench::ready();
+    let gnb = bench.0.node_mut(GNB).unwrap();
+    gnb.set_most_phones(Some(0));
+    let done = bench.amf(request(vec![to_take_over(5, &wanted())]));
+    let cause = failed(CauseRadioNetwork::NoRadioResourcesAvailableInTargetCell);
+    let [
+        Did::Reported(Event::Full),
+        Did::ToAmf(Ngap::HandoverFailure(failure)),
+        Did::Reported(Event::PhoneNotTaken { .. }),
+    ] = &done[..]
+    else {
+        panic!("{done:?}");
+    };
+    assert_eq!(failure.cause, Some(cause));
+    assert_eq!(bench.gnb().known_phones(), 0);
+}
+
 /// Each one needs an identity of 16 bits.
 #[test]
 fn only_so_many_phones_can_be_on_their_way() {
@@ -1060,20 +1100,25 @@ fn packets_that_come_late_go_back_to_the_upf() {
     }
 }
 
-/// The UPF does not have the tunnel any more (TS 29.281 §7.3.1).
-#[test]
-fn a_upf_that_has_forgotten_the_tunnel_gets_no_more() {
-    let mut bench = followed(UPF_ADDRESS, vec![Qfi::new(1).unwrap()]);
+/// The UPF does not have this tunnel (TS 29.281 §7.3.1).
+fn no_such_tunnel(teid: Teid) -> Message {
     let gone = Packet {
         teid: Teid(0),
         sequence: Some(0),
         container: None,
         message: gtpu::Message::ErrorIndication {
-            teid: TO_UPF,
+            teid,
             address: std::net::IpAddr::from(UPF_ADDRESS),
         },
     };
-    let gone = Message::N3(TunnelDatagram::new(gone.encode().unwrap()));
+    Message::N3(TunnelDatagram::new(gone.encode().unwrap()))
+}
+
+/// It is not told what became of the phone, so nothing else ends.
+#[test]
+fn a_upf_that_has_forgotten_the_tunnel_gets_no_more() {
+    let mut bench = followed(UPF_ADDRESS, vec![Qfi::new(1).unwrap()]);
+    let gone = no_such_tunnel(TO_UPF);
     let lost = Did::Reported(Event::TunnelLost(TO_UPF));
     assert_eq!(bench.send(UPF, gone), [lost]);
     let lost = Did::Reported(Event::PacketDropped(DropReason::BetweenGnbs));

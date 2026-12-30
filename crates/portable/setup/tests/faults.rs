@@ -243,6 +243,125 @@ fn faults_on_the_sbi_pass() {
     strikes("sbi");
 }
 
+/// When one phone is registered from then on, despite faults, and whether one struck. There is
+/// an NSSF, so that the AMF asks all that it can.
+fn registered_despite(method: &str, faults: &str) -> (Option<Time>, bool) {
+    let yaml = format!(
+        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"], nssf: {{}}}}
+gnbs:
+  gnb-1: {{id: 000001/24, tracking_area: \"000001\"}}
+phones:
+  phone-1: {{supi: imsi-999700000000001, gnb: gnb-1, authentication: {method}}}
+timeline:
+  start: {{at: 1s, who: phone-1, do: register}}
+{faults}
+capture: {{interfaces: []}}
+stop: {{at: 100s}}
+"
+    );
+    let scenario = Scenario::parse(&yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut simulation = Simulation::new(&scenario).unwrap();
+    let phone = id(&simulation, "phone-1");
+    let mut log = Log::default();
+    let mut registered = None;
+    for second in 1..=100 {
+        simulation.sim.run_until(millis(second * 1000), &mut log);
+        let Some(AnyNode::Phone(phone)) = simulation.sim.node(phone) else {
+            panic!("no phone");
+        };
+        if !phone.is_registered() {
+            registered = None;
+        } else if registered.is_none() {
+            registered = Some(millis(second * 1000));
+        }
+    }
+    (registered, !log.struck.is_empty())
+}
+
+/// The function asks again, long before the phone gives up. Without that, the phone waits for
+/// 12 minutes. A message that comes late, after its copy, does not undo anything.
+#[test]
+fn one_fault_between_core_functions_does_not_keep_a_phone_away() {
+    for method in ["5g_aka", "eap_aka_prime"] {
+        for effect in [
+            "do: drop",
+            "do: delay, by: 3s",
+            "do: delay, by: 17s",
+            "do: duplicate",
+        ] {
+            let mut messages = 0;
+            loop {
+                let skip = if messages > 0 {
+                    format!("skip: {messages}, ")
+                } else {
+                    String::new()
+                };
+                let fault = format!(
+                    "  fault: {{at: 1s, who: {{interface: sbi}}, count: 1, {skip}{effect}}}"
+                );
+                let (registered, struck) = registered_despite(method, &fault);
+                if !struck {
+                    break;
+                }
+                messages += 1;
+                let registered = registered.unwrap_or_else(|| panic!("{method}, {fault}"));
+                assert!(
+                    registered <= millis(4000),
+                    "{method}, {fault}: {registered:?}"
+                );
+            }
+            // Six questions with their answers. Those about slices and to the UDM about the
+            // result come on top.
+            assert!(messages >= 12, "{messages}");
+        }
+    }
+}
+
+/// The phone uses the same encrypted identity again after a restart of the AMF. No function may take
+/// the new requests for copies of those from before, so the AMF must not use a number again.
+#[test]
+fn requests_after_a_restart_are_not_taken_for_copies() {
+    for method in ["5g_aka", "eap_aka_prime"] {
+        for restart in (1050..2000).step_by(50) {
+            let faults = format!(
+                "  slow: {{at: 1s, do: delay, by: 100ms, who: {{interface: sbi}}}}
+  crash: {{at: {restart}ms, do: restart, who: amf}}"
+            );
+            let (registered, _) = registered_despite(method, &faults);
+            assert!(registered.is_some(), "{method}, {restart} ms");
+        }
+    }
+}
+
+/// A phone is switched off and registers again, while a question about its first try is lost. The
+/// repeated one arrives while the phone answers its new challenge, which has to stay valid.
+#[test]
+fn a_repeated_question_does_not_disturb_a_newer_registration() {
+    for method in ["5g_aka", "eap_aka_prime"] {
+        for (lost, again) in [
+            ("from: ausf, to: udm", 1850..2000),
+            ("from: amf, to: ausf", 2850..3000),
+        ] {
+            for again in again.step_by(25) {
+                let faults = format!(
+                    "  off: {{at: 1200ms, who: phone-1, do: switch_off}}
+  again: {{at: {again}ms, who: phone-1, do: register}}
+  slow: {{at: 0s, who: {{interface: radio}}, do: delay, by: 100ms}}
+  lost: {{at: 1s, who: {{interface: sbi, {lost}}}, do: drop, count: 1}}"
+                );
+                let (registered, _) = registered_despite(method, &faults);
+                let registered = registered.unwrap_or_else(|| panic!("{method}, {faults}"));
+                assert!(
+                    registered <= millis(5000),
+                    "{method}, {faults}: {registered:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The first try of every phone to register is lost, so they are told to open their data
 /// sessions long before they can.
 #[test]

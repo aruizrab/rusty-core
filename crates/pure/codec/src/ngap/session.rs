@@ -582,7 +582,7 @@ impl fmt::Display for TransferError {
             }
         })?;
         for element in &self.elements {
-            write!(f, ", element {} {:?}", element.id, element.error)?;
+            write!(f, ", {element}")?;
         }
         Ok(())
     }
@@ -872,7 +872,8 @@ impl Aper for SetupFailureTransfer {
     }
 }
 
-/// The SMF asks the gNB to release a session (TS 38.413 §9.3.4.12).
+/// The SMF asks the gNB to release a session (TS 38.413 §9.3.4.12), or the gNB let it go by itself
+/// (§9.3.4.13). Both types have the same fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseCommandTransfer {
     /// Why.

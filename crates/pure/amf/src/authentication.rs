@@ -21,7 +21,7 @@ use rusty_core_types::Supi;
 use crate::{
     Amf, Event,
     nas_transport::not_sent,
-    phones::{Repaired, Request, Security, Step},
+    phones::{Asked, Repaired, Request, Security, Step},
     registration::{octets_of, registration_asked_for},
 };
 
@@ -63,11 +63,9 @@ impl Amf {
             resynchronization,
         };
         self.enter(id, Step::Challenge { request, identity }, ctx);
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_ausf(nausf::Message::Authenticate(question), ctx);
+        let question =
+            |id| Asked::Nausf(nausf::Message::Authenticate(sbi::Request { id, operation }));
+        self.ask(id, self.config.ausf, question, ctx);
     }
 
     /// Passes the challenge, or whatever else the home network says with EAP, on to the phone
@@ -226,19 +224,14 @@ impl Amf {
     }
 
     fn continue_eap(&mut self, id: AmfUeNgapId, operation: ContinueEap, ctx: &mut Ctx<'_, Self>) {
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_ausf(nausf::Message::ContinueEap(question), ctx);
+        let question =
+            |id| Asked::Nausf(nausf::Message::ContinueEap(sbi::Request { id, operation }));
+        self.ask(id, self.config.ausf, question, ctx);
     }
 
     fn confirm(&mut self, id: AmfUeNgapId, operation: Confirm, ctx: &mut Ctx<'_, Self>) {
-        let question = sbi::Request {
-            id: self.phones.ask(id),
-            operation,
-        };
-        self.ask_ausf(nausf::Message::Confirm(question), ctx);
+        let question = |id| Asked::Nausf(nausf::Message::Confirm(sbi::Request { id, operation }));
+        self.ask(id, self.config.ausf, question, ctx);
     }
 
     /// Starts to protect the messages of a phone that proved who it is
@@ -268,11 +261,8 @@ impl Amf {
             self.replace(old, ctx);
         }
         self.is_back(id, ctx);
-        let mut new = Security {
-            key_set: new_key_set(&request).id(),
-            context: SecurityContext::new(Side::Network, &k_amf, self.config.ciphering),
-            k_amf,
-        };
+        let context = SecurityContext::new(Side::Network, &k_amf, self.config.ciphering);
+        let mut new = Security::new(new_key_set(&request).id(), k_amf, context);
         self.send_security_mode(id, &request, &mut new, eap.as_ref(), ctx);
         self.enter(id, Step::SecurityMode { request, new, eap }, ctx);
     }
@@ -361,7 +351,7 @@ impl Amf {
             }
             None => {}
         }
-        self.register_in_udm(id, request, k_gnb, ctx);
+        self.check_device(id, request, k_gnb, ctx);
     }
 
     /// Gives a phone new keys if the counters of the old ones get close to their end

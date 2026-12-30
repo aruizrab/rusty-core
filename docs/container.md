@@ -57,7 +57,8 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 
 [`batch --then`](scenarios.md#a-program-of-your-own) starts a program of yours, which has to be in the image too. This one
 has no shell, so it only runs a program without libraries. For a script, take an image that has what the script needs,
-and add the core to it:
+and add the core to it. In a new directory, save `send.sh` from [the example](scenarios.md#a-program-of-your-own), your
+scenarios in `scenarios`, and this as `Dockerfile`:
 
 ```dockerfile
 FROM debian:trixie-slim
@@ -70,9 +71,11 @@ ENTRYPOINT ["rusty-core"]
 With a static program instead, `FROM rusty-core` and one `COPY` are enough.
 
 ```sh
+mkdir -p runs archive
 docker build --tag my-batch .
 docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "$PWD/archive:/archive" --env ARCHIVE=/archive \
-  --volume "$PWD/scenarios:/scenarios:ro" my-batch batch --seeds 1-100 --record /runs/many --then send.sh --then-delete /scenarios/one-ping.yaml
+  --volume "$PWD/scenarios:/scenarios:ro" my-batch \
+  batch --seeds 1-100 --record /runs/many --then send.sh --then-delete /scenarios/one-ping.yaml
 ```
 
 ## Connect simulators
