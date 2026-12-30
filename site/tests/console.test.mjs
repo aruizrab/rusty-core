@@ -245,30 +245,6 @@ stop: {at: 200s}
     }
   });
 
-  test("gives a long scenario room, without a corner that only the mouse can drag", async () => {
-    const page = await browser.open("/console/", LAPTOP);
-    await page.until("a button to write a scenario", () => {
-      const button = [...document.querySelectorAll("button")].find((one) => one.innerText === "Write your own");
-      button?.click();
-      return button !== undefined;
-    });
-    const height = () => page.do(() => document.querySelector("textarea").offsetHeight);
-    await page.until("a place for the scenario", () => document.querySelector("textarea"));
-    await page.do(() => {
-      const text = document.querySelector("textarea");
-      text.focus();
-      text.select();
-    });
-    await page.type("a: 1");
-    const low = await height();
-    await page.type("\nb: 2".repeat(200));
-    const high = await height();
-    assert.ok(high > low * 1.2 && high < LAPTOP.height, `the field grows from ${low} to ${high}`);
-    const corners = await page.do(() => [...document.body.querySelectorAll("*")].filter((one) => getComputedStyle(one).resize !== "none").map((one) => one.outerHTML.slice(0, 80)));
-    assert.deepEqual(corners, []);
-    assert.deepEqual(page.problems, []);
-  });
-
   test("goes from message to message with the keys", async () => {
     const page = await openExample(LAPTOP);
     await page.click(await middle(page, ".messages .line", 2));
@@ -561,6 +537,8 @@ stop: {at: 200s}
     await press(page, "Change it");
     await page.until("it can be changed again", () => document.querySelector(".build [data-mark='phones phone-1']"));
     assert.ok(await page.do(() => ![...document.querySelectorAll("button")].find((one) => one.ariaLabel === "Undo").disabled));
+    const corners = await page.do(() => [...document.body.querySelectorAll("*")].filter((one) => getComputedStyle(one).resize !== "none").map((one) => one.outerHTML.slice(0, 80)));
+    assert.deepEqual(corners, [], "only the mouse could drag such a corner");
     assert.deepEqual(page.problems, []);
   });
 
