@@ -55,6 +55,9 @@ pub struct Configuration {
     /// The gNBs that may attach, with the addresses that they have on N2 and N3. Without a
     /// list, every gNB may.
     pub gnbs: Option<BTreeMap<GnbId, BTreeSet<IpAddr>>>,
+    /// Whether something else protects N2 and N3 on the way to gNBs, as TS 33.501 §9.2 and §9.3
+    /// want. The core cannot see that.
+    pub protected_links: bool,
     /// Where Prometheus can ask for measurements. Without an address, it cannot.
     pub metrics: Option<SocketAddr>,
     /// What to record, if anything is recorded.
@@ -172,6 +175,8 @@ struct File {
     n6: n6::N6File,
     #[serde(default, deserialize_with = "present")]
     gnbs: Option<Spanned<Vec<GnbFile>>>,
+    #[serde(default)]
+    protected_links: bool,
     #[serde(default, deserialize_with = "present")]
     metrics: Option<MetricsFile>,
     #[serde(default)]
@@ -440,6 +445,7 @@ impl File {
             n3_address: self.n3.address.map_or(LOCAL, |address| address.value),
             n6: self.n6.into(),
             gnbs,
+            protected_links: self.protected_links,
             metrics: self.metrics.map(|metrics| {
                 let address = metrics.address.value.to_canonical();
                 SocketAddr::new(address, metrics.port.value)

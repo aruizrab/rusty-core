@@ -522,6 +522,14 @@ fn warn_about_others(parsed: &Configuration, path: &Path) {
             path.display()
         ));
     }
+    if has_open_links(parsed) {
+        warn(format_args!(
+            "N2 and N3 are not encrypted, so whoever is on the way to a gNB can read the keys \
+             of phones, and read and change what they send and receive. To solve it, protect \
+             them as docs/run.md describes, and then set protected_links to true in {}",
+            path.display()
+        ));
+    }
     if let Some(metrics) = open_page(parsed) {
         warn(format_args!(
             "every machine that reaches {metrics} can read the measurements, see docs/run.md"
@@ -553,6 +561,11 @@ fn what_phones_reach(configuration: &Configuration) -> Option<String> {
 /// Where others can read the measurements, if they can.
 fn open_page(configuration: &Configuration) -> Option<SocketAddr> {
     configuration.metrics.filter(|it| !it.ip().is_loopback())
+}
+
+/// Whether N2 and N3 leave this machine and nobody said that something protects them there.
+fn has_open_links(configuration: &Configuration) -> bool {
+    !configuration.protected_links && !is_local(configuration)
 }
 
 /// Whether only this machine can reach the core.
@@ -598,6 +611,20 @@ mod tests {
         assert!(is_local(""));
         assert!(!is_local("n2: {addresses: [127.0.0.5, 192.0.2.1]}"));
         assert!(!is_local("n3: {address: 192.0.2.1}"));
+    }
+
+    #[test]
+    fn links_to_other_machines_are_open_until_somebody_protects_them() {
+        let has_open_links = |more: &str| {
+            let yaml = format!("format: 1\nnetwork: {{plmn: 999-70, slices: [1]}}\n{more}");
+            has_open_links(&Configuration::parse(&yaml).unwrap())
+        };
+        assert!(!has_open_links(""));
+        assert!(has_open_links("n2: {addresses: [192.0.2.1]}"));
+        assert!(has_open_links("n3: {address: 192.0.2.1}"));
+        assert!(!has_open_links(
+            "n2: {addresses: [192.0.2.1]}\nprotected_links: true"
+        ));
     }
 
     #[test]
