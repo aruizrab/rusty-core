@@ -9,6 +9,7 @@ the rules. Add to this page what cost you time and will cost the next one time t
 |---|---|
 | A message or element to the codec | Put it into `samples.rs` and `any.rs` in `crates/pure/codec/tests/common`. The comparison with Wireshark and other libraries and the random tests start from there. For PFCP and GTP-U it is `user_traffic.rs` |
 | An event of a node | Give it words in `crates/native/rusty-core/src/describe.rs`. Its name and that of a `DropReason` go into the event tables, so a new name for an old one changes datasets |
+| An event of a node, a message or a kind of node | Add its name to `crates/portable/scenario/src/events.rs`, or no step of a scenario can wait for it. Generate `docs/scenario.schema.json` again for a new interface. Two branches can merge cleanly and miss this, and then a test fails |
 | A kind of step | Add an example to the tests with `each_step_later` in `crates/portable/playback/tests/changes.rs`: a step that is added to a live run has to do the same as one that was in the file. What follows from several steps has to be worked out again when one is added |
 | A kind of node | Add it to `NodeKind` in `control.proto` and to `crates/portable/control/src/nodes.rs` |
 | A way for a data session to end | It goes through `forget` in the SMF. Add it to `crates/portable/setup/tests/data_sessions.rs`, which looks for sessions and addresses that are left over |

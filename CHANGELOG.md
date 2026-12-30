@@ -25,6 +25,9 @@ says how a new section is made.
   phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
   again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
   moment, so a scenario can give another run than before.
+- A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
+  the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
+- Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
 - **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
@@ -90,6 +93,9 @@ says how a new section is made.
 - The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
   So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
   minutes. A scenario with such faults gives another run.
+- `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
+  for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
+  not `NoAnswer`, or `NoUserPlane` for pings and traffic.
 
 ## [0.3.0] - 2026-12-28
 
