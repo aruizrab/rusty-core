@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use rusty_core_dataset::ReachedLimit;
 use rusty_core_node::{Observer, RunEvent, Time};
-use rusty_core_playback::{Budget, Meter, advance_within};
+use rusty_core_playback::{Budget, Meter, Playback, Until, advance_within};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
+use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer, memory};
 
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
@@ -92,6 +92,64 @@ fn a_limit_strikes_at_the_same_place_in_whatever_slices() {
     assert_eq!(results[0].2, Err(ReachedLimit::Waiting(60)));
     let is_same = results[0] == results[1];
     assert!(is_same, "the slices matter");
+}
+
+/// It ends with the very step in which there is too much, also if an interval that is measured ends at the
+/// same moment.
+#[test]
+fn a_run_is_beyond_a_limit_by_one_step_at_most() {
+    let yaml = TRAFFIC.replace("  export_keys: true\n", "  measure_every: 100ms\n");
+    assert_ne!(yaml, TRAFFIC);
+    let (mut events, mut waiting) = (vec![0], vec![0]);
+    let mut run = Playback::new(&yaml).unwrap();
+    let mut log = Log::default();
+    while !run.has_ended() {
+        run.advance(Until::Steps(1), 1, &mut log);
+        events.push(log.0.len() as u64);
+        waiting.push(run.simulation().sim.waiting());
+    }
+    let all = *events.last().unwrap();
+    for most in (1..all).step_by(701) {
+        let budget = Budget {
+            events: Some(most),
+            ..Budget::default()
+        };
+        let (cut, ..) = within(&yaml, budget, 1000);
+        let expected = events.iter().find(|count| **count > most);
+        assert_eq!(Some(&(cut.0.len() as u64)), expected, "at most {most}");
+    }
+
+    let highest = *waiting.iter().max().unwrap();
+    for (most, expected) in [
+        (highest, Ok(())),
+        (highest - 1, Err(ReachedLimit::Waiting(highest as u64 - 1))),
+    ] {
+        let budget = Budget {
+            waiting: Some(most),
+            ..Budget::default()
+        };
+        assert_eq!(within(&yaml, budget, 1000).2, expected);
+    }
+}
+
+#[test]
+fn memory_is_looked_at_now_and_then() {
+    let (run, _) = start(PING);
+    let own = memory(&run.sim);
+    let budget = Budget {
+        memory: Some(own + 5),
+        ..Budget::default()
+    };
+    let beyond = Some(ReachedLimit::MemoryOctets(own + 5));
+    // What somebody keeps besides the run counts too, and as much as the limit is fine.
+    assert_eq!(Meter::new(budget).after_step(&run.sim, 0, 6), beyond);
+    let mut meter = Meter::new(budget);
+    let mut looks = (0..3000).filter(|step| {
+        let kept = if *step == 0 { 5 } else { 6 };
+        meter.after_step(&run.sim, 0, kept) == beyond
+    });
+    assert_eq!(looks.next(), Some(1000));
+    assert_eq!(looks.next(), Some(2000));
 }
 
 /// It looks at the memory only now and then, but not later than when much more waits.

@@ -199,7 +199,8 @@ fn kept_events_count_as_memory() {
         event_octets,
         ..Limits::default()
     };
-    let ends = [0, 1 << 20].map(|octets| {
+    // Kept events need up to twice their octets.
+    let ends = [0, 30 << 10].map(|octets| {
         let mut control = Control::new(limits(octets));
         create(&mut control, RunLimits::default()).unwrap();
         // It only looks now and then, so this has more than enough to look at.
