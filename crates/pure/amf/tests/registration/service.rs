@@ -8,7 +8,7 @@ use rusty_core_codec::{
         self, GmmCause, KeySet, SecurityContext, ServiceAccept, ServiceReject, ServiceRequest,
         ServiceType, Side,
     },
-    ngap::{self, Cause, CauseNas, UeNgapIds},
+    ngap::{self, Cause, CauseNas, InitialUeMessage, UeNgapIds},
     sbi::nudm,
 };
 use rusty_core_crypto::{
@@ -268,6 +268,36 @@ fn the_new_connection_replaces_the_old_one() {
     network.disconnect();
     network.id = new;
     assert!(network.amf().registration(supi()).is_some());
+    assert_eq!(network.amf().connected_phones(), 1);
+}
+
+/// The second message of a gNB with the same number, as a copy or because it gave it again.
+#[test]
+fn a_copy_of_the_first_message_changes_nothing() {
+    let (mut network, mut phone) = Network::registered();
+    let first = wish(&network, None);
+    network.leave();
+    let first = phone.protect_initial(first).unwrap();
+    let log = network.connect_in(1, first.clone());
+    assert_eq!(open_accept(&mut phone, &log), accept(None));
+    let (id, ran_ue_id) = (network.id, network.ran_id());
+    let again = |nas| InitialUeMessage {
+        ran_ue_id,
+        ..first_message(1, nas)
+    };
+
+    let log = network.n2(again(first));
+    assert_eq!(log.reported, [Event::UnexpectedNas(id)]);
+    assert_eq!(log.n2, []);
+    assert_eq!(network.amf().connected_phones(), 1);
+
+    // The phone really connects again.
+    let request = wish(&network, None);
+    let log = network.n2(again(phone.protect_initial(request).unwrap()));
+    let is_new =
+        |event: &Event| matches!(event, Event::PhoneConnected { phone, .. } if *phone != id);
+    assert!(log.reported.iter().any(is_new), "{:?}", log.reported);
+    assert_eq!(open_accept(&mut phone, &log), accept(None));
     assert_eq!(network.amf().connected_phones(), 1);
 }
 
