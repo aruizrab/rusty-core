@@ -111,7 +111,7 @@ run has all of them for itself, so with `--jobs 8` the memory can be eight times
 - `--max-time` counts from the start of the run. Before that, the network is made, which takes about 2 seconds for
   500,000 phones, or 5 for 4,000 gNBs if phones move between all of them. `--max-phones` and `--max-memory-mib` bound that.
 - A run that reaches a limit ends there, says which limit it was, and fails. Its recording is complete up to there, and
-  [says so too](datasets.md#runs-with-limits).
+  [says so too](datasets.md#runs-with-limits). If `restore` or `fork` reaches one before the run is where it was saved, it records nothing.
 
 ### Many at once
 

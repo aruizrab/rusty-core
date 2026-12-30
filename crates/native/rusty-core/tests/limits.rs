@@ -229,10 +229,8 @@ fn an_option_is_never_a_directory() {
     }
 }
 
-/// Measurements are only written at the end.
-#[test]
-fn measurements_that_wait_count_as_memory() {
-    let place = directory("measurements");
+/// A file with a long run that is measured often. Measurements are only written at the end.
+fn measured(place: &impl Fn(&str) -> String) -> String {
     let file = place("measured.yaml");
     let yaml = fs::read_to_string(PING).unwrap();
     let yaml = yaml.replace("  export_keys: true\n", "  measure_every: 1ms\n");
@@ -240,6 +238,13 @@ fn measurements_that_wait_count_as_memory() {
         .replace("  decrypted_n1: true\n", "")
         .replace("at: 5s", "at: 100h");
     fs::write(&file, yaml).unwrap();
+    file
+}
+
+#[test]
+fn measurements_that_wait_count_as_memory() {
+    let place = directory("measurements");
+    let file = measured(&place);
     let dataset = place("dataset");
     let output = run(&["sim", &file, &dataset, "--max-memory-mib", "2"]);
     assert_eq!(output.status.code(), Some(1));
@@ -340,6 +345,70 @@ fn play_and_restore_know_the_other_limits_too() {
     let printed = text(&output.stderr);
     let problem = "the scenario has 50 phones, and the limit is 49";
     assert!(printed.contains(problem), "{printed}");
+}
+
+/// The events of the last step count too, although the run is over after them.
+#[test]
+fn a_limit_that_is_passed_in_the_last_step_counts_everywhere() {
+    let place = directory("last-step");
+    let file = place("ping.yaml");
+    let yaml = fs::read_to_string(PING).unwrap();
+    let yaml = yaml.replace("\ncapture:", "\ncapture:\n  tables: [jsonl]");
+    fs::write(&file, yaml).unwrap();
+    let whole = place("whole");
+    assert!(run(&["sim", &file, &whole]).status.success());
+    let events = fs::read_to_string(Path::new(&whole).join("events.jsonl")).unwrap();
+    let events = events.lines().count();
+
+    for (most, code) in [(events, 0), (events - 1, 1)] {
+        let [simulated, played] = ["sim", "play"].map(|command| {
+            let dataset = place(&format!("{command}-{most}"));
+            let limit = format!("--max-events={most}");
+            let output = enter("end\n", &[command, &file, &dataset, &limit]);
+            assert_eq!(output.status.code(), Some(code), "{}", text(&output.stderr));
+            files(&dataset)
+        });
+        assert_eq!(simulated, played);
+        let reached = read(&place(&format!("play-{most}")), "manifest.json");
+        let expected = if code == 0 {
+            Value::Null
+        } else {
+            json!({ "events": most })
+        };
+        assert_eq!(reached["reached_limit"], expected);
+    }
+}
+
+/// A small file can say that a run was saved far on its way.
+#[test]
+fn a_recording_is_limited_before_the_run_is_where_it_was_saved() {
+    let place = directory("restored");
+    let too_large = ["--max-recording-mib", "1", "1 MiB for a recording"];
+    let too_many = ["--max-memory-mib", "1", "1 MiB of memory"];
+    for (file, time, [option, most, limit]) in [
+        (many_pings(&place), "4.9", too_large),
+        (measured(&place), "60", too_many),
+    ] {
+        let saved = place(&format!("saved-{time}.json"));
+        let output = enter(
+            &format!("to {time}\nsave {saved}\nquit\n"),
+            &["play", &file],
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        for command in ["restore", "fork"] {
+            let dataset = place("dataset");
+            let output = enter("quit\n", &[command, &saved, &dataset, option, most]);
+            let printed = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{command}: {printed}");
+            let problem = format!("{saved}: the run has reached the limit of {limit}");
+            assert!(printed.contains(&problem), "{command}: {printed}");
+            // Nobody has seen anything of it yet.
+            assert!(!Path::new(&dataset).exists());
+        }
+        let dataset = place(&format!("whole-{time}"));
+        let output = enter("quit\n", &["restore", &saved, &dataset, option, "1000"]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
 }
 
 #[test]
