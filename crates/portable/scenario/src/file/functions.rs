@@ -233,13 +233,13 @@ impl FunctionFile {
 }
 
 /// Whether a message can have to wait.
-fn can_wait(limits: &FunctionLimits) -> bool {
+pub(super) fn can_wait(limits: &FunctionLimits) -> bool {
     let takes_time = limits.time.is_some_and(|time| !time.is_zero())
         || limits.times.iter().any(|(_, time)| !time.is_zero());
     takes_time && limits.at_once.is_some()
 }
 
-const fn has_speed(limits: &UserPlaneLimits) -> bool {
+pub(super) const fn has_speed(limits: &UserPlaneLimits) -> bool {
     limits.packets.is_some() || limits.rate.is_some()
 }
 

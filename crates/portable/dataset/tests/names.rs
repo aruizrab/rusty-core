@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_dataset::Rows;
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario};
+use rusty_core_scenario::{EXCHANGES, Kind, REPORTS, Scenario, limit_rows};
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
 
 struct Compare {
@@ -44,6 +44,24 @@ impl Observer<AnyNode> for Compare {
                 self.seen.extend(name);
             }
             EventKind::Reported(Event::Step(_) | Event::Measured(_)) => {}
+            EventKind::Reported(report) if row.kind == "limit" => {
+                let name = report.name().unwrap();
+                assert_eq!(row.content.name.as_deref(), Some(name), "{report:?}");
+                let content = serde_json::to_value(&row.content.data).unwrap();
+                let node = self.kinds[&event.node];
+                let peer = match report {
+                    Event::Limit(limit) => limit.peer().map(|peer| self.kinds[&peer]),
+                    _ => None,
+                };
+                let is_known = limit_rows().any(|rows| {
+                    // The recording writes `UserPlane`, and a scenario `user_plane`.
+                    content["limit"] == format!("{:?}", rows.limit)
+                        && (rows.node, rows.peer) == (node, peer)
+                        && rows.names.contains(&name)
+                });
+                assert!(is_known, "{name} {content} of {node:?} and {peer:?}");
+                self.seen.insert(name);
+            }
             EventKind::Reported(report) => {
                 let name = report.name();
                 assert_eq!(row.content.name.as_deref(), name, "{report:?}");

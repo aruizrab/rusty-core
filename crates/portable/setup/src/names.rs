@@ -115,7 +115,8 @@ impl Event {
             Event::Gnb(event) => of_variant(event),
             Event::Phone(event) => of_variant(event),
             Event::Misdirected { .. } => of_variant(self),
-            Event::Step(_) | Event::Changed(_) | Event::Measured(_) | Event::Limit(_) => None,
+            Event::Limit(event) => of_variant(event),
+            Event::Step(_) | Event::Changed(_) | Event::Measured(_) => None,
         }
     }
 }
@@ -300,11 +301,10 @@ mod tests {
         assert_eq!(REPORTS.len(), others.len() + kinds.len());
         for (kind, source) in others.into_iter().chain(kinds) {
             let reports = REPORTS.iter().find(|reports| reports.node == kind);
-            assert_eq!(
-                reports.unwrap().names,
-                variants(source, "Event"),
-                "{kind:?}"
-            );
+            let mut events = variants(source, "Event");
+            // Of a gNB, these are rows of the kind `limit`.
+            events.retain(|name| kind != Kind::Gnb || !matches!(&**name, "Free" | "Full"));
+            assert_eq!(reports.unwrap().names, events, "{kind:?}");
         }
     }
 

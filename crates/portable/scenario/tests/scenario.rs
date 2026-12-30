@@ -523,7 +523,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 18] = [
+const WORDS: [(&str, &str, &str, &str); 19] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -618,6 +618,13 @@ const WORDS: [(&str, &str, &str, &str); 18] = [
         "timeline:",
         "timeline:\n  a: {when: {kind: WORD, node: phone-1}, who: amf, do: restart}",
         "received",
+    ),
+    (
+        "/$defs/Event/properties/limit",
+        "timeline:",
+        "timeline:\n  a: {when: {kind: limit, limit: WORD}, who: amf, do: restart}\n  b: {at: 1s, \
+         who: gnb-1, do: change_limits, phones: 5}",
+        "n2",
     ),
     (
         "/$defs/Event/properties/interface",
