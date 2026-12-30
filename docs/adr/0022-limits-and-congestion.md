@@ -172,6 +172,10 @@ A `delay` of a cell or link can be random, with the words that [traffic](../scen
   sending again what was lost on the air.
 - **It needs no state**, because the seed, the way and the time say everything. The last arrival of each way is kept
   only until it has passed.
+- **It costs little more than a delay that is always the same.** 100,000 phones register and open a data session, all
+  recorded with `batch`, in 25 to 26 s without delays, 32 to 34 s with 5 ms on every interface, and 34 s with delays that
+  vary around that. For 200 phones, Valgrind counts 3.19, 3.25 and 3.32 million instructions for each. This was on a
+  shared cloud machine with 4 processors, on 30 December 2026.
 - **A bare range is refused**: `{from: 4ms, to: 9ms}` means elsewhere in a scenario that something is drawn once and
   kept. A delay that each link draws once could get this form later.
 
