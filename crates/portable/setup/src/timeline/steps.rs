@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 use rusty_core_node::{NodeId, Time};
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::{
-    self as scenario, Action, GroupTraffic, MisbehaviorKind, Name, PhoneRate, PolicyChange, Repeat,
-    Span, Spread, Step, What, Withdrawal, chance,
+    self as scenario, Action, GroupTraffic, LimitChange, MisbehaviorKind, Name, PhoneRate,
+    PolicyChange, Repeat, Span, Spread, Step, What, Withdrawal, chance,
 };
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{self as ue, Command};
@@ -71,6 +71,8 @@ pub(super) enum Does {
     Set(Setting),
     /// It strikes messages. That is done elsewhere, see [`crate::Faults`].
     Strike,
+    /// It changes limits, which is done elsewhere too, see [`crate::limits`].
+    ChangeLimits,
 }
 
 /// What a phone is told, or the network about it.
@@ -115,6 +117,12 @@ impl Planned {
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
             What::Messages(_) => (Choice::default(), Does::Strike),
+            What::ChangeLimits(LimitChange::Links { .. }) => {
+                (Choice::default(), Does::ChangeLimits)
+            }
+            What::ChangeLimits(LimitChange::Cell { gnb, .. }) => {
+                (Choice::only(directory.node(gnb)?), Does::ChangeLimits)
+            }
             What::WithdrawSlice(Withdrawal {
                 slice,
                 tracking_areas: areas,
@@ -285,6 +293,11 @@ impl Does {
     /// Whether only one function can do it.
     pub(super) const fn is_of_function(&self) -> bool {
         matches!(self, Self::Set(_))
+    }
+
+    /// Whether it is about links or cells, and not about what nodes do.
+    pub(super) const fn is_between_nodes(&self) -> bool {
+        matches!(self, Self::Strike | Self::ChangeLimits)
     }
 }
 

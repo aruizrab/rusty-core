@@ -122,8 +122,12 @@ fn limit_event(event: &LimitEvent, names: &BTreeMap<NodeId, String>) -> Option<S
             rest: _,
         } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
-            let plural = if *packets == 1 { "" } else { "s" };
-            format!("has no room for {packets} packet{plural} {direction} {peer}, which are lost")
+            let (plural, are) = if *packets == 1 {
+                ("", "is")
+            } else {
+                ("s", "are")
+            };
+            format!("has no room for {packets} packet{plural} {direction} {peer}, which {are} lost")
         }
         LimitEvent::Returned { limit, peer, .. } => {
             let (direction, peer) = (direction(*limit), name(names, *peer));
@@ -326,6 +330,11 @@ fn gnb_command_name(command: &gnb::Command) -> String {
         gnb::Command::AddNeighbor { neighbor, .. } => {
             return format!("command to let phones go to gNB {} too", neighbor.id);
         }
+        gnb::Command::TakePhones(Some(most)) => {
+            let plural = if *most == 1 { "" } else { "s" };
+            return format!("command to take at most {most} phone{plural}");
+        }
+        gnb::Command::TakePhones(None) => "command to take any number of phones",
         gnb::Command::AddSecond { .. } => "command to use a second gNB",
         gnb::Command::MoveSessions { .. } => "command to move sessions between two gNBs",
         gnb::Command::ReleaseSecond { .. } => "command to stop using a second gNB",
@@ -490,6 +499,7 @@ fn uplink_name(uplink: &gnb::Uplink) -> String {
 
 fn downlink_name(downlink: &gnb::Downlink) -> String {
     match downlink {
+        gnb::Downlink::Heard(_) => "answer to the radio connection request",
         gnb::Downlink::Reject { .. } => "radio connection reject",
         gnb::Downlink::Nas(_) => "NAS message",
         gnb::Downlink::Data { packet, .. } => return packet_name(packet),

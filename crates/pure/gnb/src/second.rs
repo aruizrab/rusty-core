@@ -270,6 +270,7 @@ impl Gnb {
     pub(crate) fn obey(&mut self, command: Command, ctx: &mut Ctx<'_>) {
         match command {
             Command::AddNeighbor { gnb, neighbor } => self.add_neighbor(gnb, neighbor, ctx),
+            Command::TakePhones(most) => self.set_most_phones(most),
             Command::AddSecond {
                 phone,
                 gnb,

@@ -391,6 +391,13 @@ impl Gnb {
     }
 
     fn handle_uplink(&mut self, phone: NodeId, uplink: Uplink, ctx: &mut Ctx<'_>) {
+        if let Uplink::Connect {
+            attempt: Some(attempt),
+            ..
+        } = uplink
+        {
+            ctx.send(phone, Message::Downlink(Downlink::Heard(attempt)));
+        }
         match uplink {
             Uplink::Connect { .. } if !self.is_ready() => reject(phone, ctx),
             Uplink::Connect { nas, .. } if self.connections.is_copy(phone, &nas) => {
@@ -401,6 +408,7 @@ impl Gnb {
                 s_tmsi,
                 nas,
                 can_use_two,
+                attempt: _,
             } => {
                 self.lose(phone, ReleaseReason::Reconnected, ctx);
                 self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);

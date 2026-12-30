@@ -112,6 +112,11 @@
           "const": "change_policy",
           "description": "The PCF lets the data sessions of a slice do more or less, or treats them in another way.\nNeeds at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more\nor less, with `phone_rate`.",
           "type": "string"
+        },
+        {
+          "const": "change_limits",
+          "description": "A cell or link carries more or less. Needs at least one of `downlink`, `uplink`, `delay`, `queue` and `phones` for\na cell, and of `rate`, `delay` and `queue` for links.",
+          "type": "string"
         }
       ]
     },
@@ -217,6 +222,84 @@
         "interfaces"
       ],
       "type": "object"
+    },
+    "CellLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "delay": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long everything takes from when it is sent until it arrives."
+        },
+        "downlink": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "What it carries to phones with the best signal. A weaker signal takes more of it."
+        },
+        "phones": {
+          "$ref": "#/$defs/PhonesOrNone",
+          "description": "The most phones that can be connected. Others have to try again later."
+        },
+        "queue": {
+          "$ref": "#/$defs/SizeOrNone",
+          "description": "How much can wait for a phone, and how much from it. What finds no room is lost. At least 2kB."
+        },
+        "uplink": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "What it carries from such phones."
+        }
+      },
+      "type": "object"
+    },
+    "ChangedPhones": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Phones"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedRate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rate"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedSize": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "ChangedTime": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/ShareText"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
     },
     "Choice": {
       "additionalProperties": false,
@@ -554,6 +637,10 @@
           "$ref": "#/$defs/Time",
           "description": "After how long without a message or packet it ends the connection of a phone, such as\n\"10s\". At least one second. The phone stays registered, and connects again when it has\nsomething to send or the core calls it. If absent, never."
         },
+        "limits": {
+          "$ref": "#/$defs/GnbLimits",
+          "description": "What its cell and links can carry, where that is not as in the section `limits`."
+        },
         "position": {
           "$ref": "#/$defs/Position",
           "description": "Where its antenna is. Needed with the section `radio`, and only possible then."
@@ -576,6 +663,39 @@
         "id",
         "tracking_area"
       ],
+      "type": "object"
+    },
+    "GnbLimits": {
+      "additionalProperties": false,
+      "description": "What the cell and the links of this gNB can carry. What is absent is as in the section `limits`.",
+      "properties": {
+        "cell": {
+          "$ref": "#/$defs/CellLimits",
+          "description": "What its cell can carry."
+        },
+        "links": {
+          "$ref": "#/$defs/GnbLinks",
+          "description": "What its links can carry."
+        }
+      },
+      "type": "object"
+    },
+    "GnbLinks": {
+      "additionalProperties": false,
+      "properties": {
+        "n2": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the AMF."
+        },
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Its link to the UPF."
+        },
+        "xn": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "What it sends to other gNBs."
+        }
+      },
       "type": "object"
     },
     "GroupFile": {
@@ -735,6 +855,26 @@
         }
       ]
     },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "What cells and links can carry. Everything that is absent has no limit, and takes no time.",
+      "properties": {
+        "cell": {
+          "$ref": "#/$defs/CellLimits",
+          "description": "What each cell can carry."
+        },
+        "full_after": {
+          "$ref": "#/$defs/Time",
+          "default": "100ms",
+          "description": "A limit counts as full when it drops something, or when something waits there for longer than this."
+        },
+        "links": {
+          "$ref": "#/$defs/Links",
+          "description": "What the links can carry that the messages between nodes use."
+        }
+      },
+      "type": "object"
+    },
     "Link": {
       "additionalProperties": false,
       "description": "Messages on one interface.",
@@ -755,6 +895,55 @@
       "required": [
         "interface"
       ],
+      "type": "object"
+    },
+    "LinkLimits": {
+      "additionalProperties": false,
+      "description": "What each direction of a link can carry.",
+      "properties": {
+        "delay": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long everything takes from when it is sent until it arrives."
+        },
+        "queue": {
+          "$ref": "#/$defs/SizeOrNone",
+          "description": "How much can wait. What finds no room is lost, and on `n2` and `xn`, signaling is sent again later. At\nleast 2kB."
+        },
+        "rate": {
+          "$ref": "#/$defs/RateOrNone",
+          "description": "What it carries, with the headers of tunnels."
+        }
+      },
+      "type": "object"
+    },
+    "Links": {
+      "additionalProperties": false,
+      "properties": {
+        "n2": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Each link between a gNB and the AMF."
+        },
+        "n3": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Each link between a gNB and the UPF."
+        },
+        "n4": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "The link between the SMF and the UPF."
+        },
+        "n6": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "The link between the UPF and the data network."
+        },
+        "sbi": {
+          "$ref": "#/$defs/SbiLimits",
+          "description": "Calls between the core functions. They have no size here, so they only take time."
+        },
+        "xn": {
+          "$ref": "#/$defs/LinkLimits",
+          "description": "Each link between two gNBs."
+        }
+      },
       "type": "object"
     },
     "Mix": {
@@ -934,6 +1123,13 @@
       ],
       "type": "object"
     },
+    "NoLimit": {
+      "description": "The word for no limit.",
+      "enum": [
+        "none"
+      ],
+      "type": "string"
+    },
     "Nssf": {
       "additionalProperties": false,
       "description": "The function that tells the core which slices a phone gets.",
@@ -1002,6 +1198,22 @@
         }
       },
       "type": "object"
+    },
+    "Phones": {
+      "description": "A number of phones, at least 1.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "PhonesOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Phones"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
     },
     "Position": {
       "additionalProperties": false,
@@ -1159,6 +1371,26 @@
       "pattern": "^[1-9][0-9]{0,4}(kbps|Mbps|Gbps|Tbps)$",
       "type": "string"
     },
+    "RateOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rate"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
+    "SbiLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "delay": {
+          "$ref": "#/$defs/TimeOrNone",
+          "description": "How long each message takes."
+        }
+      },
+      "type": "object"
+    },
     "Security": {
       "additionalProperties": false,
       "description": "How signaling and the packets of phones are protected. The integrity protection of signaling is\nalways 128-NIA2.",
@@ -1235,6 +1467,26 @@
         }
       ]
     },
+    "ShareText": {
+      "description": "A share of what holds without any step.",
+      "pattern": "^([1-9][0-9]{0,2}|1000)%$",
+      "type": "string"
+    },
+    "Size": {
+      "description": "An amount of data: a whole number above zero and one of the units B, kB, MB and GB, each a thousand times the one\nbefore.",
+      "pattern": "^[1-9][0-9]*(B|kB|MB|GB)$",
+      "type": "string"
+    },
+    "SizeOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Size"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
+    },
     "SliceText": {
       "description": "A slice: its type (SST) in decimal, optionally followed by a hyphen and a\ndifferentiator (SD) of six hexadecimal digits. Examples: \"1\", \"1-0000FF\".",
       "pattern": "^[0-9]{1,3}(-[0-9A-Fa-f]{6})?$",
@@ -1301,6 +1553,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "delay": {
+          "$ref": "#/$defs/ChangedTime",
+          "description": "How long everything takes on the link or in the cell after `change_limits`. As before if absent."
+        },
         "dnn": {
           "$ref": "#/$defs/DnnText",
           "description": "Name of the data network that `open_session` asks for, such as \"internet\". The\ncore chooses if it is absent."
@@ -1310,8 +1566,8 @@
           "description": "What happens."
         },
         "downlink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that a data session may receive after `change_policy`. As before if absent."
+          "$ref": "#/$defs/ChangedRate",
+          "description": "The most that a data session may receive after `change_policy`, or that a cell carries to phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
         },
         "each_after": {
           "$ref": "#/$defs/Name",
@@ -1354,6 +1610,18 @@
         "phone_rate": {
           "$ref": "#/$defs/PhoneRate",
           "description": "The most that all data sessions of a phone may use together after `change_policy`, for\nall phones. In a step without `slice`."
+        },
+        "phones": {
+          "$ref": "#/$defs/ChangedPhones",
+          "description": "The most phones that can be connected to the gNB after `change_limits`. As before if absent. Nobody has to\nleave."
+        },
+        "queue": {
+          "$ref": "#/$defs/ChangedSize",
+          "description": "How much can wait after `change_limits`, for a link or for each phone of a cell. As before if absent."
+        },
+        "rate": {
+          "$ref": "#/$defs/ChangedRate",
+          "description": "What each link carries in each direction after `change_limits`: a rate, a share of the usual one, such as\n\"50%\", or `none`. As before if absent."
         },
         "server": {
           "$ref": "#/$defs/Name",
@@ -1407,8 +1675,8 @@
           "uniqueItems": true
         },
         "uplink": {
-          "$ref": "#/$defs/Rate",
-          "description": "The most that a data session may send after `change_policy`. As before if absent."
+          "$ref": "#/$defs/ChangedRate",
+          "description": "The most that a data session may send after `change_policy`, or that a cell carries from phones after\n`change_limits`. As before if absent. Only `change_limits` takes a share or `none`."
         },
         "wait": {
           "$ref": "#/$defs/TimeOrRange",
@@ -1420,7 +1688,7 @@
         },
         "who": {
           "$ref": "#/$defs/Who",
-          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. Only\nwith `each_after`, it can be absent: then it is for all who did that step."
+          "description": "Who does it, or to whom it happens: phones, groups of phones, gNBs or core functions by\ntheir names, some of them, or for `drop`, `delay`, `change` and `duplicate` a link. For\n`change_limits` a link, or a gNB for its cell. Only with `each_after`, it can be absent:\nthen it is for all who did that step."
         },
         "with": {
           "$ref": "#/$defs/Name",
@@ -1493,6 +1761,16 @@
       "description": "Virtual time: a whole number and one of the units ns, us, ms, s, min and h.",
       "pattern": "^[0-9]+(ns|us|ms|s|min|h)$",
       "type": "string"
+    },
+    "TimeOrNone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Time"
+        },
+        {
+          "$ref": "#/$defs/NoLimit"
+        }
+      ]
     },
     "TimeOrRange": {
       "anyOf": [
@@ -1700,6 +1978,10 @@
         }
       },
       "type": "object"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits",
+      "description": "What the network can carry, so that it can get full. If absent, everything arrives at once and nothing gets\nlost."
     },
     "network": {
       "$ref": "#/$defs/NetworkFile",

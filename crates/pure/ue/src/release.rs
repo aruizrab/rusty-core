@@ -97,6 +97,8 @@ impl Phone {
     pub(crate) fn replace_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if self.remainder.is_some_and(|it| it.gnb == self.gnb) {
             self.forget_remainder(ctx);
+            // The end of the old one may still be on its way.
+            self.attempt.drops(self.gnb);
         } else {
             self.end_remainder(ctx);
         }
@@ -104,6 +106,7 @@ impl Phone {
 
     fn end_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(gnb) = self.forget_remainder(ctx) {
+            self.attempt.drops(gnb);
             ctx.send(gnb, Message::Uplink(Uplink::Release));
         }
     }

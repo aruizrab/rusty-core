@@ -12,7 +12,8 @@ use rusty_core_sim::{Carried, Report, Reports, pairs};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Limit, LimitEvent, LinkKind, LinkLimits, NetworkLimits,
+    Limit, LimitEvent, LinkKind, LinkLimits, NetworkLimits, UNLIMITED,
+    changes::{self, Changes},
     fullness::{self, Fullness, Where},
     load::{Load, cut, sent_over},
 };
@@ -84,18 +85,23 @@ impl Links {
         }
     }
 
-    /// The link on which a message is sent, and its limits. `None` if no link has some.
-    pub(super) fn of(&self, carried: &Carried<Message>) -> Option<(Place, LinkLimits)> {
-        if self.of_kind.is_empty() && self.of_gnbs.is_empty() {
+    /// The link on which a message is sent, and its limits now. `None` if no link ever has some.
+    pub(super) fn of(
+        &self,
+        carried: &Carried<Message>,
+        changes: &Changes,
+    ) -> Option<(Place, LinkLimits)> {
+        if self.of_kind.is_empty() && self.of_gnbs.is_empty() && changes.is_empty() {
             return None;
         }
         let kind = kind(&carried.message)?;
         let Carried { from, to, .. } = *carried;
         let place = Place { kind, from, to };
-        Some((place, self.limits_of(place)))
+        Some((place, changes.link(place, self.usual(place))))
     }
 
-    fn limits_of(&self, Place { kind, from, to }: Place) -> LinkLimits {
+    /// What a link carries without any step.
+    fn usual(&self, Place { kind, from, to }: Place) -> LinkLimits {
         let own = match kind {
             LinkKind::N2 | LinkKind::N3 => {
                 self.of_gnbs.get(&from).or_else(|| self.of_gnbs.get(&to))
@@ -105,6 +111,32 @@ impl Links {
         };
         let limits = own.unwrap_or(&self.of_kind).get(&kind);
         limits.copied().unwrap_or_default()
+    }
+
+    /// The rate at which a link sends. If there is no limit any more, that is `None` once nothing is left of what waited.
+    pub(super) fn rate_of(&mut self, place: Place, limits: LinkLimits) -> Option<NonZeroU64> {
+        limits.rate.or_else(|| {
+            let wire = self.used.get(&place)?;
+            if wire.fullness.count() == 0 && wire.unsent.is_empty() {
+                self.used.remove(&place);
+                return None;
+            }
+            Some(UNLIMITED)
+        })
+    }
+
+    /// A step changed the limits of some links. What waits goes on with the new ones.
+    pub(super) fn change(&mut self, now: Time, links: changes::Links, changes: &Changes) {
+        let places = self.used.keys().copied();
+        let places: Vec<_> = places.filter(|&place| links.have(place)).collect();
+        for place in places {
+            let limits = changes.link(place, self.usual(place));
+            if let Some(wire) = self.used.get_mut(&place) {
+                wire.limits = limits;
+                wire.link.set_rate(now, limits.rate.unwrap_or(UNLIMITED));
+            }
+            self.wake_later(place);
+        }
     }
 
     /// How many messages wait.

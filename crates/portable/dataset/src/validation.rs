@@ -6,12 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
+use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
 use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer};
 use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
 use serde::Serialize;
 
-use crate::manifest::Moment;
+use crate::manifest::{Moment, ReachedLimit};
 use crate::node_name;
 
 /// Version of the report.
@@ -32,6 +33,8 @@ pub(crate) struct Captured {
 pub(crate) struct Lost {
     /// Where the run ended, if that was before its scenario did.
     pub stopped: Option<Moment>,
+    /// The limit at which it ended, if it was at one.
+    pub reached_limit: Option<ReachedLimit>,
     /// How many events were not recorded, because the run did not wait.
     pub missing: u64,
 }
@@ -75,7 +78,7 @@ impl Undone {
 /// What could be why a phone could not do something, as it was when the phone said so.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Excuses {
-    /// A fault had struck.
+    /// A fault had struck, or the network had limits.
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
@@ -88,6 +91,10 @@ struct Excuses {
 pub(crate) struct Seen {
     /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
+    /// Whether the network has limits, or had some because of a step.
+    limited: bool,
+    /// The names of the steps that set a limit.
+    limiting: BTreeSet<String>,
     /// The names of the steps that began, and had nobody to do them.
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
@@ -103,6 +110,24 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    /// Before a run of this scenario.
+    pub(crate) fn new(scenario: &Scenario) -> Self {
+        let mut seen = Self {
+            limited: scenario.starts_with_limits(),
+            ..Self::default()
+        };
+        seen.learn(&scenario.named_steps());
+        seen
+    }
+
+    /// Learns steps before anything happens because of them.
+    pub(crate) fn learn(&mut self, steps: &[NamedStep]) {
+        let sets_limit =
+            |step: &&NamedStep| step.limits.as_ref().is_some_and(LimitChange::sets_limit);
+        let limiting = steps.iter().filter(sets_limit);
+        self.limiting.extend(limiting.map(|step| step.name.clone()));
+    }
+
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
         match &event.kind {
             EventKind::Sent { to, message } => match message.with_keys() {
@@ -130,12 +155,11 @@ impl Seen {
                 }
             }
             EventKind::Reported(Event::Step(said)) => match said {
-                StepEvent::Began {
-                    step,
-                    members: Some(0),
-                    ..
-                } => {
-                    self.nobody.insert(step.step.clone());
+                StepEvent::Began { step, members, .. } => {
+                    self.limited |= self.limiting.contains(&step.step);
+                    if *members == Some(0) {
+                        self.nobody.insert(step.step.clone());
+                    }
                 }
                 // A later part of the step has somebody after all.
                 StepEvent::NextStage { step, members, .. } if *members > 0 => {
@@ -151,7 +175,7 @@ impl Seen {
     fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
-                struck: !self.struck.is_empty(),
+                struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
                 gone: self.gone.len(),
             };
@@ -212,7 +236,10 @@ impl Seen {
         if let Some(moment) = lost.stopped {
             problems.add(|| {
                 let at = moment.time;
-                format!("the run was stopped at {at} s, before its scenario ended")
+                let why = lost
+                    .reached_limit
+                    .map_or_else(String::new, |limit| format!(" at the limit of {limit}"));
+                format!("the run was stopped{why} at {at} s, before its scenario ended")
             });
         }
         for capture in captured {
@@ -430,8 +457,8 @@ mod tests {
     #[test]
     fn a_gap_makes_a_dataset_invalid() {
         let lost = Lost {
-            stopped: None,
             missing: 3,
+            ..Lost::default()
         };
 
         let report = Seen::default().judge(&[], lost, None);
