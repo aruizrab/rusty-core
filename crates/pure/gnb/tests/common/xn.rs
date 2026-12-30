@@ -14,6 +14,7 @@ use super::{
     downlink_nas, good, handover_request, neighbor, session, set_up, setup_response, wanted,
 };
 use rusty_core_codec::{
+    gtpu::{self, Packet, PduSessionContainer},
     ngap::{
         self, InitialContextSetupRequest, KGnb, PathSwitchRequest, PathSwitchRequestAcknowledge,
         PathSwitchTransfer, PathSwitchedTransfer, PlmnSupport, RanUeNgapId, SecurityContext,
@@ -22,6 +23,7 @@ use rusty_core_codec::{
     },
     rrc,
     session::{Ambr, BitRate},
+    traffic::{IpPacket, TunnelDatagram},
     xnap::{
         self, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, CauseRadioNetwork,
         Forwarding, HandoverRequestAcknowledge, SNodeAdditionRequest, Sender, SessionToAdd,
@@ -174,6 +176,15 @@ pub(crate) fn with_key(bench: Bench) -> Bench {
 /// The gNB gives the phone this number.
 pub(crate) fn with_key_at(mut bench: Bench, ran_ue_id: RanUeNgapId) -> Bench {
     bench.phone(PHONE, connect());
+    with_context_at(bench, ran_ue_id)
+}
+
+/// The same for a phone that has connected.
+pub(crate) fn with_context(bench: Bench) -> Bench {
+    with_context_at(bench, HERE)
+}
+
+fn with_context_at(mut bench: Bench, ran_ue_id: RanUeNgapId) -> Bench {
     bench.amf(downlink_nas(7, ran_ue_id.0));
     bench.amf(InitialContextSetupRequest {
         amf_ue_id: amf_id(7),
@@ -434,11 +445,63 @@ pub(crate) fn guest_request(sessions: Vec<SessionToAdd>) -> SNodeAdditionRequest
     }
 }
 
+pub(crate) fn packet() -> IpPacket {
+    IpPacket {
+        octets: b"packet".to_vec(),
+        stands_for: None,
+    }
+}
+
+/// A packet of a phone in this session.
+pub(crate) fn from_phone(number: u8) -> Uplink {
+    Uplink::Data {
+        session: session(number),
+        flow: Qfi::new(1).unwrap(),
+        packet: packet(),
+    }
+}
+
+/// A packet of the UPF in this tunnel.
+pub(crate) fn from_upf(tunnel: u32) -> Message {
+    let container = gtpu::Downlink::new(Qfi::new(1).unwrap());
+    let packet = Packet {
+        teid: Teid(tunnel),
+        sequence: None,
+        container: Some(PduSessionContainer::Downlink(container)),
+        message: gtpu::Message::Data(b"packet"),
+    };
+    Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
+}
+
+/// The UPF does not know the tunnel of [`wanted`] any more.
+pub(crate) fn unknown_tunnel() -> Message {
+    let packet = Packet {
+        teid: Teid(0),
+        sequence: Some(0),
+        container: None,
+        message: gtpu::Message::ErrorIndication {
+            teid: wanted().uplink.teid,
+            address: [192, 0, 2, 100].into(),
+        },
+    };
+    Message::N3(TunnelDatagram::new(packet.encode().unwrap()))
+}
+
+/// The same packet for the phone.
+pub(crate) fn for_the_phone(number: u8) -> Did {
+    let downlink = Downlink::Data {
+        session: session(number),
+        flow: Qfi::new(1).unwrap(),
+        packet: packet(),
+    };
+    Did::ToPhone(PHONE, downlink)
+}
+
 /// The AMF wants this gNB to take over a phone.
 pub(crate) fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::HandoverRequest {
     let over_xn = handover_request();
     let container = ngap::SourceContainer {
-        rrc: ngap::NasPdu(rrc::HANDOVER_PREPARATION.to_vec()),
+        rrc: ngap::NasPdu(rrc::handover_preparation(true).to_vec()),
         sessions: vec![],
         target: over_xn.target,
         history: over_xn.history.unwrap().0,

@@ -330,6 +330,7 @@ pub const EXCHANGES: &[Exchange] = &[
         Kind::Gnb,
         Kind::Gnb,
         &[
+            "ActivityNotification",
             "Data",
             "EchoRequest",
             "EchoResponse",

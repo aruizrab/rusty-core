@@ -562,6 +562,8 @@ impl<'a> Movements<'a> {
             cells: Arc::clone(cells),
             measure_every: radio.measure_every,
             handover: radio.handover,
+            // No scenario can say so yet (issue #743).
+            can_use_two: false,
         })
     }
 }
