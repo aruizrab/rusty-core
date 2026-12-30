@@ -381,6 +381,7 @@ fn flow(name: &str, port: u16, five_qi: u8) -> FlowRule {
         }],
         qos: rule(1, 1, five_qi).default_qos,
         rates: None,
+        notifies: false,
     }
 }
 

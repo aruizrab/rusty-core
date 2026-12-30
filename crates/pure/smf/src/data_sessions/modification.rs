@@ -503,6 +503,25 @@ impl Smf {
         if !notice.released.is_empty() {
             self.leave_out(id, &notice.released, ctx);
         }
+        let Some(session) = self.data_sessions.contexts.get(&id) else {
+            return;
+        };
+        let Some(policy) = &session.policy else {
+            return;
+        };
+        // The PCF does not hear of it (#1083), which is up to the SMF (TS 23.501 §5.7.2.4.1a).
+        for (flow, is_kept) in notice.kept {
+            let known = policy.wanted.flows.get(flow);
+            if let Some(rule) = known.filter(|rule| rule.notifies) {
+                ctx.emit(|| Event::GuaranteeChanged {
+                    supi: session.supi,
+                    session: session.session,
+                    name: rule.id.clone(),
+                    flow,
+                    is_kept,
+                });
+            }
+        }
     }
 
     /// Whether the change goes on without these flows.
@@ -512,7 +531,7 @@ impl Smf {
     }
 
     /// The gNB does not serve some flows. So their packets go in the ordinary one, which the UPF and the
-    /// phone have to know (TS 23.502 §4.3.2.2.1, step 14). The PCF does not hear of it.
+    /// phone have to know (TS 23.502 §4.3.2.2.1, step 14). The PCF does not hear of it (#1083).
     fn leave_out(&mut self, id: SmContextRef, flows: &[(Qfi, Cause)], ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get_mut(&id);
         let policy = session.and_then(|session| session.policy.as_deref_mut());

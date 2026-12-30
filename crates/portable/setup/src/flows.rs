@@ -129,6 +129,7 @@ impl PhoneKind {
                     priority: flow.serving_priority,
                 },
                 rates: flow.rates,
+                notifies: flow.rates.is_some(),
             });
             rule.packets.push(packets_of(number));
         }

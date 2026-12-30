@@ -170,6 +170,7 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
                 id: flow(1),
                 five_qi: five_qi(9),
                 rates: None,
+                notifies: false,
                 arp: arp(15, false, true),
             },
             ngap::QosFlow {
@@ -177,6 +178,7 @@ pub(crate) fn setup_request_transfer() -> ngap::SetupRequestTransfer {
                 id: flow(63),
                 five_qi: five_qi(254),
                 rates: Some(flow_rates()),
+                notifies: true,
                 arp: arp(1, true, false),
             },
         ],

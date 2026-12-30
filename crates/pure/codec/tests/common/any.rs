@@ -346,14 +346,17 @@ pub(crate) fn setup_request_transfer() -> impl Strategy<Value = ngap::SetupReque
         flow(0),
         five_qi(),
         priority,
-        of(flow_rates(ngap_rate())),
+        of((flow_rates(ngap_rate()), any::<bool>())),
         arp,
     )
         .prop_map(|(id, five_qi, priority, rates, arp)| ngap::QosFlow {
             priority,
             id,
             five_qi,
-            rates: rates.filter(|_| !five_qi.has_no_guaranteed_rate()),
+            rates: rates
+                .map(|it| it.0)
+                .filter(|_| !five_qi.has_no_guaranteed_rate()),
+            notifies: rates.is_some_and(|it| it.1) && !five_qi.has_no_guaranteed_rate(),
             arp,
         });
     (

@@ -333,6 +333,7 @@ impl Core {
                     | Event::NothingToRelease { .. }
                     | Event::DataSessionChanged { .. }
                     | Event::DataSessionNotChanged { .. }
+                    | Event::GuaranteeChanged { .. }
                     | Event::UpfChosen { .. }
                     | Event::NoUpf { .. }
                     | Event::CannotProtect { .. }

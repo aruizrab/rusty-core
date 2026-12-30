@@ -1107,6 +1107,21 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
         smf::Event::DataSessionQuiet { session, .. } => {
             format!("gives the radio of session {session} of a phone back, because nothing comes")
         }
+        smf::Event::GuaranteeChanged {
+            session,
+            name,
+            is_kept,
+            ..
+        } => {
+            let what = if *is_kept {
+                "keeps again"
+            } else {
+                "no longer keeps"
+            };
+            format!(
+                "learned that the gNB {what} the rate of {name} in session {session} of a phone"
+            )
+        }
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
@@ -1526,6 +1541,24 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             name(phone),
             importance.get(),
             other.get()
+        ),
+        gnb::Event::RateNotKept {
+            phone,
+            session,
+            flow,
+            ..
+        } => format!(
+            "can no longer keep what flow {flow} of data session {session} of {} is guaranteed",
+            name(phone)
+        ),
+        gnb::Event::RateKeptAgain {
+            phone,
+            session,
+            flow,
+            ..
+        } => format!(
+            "keeps again what flow {flow} of data session {session} of {} is guaranteed",
+            name(phone)
         ),
         gnb::Event::PhonePaged { phone } => format!("called {}", name(phone)),
         gnb::Event::PhoneContextSetUp { phone } => {

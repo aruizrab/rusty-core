@@ -22,6 +22,10 @@ struct Log {
     /// What the gNB did, with the second and the phone.
     refused: Vec<(u64, String)>,
     ended: Vec<(u64, String)>,
+    /// Whose guaranteed rate the gNB no longer keeps, or keeps again.
+    news: Vec<(u64, String, bool)>,
+    /// How many of these the SMF heard of.
+    heard: usize,
     /// The phones that have the flow after the SMF.
     with_flow: BTreeSet<Supi>,
 }
@@ -47,6 +51,13 @@ impl Observer<AnyNode> for Log {
                     self.with_flow.insert(*supi);
                 }
             }
+            EventKind::Reported(Event::Gnb(gnb::Event::RateNotKept { phone, .. })) => {
+                self.news.push((second, self.names[phone].clone(), false));
+            }
+            EventKind::Reported(Event::Gnb(gnb::Event::RateKeptAgain { phone, .. })) => {
+                self.news.push((second, self.names[phone].clone(), true));
+            }
+            EventKind::Reported(Event::Smf(smf::Event::GuaranteeChanged { .. })) => self.heard += 1,
             _ => {}
         }
     }
@@ -114,4 +125,19 @@ fn a_step_changes_how_much_a_cell_guarantees() {
     assert_eq!(log.refused[..3], phones(&refused));
     let ended: Vec<_> = log.ended.iter().map(|(second, _)| *second).collect();
     assert_eq!(ended, [10, 10, 10]);
+}
+
+/// The gNB says whose rate it cannot keep for a while (TS 23.501 §5.7.2.4).
+#[test]
+fn a_smaller_cell_does_not_keep_every_rate() {
+    let step =
+        "timeline:\n  fog: {at: 5s, for: 3s, who: valley, do: change_limits, uplink: 7Mbps}\n";
+    let log = run(&EXAMPLE.replace("timeline:\n", step));
+    let news = [(5, false), (8, true)].map(|(second, is_kept)| {
+        ["residents-5", "residents-6"].map(|name| (second, name.to_owned(), is_kept))
+    });
+    assert_eq!(log.news, news.concat());
+    assert_eq!(log.heard, 4);
+    // Everybody keeps the flow until the rescuers come.
+    assert!(log.ended.iter().all(|(second, _)| *second == 10));
 }

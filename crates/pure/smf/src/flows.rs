@@ -125,8 +125,7 @@ impl Flows {
     pub(crate) const fn is_empty(&self) -> bool {
         self.0.is_none()
     }
-
-    fn get(&self, flow: Qfi) -> Option<&FlowRule> {
+    pub(crate) fn get(&self, flow: Qfi) -> Option<&FlowRule> {
         self.0.as_ref()?.get(&flow)
     }
 
@@ -153,6 +152,7 @@ impl Flows {
             five_qi: rule.qos.five_qi,
             priority: rule.qos.priority,
             rates: rule.rates,
+            notifies: rule.notifies,
             arp: rule.qos.arp,
         })
     }

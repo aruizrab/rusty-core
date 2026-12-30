@@ -139,7 +139,7 @@ fn flow_parameters(dropped: bool) -> [(u64, QosFlowLevelQosParameters); 2] {
         maximum_flow_bit_rate_ul: BitRate(129_000),
         guaranteed_flow_bit_rate_dl: BitRate(64_000),
         guaranteed_flow_bit_rate_ul: BitRate(65_000),
-        notification_control: is_dropped.then_some(NotificationControl::notification_requested),
+        notification_control: Some(NotificationControl::notification_requested),
         maximum_packet_loss_rate_dl: is_dropped.then_some(PacketLossRate(1000)),
         maximum_packet_loss_rate_ul: is_dropped.then_some(PacketLossRate(0)),
         ie_extensions: None,

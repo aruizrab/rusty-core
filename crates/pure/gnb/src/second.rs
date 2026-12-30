@@ -280,7 +280,7 @@ impl Gnb {
                     ctx.emit(|| Event::HandoverNotStarted { phone, to, why });
                 }
             }
-            Command::Carry(capacity) => self.set_capacity(capacity),
+            Command::Carry(capacity) => self.carry(capacity),
             Command::AddSecond {
                 phone,
                 gnb,

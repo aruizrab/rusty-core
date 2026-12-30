@@ -344,8 +344,7 @@ impl Aper for Tunnel {
 /// One whose treatment is described instead of numbered is not implemented and counts as not
 /// understood. These are dropped, because the gNB may do without them: other values that replace those
 /// of the 5QI than its priority level, hints for the gNB about the traffic, and the number of a 4G bearer. For a flow with
-/// a guaranteed rate, these are dropped as well: the wish to hear when the gNB cannot keep the
-/// promise, how many packets may get lost, and other rates to fall back to.
+/// a guaranteed rate, these are dropped as well: how many packets may get lost, and other rates to fall back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct QosFlow {
     /// The flow.
@@ -361,6 +360,10 @@ pub struct QosFlow {
     /// receiver ignores this (§9.3.1.12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rates: Option<FlowRates>,
+    /// Whether the SMF wants to hear when the gNB cannot keep the guaranteed rate, and when it can again
+    /// (TS 23.501 §5.7.2.4). Without `rates`, this does not reach the gNB.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub notifies: bool,
     /// Whether it goes first when there are not enough resources.
     pub arp: Arp,
 }
@@ -387,11 +390,14 @@ fn read_five_qi(from: &mut Decoder<'_>) -> Read<(FiveQi, Option<PriorityLevel>)>
     })
 }
 
-/// `GBR-QosInformation` (§9.3.1.10), which is the same in `XnAP` (TS 38.423 §9.2.3.6).
-impl Aper for FlowRates {
+/// `GBR-QosInformation` (§9.3.1.10), which is the same in `XnAP` (TS 38.423 §9.2.3.6): the rates, and whether
+/// the SMF wants to hear about them.
+struct Guarantee(FlowRates, bool);
+
+impl Aper for Guarantee {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {
         from.sequence(|from, [wants_notice, downlink_loss, uplink_loss]| {
-            let rates = Self {
+            let rates = FlowRates {
                 maximum_downlink: Aper::read(from)?,
                 maximum_uplink: Aper::read(from)?,
                 guaranteed_downlink: Aper::read(from)?,
@@ -405,16 +411,21 @@ impl Aper for FlowRates {
                     from.reader.unsigned(0, 1000, true)?;
                 }
             }
-            Ok(rates)
+            Ok(Self(rates, wants_notice))
         })
     }
 
     fn write(&self, to: &mut Writer<'_>) -> Write {
-        begin_sequence(to, [false; 3]);
-        self.maximum_downlink.write(to)?;
-        self.maximum_uplink.write(to)?;
-        self.guaranteed_downlink.write(to)?;
-        self.guaranteed_uplink.write(to)
+        let Self(rates, wants_notice) = self;
+        begin_sequence(to, [*wants_notice, false, false]);
+        rates.maximum_downlink.write(to)?;
+        rates.maximum_uplink.write(to)?;
+        rates.guaranteed_downlink.write(to)?;
+        rates.guaranteed_uplink.write(to)?;
+        if *wants_notice {
+            to.index(0, 1, true);
+        }
+        Ok(())
     }
 }
 
@@ -423,16 +434,18 @@ pub(crate) struct Treatment {
     five_qi: FiveQi,
     priority: Option<PriorityLevel>,
     arp: Arp,
-    rates: Option<FlowRates>,
+    guarantee: Option<Guarantee>,
 }
 
 impl Treatment {
-    pub(crate) const fn of(self, id: Qfi) -> QosFlow {
+    pub(crate) fn of(self, id: Qfi) -> QosFlow {
+        let (rates, notifies) = (self.guarantee).map_or_default(|it| (Some(it.0), it.1));
         QosFlow {
             id,
             five_qi: self.five_qi,
             priority: self.priority,
-            rates: self.rates,
+            rates,
+            notifies,
             arp: self.arp,
         }
     }
@@ -442,18 +455,18 @@ pub(crate) fn read_treatment(from: &mut Decoder<'_>, priorities: PriorityRange) 
     from.sequence(|from, [has_rates, reflective, more_likely]| {
         let (five_qi, priority) = read_five_qi(from)?;
         let arp = read_arp(from, priorities)?;
-        let rates = has_rates.then(|| Aper::read(from)).transpose()?;
+        let guarantee = has_rates.then(|| Aper::read(from)).transpose()?;
         for present in [reflective, more_likely] {
             if present {
                 from.enumerated(1, 0)?;
             }
         }
-        let rates = rates.filter(|_| !five_qi.has_no_guaranteed_rate());
+        let guarantee = guarantee.filter(|_| !five_qi.has_no_guaranteed_rate());
         Ok(Treatment {
             five_qi,
             priority,
             arp,
-            rates,
+            guarantee,
         })
     })
 }
@@ -485,7 +498,7 @@ impl QosFlow {
             to.unsigned(level.get().into(), 1, 127, true)?;
         }
         write_arp(self.arp, priorities, to)?;
-        self.rates.map_or(Ok(()), |rates| rates.write(to))
+        (self.rates).map_or(Ok(()), |rates| Guarantee(rates, self.notifies).write(to))
     }
 }
 

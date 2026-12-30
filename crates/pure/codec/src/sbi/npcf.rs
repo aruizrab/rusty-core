@@ -219,6 +219,9 @@ pub struct FlowRule {
     pub qos: DefaultQos,
     /// `gbrUl`, `gbrDl`, `maxbrUl` and `maxbrDl`: what it may send, if it has a guaranteed rate.
     pub rates: Option<FlowRates>,
+    /// `qnc`: whether the gNB says when it cannot keep the guaranteed rate, and when it can again
+    /// (TS 23.501 §5.7.2.4).
+    pub notifies: bool,
 }
 
 /// The answer to a [`CreateSmPolicy`].

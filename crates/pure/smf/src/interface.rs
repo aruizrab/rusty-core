@@ -281,6 +281,19 @@ pub enum Event {
         /// Why.
         reason: ChangeFailure,
     },
+    /// The gNB cannot keep the guaranteed rate of a flow any more, or it can again. The flow stays as it is.
+    GuaranteeChanged {
+        /// The phone.
+        supi: Supi,
+        /// The session, as the phone numbers it.
+        session: PduSessionId,
+        /// The name of the flow.
+        name: Arc<str>,
+        /// Its number.
+        flow: Qfi,
+        /// Whether the gNB keeps the rate.
+        is_kept: bool,
+    },
     /// A data session that a phone asked for waits until a UPF that restarted can be used again.
     DataSessionWaits {
         /// The phone.

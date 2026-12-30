@@ -551,6 +551,7 @@ fn flows(terms: &Terms) -> Vec<QosFlow> {
         five_qi: terms.qos.five_qi,
         priority: terms.qos.priority,
         rates: None,
+        notifies: false,
         arp: terms.qos.arp,
     };
     iter::once(ordinary).chain(terms.flows.for_gnb()).collect()
