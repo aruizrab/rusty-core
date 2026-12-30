@@ -581,6 +581,12 @@ fn command_name(command: &ue::Command) -> String {
             format!("command to open data session {session}")
         }
         ue::Command::CloseSession(session) => format!("command to close data session {session}"),
+        ue::Command::StopWanting(Some(session)) => {
+            format!("command not to ask for data session {session} again")
+        }
+        ue::Command::StopWanting(None) => {
+            "command not to ask for its data sessions again".to_owned()
+        }
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
@@ -1750,6 +1756,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SlicesChanged(slices) => changed_slices(slices),
         ue::Event::RegistrationFailed(failure) => format!("could not register: {failure}"),
         ue::Event::WillRetry { after } => format!("will try to register again in {after:?}"),
+        ue::Event::WillOpenAgain { session, after } => {
+            format!("will ask for data session {session} again in {after:?}")
+        }
         ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
         ue::Event::CoreIsBusy { after } => {
             format!("will ask the core again in {after:?}, because it has too much to do")
@@ -1792,6 +1801,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SessionNotChanged { session, cause } => {
             format!("did not let the core change data session {session}: {cause:?}")
         }
+        ue::Event::SessionNotOpened {
+            session,
+            reason: ue::SessionFailure::Withdrawn,
+        } => format!("does not want data session {session} any more, and will not ask for it"),
         ue::Event::SessionNotOpened { session, reason } => {
             format!("could not open data session {session}: {reason}")
         }

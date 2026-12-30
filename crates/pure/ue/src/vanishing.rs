@@ -98,7 +98,10 @@ impl Phone {
                 (false, deregistered.known)
             }
             State::Registering(registration) => (true, registration.end(ctx)),
-            State::Registered(registered) => (registered.has_radio(), registered.end(ctx)),
+            State::Registered(registered) => (
+                registered.has_radio(),
+                registered.end(&mut self.retries, ctx),
+            ),
             State::Leaving(leaving) => (true, leaving.end(ctx)),
         };
         // One that is only left over can be with another gNB.

@@ -50,6 +50,7 @@ impl HideKeys for Message {
                     dnn: _,
                 }
                 | Command::CloseSession(_)
+                | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
                 | Command::Move {
                     mobility: _,
@@ -154,6 +155,10 @@ pub enum Command {
     },
     /// Ask to release a data session (TS 24.501 §6.4.3).
     CloseSession(PduSessionId),
+    /// Do not ask by itself again for this data session, or for any if absent, once it is lost. Nothing
+    /// happens to one that is open. That is for a session that the network ends on purpose, because a
+    /// phone without a connection could not tell this from a failure.
+    StopWanting(Option<PduSessionId>),
     /// Send one ping, and wait for the answer.
     Ping {
         /// The data session to send it in.
@@ -455,6 +460,8 @@ pub enum Timer {
     ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
+    /// Time to ask again for a data session that the phone gave up or lost.
+    OpenAgain(PduSessionId),
     /// Nobody answered the ping with this number.
     PingAnswer(u16),
     /// Time for the next burst of the stream with this number.
@@ -528,6 +535,13 @@ pub enum Event {
     RegistrationFailed(Failure),
     /// The phone will register again by itself.
     WillRetry {
+        /// How long it waits before that.
+        after: Duration,
+    },
+    /// The phone will ask by itself again for a data session that it gave up or lost.
+    WillOpenAgain {
+        /// The session.
+        session: PduSessionId,
         /// How long it waits before that.
         after: Duration,
     },
