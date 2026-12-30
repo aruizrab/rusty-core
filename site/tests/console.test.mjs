@@ -635,9 +635,48 @@ stop: {at: 200s}
     await page.until("a group that can use all gNBs, at a place", () => /group-1:\n.*\n.*\n {4}gnbs: \[west, middle, east\]\n {4}area: /.test(document.querySelector("textarea").value));
     await canRun(page);
     await press(page, "Phone");
+    await page.until("the card of the phone", () => document.activeElement.ariaLabel === "Phone phone-1");
     await canRun(page);
     const lines = () => page.do(() => [...document.querySelectorAll(".wire")].filter((one) => one.textContent.includes("N1")).length);
-    assert.equal(await lines(), 1, "only a phone without a place has a line");
+    assert.equal(await lines(), 0, "the radio decides");
+    const place = async () => (await file(page)).match(/phone-1:\n.*\n.*\n.*\n {4}area: {from: ({.*?}), to: \1}/)?.[1];
+    const before = await place();
+    assert.ok(before, "a phone stands at one point");
+    await page.drag(await middle(page, "[data-mark='groups phone-1'] .body"), [-30, 20]);
+    assert.ok((await place()) && (await place()) !== before, "and can be dragged to another");
+    await canRun(page);
+
+    // A phone that the file connects to a gNB has a line, which nobody can draw to another one.
+    const phone = "phones:\n  anna: {supi: imsi-999700000009999, gnb: west}\n";
+    await page.do((phone) => {
+      const area = document.querySelector("textarea");
+      area.value = /^phones:/m.test(area.value) ? area.value.replace(/^phones:.*\n/m, phone) : area.value.replace(/^groups:/m, `${phone}\ngroups:`);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }, phone);
+    await page.until("its line", () => [...document.querySelectorAll(".wire")].some((one) => one.textContent.includes("N1")));
+    await press(page, "Tidy up");
+    const written = await file(page);
+    const [anna, east] = [await middle(page, "[data-mark='phones anna'] .body"), await middle(page, "[data-mark='gnbs east'] .body")];
+    await page.drag(anna, [east[0] - anna[0], east[1] - anna[1]]);
+    assert.equal(await file(page), written);
+    assert.equal(await lines(), 1);
+    await page.do(() => document.querySelector("[data-mark='phones anna']").focus());
+    await page.press("Enter");
+    await page.until("its card", () => /The file names west for this phone/.test(document.querySelector(".element")?.innerText));
+    assert.equal(await page.do(() => document.querySelectorAll(".element label select, .element .check").length), 0);
+
+    // Nor to a group, but that gets a place.
+    await page.do(() => {
+      const area = document.querySelector("textarea");
+      area.value = area.value.replace(/^groups:\n/m, "$&  crowd: {count: 2, first_supi: imsi-999700000008000, gnbs: [west]}\n");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.until("the group", () => document.querySelector("[data-mark='groups crowd']"));
+    await press(page, "Tidy up");
+    assert.equal(await lines(), 2);
+    await page.drag(await middle(page, "[data-mark='groups crowd'] .body"), [60, 40]);
+    assert.match(await file(page), /crowd: {.*gnbs: \[west\], area: {from: /);
+    assert.equal(await lines(), 1);
     assert.deepEqual(page.problems, []);
   });
 

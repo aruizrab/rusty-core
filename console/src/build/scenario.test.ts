@@ -5,6 +5,7 @@ import {
   addGnb,
   addGroup,
   addPhone,
+  addPlaced,
   addStep,
   addUpf,
   begin,
@@ -275,6 +276,35 @@ describe("a scenario that people build", () => {
     const more = addGnb(text, { x: 0, y: 900 }).text;
     const users = read(more).pieces.filter(({ gnbs, kind }) => kind === "groups" && gnbs.includes("gnb-1"));
     assert.ok(users.some((one) => one.name === "walkers") && !users.some((one) => one.name === name));
+  });
+
+  it("gives a single phone a place where the radio decides", () => {
+    const moving = example("moving-phones.yaml");
+    const { text, name } = addPlaced(moving, ["west", "middle"], { x: 40.4, y: 10 });
+    const area = "area: {from: {x: 40, y: 10}, to: {x: 40, y: 10}}";
+    assert.match(text, new RegExp(`phone-1:\n    count: 1\n.*\n    gnbs: \\[west, middle\\]\n    ${area}\n`));
+    const find = (now: string, who = name) => read(now).pieces.find((one) => one.name === who);
+    assert.deepEqual([find(text)?.isOne, find(text)?.position], [true, { x: 40, y: 10 }]);
+    const moved = find(move(text, name, { x: -5, y: 7 }));
+    assert.deepEqual([moved?.isOne, moved?.position], [true, { x: -5, y: 7 }]);
+    assert.equal(find(resize(text, name, 2))?.isOne, undefined, "two phones are a group");
+    for (const [from, to] of [
+      ["to: {x: 40, y: 10}", "to: {x: 41, y: 10}"],
+      ["to: {x: 40, y: 10}", "to: {x: 40, y: 11}"],
+    ] as const)
+      assert.equal(find(text.replace(from, to))?.isOne, undefined, "somewhere in an area");
+    assert.equal(addPlaced(text, ["west"], { x: 0, y: 0 }).name, "phone-2");
+  });
+
+  it("gives a group a place that has none yet", () => {
+    const { text, name } = addGroup(example("moving-phones.yaml"), ["west"], 4);
+    const placed = move(text, name, { x: 0, y: 50 });
+    assert.deepEqual(changes(text, placed), ["+    area: {from: {x: -100, y: -50}, to: {x: 100, y: 150}}"]);
+    const broken = placed.replace("{x: -100, y: -50}", "{x: here}");
+    assert.throws(() => move(broken, name, { x: 1, y: 1 }), Refusal, "what somebody wrote stays");
+    const way = text.replace(/( {2}group-1:\n)/, "$1    points: [here]\n");
+    assert.throws(() => move(way, name, { x: 1, y: 1 }), Refusal);
+    assert.throws(() => move(SMALL, "bus", { x: 1, y: 1 }), Refusal, "without a map there are no places");
   });
 
   it("writes names that YAML would take for something else with quotes", () => {

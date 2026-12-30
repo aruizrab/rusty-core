@@ -43,11 +43,14 @@ export function ElementCard(props: {
   onClose: () => void;
 }) {
   const { element, steps, gnbs, isMap, problems, onChange, onRename, onClose } = props;
-  const { kind, name, count, position } = element;
+  const { kind, name, count, position, isOne } = element;
   const card = useRef<HTMLElement>(null);
   const action = useRef<HTMLSelectElement>(null);
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
-  const what = { gnbs: "gNB", phones: "Phone", groups: "Group", upfs: "UPF" }[kind];
+  const what = { gnbs: "gNB", phones: "Phone", groups: isOne ? "Phone" : "Group", upfs: "UPF" }[kind];
+  /** On a map, the radio decides or the file, but no line that somebody draws. Without its gNB, a phone needs another. */
+  const isFixed =
+    isMap && !position && (kind === "phones" || kind === "groups") && element.gnbs.every((gnb) => gnbs.includes(gnb));
   return (
     <section
       ref={card}
@@ -78,7 +81,7 @@ export function ElementCard(props: {
           if (onChange((text) => rename(text, name, typed))) onRename(typed);
         }}
       />
-      {kind === "groups" && (
+      {kind === "groups" && !isOne && (
         <Field
           isNumber
           label="Phones"
@@ -86,7 +89,15 @@ export function ElementCard(props: {
           onDone={(typed) => onChange((text) => resize(text, name, Number(typed)))}
         />
       )}
-      {kind === "phones" && (
+      {isFixed && (
+        <p>
+          The file names {element.gnbs.join(", ")} for {kind === "groups" ? "its phones" : "this phone"}.{" "}
+          {kind === "groups"
+            ? "Drag the group to a place on the map, and they use the gNB that they hear best."
+            : "To let the radio decide, add a phone here instead: that one has a place on the map."}
+        </p>
+      )}
+      {kind === "phones" && !isFixed && (
         <label>
           gNB
           <select
@@ -107,13 +118,13 @@ export function ElementCard(props: {
           </select>
         </label>
       )}
-      {(kind === "groups" || kind === "upfs") && (
+      {(kind === "groups" || kind === "upfs") && !isFixed && (
         <fieldset>
           <legend>
             {kind === "upfs"
               ? "gNBs that it reaches"
               : isMap && position
-                ? "gNBs that its phones can use"
+                ? `gNBs that ${isOne ? "it" : "its phones"} can use`
                 : "gNBs, which its phones take in turn"}
           </legend>
           {[...new Set([...gnbs, ...element.gnbs])].map((gnb) => (
@@ -139,7 +150,7 @@ export function ElementCard(props: {
             <Field
               isNumber
               key={axis}
-              label={`${kind === "groups" ? "Its middle, meters" : "Meters"} ${axis === "x" ? "east" : "north"}`}
+              label={`${kind === "groups" && !isOne ? "Its middle, meters" : "Meters"} ${axis === "x" ? "east" : "north"}`}
               value={String(position[axis])}
               onDone={(typed) => onChange((text) => move(text, name, { ...position, [axis]: Number(typed) }))}
             />
@@ -148,7 +159,7 @@ export function ElementCard(props: {
       )}
       {(kind === "phones" || kind === "groups") && (
         <fieldset class="steps">
-          <legend>{kind === "groups" ? "What all its phones do" : "What it does"}</legend>
+          <legend>{kind === "groups" && !isOne ? "What all its phones do" : "What it does"}</legend>
           {steps.map((step) => {
             const what = WORDS[step.does as Action] ?? OTHERS[step.does] ?? step.does;
             return (

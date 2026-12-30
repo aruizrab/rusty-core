@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { boardOf, gnbAt, keyOf, placeAt, positionAt, problemsIn, scaleOf } from "./board.ts";
-import { addGnb, addGroup, addPhone, EMPTY, type Piece, read } from "./scenario.ts";
+import { addGnb, addGroup, addPhone, addPlaced, EMPTY, type Piece, read } from "./scenario.ts";
 
 const { core: CORE } = read(EMPTY);
 const gnb = (name: string, x?: number, y = 0): Piece => ({
@@ -66,6 +66,22 @@ describe("the board of a scenario", () => {
         }
       }
     }
+  });
+
+  it("shows a single phone at its place, or beside a gNB that stands there", () => {
+    const map = EMPTY.replace("gnbs: {}", "radio: {environment: urban_macro}\n\ngnbs: {}");
+    let text = addGnb(map, { x: 0, y: 0 }).text;
+    text = addPlaced(addPlaced(text, ["gnb-1"], { x: 0, y: 0 }).text, ["gnb-1"], { x: 400, y: 0 }).text;
+    const { pieces, core } = read(text);
+    const scale = scaleOf(pieces);
+    const { marks, links, grounds } = boardOf(pieces, core, scale, new Map());
+    const [near, far] = ["phone-1", "phone-2"].map((name) => marks.find((one) => one.name === name));
+    assert.deepEqual([near?.isGroup, near?.amount], [false, undefined]);
+    assert.deepEqual([far?.x, far?.y], placeAt(scale, { x: 400, y: 0 }));
+    const lead = grounds.find(({ key }) => key === near?.key);
+    assert.deepEqual(lead?.places, [placeAt(scale, { x: 0, y: 0 }), [near?.x, near?.y]]);
+    assert.ok((near?.y ?? 0) > (lead?.places[0]?.[1] ?? 0) + 60);
+    assert.ok(!links.some(({ on }) => on.includes("N1")), "the radio decides");
   });
 
   it("goes from meters to the canvas and back, with north up", () => {

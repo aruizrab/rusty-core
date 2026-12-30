@@ -32,6 +32,8 @@ export interface Piece {
   readonly position?: Position;
   /** Where the phones of a group are: two corners of an area, or the points of a way. */
   readonly ground?: { readonly is: "area" | "points"; readonly places: readonly Position[] };
+  /** If this is a group in the file, but only one phone that stays at one point. */
+  readonly isOne?: boolean;
 }
 
 export interface Position {
@@ -217,28 +219,31 @@ export function addPhone(text: string, gnb: string): { text: string; name: strin
   });
 }
 
+/** A new phone at a place, for a file with `radio`. It is a group of one, because phones of the section `phones` have no place. */
+export const addPlaced = (text: string, gnbs: readonly string[], position: Position) =>
+  addAlike(text, "phone", gnbs, 1, () => areaAround(position, 0));
+
 /** A new group whose phones register within a few seconds. With a position, they stand around it. */
-export function addGroup(
+export const addGroup = (text: string, gnbs: readonly string[], count: number, position?: Position) =>
+  addAlike(text, "group", gnbs, count, position && (() => areaAround(position, AROUND)));
+
+function addAlike(
   text: string,
+  start: string,
   gnbs: readonly string[],
   count: number,
-  position?: Position,
+  area?: () => YAMLMap,
 ): { text: string; name: string } {
   return change(text, (file) => {
     if (!Number.isInteger(count) || count < 1) throw new Refusal("A group needs at least one phone.");
     if (gnbs.length === 0) throw new Refusal("A group needs a gNB.");
-    const name = freeName(file, "group");
+    const name = freeName(file, start);
     const group = map({
       count: plain(String(count)),
       first_supi: plain(freeSupi(file, count)),
       gnbs: list(gnbs.map((gnb) => known(file, gnb))),
     });
-    if (position) {
-      const corner = (way: number) => place({ x: position.x + way * AROUND, y: position.y + way * AROUND });
-      const area = map({ from: corner(-1), to: corner(1) });
-      area.flow = true;
-      group.set(plain("area"), area);
-    }
+    if (area) group.set(plain("area"), area());
     add(file, "groups", name, group);
     addStart(file, name, count);
     return name;
@@ -282,7 +287,7 @@ export function disconnect(text: string, name: string, gnb: string): string {
   });
 }
 
-/** Puts a gNB or the middle of a group somewhere else, which only a file with the section `radio` knows. */
+/** Puts a gNB or the middle of a group somewhere, which only a file with the section `radio` knows. */
 export function move(text: string, name: string, position: Position): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
@@ -292,6 +297,10 @@ export function move(text: string, name: string, position: Position): string {
       for (const one of groundIn(node)?.nodes ?? []) {
         for (const axis of ["x", "y"] as const) setWord(one, axis, String(Number(wordOf(one, axis)) + by[axis]));
       }
+      return;
+    }
+    if (kind === "groups" && file.has("radio") && !node.has("area") && !node.has("points")) {
+      node.set(plain("area"), areaAround(position, AROUND));
       return;
     }
     if (kind !== "gnbs" || !file.has("radio")) throw new Refusal(`The file does not say where ${name} is.`);
@@ -538,13 +547,17 @@ function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
     const values = places.map((one) => one[axis]);
     return Math.round((Math.min(...values) + Math.max(...values)) / 2);
   };
+  const count = kind === "groups" ? Number(wordOf(node, "count")) || 0 : 1;
+  const [from, to] = places;
+  const isOne = found?.is === "area" && count === 1 && from?.x === to?.x && from?.y === to?.y;
   return {
     kind,
     name,
     gnbs: [wordOf(node, "gnb"), ...(isSeq(gnbs) ? gnbs.items.map(wordIn) : [])].filter((one) => one !== undefined),
-    count: kind === "groups" ? Number(wordOf(node, "count")) || 0 : 1,
+    count,
     ...(kind === "gnbs" && isPlace(own) && { position: own }),
     ...(found && { position: { x: middle("x"), y: middle("y") }, ground: { is: found.is, places } }),
+    ...(isOne && { isOne }),
   };
 }
 
@@ -823,4 +836,11 @@ function place({ x, y }: Position): YAMLMap {
   const made = map({ x: plain(String(Math.round(x))), y: plain(String(Math.round(y))) });
   made.flow = true;
   return made;
+}
+
+/** So far from a position in each direction. */
+function areaAround({ x, y }: Position, far: number): YAMLMap {
+  const area = map({ from: place({ x: x - far, y: y - far }), to: place({ x: x + far, y: y + far }) });
+  area.flow = true;
+  return area;
 }
