@@ -603,29 +603,3 @@ fn a_first_registration_needs_time() {
         rejects(&yaml, "zz:", "the run stops before");
     }
 }
-
-/// Only that decides how much can be on its way to a phone that sleeps.
-#[test]
-fn knows_how_much_hosts_can_send_by_themselves() {
-    for (downlink, most) in [
-        ("{packets: {each_time: {from: 3, to: 30}}, octets: 100}", 30),
-        ("{size: {one_of: {1358B: \"50%\", 2kB: \"50%\"}}}", 2),
-        ("{size: {each_time: {median: 1kB, average: 2kB}}}", 10_000),
-        (
-            "{size: {each_time: {median: 1kB, average: 2kB, at_most: 5kB}}}",
-            4,
-        ),
-        ("{rate: 1Mbps}", 461),
-    ] {
-        let begun = format!("a: {{every: 5s, downlink: {downlink}}}");
-        let both = format!("{begun}\n      b: {{every: 5s, {UPLINK}, downlink: {downlink}}}");
-        for streams in [begun, both] {
-            let yaml = with_stream(&streams);
-            let traffic = traffic(&parse(&yaml), "meters").unwrap();
-            assert_eq!(traffic.most_begun_by_host(), most, "{streams}");
-            let yaml = yaml.replace("    traffic:", "    real_packets: \"0%\"\n    traffic:");
-            let traffic = self::traffic(&parse(&yaml), "meters").unwrap();
-            assert_eq!(traffic.most_begun_by_host(), 0, "{streams}");
-        }
-    }
-}

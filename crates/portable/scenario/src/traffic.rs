@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use rusty_core_codec::load::Burst;
 use rusty_core_codec::stream::{First, Size, Stream};
 use rusty_core_types::{PduSessionId, Random, Supi};
 use schemars::JsonSchema;
@@ -88,18 +87,6 @@ pub enum BurstSize {
 }
 
 impl BurstSize {
-    /// The most packets of a burst, if the next one comes after such a time.
-    fn most_packets(&self, every: &Value) -> u64 {
-        let packets = match self {
-            Self::Packets { packets, .. } => packets.most(),
-            Self::Size(size) => size.most().div_ceil(Burst::MAX_OCTETS.into()),
-            Self::Rate(rate) => {
-                octets_until_next(rate.most(), every.most()).div_ceil(Burst::MAX_OCTETS.into())
-            }
-        };
-        packets.min(Burst::MAX_PACKETS.into())
-    }
-
     /// Its numbers with their keys in the file.
     fn values(&self) -> impl Iterator<Item = (&'static str, &Value)> {
         let (first, second) = match self {
@@ -155,17 +142,6 @@ fn purpose(stream: &Name, key: &str) -> String {
 }
 
 impl GroupTraffic {
-    /// The most packets that hosts can send a phone by themselves at once, if they send every one.
-    #[must_use]
-    pub fn most_begun_by_host(&self) -> u64 {
-        if self.real_percent == 0 {
-            return 0;
-        }
-        let begun = self.streams.values().filter(|it| it.uplink.is_none());
-        let sizes = begun.filter_map(|it| Some(it.downlink.as_ref()?.most_packets(&it.every)));
-        sizes.sum()
-    }
-
     /// Whether no phone has numbers of its own, so that all can share the same streams.
     #[must_use]
     pub fn is_the_same_for_all(&self) -> bool {

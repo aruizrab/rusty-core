@@ -17,14 +17,13 @@ use rusty_core_scenario::{
     Scenario, Subscription, What, chance, stream_key, traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
-use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
+use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, PduSessionId, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, SMF, UDM, UPF},
-    expected::Traffic,
     home_network_key,
     limits::{Limits, NetworkLimits},
     measurements::Measurements,
@@ -90,7 +89,7 @@ impl Simulation {
         }
         let refused = refused(scenario, &directory)?;
         *simulation.sim.hook_mut() = Between {
-            expected: Expected::new(scenario, refused, traffic(scenario, scenario, &directory)?),
+            expected: Expected::new(scenario, refused, traffic(scenario, &directory)?),
             timeline,
             faults: Faults::new(scenario, 0, |name| directory.node(name))?,
             measurements: Measurements::new(
@@ -245,7 +244,7 @@ impl Simulation {
         let first = u32::try_from(self.steps.len()).unwrap_or(u32::MAX);
         let faults = Faults::new(new, first, |name| directory.node(name))?;
         let refused = refused(new, &directory)?;
-        let traffic = traffic(new, &all, &directory)?;
+        let traffic = traffic(new, &directory)?;
 
         let texts = |names: Vec<&Name>| names.into_iter().map(ToString::to_string).collect();
         let neighbors = self.new_neighbors(&all);
@@ -358,27 +357,18 @@ fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, Se
     Ok(refused)
 }
 
-/// The traffic of the phones of `scenario`, as far as it decides what arrives. `all` has their gNBs.
+/// The data sessions that the traffic of phones uses.
 fn traffic(
     scenario: &Scenario,
-    all: &Scenario,
     directory: &Directory,
-) -> Result<ByPhone<Traffic>, SetupError> {
-    /// How many messages a UPF keeps for a phone that sleeps.
-    const KEPT: u64 = 32;
-
+) -> Result<ByPhone<BTreeSet<PduSessionId>>, SetupError> {
     let mut found = ByPhone::default();
     for (name, group) in &scenario.groups {
         let Some(traffic) = &group.traffic else {
             continue;
         };
-        let mut gnbs = group.gnbs.iter().filter_map(|gnb| all.gnbs.get(gnb));
-        let sleeps = gnbs.any(|gnb| gnb.inactivity_timer.is_some());
-        let about = Traffic {
-            sessions: traffic.streams.values().map(|it| it.session).collect(),
-            is_uncounted: sleeps && traffic.most_begun_by_host() > KEPT,
-        };
-        found.insert(directory.find(name)?, about);
+        let sessions = traffic.streams.values().map(|it| it.session);
+        found.insert(directory.find(name)?, sessions.collect());
     }
     Ok(found)
 }

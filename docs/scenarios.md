@@ -25,7 +25,8 @@ A run fails if, at the end:
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB. The last line says how many these were;
+  were lost while it went to another gNB, or dropped because too many waited while it [slept](#quiet-phones). The last
+  line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
 
@@ -981,7 +982,8 @@ Each of these times, sizes, rates and numbers can also be random:
 | `{each_time: {average: 40s}}` | for each burst, from an exponential distribution, as when things happen independently of each other |
 | `{each_time: {median: 200kB, average: 800kB}}` | for each burst, from a log-normal distribution: mostly small, with a few very large ones |
 
-The last two can have `at_most`, and what is more than that becomes that, which lowers the average a little. A burst that
+The last two can have `at_most`, and what is more than that becomes that, which lowers the average. With `{median: 200kB, average: 800kB, at_most: 10MB}` it is about
+700 kB, and with `at_most: 1MB` only 360 kB. A burst that
 they would make larger or smaller than possible gets the nearest size that is. So with `rate`, keep the average
 burst well below the limit, or the phone gets less than the rate. `first` cannot have `each_time`.
 
@@ -1014,8 +1016,8 @@ last line says how many there were.
 For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
 send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
 a word, as a real one would, and the UPF drops these packets. If the phone [sleeps](#quiet-phones), they
-wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. So if more than 32 packets can come at once,
-the run does not check whether the phone gets all.
+wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. That is not a failure of the run either, and the
+last line says how many packets these were.
 
 Each packet has a number, with which phones notice the ones that come twice, for example because of a
 [fault](#faults). These do not count as received, and the last line says how many there were, for example

@@ -106,6 +106,7 @@ says how a new section is made.
   and no longer 32. `rusty-core validate` says what to write instead. The same scenario gives other bytes than before.
 - Servers can send to phones by themselves, in a stream without `uplink`, and so [wake up](docs/scenarios.md#quiet-phones) phones that
   sleep. The new [`apps.yaml`](scenarios/apps.yaml) shows it.
+  The last line of a run says how many packets were dropped because too many waited for a phone that slept.
 - **Breaking:** in the events of a run, traffic has the name of its `stream` and its data session, and each stream has a UDP
   port of its own. `StartTraffic` is gone, because traffic belongs to the phone and starts with the data session. New are
   `TrafficOrdered` and the timer `Push` of a data network.

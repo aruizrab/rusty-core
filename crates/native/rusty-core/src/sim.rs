@@ -324,7 +324,10 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line} is not in {text}");
         }
-        assert!(text.contains(" packets of traffic sent and "), "{text}");
+        assert!(
+            text.contains(" packets of traffic sent by phones and "),
+            "{text}"
+        );
 
         let mut simulation = Simulation::new(&scenario).unwrap();
         let mut without = Sim::with_hook(1, simulation.sim.hook().clone());

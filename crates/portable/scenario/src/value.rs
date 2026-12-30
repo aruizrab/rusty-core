@@ -65,16 +65,6 @@ impl Value {
         }
     }
 
-    /// The highest number that it can ever be.
-    pub(crate) fn most(&self) -> u64 {
-        match self {
-            Self::EachTime(
-                Random::Exponential { at_most, .. } | Random::LogNormal { at_most, .. },
-            ) => at_most.unwrap_or(u64::MAX),
-            _ => self.extremes().1,
-        }
-    }
-
     /// The lowest average that a phone can have.
     pub(crate) fn least_average(&self) -> u64 {
         match self {

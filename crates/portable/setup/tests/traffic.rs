@@ -73,6 +73,8 @@ struct Run {
     uncounted: Vec<String>,
     /// What the last line of the run says.
     totals: String,
+    /// What is not as it should be.
+    wrong: Vec<String>,
     /// Uplink, downlink and what was dropped, for all sessions in the UPF.
     upf: [Amount; 3],
 }
@@ -91,6 +93,7 @@ impl Run {
             phones: BTreeMap::new(),
             uncounted: uncounted.collect(),
             totals: String::new(),
+            wrong: Vec::new(),
             upf: [Amount::default(); 3],
         };
         for (id, node) in sim.nodes() {
@@ -112,7 +115,9 @@ impl Run {
             }
         }
         simulation.sim = sim;
-        run.totals = simulation.outcome().0.to_string();
+        let (totals, wrong) = simulation.outcome();
+        run.totals = totals.to_string();
+        run.wrong = wrong;
         run
     }
 
@@ -389,19 +394,36 @@ fn copies_are_told_apart() {
     assert!(run.totals.contains(&told), "{}", run.totals);
 }
 
-/// The UPF keeps only so many packets for a phone that sleeps.
+/// The UPF keeps only so many packets for a phone that sleeps. The run says how many it dropped, and
+/// still finds out if others are missing.
 #[test]
-fn large_bursts_for_phones_that_sleep_are_not_checked() {
-    let large = |octets: &str| {
-        let burst = format!("downlink: {{packets: {octets}, octets: 100}}");
-        let old =
-            "downlink: {packets: {each_time: {from: 1, to: 5}}, octets: {from: 100, to: 1358}}";
-        Run::new(&changed(APPS, &[(old, &burst)]))
+fn large_bursts_for_phones_that_sleep_lose_some() {
+    let old = "downlink: {packets: {each_time: {from: 1, to: 5}}, octets: {from: 100, to: 1358}}";
+    let large = |packets: &str, more: &[(&str, &str)]| {
+        let burst = format!("downlink: {{packets: {packets}, octets: 100}}");
+        Run::new(&changed(APPS, &[&[(old, &*burst)], more].concat()))
     };
-    assert_eq!(large("33").uncounted.len(), 20);
-    let small = large("32");
-    assert_eq!(small.uncounted, [""; 0]);
-    for (phone, _, counts) in small.group("pagers") {
-        assert_eq!(counts.received, counts.wanted, "{phone}");
-    }
+    let small = large("32", &[]);
+    assert_eq!(small.wrong, [""; 0]);
+    assert!(!small.totals.contains("dropped"), "{}", small.totals);
+
+    let run = large("33", &[]);
+    assert_eq!(run.wrong, [""; 0]);
+    assert_eq!(run.uncounted, [""; 0]);
+    let counts = run.phones.values();
+    let missing: u64 = counts
+        .map(|counts| counts.wanted.packets - counts.received.packets)
+        .sum();
+    assert!(missing > 20, "{missing}");
+    let told = format!(", {missing} packets dropped because too many waited for phones that slept");
+    assert!(run.totals.ends_with(&told), "{}", run.totals);
+
+    // Here others are lost too.
+    let all = "timeline:\n  lose: {at: 6s, for: 40s, who: {interface: n6}, do: drop}\n";
+    let worse = large("33", &[("timeline:\n", all)]);
+    assert!(
+        worse.wrong.iter().any(|it| it.starts_with("pagers-")),
+        "{:?}",
+        worse.wrong
+    );
 }

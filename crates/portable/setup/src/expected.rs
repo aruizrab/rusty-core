@@ -47,23 +47,15 @@ pub struct Expected {
     /// The steps that the end of the run cut short although they are not optional, and how many
     /// times somebody would still have done them.
     pub cut_short: BTreeMap<String, u64>,
-    /// The traffic of the phones that have some.
-    traffic: ByPhone<Traffic>,
+    /// The data sessions that traffic uses, of the phones that have some. It runs while a phone has
+    /// them.
+    traffic: ByPhone<BTreeSet<PduSessionId>>,
     /// The phones that the core refuses.
     refused: ByPhone<()>,
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
     now: Now,
-}
-
-/// What matters here about the traffic of a phone.
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Traffic {
-    /// The data sessions that it uses. It runs while the phone has them.
-    pub(crate) sessions: BTreeSet<PduSessionId>,
-    /// Whether some of it can get lost although nothing goes wrong.
-    pub(crate) is_uncounted: bool,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -117,7 +109,7 @@ impl Expected {
     pub(crate) fn new(
         scenario: &Scenario,
         refused: ByPhone<()>,
-        traffic: ByPhone<Traffic>,
+        traffic: ByPhone<BTreeSet<PduSessionId>>,
     ) -> Self {
         let mut expected = Self {
             traffic,
@@ -134,7 +126,7 @@ impl Expected {
         &mut self,
         all: &Scenario,
         refused: ByPhone<()>,
-        traffic: ByPhone<Traffic>,
+        traffic: ByPhone<BTreeSet<PduSessionId>>,
         now: Time,
     ) {
         self.refused.extend(refused);
@@ -231,10 +223,7 @@ impl Expected {
     }
 
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
-        if let Some(traffic) = self.traffic.get(session.0)
-            && traffic.sessions.contains(&session.1)
-            && (traffic.is_uncounted || self.unpredictable.contains(&session.0))
-        {
+        if self.has_traffic(session) && self.unpredictable.contains(&session.0) {
             self.uncounted_traffic.insert(session.0);
         }
         // A phone does not open a session again that it has, also if it loses it at the same
@@ -285,11 +274,15 @@ impl Expected {
     }
 
     /// The phone loses this data session. If it had traffic there, some may still be on its way.
-    fn expect_lost_traffic(&mut self, (phone, session): (NodeId, PduSessionId)) {
-        let traffic = self.traffic.get(phone);
-        if traffic.is_some_and(|traffic| traffic.sessions.contains(&session)) {
-            self.uncounted_traffic.insert(phone);
+    fn expect_lost_traffic(&mut self, session: (NodeId, PduSessionId)) {
+        if self.has_traffic(session) {
+            self.uncounted_traffic.insert(session.0);
         }
+    }
+
+    fn has_traffic(&self, (phone, session): (NodeId, PduSessionId)) -> bool {
+        let sessions = self.traffic.get(phone);
+        sessions.is_some_and(|sessions| sessions.contains(&session))
     }
 
     /// The phone or the network closes a data session, unless it is only just being opened.
