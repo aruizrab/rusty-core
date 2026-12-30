@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use prost::Message as _;
-use rusty_core_dataset::{History, INTERFACES, KINDS, Known, Row, with_timeline};
+use rusty_core_dataset::{History, INTERFACES, KINDS, Known, News, Row, with_timeline};
 use rusty_core_node::{NodeId, Observer, RunEvent};
 use rusty_core_playback::Playback;
 use rusty_core_setup::{AnyNode, Event, Message, Simulation, Timer};
