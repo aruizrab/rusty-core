@@ -5,7 +5,7 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use std::{collections::BTreeMap, num::NonZeroU8, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, num::NonZeroU8, time::Duration};
 
 use rusty_core_codec::{
     sbi::{
@@ -563,17 +563,157 @@ fn an_older_request_of_an_amf_changes_nothing() {
     assert_eq!(late, [Event::Refused(Error::ContextNotFound)]);
     assert_eq!(network.udm().serving_amf(supi()), Some(guami));
 
-    network.send_from(amf, leave(6));
+    network.send_from(amf, leave(7));
     assert_eq!(network.udm().serving_amf(supi()), None);
+    // Nor does one that arrives when the phone has left.
+    let log = network.send_from(amf, register(6));
+    assert_eq!((log.sent.len(), log.reported), (1, vec![]));
+    assert_eq!(network.udm().serving_amf(supi()), None);
+    network.send_from(amf, register(8));
+    assert_eq!(network.udm().serving_amf(supi()), Some(guami));
+}
+
+/// Both are refused, or answered without effect, whichever of them there is something for.
+#[test]
+fn a_registration_that_arrives_after_its_end_does_not_count() {
+    let (amf, smf) = (NodeId::new(4, 0), NodeId::new(3, 0));
+    let (supi, session) = (supi(), "5".parse().unwrap());
+    let guami = "999-70-010041".parse().unwrap();
+    let recovery_time = RecoveryTime::ZERO;
+    let of_phone = |id, is_end| {
+        let id = RequestId(id);
+        if is_end {
+            let operation = DeregisterAmf {
+                supi,
+                guami,
+                recovery_time,
+            };
+            return Message::DeregisterAmf(Request { id, operation });
+        }
+        let operation = RegisterAmf {
+            supi,
+            guami,
+            recovery_time,
+        };
+        Message::RegisterAmf(Request { id, operation })
+    };
+    let of_session = |id, is_end| {
+        let id = RequestId(id);
+        if is_end {
+            let operation = DeregisterSmf {
+                supi,
+                session,
+                recovery_time,
+            };
+            return Message::DeregisterSmf(Request { id, operation });
+        }
+        let operation = RegisterSmf {
+            supi,
+            session,
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+            recovery_time,
+        };
+        Message::RegisterSmf(Request { id, operation })
+    };
+    let is_served = |network: &Network| {
+        let udm = network.udm();
+        let by_amf = udm.serving_amf(supi).is_some();
+        (by_amf, udm.serving_smf(supi, session).is_some())
+    };
+    let mut network = Network::new(subscriber(0));
+    // An end, one that is older and arrives later, and what they were for.
+    for (id, is_end) in [(20, true), (10, true), (9, false), (15, false), (19, false)] {
+        for (node, message) in [(amf, of_phone(id, is_end)), (smf, of_session(id, is_end))] {
+            let log = network.send_from(node, message);
+            let refused = is_end.then_some(Event::Refused(Error::ContextNotFound));
+            assert_eq!(log.reported, Vec::from_iter(refused), "{id}");
+        }
+        assert_eq!(is_served(&network), (false, false), "{id}");
+    }
+    // A second end counts too.
+    for (id, is_end, served) in [(30, true, false), (25, false, false), (31, false, true)] {
+        network.send_from(amf, of_phone(id, is_end));
+        network.send_from(smf, of_session(id, is_end));
+        assert_eq!(is_served(&network), (served, served), "{id}");
+    }
+}
+
+/// The same for an SMF and a session.
+#[test]
+fn an_older_request_of_an_smf_changes_nothing() {
+    let (smf, other) = (NodeId::new(3, 0), NodeId::new(3, 1));
+    let session = "5".parse().unwrap();
+    let register = |id| {
+        let operation = RegisterSmf {
+            supi: supi(),
+            session,
+            slice: "1".parse().unwrap(),
+            dnn: "internet".parse().unwrap(),
+            plmn: "999-70".parse().unwrap(),
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(id);
+        Message::RegisterSmf(Request { id, operation })
+    };
+    let leave = |id| {
+        let operation = DeregisterSmf {
+            supi: supi(),
+            session,
+            recovery_time: RecoveryTime::ZERO,
+        };
+        let id = RequestId(id);
+        Message::DeregisterSmf(Request { id, operation })
+    };
+    let refused = [Event::Refused(Error::ContextNotFound)];
+    let mut network = Network::new(subscriber(0));
+    network.send_from(smf, register(5));
+    assert_eq!(network.send_from(smf, leave(4)).reported, refused);
+    assert_eq!(network.send_from(smf, register(3)).reported, []);
+    assert!(network.udm().serving_smf(supi(), session).is_some());
+
+    let left = network.send_from(smf, leave(7));
+    assert_eq!(left.reported.len(), 1);
+    for late in [register(5), register(6), leave(7)] {
+        let log = network.send_from(smf, late);
+        assert_eq!((log.sent.len(), log.reported), (1, vec![]));
+        assert_eq!(network.udm().serving_smf(supi(), session), None);
+    }
+    assert_eq!(network.send_from(smf, leave(8)).reported, refused);
+
+    for late in [register(7), register(8)] {
+        assert_eq!(network.send_from(smf, late).reported, []);
+    }
+
+    // The numbers of another one say nothing.
+    network.send_from(other, register(1));
+    let serving = network.udm().serving_smf(supi(), session).unwrap();
+    assert_eq!(serving.smf, other);
 }
 
 /// Two SMFs, of which the second takes a session over from the first.
 #[test]
 fn remembers_which_smf_serves_a_session() {
-    fn ask(network: &mut Network, smf: NodeId, message: Message) -> (Vec<Message>, Vec<Event>) {
-        let log = network.send_from(smf, message);
+    let mut ids = (100..).map(RequestId);
+    // Each request has a number of its own, which the answers here do not show.
+    let mut ask = |network: &mut Network, smf: NodeId, mut message: Message| {
+        let (Message::RegisterSmf(Request { id, .. }) | Message::DeregisterSmf(Request { id, .. })) =
+            &mut message
+        else {
+            panic!("unexpected {message:?}");
+        };
+        *id = ids.next().unwrap();
+        let mut log = network.send_from(smf, message);
+        for answer in &mut log.sent {
+            if let Message::RegisterSmfResponse(Response { id, .. })
+            | Message::DeregisterSmfResponse(Response { id, .. }) = answer
+            {
+                *id = ID;
+            }
+        }
         (log.sent, log.reported)
-    }
+    };
     let (first, second) = (NodeId::new(3, 0), NodeId::new(3, 1));
     let session = "5".parse().unwrap();
     let register_for = |supi, dnn: &str| {
@@ -785,6 +925,7 @@ fn an_amf_or_smf_that_restarted_serves_nobody() {
         (error, events, served)
     );
 
+    let mut ids = (100..).map(RequestId);
     let mut serve_session = |smf, supi, session: &str, second| {
         let operation = RegisterSmf {
             supi,
@@ -794,7 +935,8 @@ fn an_amf_or_smf_that_restarted_serves_nobody() {
             plmn: "999-70".parse().unwrap(),
             recovery_time: started(second),
         };
-        let log = network.send_from(smf, Message::RegisterSmf(Request { id: ID, operation }));
+        let id = ids.next().unwrap();
+        let log = network.send_from(smf, Message::RegisterSmf(Request { id, operation }));
         let [Message::RegisterSmfResponse(response)] = &log.sent[..] else {
             panic!("unexpected {:?}", log.sent);
         };
@@ -847,6 +989,12 @@ fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
         );
         (log.reported, is_served)
     };
+    // They count up, also after a restart.
+    let last = Cell::new(0);
+    let next_id = || {
+        last.set(last.get() + 1);
+        RequestId(last.get())
+    };
     let register = |network: &mut Network, second| {
         let recovery_time = started(second);
         let operation = RegisterAmf {
@@ -854,8 +1002,7 @@ fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
             guami,
             recovery_time,
         };
-        // A restarted AMF does not use a number again.
-        let id = RequestId(ID.0 + second);
+        let id = next_id();
         ask(
             network,
             amf,
@@ -869,16 +1016,16 @@ fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
             plmn: "999-70".parse().unwrap(),
             recovery_time,
         };
+        let id = next_id();
         ask(
             network,
             smf,
-            Message::RegisterSmf(Request { id: ID, operation }),
+            Message::RegisterSmf(Request { id, operation }),
         )
         .1
     };
-    let mut ids = (100..).map(RequestId);
-    let mut amf_leaves = |second| {
-        let id = ids.next().unwrap();
+    let amf_leaves = |second| {
+        let id = next_id();
         let operation = DeregisterAmf {
             supi,
             guami,
@@ -887,12 +1034,13 @@ fn a_late_deregistration_does_not_end_what_came_after_a_restart() {
         Message::DeregisterAmf(Request { id, operation })
     };
     let smf_leaves = |second| {
+        let id = next_id();
         let operation = DeregisterSmf {
             supi,
             session,
             recovery_time: started(second),
         };
-        Message::DeregisterSmf(Request { id: ID, operation })
+        Message::DeregisterSmf(Request { id, operation })
     };
     register(&mut network, 5);
     assert_eq!(register(&mut network, 9), (true, true));
