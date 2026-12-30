@@ -25,12 +25,15 @@ A run fails if, at the end:
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB. The last line says how many these were.
+  were lost while it went to another gNB. The last line says how many these were;
+- a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
+  the run ended before everybody had done it.
 
 [`play`](playing.md) runs a scenario step by step or in real time instead.
 
 With steps that interfere with messages or nodes, as [faults](#faults) do, nobody can say what should happen. So the run
-succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`.
+succeeds even then, and its last line names what would be wrong without them. That is also true with `fault: false`. Only
+the last point of the list makes such a run fail too.
 
 A recording says in [`validation.json`](datasets.md#is-the-dataset-valid) whether the dataset is valid, which
 is more than whether the run failed.
@@ -360,8 +363,8 @@ timeline:
 | `for` | After how long it comes back | It stays away |
 | `tracking_areas` | Where it goes away | Everywhere |
 
-A slice can only go away again while it is away if that is in other tracking areas. Without such a step, phones get
-the same slices as without an NSSF.
+If several steps take a slice away at the same time, it comes back in an area once the last of them there is over.
+Without such a step, phones get the same slices as without an NSSF.
 
 The core says that a slice that went away is not available in the area of the phone, so the phone may ask again in
 another one. This is what happens to phones:
@@ -420,8 +423,9 @@ timeline:
 | `downlink` | The most that it may receive | As before |
 | `five_qi` | How urgent its traffic is and how much of it may get lost, as a 5QI without a guaranteed rate from TS 23.501 table 5.7.4-1: 5 to 10, 69, 70, 79 or 80 | As before |
 
-A change of a slice needs at least one of the last three. The changes of one slice may not overlap, but one can start
-when another ends. Without such a step, data sessions may do the same as without a PCF.
+A change needs at least one of the last three. If several changes of a slice overlap, the one that began last counts for
+what it says, and the others for the rest. When one is over, data sessions may do what the others say.
+Without such a step, they may do the same as without a PCF.
 
 - A data session that opens during a change has it from the start.
 - The core changes an open one with its phone, its gNB and the UPF. In the events of a run, this is `PolicyChanged` or
@@ -440,7 +444,7 @@ That is 1 Gbit/s each way, or what a step with `phone_rate` says, which can be l
 ```
 
 `uplink` and `downlink` mean the same as in a change of a slice, and at least one of them has to be there. Such a step
-has no `slice`, and two of them may not overlap. It counts for all phones, and their gNB learns it: with the first data
+has no `slice`, and of several at the same time the newest counts for what it says. It counts for all phones, and their gNB learns it: with the first data
 session, with a phone that moves to it, or at once if it changes in between. In the events of a run, a change is
 `PhonesLimited` or `LimitEnded` of the PCF, and for each phone that uses its data session then, `PhoneLimited` of the
 gNB and `LimitChanged` of the AMF. A limit that comes with a data session or a move has no event of its own, but is in
@@ -486,10 +490,10 @@ timeline:
 
 | Key | Says | If absent |
 |---|---|---|
-| `at` | When it begins, from the start of the run | Required |
-| `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required |
+| `at`, `after`, `with`, `each_after`, `when` | [When it begins](#when-a-step-begins) | One of them is required |
+| `who` | Who does it, or to whom it happens: a name, a list, or [some of many](#who-does-a-step) | Required, except with `each_after`: then it is everybody who did that step |
 | `do` | What happens | Required |
-| `for` | After how long it is undone. Only for messages, slices and policies | At the end of the run |
+| `for` | After how long it is undone: a time, or a range such as `{from: 1s, to: 5s}`. Only for messages, slices and policies | At the end of the run |
 | `over`, `gap`, `stages` | How the step [spreads](#many-phones-in-one-step) over many phones or gNBs | All at once |
 | `every`, `times` | How often it [repeats](#steps-that-repeat) | It happens once |
 | `fault` | Whether it is a fault, which the [labels](datasets.md#labels) of the event tables mark | `true` for what goes [wrong](#faults) and for phones that [misbehave](#misbehaving-phones), otherwise `false` |
@@ -504,11 +508,81 @@ What `do` can say depends on `who`:
 | `nssf` | `withdraw_slice`, see [Slices that go away](#slices-that-go-away) |
 | `pcf` | `change_policy`, see [Policies that change](#policies-that-change) |
 
-- **The order in the file means nothing.** Steps at the same moment happen in the alphabetical order of their names. If
-  one has to come first, give it an earlier time.
+- **The order in the file means nothing.** At the same moment, a step comes after the one that it names in `after`,
+  `with` or `each_after`. Others go in the alphabetical order of their names.
 - **What is undone at a moment comes before what begins then.**
 - **At `0s`, the network starts first**, so a phone can register then. Only what is wrong with links is so from the start.
-- **A step does not wait** for what the one before leads to, so leave some time in between.
+- **A step does not wait** for what the one before leads to. Leave some time in between, or say with `when` what it
+  has to wait for.
+
+### When a step begins
+
+| Key | The step begins |
+|---|---|
+| `at` | At this time since the start of the run, or at a random one in a range, such as `{from: 10s, to: 20s}` |
+| `after` | When another step is over: the last phone of a group had its turn, all rounds of `every` are done, and `for` has passed. Without `for`, the step is over at once, and what it did stays |
+| `with` | Together with another step |
+| `each_after` | For each phone on its own, when its part of another step is over. Not for slices that go away and policies that change, where `after` says the same |
+| `when` | When something [happens](#waiting-for-something-to-happen) |
+| `wait` | This much later than the keys above say, or a random time in a range later. Not with `at` alone |
+| `within` | Only if `when` happens before this much has passed |
+| `optional` | `true` if it is fine that it never begins |
+
+```yaml
+timeline:
+  join: {at: 1s, who: sensors, do: register, gap: 10ms}
+  open: {each_after: join, wait: 2s, who: sensors, do: open_session}
+  crash: {after: open, wait: {from: 1s, to: 5s}, who: amf, do: restart}
+  noise: {with: crash, for: 3s, who: {interface: n2}, do: drop, chance: "10%"}
+```
+
+- **A step begins once.** If it names another one, it counts from there.
+- **`after` is about the time that the file gives**, and not about what comes out of it. A `register` is over once all
+  phones were told, whether or not they are registered by then.
+- **The seed decides a random time**, once for the step. The end of the range is not in it. The same seed gives the same
+  time, whatever else is in the file.
+- **For steps that name one with `each_after`**, that one begins when the step before it does, plus `wait`, and is over
+  when the step before it is over, plus `wait` and its own time. When the phones have their turns does not matter.
+- **`validate` refuses** steps that wait for each other in a circle, for one that repeats without an end, or longer than
+  the run.
+
+### Waiting for something to happen
+
+`when` describes a row of the [event tables](datasets.md#events) in the words of their columns. Try
+[`crash-at-handover.yaml`](../scenarios/crash-at-handover.yaml), in which the AMF restarts in the middle of the first
+handover:
+
+```yaml
+timeline:
+  walk: {at: 1s, who: walkers, do: register, over: 5s}
+  crash: {when: {kind: sent, interface: xn, name: HandoverRequest}, within: 5min, who: amf, do: restart}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `kind` | `sent` or `received` for a message, or `reported` for what a node says about itself | Required |
+| `name` | What the message or report is called | Any |
+| `node` | Who sent it, got it or reported it: a node, `timeline`, or a group for any phone in it | Any |
+| `peer` | The other side of a message, in the same way | Any |
+| `interface` | Where the message is, such as `n2` or `xn` | Any |
+| `nth` | How many times it has to happen | Once |
+
+- **It looks from the start of the run**, or from the moment that `at`, `after` or `with` gives. What happened before
+  does not count.
+- **The step begins at the same moment**, right after what it waited for, or `wait` later. Its `Began` row says which
+  event that was.
+- **To find the words**, run the scenario without the step and look at its event tables. `validate` refuses an event that
+  the nodes in the file can't have, and lists those that they can. Encrypted messages have no name there, so wait for
+  a report instead, such as `{kind: reported, node: phone-1, name: Registered}`.
+- **Only the simulation counts**, never a real clock. The same file and seed always give the same run.
+
+If it never happens, the step never begins, nor do those that name it. The event tables then have a row `NeverBegan` with
+the reason, the last lines of the output list these steps, and the run fails. With `optional: true`, that is fine, also
+for the steps that wait for this one. It is also fine then that a [fault](#faults) strikes nothing.
+
+If it happens so late that the run ends before everybody has done the step, in all its stages and `times`, the run fails
+in the same way. So does a run with a step that begins at a time, but for so many that not all have their turn. The row is then called `CutShort`, and says how many times somebody would still have done it. For a
+fault of messages, it counts its rounds. A phone that misbehaves repeats that by itself, so its `times` don't count here.
 
 ### What phones do
 
@@ -615,7 +689,7 @@ timeline:
 | Key of a stage | Says |
 |---|---|
 | `share` or `count` | How many have done it after this stage, so it has to be more than in the one before. All stages of a step use the same key. If the last one does not reach everybody, the others never do it |
-| `wait` | How long after the stage before this one begins. Required except for the first. The stage before has to be over by then. With a `share` and a `gap`, only its likely length counts, so a long queue can go on into the next stage |
+| `wait` | How long after the stage before this one begins, which can be a range such as `{from: 1min, to: 5min}`. Required except for the first. The stage before has to be over by then. With a `share` and a `gap`, only its likely length counts, so a long queue can go on into the next stage |
 | `gap` or `over` | How this stage spreads. If absent, all of it at once |
 
 The last one has to be done before the end of the run.
@@ -701,6 +775,12 @@ registers there at once. Data sessions that it lost by that stay closed. It does
 hours (TS 24.501 §5.3.13), also not in a handover. If its group has no gNB in another area, it waits for the 12 hours,
 or until it is told to `register`. A phone with `requested_slices` gets another answer from the core, and [may come
 back](#slices-that-go-away) to the area at any time.
+
+If the network does not answer a sleeping phone, it asks again every 15 s. After five requests without an
+answer it asks for nothing for a minute (TS 24.501 §5.6.1.7). A step that opens or closes a data session in that minute
+fails at once, and pings and traffic are not sent. The phone still registers or leaves when a step says so, and it
+answers if the core calls it. After the
+minute, a single request without an answer brings the next minute of silence.
 
 What a phone sends at the very moment when the gNB lets it go is lost. It repeats a request to open or close
 a data session at once, on a new connection. A packet is gone. A phone that was leaving has left, but the core

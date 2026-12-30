@@ -12,13 +12,15 @@ use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer as _};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::options::MergeKeyPolicy;
-use serde_saphyr::{Budget, Location, Spanned, UserMessageFormatter};
+use serde_saphyr::{Budget, Location, UserMessageFormatter};
 
 use crate::{
     Authentication, Capture, Eir, Gnb, Interface, MEASURE_EVERY, Name, Network, Nssf, Pcf, Phone,
     Problem, Scenario, Security, Stop, Subscription, TableFormat, UpfChoice,
+    events::TIMELINE,
     faults::{DATA_NETWORK, UPF},
     groups::traffic_end,
+    spanned::Spanned,
 };
 
 mod groups;
@@ -28,6 +30,7 @@ mod open;
 mod order;
 mod radio;
 mod spread;
+mod start;
 mod timeline;
 mod user_plane;
 mod values;
@@ -53,8 +56,6 @@ pub(crate) const DEFAULT_SESSION: PduSessionId = match PduSessionId::new(1) {
     Err(_) => panic!("1 is a valid number"),
 };
 
-/// What the recording calls the one who tells the others what to do.
-const TIMELINE: &str = "timeline";
 /// Our choice. There are more than ten measurements for each interval, also if nothing happens.
 pub(crate) const MIN_MEASURE_EVERY: Duration = Duration::from_millis(1);
 /// Our choice. With less, the phone could be let go while the core still answers it.
@@ -446,7 +447,10 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
     let file = read::<File>(yaml);
     match file {
-        Ok(file) if file.format.value == FORMAT => Ok(file),
+        Ok(mut file) if file.format.value == FORMAT => {
+            file.find_members();
+            Ok(file)
+        }
         file => Err(old::problems(yaml).unwrap_or_else(|| file.err().into_iter().collect())),
     }
 }
@@ -870,6 +874,7 @@ impl File {
 
     fn into_scenario(self) -> Scenario {
         let mut xn = self.chosen_xn();
+        let mut inherited = self.inherited();
         let upfs = self.all_upfs();
         // With one UPF, there is nothing to choose.
         let upf_choice = self.network.upf_choice.as_ref().filter(|_| upfs.len() > 1);
@@ -914,8 +919,10 @@ impl File {
         });
         let groups = self.groups.into_iter();
         let groups = groups.map(|(name, group)| (name, group.into_group()));
-        let timeline = self.timeline.into_iter();
-        let timeline = timeline.filter_map(|(name, step)| Some((name, step.into_step()?)));
+        let timeline = self.timeline.into_iter().filter_map(|(name, step)| {
+            let inherited = inherited.remove(&name);
+            Some((name, step.into_step(inherited)?))
+        });
         Scenario {
             format: self.format.value,
             seed: self.seed.value,

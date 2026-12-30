@@ -8,7 +8,7 @@ use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::TrafficCounts;
 
-use crate::{AMF, AnyNode, Simulation, outside_name};
+use crate::{AMF, AnyNode, Missing, Simulation, outside_name};
 
 impl Simulation {
     /// What there is at the end of a run, and what is not as it should be: a gNB that is not
@@ -19,6 +19,47 @@ impl Simulation {
     #[must_use]
     pub fn outcome(&self) -> (Totals, Vec<String>) {
         outcome(self)
+    }
+
+    /// The steps that did not happen as they should although they are not optional, and why. Before
+    /// the end of the run, these are only those of which that is certain.
+    #[must_use]
+    pub fn wrong_steps(&self) -> Vec<String> {
+        let expected = self.expected();
+        // Those that only wait for one of the others come last, because some places show just the first.
+        let mut missed: Vec<_> = expected.missed.iter().collect();
+        missed.sort_by_key(|(_, why)| matches!(why, Missing::Step(_)));
+        let missed = missed.into_iter();
+        let missed = missed.map(|(step, why)| format!("step {step} never began, {why}"));
+        let short = expected.cut_short.iter();
+        let short = short.map(|(step, left)| (step.as_str(), *left));
+        let short = short.chain(self.sim.hook().timeline.cut_short());
+        let short = short.map(|(step, left)| format!("step {step} was {}", cut_short(left)));
+        short.chain(missed).collect()
+    }
+}
+
+/// What the end of the run did to a step.
+#[must_use]
+pub fn cut_short(left: u64) -> String {
+    let times = if left == 1 { "time" } else { "times" };
+    format!("cut short by the end of the run, with {left} {times} left to do it")
+}
+
+/// Why, after a comma.
+impl fmt::Display for Missing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Event { event, nth, seen } => {
+                let what = event.name.as_deref().unwrap_or("what it waited for");
+                match nth {
+                    1 => write!(f, "because {what} did not happen in time"),
+                    _ => write!(f, "because {what} happened {seen} of {nth} times in time"),
+                }
+            }
+            Self::Step(step) => write!(f, "because step {step} never began"),
+            Self::Time => f.write_str("because the run ended first"),
+        }
     }
 }
 

@@ -18,16 +18,22 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 pub mod chance;
+mod events;
 mod faults;
 mod file;
 mod groups;
 mod live;
 mod radio;
 mod server;
+mod spanned;
+mod start;
 mod timeline;
 mod traffic;
 mod user_plane;
 
+pub use events::{
+    EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
+};
 pub use faults::{FaultInterface, MessageEffect, MessageFault};
 pub use file::{Added, Growth, OpenScenario};
 pub use groups::Group;
@@ -37,6 +43,7 @@ pub use live::{
 };
 pub use radio::{Movement, Radio, Site};
 pub use server::{ServerConfiguration, TlsFiles};
+pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };

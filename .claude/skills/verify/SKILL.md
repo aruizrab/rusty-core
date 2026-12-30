@@ -22,7 +22,7 @@ sed 's/^format: 2/format: 99/' scenarios/one-ping.yaml >"$out/bad.yaml"
 
 `sim` prints one line for each event, and a summary at the end. It exits with 0 if the run did what the scenario
 expects, 1 if the run or the file failed, and 2 for wrong usage. With faults it exits with 0 also when things go
-wrong. Then the last lines say what would be wrong without them. Take the scenario in `scenarios/` that is closest to
+wrong, unless a step never began or was cut short. Then the last lines say what would be wrong without them. Take the scenario in `scenarios/` that is closest to
 the change, copy it to `$out`, and change the copy. [scenarios.md](../../../docs/scenarios.md) describes the format.
 
 `play`, `restore` and `fork` take commands from standard input, so a script can use them too:

@@ -6,6 +6,7 @@ use std::time::Duration;
 use rusty_core_types::PduSessionId;
 use serde_saphyr::Location;
 
+use super::start::Window;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{DEFAULT_SESSION, File, Problems};
 use crate::{Name, Spread};
@@ -13,6 +14,10 @@ use crate::{Name, Spread};
 /// The most rounds of a step that are looked at one by one. If there are more, anything goes for
 /// the others.
 const MOST_ROUNDS: u32 = 100;
+
+/// The most rounds of all steps that are looked at, for all phones together. In a file with more, some
+/// phones are not checked, so that nobody has to wait long. The run finds out anyway.
+const MOST_IN_ALL: usize = 2_000_000;
 
 /// Those among all who do a step for whom something is checked: some in a row of the queue.
 #[derive(Clone, Copy)]
@@ -31,8 +36,8 @@ struct Part {
 /// A round of a step for one phone, or for all phones of a group.
 struct Planned<'a> {
     step: &'a StepFile,
-    /// Its place among the names of all steps.
-    number: usize,
+    /// Which of the steps at one moment goes first.
+    rank: usize,
     /// The first and the last moment at which it can happen.
     first: Duration,
     last: Duration,
@@ -45,11 +50,11 @@ struct Planned<'a> {
 impl<'a> Planned<'a> {
     /// Every round of the step until the end of the run.
     fn rounds(
-        step: &'a StepFile,
-        number: usize,
+        (step, window): (&'a StepFile, Window),
         part: Part,
         end: Duration,
     ) -> impl Iterator<Item = Self> {
+        let rank = window.rank;
         let (first, last) = match step.spread() {
             _ if step.stages.is_some() => (Duration::ZERO, step.length(part.most)),
             Spread::Gap(gap) => {
@@ -61,16 +66,24 @@ impl<'a> Planned<'a> {
         };
         // Without a limit, a stage could have a queue of any length.
         let last = last.unwrap_or(end);
+        let begins = move |first: Duration, round| first.saturating_add(step.round(round));
         let of_rounds = move |from: u32, to: u32, is_sure| Self {
             step,
-            number,
-            first: step.round(from).saturating_add(first),
-            last: step.round(to).saturating_add(last),
+            rank,
+            first: begins(window.first, from).saturating_add(first),
+            last: if window.is_open {
+                Duration::MAX
+            } else if window.is_each {
+                // Everybody has begun by then.
+                begins(window.done, to)
+            } else {
+                begins(window.last, to).saturating_add(last)
+            },
             is_sure,
             is_named: part.is_named,
             is_for_some: part.is_named && !part.is_sure,
         };
-        let rounds = step.rounds(end);
+        let rounds = step.rounds(window.first, end);
         // Those who may do it or not change nothing for sure, so one entry is enough for them.
         let single = if part.is_sure {
             rounds.min(MOST_ROUNDS)
@@ -96,22 +109,27 @@ struct Possible {
 }
 
 /// The steps of one phone or group.
-type Steps<'a> = Vec<(usize, &'a StepFile, Part)>;
+type Steps<'a> = Vec<((&'a StepFile, Window), Part)>;
 
 /// Reports what a phone cannot do because of its steps before that, such as to leave a network in
 /// which it is not. A step for some of many is wrong only if none of them could do it, because the
 /// others may be those who are left out.
 pub(super) fn check(file: &File, problems: &mut Problems) {
+    let windows = file.windows();
     let end = file.stop.at.0;
     let mut by_who = BTreeMap::<&Name, Steps<'_>>::new();
     // Steps for whoever is at a gNB.
     let mut of_any = Vec::new();
-    for (number, step) in file.timeline.values().enumerate() {
+    for (name, step) in &file.timeline {
+        let Some(window) = windows.get(name).copied() else {
+            // It never begins, which has been reported already.
+            continue;
+        };
         if step.word().is_for() != For::Phones {
             continue;
         }
-        let members = file.members(step);
-        let most = file.most(step);
+        let members = &step.members;
+        let most = step.most();
         if !members.is_named {
             let part = Part {
                 before: 0,
@@ -120,11 +138,11 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
                 is_named: false,
                 most,
             };
-            of_any.push((number, step, part));
+            of_any.push(((step, window), part));
             continue;
         }
         let mut before = 0_u32;
-        for who in members.of {
+        for who in &members.of.names {
             let count = file.count_of(who);
             let part = Part {
                 before,
@@ -134,13 +152,15 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
                 most,
             };
             before = before.saturating_add(count);
-            by_who.entry(who).or_default().push((number, step, part));
+            by_who.entry(who).or_default().push(((step, window), part));
         }
     }
     // By their place, because a step of a group can be wrong for several who have steps of
     // their own.
     let mut found = BTreeMap::new();
+    let mut left = MOST_IN_ALL;
     let mut possible_for_some = BTreeSet::new();
+    let mut is_complete = true;
     for (&who, own) in &by_who {
         let group = file.group_of(who);
         let is_alone = file.phones.contains_key(who);
@@ -148,14 +168,14 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
         if !is_alone && let Some(group) = &group {
             let position = who.as_phone_of_group().map_or(0, |(_, number)| number - 1);
             let with_group = by_who.get(group).into_iter().flatten();
-            steps.extend(with_group.map(|&(number, step, part)| {
+            steps.extend(with_group.map(|&(step, part)| {
                 let before = part.before.saturating_add(position);
                 let part = Part {
                     before,
                     count: 1,
                     ..part
                 };
-                (number, step, part)
+                (step, part)
             }));
         } else if !is_alone && !file.groups.contains_key(who) {
             // This has been reported already.
@@ -163,17 +183,25 @@ pub(super) fn check(file: &File, problems: &mut Problems) {
         }
         steps.extend(&of_any);
         let steps = steps.into_iter();
-        let steps = steps.flat_map(|(number, step, part)| Planned::rounds(step, number, part, end));
+        let steps = steps.flat_map(|(step, part)| Planned::rounds(step, part, end));
         let group = file.groups.get(group.as_ref().unwrap_or(who));
         let opens_by_itself = group.is_some_and(|group| group.open_session_after.is_some());
-        let checked = check_steps(who, steps.collect(), opens_by_itself);
-        for (at, message) in checked.found {
-            found.entry(place(at)).or_insert((at, message));
+        // One more than there may be shows that there are too many.
+        let steps: Vec<_> = steps.take(left.saturating_add(1)).collect();
+        let Some(others) = left.checked_sub(steps.len()) else {
+            // Somebody who has not been looked at could do the steps for some of many.
+            is_complete = false;
+            break;
+        };
+        left = others;
+        let checked = check_steps(who, steps, opens_by_itself);
+        for (at, message, is_for_some) in checked.found {
+            found.entry(place(at)).or_insert((at, message, is_for_some));
         }
         possible_for_some.extend(checked.possible_for_some.into_iter().map(place));
     }
-    for (place, (at, message)) in found {
-        if !possible_for_some.contains(&place) {
+    for (place, (at, message, is_for_some)) in found {
+        if !possible_for_some.contains(&place) && (is_complete || !is_for_some) {
             problems.add(at, message);
         }
     }
@@ -186,8 +214,8 @@ fn place(at: Location) -> (u64, u64) {
 /// What there is to say about the steps of one phone or group.
 #[derive(Default)]
 struct Checked {
-    /// The steps that it cannot do, and why.
-    found: Vec<(Location, String)>,
+    /// The steps that it cannot do, why, and whether they are for some of many.
+    found: Vec<(Location, String, bool)>,
     /// The steps for some of many that it could do.
     possible_for_some: Vec<Location>,
 }
@@ -195,7 +223,7 @@ struct Checked {
 /// Finds steps that `who` cannot do because of what comes before them. If the order of two steps
 /// depends on chance, or differs between phones, anything goes for these two.
 fn check_steps(who: &Name, mut steps: Vec<Planned<'_>>, opens_by_itself: bool) -> Checked {
-    steps.sort_by_key(|step| (step.first, step.number));
+    steps.sort_by_key(|step| (step.first, step.rank));
     let mut possible = Possible::default();
     let mut checked = Checked::default();
     // Until when an earlier step that takes some time can still happen.
@@ -219,7 +247,7 @@ fn check_steps(who: &Name, mut steps: Vec<Planned<'_>>, opens_by_itself: bool) -
         if next.is_some_and(|next| next.first == step.first) {
             problem.push_str(". Steps at the same moment happen in the order of their names");
         }
-        checked.found.push((at, problem));
+        checked.found.push((at, problem, step.is_for_some));
     }
     checked
 }
