@@ -110,8 +110,8 @@ use core::{net::Ipv4Addr, num::NonZeroU64, time::Duration};
 use rusty_core_codec::{
     ngap::{
         self, CellIdentity, EncodeError, GlobalGnbId, HandoverTarget, InitialUeMessage,
-        NgSetupRequest, NodeName, PagingDrx, QosFlow, TunnelAddress, UplinkNasTransport,
-        UserLocation,
+        NgSetupRequest, NodeName, PagingDrx, QosFlow, RanUeNgapId, TunnelAddress,
+        UplinkNasTransport, UserLocation,
     },
     session::{Ambr, Protected},
     traffic::Amount,
@@ -292,6 +292,8 @@ pub struct Gnb {
     connections: Connections,
     /// Whether it turned a phone away because it had too many, and still has.
     is_full: bool,
+    /// The flows whose guaranteed rate the gNB cannot keep now, and whether that is said. They are sorted.
+    not_kept: Vec<(guarantees::Place, bool)>,
     sessions: DataSessions,
     listeners: Listeners,
     handovers: Handovers,
@@ -328,6 +330,7 @@ impl Gnb {
             setup_timer: None,
             connections: Connections::default(),
             is_full: false,
+            not_kept: Vec::new(),
             sessions: DataSessions::default(),
             listeners: Listeners::default(),
             handovers: Handovers::default(),
@@ -360,11 +363,15 @@ impl Gnb {
     /// How the gNB has to treat a flow of a phone, also as its second gNB.
     #[must_use]
     pub fn flow(&self, phone: NodeId, session: PduSessionId, flow: Qfi) -> Option<&QosFlow> {
+        let session = self.sessions.get(self.id_of(phone)?, session)?;
+        session.flows.iter().find(|known| known.id == flow)
+    }
+
+    /// The number of a phone, also as its second gNB.
+    fn id_of(&self, phone: NodeId) -> Option<RanUeNgapId> {
         let connection = self.connections.of_phone(phone);
         let id = connection.map(|connection| connection.ran_id);
-        let id = id.or_else(|| self.guests.id_of(phone))?;
-        let session = self.sessions.get(id, session)?;
-        session.flows.iter().find(|known| known.id == flow)
+        id.or_else(|| self.guests.id_of(phone))
     }
 
     /// How many phones the gNB keeps a number for. Phones that are gone count until the AMF
@@ -595,6 +602,7 @@ impl Node for Gnb {
                 }
             },
         }
+        self.check_guarantees(ctx);
         self.check_room(ctx);
     }
 }

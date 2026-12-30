@@ -57,6 +57,10 @@ pub(crate) struct DataSessions {
     by_phone: BTreeMap<RanUeNgapId, SmallMap<PduSessionId, DataSession>>,
     /// The session of each tunnel.
     tunnels: BTreeMap<Teid, (RanUeNgapId, PduSessionId)>,
+    /// Whether there are other sessions or flows than after the last input, or maybe.
+    pub(crate) has_changed: bool,
+    /// Whether the cell carries something else than after the last input.
+    pub(crate) has_other_room: bool,
 }
 
 impl DataSession {
@@ -148,10 +152,22 @@ impl DataSessions {
         phone: RanUeNgapId,
         id: PduSessionId,
     ) -> Option<&mut DataSession> {
+        self.has_changed = true;
         self.by_phone.get_mut(&phone)?.get_mut(&id)
     }
 
+    /// What the flows of a session used so far, with the flows.
+    pub(crate) fn used(
+        &mut self,
+        phone: RanUeNgapId,
+        id: PduSessionId,
+    ) -> Option<(&[QosFlow], &mut SmallMap<Qfi, BothWays>)> {
+        let session = self.by_phone.get_mut(&phone)?.get_mut(&id)?;
+        Some((&session.flows, &mut session.used))
+    }
+
     fn insert(&mut self, phone: RanUeNgapId, id: PduSessionId, session: DataSession) {
+        self.has_changed = true;
         self.tunnels.insert(session.downlink, (phone, id));
         self.by_phone.entry(phone).or_default().insert(id, session);
     }
@@ -170,6 +186,7 @@ impl DataSessions {
             return false;
         };
         let removed = sessions.remove(&id);
+        self.has_changed = true;
         if sessions.is_empty() {
             self.by_phone.remove(&phone);
         }
@@ -182,6 +199,7 @@ impl DataSessions {
     /// Removes all sessions of a phone, and returns which it had.
     pub(crate) fn remove_all(&mut self, phone: RanUeNgapId) -> Vec<PduSessionId> {
         let sessions = self.by_phone.remove(&phone).unwrap_or_default();
+        self.has_changed = true;
         for session in sessions.values() {
             self.tunnels.remove(&session.downlink);
         }

@@ -1423,7 +1423,7 @@ wrong without them.
 When a cell has more to send than it can, this counts. Try [`full-cell.yaml`](../scenarios/full-cell.yaml).
 
 1. Signaling
-2. Flows with a guaranteed rate, up to that rate
+2. Flows with a guaranteed rate, up to that rate, if the gNB [can keep to it](#who-gets-in-when-a-cell-is-full)
 3. Everything else by its priority level, the lowest number first (TS 23.501 §5.7.3.3)
 
 The priority level is the `serving_priority` of the flow, of a step or of the contract. Where none is written, it is
@@ -1454,13 +1454,17 @@ rescuers get the places of others.
   the number of `phones` either, because a gNB does not know it yet when a phone connects.
 - **Flows that a phone brings from another cell** are treated as new ones. A gNB that serves a phone together with
   another one refuses flows too, but never ends one of such a phone.
-- **When a step makes the cell smaller**, flows that are in stay in.
+- **When a step makes the cell smaller**, all flows stay in, but the gNB keeps to as many guaranteed rates as it can,
+  those with the lowest `admission_priority` first. The others go by their priority level for as long as that lasts. The
+  gNB says so to the core, also when it keeps a rate again (TS 23.501 §5.7.2.4). A new flow then only gets in if there is
+  room for the guaranteed rates of all, or in the place of others.
 
 3GPP leaves to the operator who may take a place and who can lose one (TS 23.501 §5.7.2.2). Here, all flows with a
 guaranteed rate may and can.
 
-In the events of a run, `FlowRefused` and `FlowEnded` of the gNB say what happened to which flow, and
-`DataSessionChanged` of the SMF has the flows that are left. Phones hear of it as of every other change.
+In the events of a run, `FlowRefused`, `FlowEnded`, `RateNotKept` and `RateKeptAgain` of the gNB say what happened to
+which flow. `DataSessionChanged` of the SMF has the flows that are left, and `GuaranteeChanged` says what it heard of a
+guaranteed rate. Phones only hear that a flow ends, as of every other change.
 
 ### Limits that change
 

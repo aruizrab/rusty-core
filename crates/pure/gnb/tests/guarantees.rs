@@ -302,3 +302,91 @@ fn an_operator_can_change_what_a_cell_carries() {
     assert_eq!(bench.flows(0, session(5)), [1, 2]);
     assert_eq!(bench.open(2, 5, &[call(2, 7, 1)]), ended(&[(0, 2)]));
 }
+
+/// Which rates the gNB says that it does not keep, or keeps again.
+#[track_caller]
+fn news(did: &[Did]) -> Vec<(u8, u8, bool)> {
+    let events = did.iter().filter_map(|did| match did {
+        Did::Reported(Event::RateNotKept { phone, flow, .. }) => {
+            Some((number(*phone), flow.get(), false))
+        }
+        Did::Reported(Event::RateKeptAgain { phone, flow, .. }) => {
+            Some((number(*phone), flow.get(), true))
+        }
+        _ => None,
+    });
+    let events: Vec<_> = events.collect();
+    let told = did.iter().filter_map(|did| match did {
+        Did::ToAmf(ngap::Message::PduSessionResourceNotify(notify)) => Some(notify),
+        _ => None,
+    });
+    let told = told.flat_map(|notify| {
+        let phone = u8::try_from(notify.ran_ue_id.0).unwrap();
+        let notices = notify.notified.iter().flatten();
+        let notices = notices.map(|item| NotifyTransfer::decode(&item.transfer.0).unwrap());
+        let kept = notices.flat_map(|notice| notice.kept);
+        kept.map(move |(flow, is_kept)| (phone, flow.get(), is_kept))
+    });
+    assert_eq!(told.collect::<Vec<_>>(), events);
+    events
+}
+
+/// TS 23.501 §5.7.2.4.1a.
+#[test]
+fn a_smaller_cell_keeps_to_the_more_important_rates() {
+    let asked = |importance, megabits| QosFlow {
+        notifies: true,
+        ..call(2, importance, megabits)
+    };
+    let mut bench = with_phones(4, megabits(20));
+    let carry = |capacity| Message::Command(Command::Carry(capacity));
+    for (phone, importance, megabits) in [(0, 9, 6), (1, 4, 6), (2, 9, 6), (3, 12, 1)] {
+        assert_eq!(
+            bench.open(phone, 5, &[asked(importance, megabits)]),
+            Outcome::default()
+        );
+    }
+    let keeps = |bench: &Bench| {
+        [0, 1, 2, 3].map(|phone| {
+            let flow = Qfi::new(2).unwrap();
+            bench.gnb().keeps_rate(node(phone), session(5), flow)
+        })
+    };
+    // Of two that are alike, the first one keeps its rate. A smaller one still has room.
+    let did = bench.send(OPERATOR, carry(megabits(13)));
+    assert_eq!(news(&did), [(2, 2, false)]);
+    assert_eq!(keeps(&bench), [true, true, false, true]);
+    let did = bench.send(OPERATOR, carry(megabits(8)));
+    assert_eq!(news(&did), [(0, 2, false)]);
+    bench.save_and_load();
+    assert_eq!(keeps(&bench), [false, true, false, true]);
+    // Nobody hears the same twice.
+    assert_eq!(news(&bench.send(OPERATOR, carry(megabits(8)))), []);
+
+    let did = bench.amf(release_of(1));
+    assert_eq!(news(&did), [(0, 2, true)]);
+    let did = bench.send(OPERATOR, carry(Capacity::default()));
+    assert_eq!(news(&did), [(2, 2, true)]);
+    assert_eq!(keeps(&bench), [true; 4]);
+}
+
+/// Releases session 5 of this phone.
+fn release_of(phone: u8) -> ngap::PduSessionResourceReleaseCommand {
+    ngap::PduSessionResourceReleaseCommand {
+        amf_ue_id: amf_id(phone.into()),
+        ran_ue_id: RanUeNgapId(phone.into()),
+        ..common::release(&[5])
+    }
+}
+
+/// Then only the operator learns it.
+#[test]
+fn the_smf_hears_only_what_it_wants_to_hear() {
+    let mut bench = with_phones(1, megabits(10));
+    bench.open(0, 5, &[call(2, 8, 6)]);
+    let did = bench.send(OPERATOR, Message::Command(Command::Carry(megabits(5))));
+    assert!(
+        matches!(did[..], [Did::Reported(Event::RateNotKept { .. })]),
+        "{did:?}"
+    );
+}

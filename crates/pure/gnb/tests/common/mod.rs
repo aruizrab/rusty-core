@@ -259,6 +259,7 @@ pub(crate) fn flow(id: u8, five_qi: u8) -> QosFlow {
         id: Qfi::new(id).unwrap(),
         five_qi: FiveQi::new(five_qi).unwrap(),
         rates: None,
+        notifies: false,
         arp: Arp {
             priority: ArpPriority::new(8).unwrap(),
             may_preempt: false,

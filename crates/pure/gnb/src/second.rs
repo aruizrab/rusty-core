@@ -280,7 +280,7 @@ impl Gnb {
                 }
             }
             Command::TakePhones(most) => self.set_most_phones(most),
-            Command::Carry(capacity) => self.set_capacity(capacity),
+            Command::Carry(capacity) => self.carry(capacity),
             Command::AddSecond {
                 phone,
                 gnb,

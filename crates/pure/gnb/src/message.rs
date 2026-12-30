@@ -476,6 +476,33 @@ pub enum Event {
         /// How important the other one is.
         other: ArpPriority,
     },
+    /// The cell carries less than before, and the gNB can no longer keep the guaranteed rate of a flow. It
+    /// treats it as one without.
+    RateNotKept {
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+    },
+    /// It can keep the rate again.
+    RateKeptAgain {
+        /// The phone.
+        phone: NodeId,
+        /// The data session.
+        session: PduSessionId,
+        /// Its slice.
+        slice: Snssai,
+        /// The flow.
+        flow: Qfi,
+        /// How important it is.
+        importance: ArpPriority,
+    },
     /// The gNB has what it needs from the AMF to serve a phone.
     PhoneContextSetUp {
         /// The phone.

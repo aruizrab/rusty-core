@@ -39,6 +39,7 @@ fn game(port: u16) -> FlowRule {
         packets: vec![packets(port)],
         qos: qos(7),
         rates: None,
+        notifies: false,
     }
 }
 
@@ -53,6 +54,7 @@ fn call(port: u16, kbps: u64) -> FlowRule {
             maximum_downlink: rate(kbps * 2),
             maximum_uplink: rate(kbps * 2),
         }),
+        notifies: true,
         ..game(port)
     }
 }
@@ -232,6 +234,7 @@ fn gnb_flow(number: u8, rule: &FlowRule) -> QosFlow {
         id: flow(number),
         five_qi: rule.qos.five_qi,
         rates: rule.rates,
+        notifies: rule.notifies,
         arp: rule.qos.arp,
     }
 }
@@ -599,4 +602,35 @@ fn a_new_session_does_without_a_flow_that_finds_no_room() {
     assert_eq!(core.both_change(context), []);
     core.network.run(Duration::ZERO);
     assert_eq!(core.directions(), (vec![1], vec![1]));
+}
+
+/// TS 23.501 §5.7.2.4.1a. The flow stays as it is.
+#[test]
+fn an_operator_learns_which_rates_a_gnb_keeps() {
+    let (mut core, context, _) = Core::opened_with(vec![call(500, 64), game(600)]);
+    core.reported();
+    for is_kept in [false, true] {
+        let notice = NotifyTransfer {
+            // The others have no guaranteed rate, or do not exist.
+            kept: [2, 3, 9]
+                .map(|it| (Qfi::new(it).unwrap(), is_kept))
+                .to_vec(),
+            released: vec![],
+        };
+        let notice = FromGnb::Notified(notice.encode().unwrap());
+        assert_eq!(core.gnb_answers(context, notice), []);
+        let reported = core.reported();
+        let [
+            Event::GuaranteeChanged {
+                name,
+                flow,
+                is_kept: reported,
+                ..
+            },
+        ] = &reported[..]
+        else {
+            panic!("{reported:?}");
+        };
+        assert_eq!((&**name, flow.get(), *reported), ("500", 2, is_kept));
+    }
 }

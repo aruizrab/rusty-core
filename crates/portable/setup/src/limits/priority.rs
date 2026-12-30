@@ -17,7 +17,7 @@ use crate::{AnyNode, Message};
 
 /// Signaling goes before everything else, and is never dropped.
 pub(super) const SIGNALING: u8 = 0;
-/// Flows with a guaranteed rate, as long as they keep to it.
+/// Flows with a guaranteed rate, as long as they keep to it and the gNB can too.
 const GUARANTEED: u8 = 1;
 /// Everything in the ordinary flow of a data session, if nobody says something else.
 pub(super) const USUAL: u8 = level_of(FiveQi::new(9).expect("a valid number").priority_level());
@@ -55,10 +55,13 @@ impl Priority {
             _ => return None,
         };
         let known = match nodes.node(gnb) {
-            Some(AnyNode::Gnb(gnb)) => gnb.flow(phone, session, flow),
+            Some(AnyNode::Gnb(gnb)) => {
+                let is_kept = gnb.keeps_rate(phone, session, flow);
+                gnb.flow(phone, session, flow).map(|it| (it, is_kept))
+            }
             _ => None,
         };
-        let Some(known) = known else {
+        let Some((known, is_kept)) = known else {
             // The session has just ended, or the phone sends what nobody allowed.
             return Some(Self {
                 level: USUAL,
@@ -66,7 +69,7 @@ impl Priority {
             });
         };
         let priority = known.priority.unwrap_or(known.five_qi.priority_level());
-        let guaranteed = known.rates.map(|rates| RateLimit {
+        let guaranteed = known.rates.filter(|_| is_kept).map(|rates| RateLimit {
             rate: guaranteed(rates).get(),
             window: WINDOW,
         });
