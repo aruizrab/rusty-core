@@ -60,7 +60,6 @@ pub enum Timer {}
 
 /// What the register reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[non_exhaustive]
 pub enum Event {
     /// It said whether a subscriber may use a device.
     Checked {

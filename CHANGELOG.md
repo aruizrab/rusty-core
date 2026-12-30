@@ -96,6 +96,9 @@ says how a new section is made.
 - The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
   So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
   minutes. A scenario with such faults gives another run.
+- `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
+  for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
+  not `NoAnswer`, or `NoUserPlane` for pings and traffic.
 
 ## [0.3.0] - 2026-12-28
 
