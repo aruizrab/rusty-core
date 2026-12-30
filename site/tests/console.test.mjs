@@ -217,15 +217,16 @@ timeline:
   lost: {at: 60s, for: 1s, who: {interface: radio, from: phone-2}, do: drop, count: 1}
 stop: {at: 200s}
 `;
+    // It waits for the button, and takes the start of its name.
     const press = (page, text) => page.until(`a button ${text}`, (text) => {
-      const button = [...document.querySelectorAll("button")].find((one) => one.innerText.startsWith(text));
+      const button = [...document.querySelectorAll("button")].find((one) => one.checkVisibility() && one.innerText.trim().startsWith(text));
       button?.click();
       return button !== undefined;
     }, text);
     const followed = (page) => page.do(() => document.querySelector(".phones [aria-current=true]").innerText);
     for (const isChosen of [false, true]) {
       const page = await browser.open("/console/", LAPTOP);
-      await press(page, "Write your own");
+      await press(page, "Start with nothing");
       await page.until("a place for the scenario", (scenario) => {
         const text = document.querySelector("textarea");
         if (!text) return false;
