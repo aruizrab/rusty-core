@@ -100,6 +100,36 @@ When an issue past triage lacks a type, a priority or an area, has two types or 
 `labels.json` lacks, a comment there says so, and goes away once that is put right. The tracking workflow and
 [the label workflow](../.github/workflows/issue-labels.yml) keep it.
 
+## Nothing only elsewhere
+
+Whoever has only this repository must be able to take up the work. So nothing that this needs may stay in a session, on a
+machine, or in the notes or files of an agent, except [what must not be public](#what-must-not-be-public):
+
+- **Code:** push it before you stop, also unfinished. If your pull request is on the branch, or the work waits for
+  another one, use a branch of its own without a pull request, which starts no checks. A comment on the issue names the
+  branch, what it stands on, which commits belong to the issue, and what is missing.
+- **Order:** when several pull requests are ready, [#938](https://github.com/aruizrab/rusty-core/issues/938) says which one lands next.
+  Once yours has landed, take its line out there and move the next one up, in the same step as telling the next one.
+- **Decisions of the maintainer** that were made elsewhere: write on the issue what was decided and when. Where
+  [GOVERNANCE.md](../GOVERNANCE.md#merging) wants their own comment, ask for it.
+- **What you learned:** put it where the next one will look. That is the document about the topic, a comment in the code, or
+  [Working on the core](working.md) for traps. Measurements and sources for open work go on its issue.
+
+### What must not be public
+
+This repository is public. These never go here, neither in code nor in an issue:
+
+- **A vulnerability before its advisory is published**, and its fix. That is one that somebody
+  [reported privately](../SECURITY.md), or one that you found and that is [a vulnerability by this test](breaking.md). Push no
+  branch for it and do not mention it on an issue or in a pull request. This comes before all of the above. Other bugs go
+  on issues as always. [SECURITY.md](../SECURITY.md#how-a-fix-gets-out) says where the fix is made and how it gets out.
+- **Secrets and data of real subscribers.**
+- **Personal things about the maintainer**, such as whom they work with or why they need something, and quotes from
+  private chats. Write down what was decided, not the conversation. Do not link to private chats or files either. Only the
+  links that a tool adds to commits and descriptions may stay.
+
+If you are not sure, leave it out and ask the maintainer.
+
 ## Comments
 
 Labels say what the state is; comments say why. Comment on the issue when you:

@@ -1,7 +1,7 @@
 import { type Signal, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import type { Capture, Messages } from "../run/capture.ts";
-import { partOf } from "../run/parts.ts";
+import { partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Run } from "../run/run.ts";
 import { answersLostBefore, causesOf, lostBefore } from "../run/view.ts";
 import { duration, nameOf } from "../text.ts";
@@ -316,7 +316,7 @@ export function NetworkCanvas({
           {order.map(([mark, at]) => (
             <MarkOf
               key={mark.key}
-              part={partOf(run, mark.nodes[0] as number)}
+              part={partOfAll(run, mark.nodes)}
               mark={mark}
               status={statuses[at] as Status}
               isSelected={mark.key === selected.value}

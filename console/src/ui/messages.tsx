@@ -1,12 +1,12 @@
 import { useSignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { lineHeight } from "../canvas/touch.ts";
-import { type Part, partOf } from "../run/parts.ts";
+import { type Part, partOf, partOfAll } from "../run/parts.ts";
 import { kindNumber as kinds, NONE, type Role, type Run } from "../run/run.ts";
 import { endOfLost, groupOf, lineOf, neverArrived } from "../run/view.ts";
 import { choose, current, phone, play, shown } from "../state.ts";
 import { count, duration, nameOf, seconds, sentence } from "../text.ts";
-import { Shape } from "./marks.tsx";
+import { Dot, Icon, Shape } from "./marks.tsx";
 
 /** The names of the nodes, above the lines. The style sheet has this height too. */
 const HEAD = 50;
@@ -46,7 +46,7 @@ function lanesOf(run: Run, lines: Int32Array): { lanes: Lane[]; laneOf: Map<numb
       }
     }
     if (members.length > most)
-      lanes.push({ name: together, role: run.roles[members[0] as number], part: partOf(run, members[0] as number) });
+      lanes.push({ name: together, role: run.roles[members[0] as number], part: partOfAll(run, members) });
   };
   add(of("timeline"), 1, "timeline");
   add(of("phone"), 3, "phones");
@@ -354,26 +354,5 @@ function Arrow({ from, to, lane, isLost }: { from: number; to: number; lane: num
         <circle class="tip" r="2.5" />
       </svg>
     </>
-  );
-}
-
-function Dot({ kind }: { kind: number }) {
-  if (kind === kinds.fault) return <path class="bolt" d="M1-8-5 1H-1L-2 8 5-2H1Z" />;
-  if (kind === kinds.timer_expired) {
-    return (
-      <>
-        <circle class="clock" r="6" />
-        <path class="hand" d="M0-3.5V0H3" />
-      </>
-    );
-  }
-  return <circle class="dot" r="3.5" />;
-}
-
-function Icon({ kind }: { kind: number }) {
-  return (
-    <svg width="18" height="18" viewBox="-9 -9 18 18" aria-hidden="true">
-      <Dot kind={kind} />
-    </svg>
   );
 }

@@ -7,20 +7,21 @@ use rusty_core_amf::{Event, Message as Sent};
 use rusty_core_codec::{
     nas::{
         self, ConfigurationUpdateCommand, ConfigurationUpdateComplete, GmmCause,
-        RegistrationComplete, RegistrationKind, RegistrationReject, RegistrationRequest,
-        SecurityContext, SliceRefusal, UlNasTransport,
+        RegistrationAccept, RegistrationComplete, RegistrationKind, RegistrationReject,
+        RegistrationRequest, SecurityContext, SliceRefusal, UlNasTransport,
     },
     ngap::{self, Cause, CauseNas},
     sbi::nsmf::{ReleaseCause, SmContextRef},
 };
+use rusty_core_crypto::NasAlgorithm;
 
 use crate::{
     data_sessions::{
-        self, FIRST, SECOND, answer_creation, assert_sent_back, creation, given_up, gnb_set_up,
-        offer, releases, say, wish,
+        self, FIRST, SECOND, activated, answer_creation, answer_update, assert_sent_back, creation,
+        given_up, gnb_set_up, items, offer, releases, say, wish,
     },
     deregistration,
-    handover::{answer_all, arrived, commanded, prepare, updates},
+    handover::{answer_all, arrived, commanded, let_go, prepare, updates},
     network::*,
     path_switch::{done, moved},
     recovery::{PHONE_TIMEOUT, age, offer_new_keys, protected},
@@ -220,6 +221,162 @@ fn an_update_can_give_a_slice_back() {
     // From now on, this is what the phone wants.
     let command = command(&mut phone, &only(&mut network, &["1", "3"]));
     assert_eq!(command.allowed_slices, Some(slices(&["1"])));
+}
+
+/// The phone updates its registration with these slices, and gets the answer.
+fn update(network: &mut Network, phone: &mut SecurityContext, asks: &[&str]) -> RegistrationAccept {
+    let request = RegistrationRequest {
+        requested_slices: Some(slices(asks)),
+        ..changed(network, None)
+    };
+    network.leave();
+    let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+    let accept = open_accept(phone, &log);
+    network
+        .uplink(protected(phone, RegistrationComplete))
+        .assert_silent();
+    accept
+}
+
+/// TS 24.501 §4.6.2.2: the phone may not ask for a slice that it was refused in this area. It still
+/// wants it, and learns when it is back.
+#[test]
+fn a_phone_that_updates_while_a_slice_is_away_gets_it_back() {
+    let (mut network, mut phone) = registered(&["2", "3"]);
+    only(&mut network, &["1", "3"]);
+    confirm(&mut network, &mut phone);
+    for _ in 0..2 {
+        let accept = update(&mut network, &mut phone, &["3"]);
+        assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+        assert_eq!(accept.refused_slices, [], "it did not ask for others");
+    }
+    let log = only(&mut network, &["1", "2", "3"]);
+    let command = command(&mut phone, &log);
+    assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+    confirm(&mut network, &mut phone);
+
+    // It has the slice now, so if it does not ask for it, it does not want it any more.
+    let accept = update(&mut network, &mut phone, &["3"]);
+    assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+    only(&mut network, &["1", "3"]).assert_silent();
+    only(&mut network, &["1", "2", "3"]).assert_silent();
+}
+
+/// The phone heard that a slice went away, but the AMF not that it heard that. The slice is back before
+/// the phone updates its registration.
+#[test]
+fn a_phone_that_did_not_confirm_a_refusal_still_wants_the_slice() {
+    let (mut network, mut phone) = registered(&["2", "3"]);
+    command(&mut phone, &only(&mut network, &["1", "3"]));
+    only(&mut network, &["1", "2", "3"]).assert_silent();
+    let accept = update(&mut network, &mut phone, &["3"]);
+    assert_eq!(accept.allowed_slices, Some(slices(&["2", "3"])));
+    assert_eq!(accept.refused_slices, []);
+}
+
+/// A phone that registers again still may not ask for the slice. One that left knows nothing of the
+/// refusal, so it does not want the slice.
+#[test]
+fn a_phone_that_registers_again_while_a_slice_is_away_gets_it_back() {
+    for leaves in [false, true] {
+        let (mut network, mut phone) = registered(&["2", "3"]);
+        only(&mut network, &["1", "3"]);
+        confirm(&mut network, &mut phone);
+        let back = returning(&network);
+        assert_eq!(back.requested_slices, Some(slices(&["3"])));
+        if leaves {
+            let request = deregistration::wish(&network, false);
+            network.uplink(protected(&mut phone, request));
+        }
+        network.leave();
+
+        let log = network.connect_in(1, phone.protect_initial(back).unwrap());
+        assert!(is_recognized(&log));
+        let log = network.answer_registration(&log, Ok(()));
+        let asked = network.answer_access_data(&log);
+        let log = network.select(&asked, Ok(selected(&["3"])));
+        let accept = open_accept(&mut phone, &log);
+        assert_eq!(accept.allowed_slices, Some(slices(&["3"])));
+        network
+            .uplink(protected(&mut phone, RegistrationComplete))
+            .assert_silent();
+
+        let log = only(&mut network, &["1", "2", "3"]);
+        if leaves {
+            log.assert_silent();
+        } else {
+            let command = command(&mut phone, &log);
+            assert_eq!(command.allowed_slices, Some(slices(&["2", "3"])));
+        }
+    }
+}
+
+/// The AMF does not know the keys of the phone any more, for example because its messages came twice. It
+/// still knows what the phone was refused, once that proves who it is.
+#[test]
+fn a_phone_that_is_authenticated_again_gets_its_slice_back() {
+    type Before = fn(&mut Network, &mut SecurityContext);
+    let connected: Before = |network, phone| {
+        confirm(network, phone);
+    };
+    let gone: Before = |network, phone| {
+        confirm(network, phone);
+        network.leave();
+    };
+    // It got the command, but the AMF does not know that.
+    let in_doubt: Before = |_, _| {};
+    let left: Before = |network, phone| {
+        confirm(network, phone);
+        let request = deregistration::wish(network, false);
+        network.uplink(protected(phone, request));
+        network.leave();
+    };
+    // It could ask for the slice, and does not.
+    let has_it: Before = |network, phone| {
+        confirm(network, phone);
+        command(phone, &only(network, &["1", "2", "3"]));
+        confirm(network, phone);
+    };
+    let both = Some(&["2", "3"][..]);
+    for (before, wanted, asks, given_back) in [
+        (connected, &["2", "3"][..], "3", both),
+        (gone, &["2", "3"], "3", both),
+        (in_doubt, &["2", "3"], "3", both),
+        (left, &["2", "3"], "3", None),
+        (has_it, &["2", "3"], "3", None),
+        // It wants its default slice, or only got that instead.
+        (connected, &["1", "2"], "1", Some(&["1", "2"])),
+        (gone, &["1", "2"], "1", Some(&["1", "2"])),
+        (connected, &["2"], "1", Some(&["2"])),
+        (gone, &["2"], "1", Some(&["2"])),
+    ] {
+        let (mut network, mut phone) = registered(wanted);
+        command(&mut phone, &only(&mut network, &["1", "3"]));
+        before(&mut network, &mut phone);
+
+        let asked = network.connect(request());
+        let mut log = network.authenticate(&asked);
+        // Its old connection, if it still has one.
+        let is_release = |sent: &_| matches!(sent, ngap::Message::UeContextReleaseCommand(_));
+        log.n2.retain(|sent| !is_release(sent));
+        phone = crate::network::phone(NasAlgorithm::Aes);
+        phone.open(log.nas()).unwrap();
+        let asked = network.ask_for(&mut phone, &[asks]);
+        let log = network.select(&asked, Ok(selected(&[asks])));
+        open_accept(&mut phone, &log);
+        network
+            .uplink(protected(&mut phone, RegistrationComplete))
+            .assert_silent();
+        assert_eq!(allowed(&network), slices(&[asks]));
+
+        let log = only(&mut network, &["1", "2", "3"]);
+        if let Some(given_back) = given_back {
+            let command = command(&mut phone, &log);
+            assert_eq!(command.allowed_slices, Some(slices(given_back)));
+        } else {
+            log.assert_silent();
+        }
+    }
 }
 
 /// TS 24.501 §8.2.6.5: a periodic update names no slices. The phone still wants the same.
@@ -739,24 +896,131 @@ fn a_phone_that_moved_hears_of_the_slices_of_its_new_area() {
 
 #[test]
 fn a_change_waits_for_the_end_of_a_handover() {
-    let (mut network, mut phone) = movable();
-    commanded(&mut network);
-    only(&mut network, &["1"]).assert_silent();
-    let cancel = ngap::HandoverCancel {
-        amf_ue_id: network.id,
-        ran_ue_id: network.ran_id(),
-        cause: Some(Cause::Nas(CauseNas::Unspecified)),
-    };
-    let log = network.n2(cancel);
-    let told = log.n2.iter().find_map(|message| match message {
+    for lets_go in [false, true] {
+        let (mut network, mut phone) = movable();
+        commanded(&mut network);
+        only(&mut network, &["1"]).assert_silent();
+        let ends = if lets_go {
+            let_go(&network, items(&[5]))
+        } else {
+            let cancel = ngap::HandoverCancel {
+                amf_ue_id: network.id,
+                ran_ue_id: network.ran_id(),
+                cause: Some(Cause::Nas(CauseNas::Unspecified)),
+            };
+            cancel.into()
+        };
+        let log = network.n2(ends);
+        let told = log.n2.iter().find_map(|message| match message {
+            ngap::Message::DownlinkNasTransport(transport) => Some(&transport.nas.0),
+            _ => None,
+        });
+        let told = phone.open(told.unwrap());
+        assert!(matches!(
+            told,
+            Ok(nas::Message::ConfigurationUpdateCommand(_))
+        ));
+    }
+}
+
+/// What the phone reads in the messages to its gNB, in this order.
+fn read(phone: &mut SecurityContext, log: &Log) -> Vec<nas::Message> {
+    let nas = log.n2.iter().filter_map(|message| match message {
         ngap::Message::DownlinkNasTransport(transport) => Some(&transport.nas.0),
         _ => None,
     });
-    let told = phone.open(told.unwrap());
-    assert!(matches!(
-        told,
-        Ok(nas::Message::ConfigurationUpdateCommand(_))
-    ));
+    nas.map(|octets| phone.open(octets).unwrap()).collect()
+}
+
+/// The request ends the handover. The phone reads the answer first, also if that has to wait for
+/// an SMF.
+#[test]
+fn a_change_follows_the_answer_to_a_service_request_during_a_handover() {
+    for has_to_wait in [false, true] {
+        for is_commanded in [false, true] {
+            let (mut network, mut phone) = movable();
+            data_sessions::open(&mut network, &mut phone, 7, SmContextRef(3));
+            if is_commanded {
+                commanded(&mut network);
+            } else {
+                prepare(&mut network);
+            }
+            only(&mut network, &["1"]).assert_silent();
+            let request = nas::ServiceRequest {
+                kind: nas::ServiceType::Data,
+                uplink_data: has_to_wait.then(|| [data_sessions::session(7)].into()),
+                ..service::wish(&network, Some(&[5, 6, 7]))
+            };
+            let mut log = network.uplink(protected(&mut phone, request));
+            if has_to_wait {
+                assert_eq!(read(&mut phone, &log), []);
+                let asked = updates(&log.smf);
+                log = answer_update(&mut network, asked.last().unwrap(), Ok(activated(7)));
+            }
+            let told = read(&mut phone, &log);
+            let [
+                nas::Message::ServiceAccept(_),
+                nas::Message::ConfigurationUpdateCommand(command),
+            ] = &told[..]
+            else {
+                panic!("unexpected {told:?}");
+            };
+            assert_eq!(command.allowed_slices, Some(slices(&["1"])));
+            let log = confirm(&mut network, &mut phone);
+            assert_eq!(log.reported, [changed_to(&network, &["1"])]);
+            let log = network.wait(PHONE_TIMEOUT * 9);
+            assert_eq!(read(&mut phone, &log), []);
+        }
+    }
+}
+
+/// The answer has the slices already, so there is nothing more to say.
+#[test]
+fn a_change_comes_with_the_answer_to_an_update_during_a_handover() {
+    let (mut network, mut phone) = movable();
+    prepare(&mut network);
+    only(&mut network, &["1"]).assert_silent();
+    let request = RegistrationRequest {
+        requested_slices: Some(slices(&["1", "2"])),
+        ..changed(&network, None)
+    };
+    let log = network.uplink(protected(&mut phone, request));
+    let told = read(&mut phone, &log);
+    let [nas::Message::RegistrationAccept(accept)] = &told[..] else {
+        panic!("unexpected {told:?}");
+    };
+    assert_eq!(accept.allowed_slices, Some(slices(&["1"])));
+    network
+        .uplink(protected(&mut phone, RegistrationComplete))
+        .assert_silent();
+    network.wait(PHONE_TIMEOUT * 9).assert_silent();
+    assert_eq!(allowed(&network), slices(&["1"]));
+}
+
+/// New keys wait for the end of a handover too, and for the answer to what ended it.
+#[test]
+fn new_keys_follow_a_request_during_a_handover() {
+    for updates in [false, true] {
+        let (mut network, mut phone) = movable();
+        prepare(&mut network);
+        age(&mut network, &mut phone, (1 << 24) - 1000);
+        let log = network.uplink(protected(&mut phone, RegistrationComplete));
+        log.assert_silent();
+        let mut log = if updates {
+            let log = network.uplink(protected(&mut phone, changed(&network, None)));
+            let told = read(&mut phone, &log);
+            assert!(matches!(told[..], [nas::Message::RegistrationAccept(_)]));
+            network.uplink(protected(&mut phone, RegistrationComplete))
+        } else {
+            let wish = service::wish(&network, Some(&[5, 6]));
+            let log = network.uplink(protected(&mut phone, wish));
+            let told = read(&mut phone, &log);
+            assert!(matches!(told[..], [nas::Message::ServiceAccept(_)]));
+            log
+        };
+        log.n2.clear();
+        offer_new_keys(&mut network, &mut phone, &log);
+    }
 }
 
 /// It is the same if the gNBs arranged the move between them.

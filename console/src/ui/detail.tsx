@@ -4,7 +4,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { PROCEDURES } from "../run/derive.ts";
 import { indent } from "../run/json.ts";
 import { messageOf } from "../run/load.ts";
-import { betterAt } from "../run/radio.ts";
 import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "../run/run.ts";
 import type { Content } from "../run/source.ts";
 import {
@@ -15,10 +14,10 @@ import {
   lostBefore,
   neverArrived,
   withoutArrival,
-  withRepeats,
 } from "../run/view.ts";
 import { choose, current, follow, openReader, phone, play, trail } from "../state.ts";
-import { count, decibels, duration, nameOf, seconds, sentence } from "../text.ts";
+import { count, duration, nameOf, seconds, sentence } from "../text.ts";
+import { FIRST_LINES, linesOf, MORE_LINES, mostWith, reasonOf, repeated } from "../why.ts";
 
 /** More text than this only makes the page slow. */
 const MOST_TEXT = 100_000;
@@ -157,17 +156,6 @@ function Event({ run, row }: { run: Run; row: number }) {
   );
 }
 
-/** Why a phone wants another gNB, in words. */
-function reasonOf(run: Run, row: number): string | undefined {
-  const better = betterAt(run, row);
-  if (!better) return undefined;
-  const [from, to] = [run.nodes[better.from], run.nodes[better.to]];
-  const at = (gnb: string | undefined, rsrp: number | undefined) =>
-    rsrp === undefined ? [] : [`${decibels(rsrp)} dBm at ${gnb}`];
-  const signal = [...at(from, better.before), ...at(to, better.after)].join(", then ");
-  return `It heard ${to} clearly better than ${from}${signal && `: ${signal}`}.`;
-}
-
 /** Another event, which can be opened. */
 function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   const later = from === undefined ? 0 : Math.abs((run.time[from] as number) - (run.time[row] as number));
@@ -177,6 +165,7 @@ function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
     <button
       type="button"
       class="step"
+      data-row={row}
       data-group={run.kind[row] === kinds.fault ? "Faults" : on ? groupOf(on) : ""}
       onClick={() => choose(row)}
     >
@@ -191,7 +180,6 @@ function Step({ run, row, from }: { run: Run; row: number; from?: number }) {
   );
 }
 
-const FIRST_STEPS = 8;
 /** More steps than this in a list without an end only make the page slow, and a recording can have millions of them. */
 const MOST_STEPS = 30;
 
@@ -199,20 +187,34 @@ function Causes({ run, row }: { run: Run; row: number }) {
   const { rows, isComplete } = useMemo(() => causesOf(run, row), [run, row]);
   const lost = useMemo(() => lostBefore(run, row), [run, row]);
   const answers = useMemo(() => answersLostBefore(run, row), [run, row]);
-  const most = useSignal(FIRST_STEPS);
-  /** The first rows of the repeated timers that somebody opened. */
+  const most = useSignal(FIRST_LINES);
+  /** The first rows of what repeats and somebody opened. */
   const opened = useSignal<ReadonlySet<number>>(new Set());
-  const parts = useMemo(
-    () =>
-      withRepeats(run, rows).flatMap((part) =>
-        part.length > 1 && opened.value.has(part[0] as number) ? part.map((row) => [row]) : [part],
-      ),
-    [run, rows, opened.value],
+  const lines = useMemo(
+    () => linesOf(run, row, rows, most.value, opened.value),
+    [run, row, rows, most.value, opened.value],
   );
-  const isFolded = parts.length > most.value + 1;
-  const steps = isFolded ? parts.slice(0, most.value) : parts;
-  const last = steps.at(-1)?.at(-1);
-  const first = rows.at(-1);
+  // The button that opens something goes away. The keys go on from what it opened.
+  const list = useRef<HTMLOListElement>(null);
+  const next = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (next.current === undefined) return;
+    list.current?.querySelector<HTMLElement>(`[data-row="${next.current}"]`)?.focus();
+    next.current = undefined;
+  });
+  const button = (text: string, first: number | undefined, isFirst: boolean, open: () => void) => (
+    <button
+      type="button"
+      class="step more"
+      data-row={isFirst ? first : undefined}
+      onClick={() => {
+        next.current = first;
+        open();
+      }}
+    >
+      {text}
+    </button>
+  );
   return (
     <section>
       <h3>Why it happened</h3>
@@ -224,58 +226,33 @@ function Causes({ run, row }: { run: Run; row: number }) {
       </Lost>
       {lost.length + answers.length > 0 && <p>The causes, from the last to the first:</p>}
       {rows.length === 0 && isComplete && <p>Nothing before it led to this.</p>}
-      <ol class="steps">
-        {steps.map((part, at) => {
-          const [step] = part as [number];
-          const from = steps[at - 1]?.at(-1) ?? row;
+      <ol class="steps" ref={list}>
+        {lines.map((line, at) => {
+          if ("more" in line) {
+            const open = () => {
+              most.value += MORE_LINES;
+            };
+            return <li key={`more ${line.after}`}>{button(count(line.more, "more cause"), line.next, false, open)}</li>;
+          }
+          const [step] = line.rows as [number];
+          const open = () => {
+            opened.value = new Set([...opened.value, step]);
+            most.value = mostWith(most.value, at);
+          };
           return (
             <li key={step}>
-              {part.length === 1 ? (
-                <Step run={run} row={step} from={from} />
+              {line.rows.length === 1 ? (
+                <Step run={run} row={step} from={line.from} />
               ) : (
-                <button
-                  type="button"
-                  class="step more"
-                  onClick={() => {
-                    opened.value = new Set([...opened.value, step]);
-                  }}
-                >
-                  {repeated(run, part)}
-                </button>
+                button(repeated(run, line), step, true, open)
               )}
             </li>
           );
         })}
-        {isFolded && (
-          <li>
-            <button
-              type="button"
-              class="step more"
-              onClick={() => {
-                most.value += 100;
-              }}
-            >
-              {count(rows.length - 1 - rows.indexOf(last as number), "more cause")}
-            </button>
-          </li>
-        )}
-        {isFolded && first !== undefined && (
-          <li>
-            <Step run={run} row={first} from={row} />
-          </li>
-        )}
       </ol>
       {!isComplete && <p class="soft">What came before is not among the open events.</p>}
     </section>
   );
-}
-
-/** Such as "The timer Measurement of phone-1 ran out 14 times in 2.6 s". */
-function repeated(run: Run, rows: number[]): string {
-  const [row, first] = [rows[0], rows.at(-1)] as [number, number];
-  const times = rows.filter((row) => run.kind[row] === kinds.timer_expired).length;
-  const length = duration((run.time[row] as number) - (run.time[first] as number));
-  return `The timer ${nameOf(run, row)} of ${run.nodes[run.node[row] as number]} ran out ${count(times, "time")} in ${length}`;
 }
 
 function Lost({ run, rows, children }: { run: Run; rows: number[]; children: ComponentChildren }) {

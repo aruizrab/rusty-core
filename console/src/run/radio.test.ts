@@ -80,28 +80,43 @@ describe("the radio side of a run", () => {
       ...later,
     ];
     assert.ok(phone);
+    const done = { node: "phone", kind: "reported", name: "HandedOver", data: { to: TWO }, time_ns: 25 };
     const reason = 5;
     const whole = events(
       measured(10, ONE, -11_000),
       measured(20, ONE, -12_000),
+      done,
       measured(30, TWO, -8000),
       measured(40, TWO, -7000),
     );
     const [one, two] = [0, 1];
     const run = await written(...whole);
     assert.deepEqual([run.nodes[one], run.nodes[two]], ["one", "two"]);
-    assert.deepEqual(betterAt(run, reason), { from: one, to: two, before: -11_000, after: -8000 });
+    const why = { from: one, to: two };
+    assert.deepEqual(betterAt(run, reason), { ...why, before: -11_000, after: { rsrp: -8000, time: 30 } });
     assert.equal(betterAt(run, reason + 1), undefined);
     // What another phone hears says nothing, and neither does what this one heard somewhere else.
     const other = await written(
       ...events(
         measured(10, ONE, -1, "other"),
         measured(10, "#7", -1),
-        measured(20, "#7", -9000),
+        done,
+        measured(26, "#7", -9000),
         measured(30, TWO, -8000),
       ),
     );
-    assert.deepEqual(betterAt(other, reason), { from: one, to: two });
+    assert.deepEqual(betterAt(other, reason), why);
+    // After a handover that failed, the phone can get there much later by another one.
+    const failed = await written(
+      ...events(
+        measured(10, ONE, -11_000),
+        measured(5000, TWO, -8000),
+        { ...request, time_ns: 6000 },
+        { ...done, time_ns: 7000 },
+        measured(8000, TWO, -7000),
+      ),
+    );
+    assert.deepEqual(betterAt(failed, reason), { ...why, before: -11_000 });
   });
 
   test("leaves out the places of more gNBs than a map can show", async () => {

@@ -97,7 +97,9 @@ impl Labels {
                     self.remember(id, label, None);
                 }
             }
-            EventKind::Reported(Event::Limit(LimitEvent::Returned { .. })) => {
+            EventKind::Reported(Event::Limit(
+                LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. },
+            )) => {
                 self.ending.extend(cause);
                 self.remember(id, label, None);
             }
@@ -200,7 +202,7 @@ mod tests {
 
     use rusty_core_node::{Observer, Time};
     use rusty_core_scenario::Scenario;
-    use rusty_core_setup::{AnyNode, CellLimits, Simulation};
+    use rusty_core_setup::{AnyNode, CellLimits, LinkKind, LinkLimits, NetworkLimits, Simulation};
 
     use super::*;
 
@@ -278,7 +280,9 @@ mod tests {
                     self.arrived(cause.unwrap());
                     self.inputs.extend(rest.map(|_| (id, 1)));
                 }
-                EventKind::Reported(Event::Limit(LimitEvent::Returned { .. })) => {
+                EventKind::Reported(Event::Limit(
+                    LimitEvent::Returned { .. } | LimitEvent::SentAgain { .. },
+                )) => {
                     self.arrived(cause.unwrap());
                     self.inputs.insert(id, 1);
                 }
@@ -314,7 +318,23 @@ mod tests {
             phones: Some(8),
         };
         let cells = gnbs.map(|(id, _)| (id, limits)).collect();
-        in_small_cells.limit(&cells, Duration::from_millis(100));
+        let link = |rate, queue| LinkLimits {
+            rate: NonZeroU64::new(rate),
+            delay: Duration::from_millis(1),
+            queue: Some(queue),
+        };
+        let links = BTreeMap::from([
+            (LinkKind::N2, link(20_000, 300)),
+            (LinkKind::N3, link(100_000, 1500)),
+            (LinkKind::N4, link(100_000, 500)),
+            (LinkKind::N6, link(100_000, 1500)),
+        ]);
+        let limits = NetworkLimits {
+            cells,
+            links,
+            ..NetworkLimits::default()
+        };
+        in_small_cells.limit(&limits, Duration::from_millis(100));
         for mut simulation in [simulation, in_small_cells] {
             let mut open = Open {
                 steps: scenario.named_steps(),

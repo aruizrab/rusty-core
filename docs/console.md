@@ -59,7 +59,8 @@ A live run that meets its first fault later goes there when you look for a fault
 - **One step** on or back is also → and ←. The strip next to the buttons goes to any place, and the red marks above it say where
   a fault struck or a message got lost.
 - **Run until** goes straight to what is chosen next to it, such as a fault, a lost message or a handover, and plays only that. Choose
-  a mark on the canvas to run until its next message. If nothing like that comes, one click looks without the filters, or else in the whole network.
+  a mark on the canvas to run until its next message. If nothing like that comes, one click looks in the whole network, or
+  without the filters if they hide something like that.
 - **What glows** happens now. While nothing plays, the causes of the chosen event are lit, back to the first.
 - **Many phones** of the same name, such as `meters-1` to `meters-900`, are one mark. Choose it to search in them. The phone
   that you follow has its own mark next to them. In a large network, gNBs are one mark too.
@@ -108,10 +109,11 @@ The canvas plays what the filters let through, and nothing else.
 - **Silence** of a second or more is one line with its length. It also says how many events the filters hide in it.
 - **Routine events** are hidden until you ask for them: heartbeats, measurements, positions, starts, timers that are
   set or cancelled, timers that are due anyway, and what a phone says about its signal while nothing follows from it.
-- **Choose a line** to see why it happened. Each cause can be opened, back to the first. A timer that ran out again and again is
-  one line, which can be opened too. Where a phone asked for another gNB, it says how strong both were. If a timer ran out,
-  it also names the message that was sent when the timer was set and never arrived, or the answer to it that got lost. With the list in focus, the arrow keys go from one
-  line to the next.
+- **Choose a line** to see why it happened. Each cause can be opened, back to the first. What comes again and again, such as a
+  timer or a heartbeat, is one line, which can be opened too. Where a phone asked for another gNB, it says how strong the old one
+  was then, and the new one when the phone first measured it there. If a timer ran out, it also names the message that
+  was sent when the timer was set and never arrived, or the answer to it that got lost. With the list in focus, the arrow keys go
+  from one line to the next.
 - **About this run** has the hash of the scenario, the seed and the version, to [repeat the run](datasets.md#repeat-a-run).
 
 If a recording of `run` has [gaps](run.md), the console does not say so yet

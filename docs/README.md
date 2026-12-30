@@ -17,6 +17,7 @@ On the branch `main`, these pages describe what comes next, and that can differ.
 - [Web console](console.md): run a network in a browser or open a recorded run, and see what happened to a phone and why.
 - [Browser](browser.md): the core in a page, without a server, and how large its runs can be.
 - [Speed and memory](performance.md): how large a run can be, as measured.
+- [On servers and clusters](clusters.md): a batch as a service or a Kubernetes job, and programs of yours that start many runs.
 - [In a container](container.md): build the image, and start the core with UERANSIM or PacketRusher next to it.
 - [SCTP](sctp.md): the transport between gNBs and the core, for connections to the outside.
 
@@ -33,6 +34,7 @@ On the branch `main`, these pages describe what comes next, and that can differ.
 - [Principles](principles.md): how we decide when the goals leave a choice open.
 - [Contributing](../CONTRIBUTING.md), [how work is tracked](tracking.md), [how it is tried](trying.md)
   and [how it is reviewed](review.md).
+- [Working on the core](working.md): what to think of when you add something, where the bugs were, and other traps.
 - [Work on the web console](../console/README.md): how to build it and work on it.
 - [Running the code of dependencies](dependencies.md): what it can reach, and where a new version runs first.
 - [Fuzzing](fuzzing.md): how made-up input looks for crashes, and what to do with a finding.

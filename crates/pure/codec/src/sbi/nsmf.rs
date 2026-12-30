@@ -327,6 +327,9 @@ pub enum FromGnb {
     /// `PDU_RES_REL_RSP`, a
     /// [`ReleaseResponseTransfer`](crate::ngap::ReleaseResponseTransfer).
     Released(Transfer),
+    /// `PDU_RES_NTY_REL`, a [`ReleaseCommandTransfer`](crate::ngap::ReleaseCommandTransfer). The
+    /// gNB let the session go by itself. It implies `DEACTIVATED` (TS 29.502 §5.2.2.3.2.3).
+    LetGo(Transfer),
     /// `HANDOVER_REQUIRED`, a
     /// [`HandoverRequiredTransfer`](crate::ngap::HandoverRequiredTransfer) of the old gNB.
     HandoverRequired(Transfer),

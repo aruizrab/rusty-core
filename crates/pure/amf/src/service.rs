@@ -114,6 +114,7 @@ impl Amf {
         if let Some(accept) = self.serve_sessions(id, supi, request, ctx) {
             self.send(id, accept, ctx);
             ctx.emit(|| Event::ServiceAccepted(id));
+            self.update_slices(id, ctx);
         }
     }
 

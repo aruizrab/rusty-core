@@ -195,7 +195,7 @@ impl Amf {
             return self.authenticate(id, SupiOrSuci::Supi(supi), request, None, ctx);
         }
         let k_gnb = security.k_gnb();
-        self.register_in_udm(id, request, k_gnb, ctx);
+        self.check_device(id, request, k_gnb, ctx);
     }
 
     /// Handles a request that arrives when the connection had one already
@@ -357,6 +357,9 @@ impl Amf {
         match (step, message) {
             (Step::Identity(request), nas::Message::IdentityResponse(response)) => {
                 self.receive_identity(id, response, request, ctx);
+            }
+            (Step::DeviceIdentity { request, k_gnb }, nas::Message::IdentityResponse(response)) => {
+                self.receive_device(id, &response, request, k_gnb, ctx);
             }
             (
                 Step::Answer {
@@ -695,12 +698,19 @@ impl Amf {
         if self.config.nssf.is_some()
             && let Some(connection) = self.phones.connection(id)
         {
-            let entitlement = Entitlement {
-                requested: request.slices.clone(),
+            // A phone that was registered still may not ask for what it was refused. It is told of that
+            // later, once it is there.
+            let had = self.phones.take_profile(id);
+            let had = had.map_or_default(|had| had.registration.allowed_slices);
+            let before = self.phones.entitlement(id).filter(|_| !had.is_empty());
+            let mut entitlement = Entitlement {
+                wanted: before.as_ref().map_or_default(|it| it.wanted.clone()),
                 subscribed: subscribed.clone(),
                 area: connection.tracking_area,
-                is_in_doubt: false,
+                is_in_doubt: before.is_some_and(|it| it.is_in_doubt),
             };
+            entitlement.ask(&request.slices, &had, &self.config.slices);
+            entitlement.is_in_doubt = false;
             self.phones.set_entitlement(id, entitlement);
         }
         self.accept(id, request, (allowed, default_slice), k_gnb, ctx);

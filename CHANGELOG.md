@@ -16,6 +16,8 @@ says how a new section is made.
   where it was, and no longer fails for each recording that is there.
 - `batch` has the new option [`--then`](docs/scenarios.md#a-program-of-your-own), which gives each recording to a program of
   yours, for example to compress it and send it away. With `--then-delete`, the local copy is deleted afterwards.
+- [On servers and clusters](docs/clusters.md) has a service for a server and a job for Kubernetes that run a batch, and says what
+  programs that start many runs can rely on.
 - **Breaking:** scenario files have format 2, in which everything that happens is a step with a name in
   [`timeline`](docs/scenarios.md#steps), and files in format 1 are refused. `rusty-core validate` says for each place in
   an old file what to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) lists the changes.
@@ -25,6 +27,9 @@ says how a new section is made.
   phones at a gNB, or for those who did another step. It can happen all at once, over some time, in stages, or again and
   again. Phones that open a data session by themselves (`open_session_after`) now do so after the steps of the same
   moment, so a scenario can give another run than before.
+- A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
+  the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
+- Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.
 - **Breaking:** the events of a run have the new kind [`step`](docs/datasets.md#events), for each step that begins or is
@@ -35,10 +40,8 @@ says how a new section is made.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
   message was going.
-- In the web console, *Why it happened* says for a handover how strong both gNBs were, and takes a timer that ran out many
-  times as one line.
-- The web console explains the parts of a network, such as the AMF and the UPF, and its lines and signs under *What is what*.
-- In the web console, you can build a network by hand and run it on a core in the browser.
+- In the web console, *Why it happened* says how strong a phone heard its gNB when it asked for another one, and takes
+  what repeats, such as a timer, as one line.
 - One command installs, updates and removes Rusty Core on Linux, without root. See [Installing](docs/install.md). The readme and
   the landing page use it, and the quick start uses a released program too, so nobody has to build Rusty Core to try it.
   [Building it yourself](CONTRIBUTING.md#build-and-run) is described for contributors.
@@ -78,16 +81,27 @@ says how a new section is made.
 - The first data session after a restart of the UPF is no longer refused. It opens 5 seconds later, or at once at another
   UPF that reaches the gNB. That one also takes it if the first UPF does not answer. In the events of a run,
   `DataSessionWaits` of the SMF is new.
+- When the UPF does not know the tunnel of a session any more, the gNB lets the session go and tells the core with
+  the new message `PduSessionResourceNotify`. So the first packet after a restart of the UPF is enough to find out.
 - On a machine with more than one processor, recording hardly slows a core in real time, and recorded simulations take up to
   40% less time. Only at the highest speed does recording [still cost](docs/performance.md#recording-in-real-time) a quarter
   of it or more. If `run` gets more events than it can record, it waits, as before. With the new key `allow_gaps: true` under
   `capture`, it goes on, and [`missing`](docs/datasets.md#repeat-a-run) in the manifest says which events are not there.
+- A phone that updates its registration or registers again while a slice is away gets the slice when it is back, or in an
+  area that has it.
+- A data session in a slice that a phone lost ends at once, also if the phone updates its registration twice in a row.
+  Before, the phone could keep it for 16 seconds, and got no answer in it.
+- A phone that asks for service while it is handed over learns which slices changed meanwhile. If it does that or updates its
+  registration then, its gNB learns a new rate limit too. Before, both waited for the next change.
 - When messages about [slices that go away](docs/scenarios.md#slices-that-go-away) are lost, the AMF tells the NSSF again
   which slices its gNBs have, and asks a connected phone again that did not confirm its slices. The NSSF forgets what an
   AMF had when its last gNB is gone, and a gNB learns the new slices of a phone that is connected.
 - The core repeats a request to the AUSF, the UDM or the NSSF that nobody answers during a registration.
   So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
   minutes. A scenario with such faults gives another run.
+- `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
+  for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
+  not `NoAnswer`, or `NoUserPlane` for pings and traffic.
 
 ## [0.3.0] - 2026-12-28
 

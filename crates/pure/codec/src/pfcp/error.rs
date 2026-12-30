@@ -112,7 +112,26 @@ impl DecodeError {
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid PFCP message: {:?}", self.fault)
+        f.write_str("invalid PFCP message: ")?;
+        f.write_str(match self.fault {
+            DecodeFault::TooLong => "it is too long",
+            DecodeFault::TooShort => "it is shorter than its header",
+            DecodeFault::Version(version) => {
+                return write!(f, "it has version {version} of the protocol");
+            }
+            DecodeFault::Bundled => "it is one of several in a datagram",
+            DecodeFault::Length => "its length is not what its header says",
+            DecodeFault::MessageType(kind) => return write!(f, "its type {kind} is unknown"),
+            DecodeFault::Session => {
+                "it names a session although it is not about one, or the other way round"
+            }
+            DecodeFault::Element { cause, element: 0 } => {
+                return write!(f, "an element is missing or wrong ({cause:?})");
+            }
+            DecodeFault::Element { cause, element } => {
+                return write!(f, "element {element} is missing or wrong ({cause:?})");
+            }
+        })
     }
 }
 

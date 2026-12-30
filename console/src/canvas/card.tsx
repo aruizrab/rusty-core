@@ -1,6 +1,6 @@
 import { useSignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { partOf } from "../run/parts.ts";
+import { partOfAll } from "../run/parts.ts";
 import { NONE, type Run } from "../run/run.ts";
 import { count, decibels, seconds } from "../text.ts";
 import type { Mark } from "./network.ts";
@@ -33,7 +33,7 @@ export function Card(props: {
   const words = search.value.trim().toLowerCase();
   const found = isGroup ? nodes.filter((node) => (run.nodes[node] as string).toLowerCase().includes(words)) : [];
   const own = nodes[0];
-  const part = own === undefined ? undefined : partOf(run, own);
+  const part = partOfAll(run, nodes);
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
   useLayoutEffect(() => {
@@ -63,7 +63,7 @@ export function Card(props: {
           ✕
         </button>
       </header>
-      {part && role !== "phone" && (
+      {part && (
         <p class="soft">
           <b>{part.name}.</b> {part.does}
         </p>

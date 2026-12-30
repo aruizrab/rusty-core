@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU8;
@@ -17,7 +17,7 @@ use rusty_core_scenario::{
     Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
-use rusty_core_types::{GnbId, InvalidIdentifier, Plmn, Supi, Tai};
+use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
@@ -25,7 +25,7 @@ use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SimKeys,
     core::{AMF, Core, SMF, UDM, UPF},
     home_network_key,
-    limits::{CellLimits, Limits},
+    limits::{Limits, NetworkLimits},
     measurements::Measurements,
     nas_ciphering, subscribers,
     timeline::{Addition, ByPhone, Change, Directory, Row, TIMELINE, TIMELINE_NAME, Timeline},
@@ -128,6 +128,7 @@ impl Simulation {
             slices: &network.slices,
             has_nssf: network.nssf.is_some(),
             has_pcf: network.pcf.is_some(),
+            prohibited_devices: prohibited_devices(scenario)?,
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             subscribers: subscribers(scenario)?,
@@ -168,21 +169,30 @@ impl Simulation {
         Ok(simulation)
     }
 
-    /// Limits what the cells of these gNBs carry and how many phones they take, before the run starts. A cell is full when it
-    /// drops something, or when something waits there for longer than `full_after`.
-    pub fn limit(&mut self, cells: &BTreeMap<NodeId, CellLimits>, full_after: Duration) {
-        self.sim.hook_mut().limits = Limits::new(cells, full_after);
-        for (&id, limits) in cells {
+    /// Limits what cells and links carry, and how many phones cells take, before the run starts. A cell or link is full
+    /// when it drops something, or when something waits there for longer than `full_after`.
+    pub fn limit(&mut self, limits: &NetworkLimits, full_after: Duration) {
+        self.sim.hook_mut().limits = Limits::new(limits, full_after);
+        for (&id, limits) in &limits.cells {
             if let Some(AnyNode::Gnb(gnb)) = self.sim.node_mut(id) {
                 gnb.set_most_phones(limits.phones);
             }
         }
     }
 
-    /// What has not happened yet of the steps: when, the number of the step, and whom it was to
-    /// tell. Nobody is named for a step, a round or a stage that has not begun.
-    pub fn steps_to_come(&self) -> impl Iterator<Item = (Time, u32, Option<NodeId>)> {
+    /// What has not happened yet of the steps that are not optional: when, the number of the step,
+    /// and whom it was to tell. Nobody is named for a step, a round or a stage that has not begun,
+    /// and there is no moment for a step that still waits for something. [`Self::wrong_steps`] says
+    /// what the end of the run cuts short. Once the run is over, this is empty.
+    #[must_use]
+    pub fn steps_to_come(&self) -> Vec<(Option<Time>, u32, Option<NodeId>)> {
         self.sim.hook().timeline.to_come()
+    }
+
+    /// Whether nobody minds if the step with this number does not happen or strikes nothing.
+    #[must_use]
+    pub fn is_optional(&self, step: u32) -> bool {
+        self.sim.hook().timeline.is_optional(step)
     }
 
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
@@ -264,7 +274,8 @@ impl Simulation {
         let now = self.sim.now();
         let between = self.sim.hook_mut();
         between.faults.add(faults);
-        between.timeline.add(steps, now, Some(event));
+        let never = between.timeline.add(steps, now, Some(event));
+        between.timeline.never_begin(never, &mut between.expected);
         between.timeline.add_subscribers(&subscribers);
         between.expected.change(&all, refused, now);
         Ok(event)
@@ -331,6 +342,17 @@ fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, Se
             refused.insert(directory.find(name)?, ());
         }
     }
+    // Nor does the core let in who is in a device that its register does not allow.
+    let eir = scenario.network.eir.iter();
+    for node in eir
+        .flat_map(|eir| &eir.prohibited)
+        .map(|supi| phone_node(*supi))
+    {
+        // One that is refused already may be in the middle of a group, which stays as it is.
+        if refused.get(node).is_none() {
+            refused.insert(Row::one(node), ());
+        }
+    }
     Ok(refused)
 }
 
@@ -375,7 +397,29 @@ pub(crate) fn gnb_node(id: GnbId) -> NodeId {
 fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
     let public_key = key.private_key.public_key(key.profile);
     let public_key = public_key.expect("the key was made for its profile");
+    let public_key = public_key.prepared();
     ConcealmentKey::new(*id, public_key).expect("the number is not reserved")
+}
+
+/// The devices that the register of the scenario knows as not allowed, if it has one.
+fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, InvalidIdentifier> {
+    let Some(eir) = &scenario.network.eir else {
+        return Ok(None);
+    };
+    let devices = eir
+        .prohibited
+        .iter()
+        .map(|supi| device(*supi).map(Imeisv::imei));
+    devices.collect::<Result<_, _>>().map(Some)
+}
+
+/// The device that a simulated phone is in, which follows from its subscription. Its serial
+/// number is a 1 and what the IMSI has after its first five digits, so that phones of one
+/// network never share a device, also when their MSINs differ only in zeros at the front.
+fn device(supi: Supi) -> Result<Imeisv, InvalidIdentifier> {
+    let imsi = supi.without_prefix();
+    let serial = format!("1{}", imsi.get(5..).unwrap_or_default());
+    Imeisv::new(format!("00{serial:0>12}").parse()?, 0)
 }
 
 /// All phones of a scenario, with their names and identifiers.
@@ -411,6 +455,7 @@ fn create_phone(
         gnb: gnb_node(gnb.id),
         supi: phone.supi,
         network: scenario.network.plmn,
+        device: device(phone.supi)?,
         k,
         opc,
         concealment_key,
@@ -610,4 +655,16 @@ fn neighbors<'a>(
         };
         Some((gnb_node(gnb.id), neighbor))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device;
+
+    #[test]
+    fn imsis_that_differ_in_zeros_have_their_own_devices() {
+        let of = |imsi: &str| device(imsi.parse().unwrap()).unwrap().to_string();
+        assert_eq!(of("imsi-001010000000001"), "imeisv-0001000000000100");
+        assert_eq!(of("imsi-00101000000001"), "imeisv-0000100000000100");
+    }
 }

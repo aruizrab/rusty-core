@@ -14,13 +14,13 @@ use rusty_core_codec::{
     sbi::{
         RequestId, SubscribedSlices, SupiOrSuci,
         nausf::{self, AuthCtxId, Authentication},
-        nnssf, nudm,
+        neir, nnssf, nudm,
     },
     session::Ambr,
 };
 use rusty_core_crypto::key::{KAmf, KGnb, NextHop, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
-use rusty_core_types::{Guti, PduSessionId, Snssai, Supi, Tai, Tmsi};
+use rusty_core_types::{Guti, Imeisv, PduSessionId, Snssai, Supi, Tai, Tmsi};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -241,6 +241,7 @@ pub(crate) struct Question {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Asked {
     Nausf(nausf::Message),
+    Neir(neir::Message),
     Nnssf(nnssf::Message),
     Nudm(nudm::Message),
 }
@@ -249,6 +250,7 @@ impl From<Asked> for Message {
     fn from(asked: Asked) -> Self {
         match asked {
             Asked::Nausf(message) => Self::Nausf(message),
+            Asked::Neir(message) => Self::Neir(message),
             Asked::Nnssf(message) => Self::Nnssf(message),
             Asked::Nudm(message) => Self::Nudm(message),
         }
@@ -284,6 +286,19 @@ pub(crate) enum Step {
         new: Security,
         /// That the authentication succeeded, if it was with EAP.
         eap: Option<eap::Packet>,
+    },
+    /// The phone was asked which device it uses.
+    DeviceIdentity {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+    },
+    /// The equipment identity register was asked about that device.
+    EquipmentCheck {
+        request: Request,
+        #[serde(with = "exposed")]
+        k_gnb: KGnb,
+        pei: Imeisv,
     },
     /// The UDM was told that this AMF serves the phone.
     UdmRegistration {
@@ -331,6 +346,8 @@ impl Step {
             | Self::Answer { request, .. }
             | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
+            | Self::DeviceIdentity { request, .. }
+            | Self::EquipmentCheck { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
@@ -357,6 +374,8 @@ impl Step {
             | Self::Answer { request, .. }
             | Self::Confirmation { request, .. }
             | Self::SecurityMode { request, .. }
+            | Self::DeviceIdentity { request, .. }
+            | Self::EquipmentCheck { request, .. }
             | Self::UdmRegistration { request, .. }
             | Self::AccessData { request, .. }
             | Self::SliceSelection { request, .. }
@@ -1338,23 +1357,34 @@ impl Phones {
     /// Records who a phone is. Returns the connection that the same phone had before.
     ///
     /// Keys that it had elsewhere are of no use any more. Its temporary numbers stay
-    /// until it confirms a new one.
+    /// until it confirms a new one. Its slices stay too, because it does not ask for those that
+    /// it was refused.
     pub(crate) fn authenticated(&mut self, id: AmfUeNgapId, supi: Supi) -> Option<AmfUeNgapId> {
         if self.by_id.get(&id)?.supi == Some(supi) {
             return None;
         }
         let old = self.by_supi.insert(supi, id);
         let mut numbers = Numbers::default();
+        let (mut profile, mut entitlement) = (None, None);
         if let Some(absent) = self.absent.remove(&supi) {
             numbers = absent.numbers;
+            (profile, entitlement) = (absent.profile, absent.entitlement);
         }
         if let Some(phone) = old.and_then(|old| self.by_id.get_mut(&old)) {
+            phone.remember();
             numbers = core::mem::take(&mut phone.numbers);
             phone.security = None;
+            (profile, entitlement) = (phone.profile.take(), phone.entitlement.take());
+            if let (Some(entitlement), Some(_)) = (&mut entitlement, &phone.slice_change) {
+                entitlement.is_in_doubt = true;
+            }
         }
         let phone = self.by_id.get_mut(&id)?;
         phone.supi = Some(supi);
         phone.numbers = numbers;
+        // Without an NSSF, nobody would take the old slices out again when the phone is accepted.
+        phone.profile = profile.filter(|_| entitlement.is_some());
+        phone.entitlement = entitlement;
         old
     }
 

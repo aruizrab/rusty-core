@@ -247,21 +247,28 @@ export function causesOf(run: Run, row: number): { rows: number[]; isComplete: b
   return { rows, isComplete: from === NONE };
 }
 
-/** So many steps of the same timer in a row are one line. Fewer say more than a number would. */
-const REPEATS = 4;
+/** What repeats is one line if it comes at least so many times, and has at least so many events. */
+const TIMES = 3;
+const REPEATED = 4;
+/** What repeats has at most so many events, such as a timer that is set and runs out, or a heartbeat with its answer. */
+const LONGEST = 8;
 
-/** The same rows, where those of a timer that is set again and again are together. */
-export function withRepeats(run: Run, rows: number[]): number[][] {
-  const isTimer = (row: number) => run.kind[row] === kinds.timer_set || run.kind[row] === kinds.timer_expired;
-  const found: number[][] = [];
+/** The same rows, where those that repeat are together, with how many events come again and again. */
+export function withRepeats(run: Run, rows: number[]): { rows: number[]; every: number }[] {
+  const columns = [run.kind, run.node, run.name, run.peer];
+  const isSame = (one: number, other: number) =>
+    columns.every((column) => column[rows[one] as number] === column[rows[other] as number]);
+  const found: { rows: number[]; every: number }[] = [];
   for (let at = 0; at < rows.length; ) {
-    const row = rows[at] as number;
-    let end = at + 1;
-    const isSame = (other: number) =>
-      isTimer(other) && run.node[other] === run.node[row] && run.name[other] === run.name[row];
-    if (isTimer(row)) while (end < rows.length && isSame(rows[end] as number)) end += 1;
-    if (end - at < REPEATS) end = at + 1;
-    found.push(rows.slice(at, end));
+    let [end, every] = [at + 1, 1];
+    for (let length = 1; length <= LONGEST; length++) {
+      let to = at + length;
+      while (to < rows.length && isSame(to, to - length)) to += 1;
+      if (to - at < Math.max(REPEATED, TIMES * length)) continue;
+      [end, every] = [to, length];
+      break;
+    }
+    found.push({ rows: rows.slice(at, end), every });
     at = end;
   }
   return found;

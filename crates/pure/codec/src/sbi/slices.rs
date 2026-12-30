@@ -28,8 +28,8 @@ impl SubscribedSlices {
     /// The most slices that one subscription can have.
     pub const MAX: usize = 16;
 
-    /// The most slices that a phone can be allowed (TS 24.501 §9.11.3.37).
-    const MAX_ALLOWED: usize = 8;
+    /// The most slices that a phone can ask for or be allowed (TS 24.501 §9.11.3.37).
+    pub const MAX_ALLOWED: usize = 8;
 
     /// Creates a subscription from its default slices and the others.
     ///
