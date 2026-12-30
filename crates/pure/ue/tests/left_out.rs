@@ -193,10 +193,19 @@ fn a_session_that_waits_can_be_given_up() {
     };
     let did = bench.tell(Command::CloseSession(id(2)));
     assert_eq!(did, [Did::Reported(not_opened)]);
+    // The same the other way round: the session that is open stays open.
+    assert_eq!(bench.tell(Command::CloseSession(id(1))), waits(1));
+    assert_eq!(bench.tell(open(2)), waits(2));
+    let not_closed = Event::SessionNotClosed {
+        session: id(1),
+        reason: SessionFailure::Withdrawn,
+    };
+    assert_eq!(bench.tell(open(1)), [Did::Reported(not_closed)]);
     bench.send(EAST, Message::Downlink(Downlink::Release));
     until_it_connects(&mut bench);
     let did = bench.protected(accept_in(1, only_west(accept_update())));
-    assert_eq!(requests(&did), 0, "{did:?}");
+    // It opens the session 2.
+    assert_eq!(requests(&did), 1, "{did:?}");
 }
 
 /// What it wanted before it came there waits too. An update there changes nothing, and it says so

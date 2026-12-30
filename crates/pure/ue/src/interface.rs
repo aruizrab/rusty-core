@@ -779,7 +779,7 @@ pub enum SessionFailure {
     ServiceRejected(GmmCause),
     /// The network does not have the session.
     UnknownToNetwork,
-    /// The phone was told to close the session before it could ask for it.
+    /// The phone was told to close the session before it could ask for it, or the other way round.
     Withdrawn,
     /// The phone uses the number of the session already.
     InUse,
@@ -811,7 +811,7 @@ impl fmt::Display for SessionFailure {
             Self::ConnectionLost => "the connection ended too early",
             Self::RegistrationEnded => "the registration ended",
             Self::NotConnected => "the phone is not registered or has no connection",
-            Self::Withdrawn => "the phone does not want it any more",
+            Self::Withdrawn => "the phone does not want that any more",
             Self::InUse => "the session is in use",
             Self::MustWait => "the phone has to wait before it asks again",
             Self::NotOpen => "the session is not open",

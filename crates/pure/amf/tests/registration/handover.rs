@@ -146,7 +146,15 @@ pub(crate) fn answer_all(
 
 /// What the new gNB is asked, from the first message of the old one.
 pub(crate) fn prepare(network: &mut Network) -> HandoverRequest {
-    let asked = network.n2(required(network));
+    prepare_to(network, 2)
+}
+
+/// The same for this tracking area of the new gNB.
+pub(crate) fn prepare_to(network: &mut Network, area: u32) -> HandoverRequest {
+    let asked = network.n2(HandoverRequired {
+        target: target(2, area),
+        ..required(network)
+    });
     let answers = [1, 2].map(|octet| for_gnb(ToGnb::SetUp(Transfer(vec![octet]))));
     let log = answer_all(network, &asked, answers);
     let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
@@ -169,7 +177,12 @@ fn accepted(id: AmfUeNgapId, admitted: &[u8], failed: &[u8]) -> HandoverRequestA
 
 /// The phone was told to go to the new gNB, with all sessions. Returns its number there.
 pub(crate) fn commanded(network: &mut Network) -> AmfUeNgapId {
-    let id = prepare(network).amf_ue_id;
+    commanded_to(network, 2)
+}
+
+/// The same for this tracking area of the new gNB.
+pub(crate) fn commanded_to(network: &mut Network, area: u32) -> AmfUeNgapId {
+    let id = prepare_to(network, area).amf_ue_id;
     let asked = network.n2_from(OTHER_GNB, accepted(id, &[5, 6], &[]));
     let answers = [5, 6].map(|octet| for_gnb(ToGnb::HandOver(Transfer(vec![octet]))));
     let log = answer_all(network, &asked, answers);
@@ -187,7 +200,7 @@ pub(crate) fn arrived(id: AmfUeNgapId) -> HandoverNotify {
 
 /// The old gNB is told that the phone does not move.
 #[track_caller]
-fn assert_refused(log: &Log, network: &Network, cause: Cause) {
+pub(crate) fn assert_refused(log: &Log, network: &Network, cause: Cause) {
     let is_refusal = |message: &&ngap::Message| {
         matches!(message, ngap::Message::HandoverPreparationFailure(failure)
             if (failure.amf_ue_id, failure.ran_ue_id) == (network.id, network.ran_id())

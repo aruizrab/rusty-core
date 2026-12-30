@@ -431,7 +431,7 @@ impl Phone {
     }
 
     /// Asks for a session (TS 24.501 §6.4.1.2), if the phone has a connection for that.
-    /// Otherwise it needs one first.
+    /// Otherwise it needs one first. One that it has not begun to close just stays open.
     pub(crate) fn open_session(
         &mut self,
         registered: &mut Registered,
@@ -439,6 +439,14 @@ impl Phone {
         ctx: &mut Ctx<'_>,
     ) {
         let id = wanted.session;
+        if registered.will_close(id) {
+            registered.withdraw(id);
+            let reason = SessionFailure::Withdrawn;
+            return ctx.emit(|| Event::SessionNotClosed {
+                session: id,
+                reason,
+            });
+        }
         let refusal = if registered.sessions.has(id) || registered.will_open(id) {
             Some(SessionFailure::InUse)
         } else if self.waits.forbid(wanted.dnn.as_ref(), ctx.now()) {

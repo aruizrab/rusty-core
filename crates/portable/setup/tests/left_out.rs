@@ -285,3 +285,63 @@ timeline: {come: {at: 1s, who: [x, y], do: register}, call: {at: 15s, who: [x, y
     assert_eq!(run.names(run.log.opened.keys()), ["y-1"]);
     assert_eq!(run.names(run.log.answers.keys()), ["y-1"]);
 }
+
+/// One bus that goes from the town to the harbor and back, with these steps.
+fn one_bus(steps: &str) -> String {
+    format!(
+        r#"format: 2
+seed: 2
+network: {{plmn: 999-70, slices: ["1"]}}
+radio: {{environment: rural_macro}}
+gnbs:
+  town: {{id: 000001/24, tracking_area: "000001", position: {{x: 0, y: 0}}, inactivity_timer: 5s}}
+  harbor: {{id: 000002/24, tracking_area: "000002", position: {{x: 1000, y: 0}}, inactivity_timer: 5s}}
+contracts:
+  local: {{not_served_in: ["000002"]}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [town, harbor]
+    contract: local
+    open_session_after: 1s
+    points: [{{x: 0, y: 30}}, {{x: 1000, y: 30}}]
+    mobility: {{model: path, speed: 50km/h}}
+timeline:
+  start: {{at: 1s, do: register, who: bus}}
+{steps}
+capture: {{interfaces: [n1]}}
+stop: {{at: 150s}}
+"#
+    )
+}
+
+/// The town does not know the rule, because it lost the message that says so. The core does.
+#[test]
+fn no_handover_goes_there_if_a_message_is_lost() {
+    let run = Run::new(&one_bus(
+        "  ping: {at: 30s, do: ping, who: bus, every: 4s, times: 6}
+  late: {at: 58s, do: ping, who: bus}
+  lost: {at: 30s, for: 1ms, who: {interface: n2, from: amf, to: town}, do: drop, count: 1}",
+    ));
+    let run = run.until(60);
+    let asked = run.pairs(&run.log.handed_over);
+    assert_eq!(asked, [("bus-1", "harbor")].into());
+    assert_eq!(run.names(&run.log.left_out), ["bus-1"]);
+    assert_eq!(run.names(&run.log.not_sent), ["bus-1"]);
+    assert_eq!(run.log.answers.values().sum::<u32>(), 6);
+}
+
+#[test]
+fn the_last_step_about_a_session_counts() {
+    let run = Run::new(&one_bus(
+        "  shut: {at: 60s, do: close_session, who: bus}
+  open: {at: 65s, do: open_session, who: bus}
+  ping: {at: 140s, do: ping, who: bus}",
+    ));
+    let run = run.until(150);
+    run.succeeds();
+    assert_eq!(run.log.waited.len(), 1);
+    assert_eq!(run.log.answers.values().sum::<u32>(), 1);
+}

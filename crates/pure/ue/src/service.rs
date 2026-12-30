@@ -255,11 +255,13 @@ impl Registered {
         errands.any(|errand| matches!(errand, Errand::Repeat(it) if *it == session))
     }
 
-    /// The phone does not want any more to open a session for which it has not asked yet.
+    /// The phone does not want any more to open or close a session for which it has not asked yet.
     pub(crate) fn withdraw(&mut self, session: PduSessionId) {
         if let Some(service) = &mut self.service {
-            let opens = |it: &Errand| matches!(it, Errand::Open(it) if it.session == session);
-            service.errands.retain(|errand| !opens(errand));
+            service.errands.retain(|errand| match errand {
+                Errand::Open(Wanted { session: it, .. }) | Errand::Close(it) => *it != session,
+                Errand::Repeat(_) => true,
+            });
         }
     }
 

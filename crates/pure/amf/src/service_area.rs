@@ -9,7 +9,7 @@ use rusty_core_codec::{
     sbi::namf,
 };
 use rusty_core_node::Ctx;
-use rusty_core_types::{PduSessionId, ServiceArea, Supi};
+use rusty_core_types::{PduSessionId, ServiceArea, Supi, Tai};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event};
@@ -53,6 +53,12 @@ impl Amf {
         let area = self.service_area(id)?;
         let restrictions = MobilityRestrictions::new(self.config.guami.plmn, area);
         Some(Box::new(restrictions))
+    }
+
+    /// Whether the phone may be served in this area.
+    pub(crate) fn is_served_in(&self, id: AmfUeNgapId, area: Tai) -> bool {
+        self.service_area(id)
+            .is_none_or(|served| served.allows(area))
     }
 
     /// Whether a phone is where it may not be served.

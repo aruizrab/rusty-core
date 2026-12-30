@@ -1142,11 +1142,15 @@ Each list has 1 to 16 tracking areas, and each area needs a gNB.
 - **The phone knows the rule**, because the AMF tells it when it registers. In an area that is left out, it doesn't send
   pings or traffic, and reports `NotServedHere`.
 - **A data session that it should open or close there waits** until it comes to an area where it is served. It reports
-  `SessionWaits`. What it had open before stays open.
+  `SessionWaits`. What it had open before stays open. If it is told to open a session again whose end still waits, it
+  keeps it, and reports `SessionNotClosed`.
 - **The gNB doesn't hand it over into such an area**, and reports `HandoverNotAllowed`. The phone keeps its connection as
   long as it hears the old gNB. Then it goes on in the new area, without data.
 - **Nobody can reach it there with data.** The AMF tells the SMF so, and the UPF drops what waited for the phone.
-- **The AMF doesn't rely on the phone**: it refuses what the phone asks for there anyway, with cause #28 of TS 24.501.
+- **The AMF doesn't rely on the phone**: it refuses what the phone asks for there anyway, with cause #28 of TS 24.501. It
+  also refuses to arrange a handover into such an area, if a gNB asks for one because it lost the message with the rule.
+- **Such a gNB can still hand the phone over by itself, over Xn.** Then the data sessions that are in use go on there until
+  the connection ends (TS 23.501 §5.3.4.1).
 - **`sim` expects no data session** of a phone that stays in such an area. It doesn't check the data sessions of phones
   that move and have such a contract, because the way decides what they could do.
 

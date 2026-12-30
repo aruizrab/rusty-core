@@ -7,10 +7,10 @@ use rusty_core_codec::{
         self, DlNasTransport, GmmCause, RegistrationComplete, RequestType, SecurityContext,
         ServiceAccept, ServiceReject, ServiceType, UlNasTransport,
     },
-    ngap::{self, MobilityRestrictions, NasPdu, Transfer},
+    ngap::{self, Cause, CauseRadioNetwork, MobilityRestrictions, NasPdu, Transfer},
     sbi::{
         namf::{Error, Transferred},
-        nsmf::{SmContextRef, ToGnb, Updated},
+        nsmf::{SmContextRef, ToGnb},
     },
 };
 use rusty_core_types::ServiceArea;
@@ -125,15 +125,7 @@ fn every_gnb_learns_it() {
     );
 
     // A phone that arrives from another gNB brings the rule there.
-    let log = network.n2(handover::required(&network));
-    let answers = [1, 2].map(|octet| {
-        let gnb = Some(ToGnb::SetUp(Transfer(vec![octet])));
-        Ok(Updated { nas: None, gnb })
-    });
-    let log = handover::answer_all(&mut network, &log, answers);
-    let [ngap::Message::HandoverRequest(request)] = &log.n2[..] else {
-        panic!("unexpected {:?}", log.n2);
-    };
+    let request = handover::prepare_to(&mut network, 1);
     assert_eq!(request.restrictions.as_deref(), Some(&restrictions()));
 }
 
@@ -297,7 +289,20 @@ fn a_phone_that_is_idle_there_is_called_only_for_messages() {
     assert_eq!(log.n2, []);
 }
 
-/// Another gNB may hand the phone over there. What waited until it arrived sets nothing up.
+/// A gNB that does not know the rule asks for it. The phone stays where it is.
+#[test]
+fn the_amf_arranges_no_handover_there() {
+    let (mut network, _) = handover::with_sessions_in(network());
+    let log = network.n2(handover::required(&network));
+    let cause = Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed);
+    handover::assert_refused(&log, &network, cause);
+    assert_eq!(log.smf, []);
+    // The same gNB has another area.
+    handover::commanded_to(&mut network, 1);
+}
+
+/// The phone can still arrive in another area of its new gNB than the old one said. What waited until
+/// then sets nothing up.
 #[test]
 fn nothing_is_set_up_after_a_handover() {
     let is_set_up = |log: &Log| {
@@ -307,7 +312,7 @@ fn nothing_is_set_up_after_a_handover() {
     };
     // The SMF has data for the phone.
     let (mut network, _) = handover::with_sessions_in(network());
-    let id = handover::commanded(&mut network);
+    let id = handover::commanded_to(&mut network, 1);
     let log = transfer(&mut network, SMF, 5, ToGnb::SetUp(Transfer(vec![1])));
     log.assert_silent();
     let log = network.n2_from(OTHER_GNB, handover::arrived(id));

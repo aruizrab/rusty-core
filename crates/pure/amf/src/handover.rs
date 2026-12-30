@@ -165,6 +165,10 @@ impl Amf {
             _ if request.handover_type != HandoverType::Within5g => FAILED,
             (None, _) => Cause::RadioNetwork(CauseRadioNetwork::UnknownTargetId),
             (_, None) => Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed),
+            // Its gNB should know that, but may have lost the message that says so.
+            _ if !self.is_served_in(id, target.tai) => {
+                Cause::RadioNetwork(CauseRadioNetwork::HoTargetNotAllowed)
+            }
             (Some(gnb), Some(supi)) => {
                 return self.prepare_handover(id, supi, gnb, (request, ignored), ctx);
             }
