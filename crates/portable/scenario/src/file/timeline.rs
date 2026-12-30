@@ -1,6 +1,7 @@
 //! The section `timeline` as written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ptr;
 use std::time::Duration;
 
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
@@ -649,6 +650,19 @@ type WaysOfOne<'a> = BTreeMap<(&'a Name, Option<Snssai>, &'a str, bool), Option<
 /// When the phones of this name with this profile first register. Phones without one have `None`.
 type FirstRegistrations<'a> = BTreeMap<(&'a Name, Option<&'a Name>), Duration>;
 
+/// How long some of those who do a step wait before they open their data sessions.
+struct Wait {
+    /// When they first register, if a step says that for sure.
+    first: Option<Duration>,
+    /// The longest wait of these and all after them.
+    of_any: Duration,
+    /// The same for those who send traffic.
+    of_senders: Option<Duration>,
+}
+
+/// Sorted by when they first register, with those of whom nobody knows it at the end.
+type Waits = Vec<Wait>;
+
 /// Who cannot send a ping where.
 #[derive(Default)]
 struct Ways<'a> {
@@ -676,6 +690,7 @@ impl File {
         let windows = self.windows();
         let first_registrations = self.first_registrations(&windows);
         let mut known = Ways::default();
+        let mut waits = BTreeMap::new();
         for (name, step) in &self.timeline {
             let window = windows.get(name).copied();
             if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
@@ -691,7 +706,7 @@ impl File {
             if let Some(window) = window {
                 self.check_spread(step, &window, problems);
                 self.check_ping(step, &mut known, problems);
-                self.check_waits(step, &window, &first_registrations, problems);
+                self.check_waits(step, &window, &first_registrations, &mut waits, problems);
             }
         }
     }
@@ -789,24 +804,33 @@ impl File {
     /// When each phone or group is told to register for the first time, at the latest. A step that
     /// may leave out some of them does not count, nor one that can begin at any time.
     fn first_registrations(&self, windows: &Windows<'_>) -> FirstRegistrations<'_> {
-        let mut first = BTreeMap::new();
+        // Many steps can share those who do them, so each of these is looked at only once.
+        let mut earliest = BTreeMap::new();
         for (name, step) in &self.timeline {
-            let members = &step.members;
             if step.word() != ActionWord::Register || !self.registers_all(step) {
                 continue;
             }
             let Some(window) = windows.get(name).filter(|window| !window.is_open) else {
                 continue;
             };
-            for who in &members.of.names {
+            let known = &*step.members.of;
+            let (_, at) = earliest
+                .entry(ptr::from_ref(known))
+                .or_insert((known, window.last));
+            *at = window.last.min(*at);
+        }
+        let mut first = BTreeMap::new();
+        for (known, last) in earliest.into_values() {
+            for who in known.present() {
                 let mut profiles = vec![None];
                 if self.groups.contains_key(who) {
-                    let portions = self.portions_of(who, &members.of.profiles).into_iter();
+                    let portions = self.portions_of(who, &known.profiles).into_iter();
+                    let portions = portions.filter(|portion| portion.count > 0);
                     profiles = portions.map(|portion| portion.name).collect();
                 }
                 for profile in profiles {
-                    let at = first.entry((who, profile)).or_insert(window.last);
-                    *at = window.last.min(*at);
+                    let at = first.entry((who, profile)).or_insert(last);
+                    *at = last.min(*at);
                 }
             }
         }
@@ -815,11 +839,12 @@ impl File {
 
     /// Reports phones that would open their data session or send traffic too late. Whoever
     /// registers again may do so shortly before the end, for example to see whether that works.
-    fn check_waits(
-        &self,
-        step: &StepFile,
+    fn check_waits<'a>(
+        &'a self,
+        step: &'a StepFile,
         window: &Window,
-        first_registrations: &FirstRegistrations<'_>,
+        first_registrations: &FirstRegistrations<'a>,
+        waits: &mut BTreeMap<*const Known, Waits>,
         problems: &mut Problems,
     ) {
         if step.word() != ActionWord::Register || self.have_registered(step) {
@@ -830,39 +855,57 @@ impl File {
             // This has been reported already.
             return;
         }
-        let Known {
-            names, profiles, ..
-        } = &*step.members.of;
-        for who in names {
+        let known = &*step.members.of;
+        let waits = waits.entry(ptr::from_ref(known));
+        let waits = waits.or_insert_with(|| self.waits(known, first_registrations));
+        // Those who have registered before this step do not count.
+        let new = waits.partition_point(|wait| wait.first.is_some_and(|at| at < window.first));
+        let Some(longest) = waits.get(new) else {
+            return;
+        };
+        let is_too_late =
+            |wait: Option<Duration>, end| wait.is_some_and(|wait| last.saturating_add(wait) >= end);
+        let message = if is_too_late(Some(longest.of_any), self.stop.at.0) {
+            "the run stops before all of these phones open their data sessions"
+        } else if is_too_late(longest.of_senders, self.traffic_end()) {
+            "not all of these phones can send traffic, because that ends one second before the run"
+        } else {
+            return;
+        };
+        problems.add(step.start_place(), message.to_owned());
+    }
+
+    /// How long these phones wait before they open their data sessions.
+    fn waits<'a>(&'a self, known: &'a Known, first: &FirstRegistrations<'a>) -> Waits {
+        let mut waits = Waits::new();
+        for who in known.present() {
             let group = self.group_of(who);
-            for portion in self.portions_of(who, profiles) {
+            for portion in self.portions_of(who, &known.profiles) {
                 let Some(wait) = &portion.keys.open_session_after else {
                     continue;
                 };
-                let of_group = group.as_ref().map(|group| (group, portion.name));
-                let first = [Some((who, portion.name)), Some((who, None)), of_group];
-                let mut first = first.into_iter().flatten();
-                if portion.count == 0
-                    || first.any(|name| {
-                        let first = first_registrations.get(&name);
-                        first.is_some_and(|first| *first < window.first)
-                    })
-                {
+                if portion.count == 0 {
                     continue;
                 }
-                let opens = last.saturating_add(wait.value.0);
-                let message = if opens >= self.stop.at.0 {
-                    "the run stops before all of these phones open their data sessions"
-                } else if portion.keys.sends() && opens >= self.traffic_end() {
-                    "not all of these phones can send traffic, because that ends one second before \
-                     the run"
-                } else {
-                    continue;
-                };
-                problems.add(step.start_place(), message.to_owned());
-                return;
+                let of_group = group.as_ref().map(|group| (group, portion.name));
+                let names = [Some((who, portion.name)), Some((who, None)), of_group];
+                let names = names.into_iter().flatten();
+                let first = names.filter_map(|name| first.get(&name).copied()).min();
+                waits.push(Wait {
+                    first,
+                    of_any: wait.value.0,
+                    of_senders: portion.keys.sends().then_some(wait.value.0),
+                });
             }
         }
+        waits.sort_by_key(|wait| (wait.first.is_none(), wait.first));
+        // From the last to the first, so that each has the longest of all after it.
+        let mut longest = (Duration::ZERO, None);
+        for wait in waits.iter_mut().rev() {
+            longest = (longest.0.max(wait.of_any), longest.1.max(wait.of_senders));
+            (wait.of_any, wait.of_senders) = longest;
+        }
+        waits
     }
 
     /// Reports senders and receivers that no message of the interface has.

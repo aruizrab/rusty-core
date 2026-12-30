@@ -10,7 +10,7 @@ use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Vi
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
-use super::profiles::{PortionFile, no_profile};
+use super::profiles::{PortionFile, no_profile, part_of};
 use super::start::Windows;
 use super::timeline::{ActionWord, For, StepFile};
 use super::{File, Percent, Problems, Word, no_gnb, present, without_default};
@@ -233,6 +233,12 @@ impl Default for Members {
 }
 
 impl Known {
+    /// Those of these names that stand for somebody. No phone of a group may have such a profile.
+    pub(super) fn present(&self) -> impl Iterator<Item = &Name> {
+        let all = self.names.iter().zip(&self.counts);
+        all.filter(|(_, count)| **count > 0).map(|(name, _)| name)
+    }
+
     /// Whether nobody of these has a profile that is not among those of the others.
     fn has_only_profiles_of(&self, others: &Self) -> bool {
         let mut profiles = self.profiles.iter();
@@ -315,6 +321,7 @@ impl StepFile {
         let profiles = profile.map_or_default(|names| names.value.all());
         let mut profiles: Vec<Name> = profiles.into_iter().cloned().collect();
         profiles.sort();
+        profiles.dedup();
         profiles
     }
 
@@ -407,11 +414,16 @@ impl File {
             if profiles.is_empty() {
                 return Some(self.count_of(name));
             }
+            if let Some(group) = self.groups.get(name) {
+                let parts = profiles
+                    .iter()
+                    .filter_map(|profile| part_of(&group.parts, profile));
+                return parts
+                    .map(|part| part.count)
+                    .reduce(|one, other| one + other);
+            }
             let fitting = self.portions_of(name, &profiles);
             let first = fitting.first()?;
-            if self.groups.contains_key(name) {
-                return Some(fitting.iter().map(|portion| portion.count).sum());
-            }
             varies |= first.count < self.count_of(&self.group_of(name)?);
             Some(1)
         };
@@ -428,19 +440,19 @@ impl File {
         }
     }
 
-    /// The phones of this group with one of these profiles, or all if there are none. Of one phone
+    /// The phones of this group with one of these profiles, sorted, or all if there are none. Of one phone
     /// in a group, all that it can be.
     pub(super) fn portions_of(&self, who: &Name, profiles: &[Name]) -> Vec<PortionFile<'_>> {
-        let group = self.group_of(who);
-        let group = self.groups.get(group.as_ref().unwrap_or(who));
+        let of_phone = || self.groups.get(&self.group_of(who)?);
+        let group = self.groups.get(who).or_else(of_phone);
         let Some(group) = group.filter(|_| !self.phones.contains_key(who)) else {
             return Vec::new();
         };
-        let mut portions = group.portions(&self.profiles);
-        portions.retain(|portion| {
-            profiles.is_empty() || portion.name.is_some_and(|name| profiles.contains(name))
-        });
-        portions
+        if profiles.is_empty() {
+            group.portions(&self.profiles)
+        } else {
+            group.portions_with(profiles, &self.profiles)
+        }
     }
 
     /// Those among `others` who also have one of these profiles.

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rusty_core_scenario::{OpenScenario, Problem, Scenario, What};
+use rusty_core_scenario::{Growth, OpenScenario, Problem, Scenario, What};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/mixed-group.yaml");
 
@@ -441,6 +441,39 @@ fn each_profile_has_its_own_order_of_steps() {
     }
 }
 
+/// A profile that no phone gets has a hint, and steps for it change nothing for the others.
+#[test]
+fn a_step_for_a_profile_that_nobody_gets_changes_nothing() {
+    let small = "count: 20, profile: {plain: 99%, talker: 1%}";
+    for group in [small, "count: 1, profile: [plain, talker]"] {
+        let steps = |more: &str| {
+            with(
+                group,
+                &format!("a: {{at: 1s, who: g, do: register}}, {more}"),
+            )
+        };
+        parse(&steps(
+            "b: {at: 9s, who: {of: g, profile: talker}, do: switch_off}, \
+             c: {at: 20s, who: {of: g, profile: plain}, do: switch_off}",
+        ));
+        parse(&steps(
+            "b: {at: 9s, who: {profile: talker}, do: deregister}, \
+             c: {at: 20s, who: g, do: deregister}",
+        ));
+        // A phone with steps of its own does not have those of the profile either.
+        parse(&steps(
+            "b: {at: 9s, who: {of: g, profile: talker}, do: deregister}, \
+             c: {at: 20s, who: g-1, do: deregister}",
+        ));
+    }
+    let never = "a: {at: 1s, who: {of: g, profile: talker}, do: register}, \
+                 b: {at: 20s, who: g, do: deregister}";
+    let problems = Scenario::parse(&with(small, never)).expect_err("nobody registers");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let message = "g with the profile plain has no registration left";
+    assert!(problems[0].message.contains(message), "{problems:?}");
+}
+
 #[test]
 fn a_run_can_get_more_groups_and_profiles() {
     let yaml = with("count: 10, profile: [plain, talker]", "");
@@ -454,6 +487,47 @@ timeline: {later: {at: 1s, who: {of: [g, h], profile: talker}, do: register}}";
     assert_eq!(added.new.groups["h"].portions.len(), 2);
     let taken = "profiles: {plain: {open_session_after: 2s}}";
     assert!(add(taken).is_err());
+}
+
+/// Otherwise, a run would refuse steps although it has room for them.
+#[test]
+fn steps_for_a_profile_count_only_the_phones_that_have_it() {
+    let start = Growth::start(&with("count: 10, profile: {plain: 90%, talker: 10%}", "")).unwrap();
+    let copies = "copies: {c: {of: g, count: 9000, first_supi: imsi-999700000100001}}";
+    let step = |who: &str| format!("timeline: {{s: {{at: 1s, who: {who}, do: deregister}}}}");
+    for (who, expected) in [
+        ("g", 10),
+        ("{of: g, profile: talker}", 1),
+        ("c", 9000),
+        ("{of: c, profile: talker}", 900),
+        ("{of: c, profile: plain}", 8100),
+        ("{of: c, profile: [plain, talker]}", 9000),
+        ("{profile: talker}", 901),
+    ] {
+        let one_by_one = start.with(copies).unwrap().with(&step(who)).unwrap();
+        assert_eq!(one_by_one.size().phone_steps, expected, "{who}");
+        if who != "{profile: talker}" {
+            let together = start.with(&format!("{copies}\n{}", step(who))).unwrap();
+            assert_eq!(together.size().phone_steps, expected, "{who}");
+        }
+    }
+}
+
+/// Phones that register for the first time shortly before the end do too little, each with the
+/// wait of its own profile. Those who have registered before do not count.
+#[test]
+fn a_wait_that_is_too_long_is_found_for_each_profile() {
+    let mix = "count: 10, profile: [plain, talker]";
+    let late = "z: {at: 58s, who: g, do: register}";
+    let result = |steps: &str| Scenario::parse(&with(mix, steps));
+    let message = |steps: &str| result(steps).expect_err(steps)[0].message.clone();
+    assert!(message(late).contains("not all of these phones can send traffic"));
+    let early = |who: &str| format!("a: {{at: 1s, who: {who}, do: register}}, {late}");
+    result(&early("{profile: talker}")).unwrap();
+    result(&early("g")).unwrap();
+    assert!(message(&early("{profile: plain}")).contains("not all of these phones"));
+    let later = "z: {at: 59500ms, who: g, do: register}";
+    assert!(message(later).contains("the run stops before all of these phones open"));
 }
 
 /// `serve` answers nobody meanwhile. This test takes minutes if the time grows with the steps times
@@ -477,4 +551,33 @@ fn many_steps_for_profiles_are_checked_soon() {
     let (profiles, groups) = (profiles.collect::<String>(), groups.collect::<String>());
     let yaml = yaml.replace("profiles:\n", &format!("profiles:\n{profiles}"));
     parse(&yaml.replace("groups:\n", &format!("groups:\n{groups}")));
+}
+
+/// Like the one above, for steps that all do for sure and groups that have none of the profiles.
+#[test]
+fn many_sure_steps_for_many_small_groups_are_checked_soon() {
+    let names: Vec<_> = (0..100).map(|number| format!("p{number}")).collect();
+    let mix = names.join(", ");
+    let profiles = names
+        .iter()
+        .map(|name| format!("  {name}: {{open_session_after: 1s}}\n"));
+    let groups = (1..1_000).map(|number| {
+        let supi = format!("imsi-99970{number:03}0000001");
+        format!("  h{number}: {{count: 1, first_supi: {supi}, gnbs: [a], profile: [{mix}]}}\n")
+    });
+    // The same profiles in each step, and others in each.
+    let same = (1..=4_000).map(|number| {
+        format!("s{number}: {{at: {number}ms, who: {{profile: p0}}, do: register}}, ")
+    });
+    let others = (1..=2_000).map(|number| {
+        let (one, two) = (number % 100, (number + 1 + number / 100) % 100);
+        format!("t{number}: {{at: {number}ms, who: {{profile: [p{one}, p{two}]}}, do: register}}, ")
+    });
+    let steps: String = same.chain(others).collect();
+    let (profiles, groups) = (profiles.collect::<String>(), groups.collect::<String>());
+    let yaml = with("count: 10, profile: [plain, talker]", &steps);
+    let yaml = yaml.replace("profiles:\n", &format!("profiles:\n{profiles}"));
+    let yaml = yaml.replace("groups:\n", &format!("groups:\n{groups}"));
+    parse(&yaml);
+    Growth::start(&yaml).unwrap();
 }
