@@ -9,7 +9,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_saphyr::Location;
 
-use super::{FORMAT, Problems, Time, read};
+use super::{FORMAT, Problems, Time, radio::belongs_into_group, read};
 use crate::{Name, Problem, spanned::Spanned};
 
 /// Any YAML, with the place of everything in it. A type for each section would make the program for
@@ -245,6 +245,12 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
                 "a group registers in a step. Remove `arrival`, and in `timeline`, write `{step}`"
             );
             problems.add(arrival.referenced, message);
+        }
+        for key in ["area", "points"] {
+            let mobility = group.value.get("mobility");
+            if let Some(place) = mobility.and_then(|mobility| mobility.value.get(key)) {
+                problems.add(place.referenced, belongs_into_group(key));
+            }
         }
     }
     for (function, key, action, entries) in settings {

@@ -154,12 +154,12 @@ fn rejects_names_that_do_not_fit() {
         (
             "{share: \"10%\"}",
             "{share",
-            "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+            "this does not say whom to choose from, so add `of`, `profile`, `at_gnb` or `step`",
         ),
         (
             "{}",
             "{}",
-            "this does not say whom to choose from, so add `of`, `at_gnb` or `step`",
+            "this does not say whom to choose from, so add `of`, `profile`, `at_gnb` or `step`",
         ),
         (
             "{step: people-arrive, except: people-arrive}",

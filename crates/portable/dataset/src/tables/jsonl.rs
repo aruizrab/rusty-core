@@ -1,8 +1,9 @@
 //! The table as lines of JSON.
 
-use std::io::{self, Write};
+use std::io::{self, BufWriter, IntoInnerError, Write};
 
 use super::Row;
+use super::phones::{COLUMNS, PhoneRow};
 
 /// Lines are written together once they have this many octets.
 const MAX_WAITING: usize = 1 << 16;
@@ -35,6 +36,31 @@ impl<W: Write> Lines<W> {
         self.out.write_all(&self.waiting)?;
         Ok(self.out)
     }
+}
+
+/// Writes the whole table of phones.
+pub(super) fn write_phones<W: Write>(
+    out: W,
+    phones: impl IntoIterator<Item = io::Result<PhoneRow>>,
+) -> io::Result<W> {
+    let mut out = BufWriter::with_capacity(MAX_WAITING, out);
+    let mut line = Vec::new();
+    for row in phones {
+        for (name, value) in COLUMNS.iter().zip(row?) {
+            let Some(value) = value else { continue };
+            let start = if line.is_empty() { '{' } else { ',' };
+            write!(line, "{start}\"{name}\":")?;
+            if *name == "values" {
+                line.extend(value.as_bytes());
+            } else {
+                text(&mut line, b"", Some(&value))?;
+            }
+        }
+        line.extend(b"}\n");
+        out.write_all(&line)?;
+        line.clear();
+    }
+    out.into_inner().map_err(IntoInnerError::into_error)
 }
 
 /// Serde could do this too, but takes several times as long, and this is most of what a recorded

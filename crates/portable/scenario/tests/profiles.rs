@@ -1,0 +1,413 @@
+//! Tests of profiles, and of groups whose phones have different ones.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use rusty_core_scenario::{OpenScenario, Problem, Scenario, What};
+
+const EXAMPLE: &str = include_str!("../../../../scenarios/mixed-group.yaml");
+
+/// A scenario with four profiles and one group with these keys.
+fn with(group: &str, timeline: &str) -> String {
+    format!(
+        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\", \"2\"], servers: {{near: {{}}, far: {{}}}}}}
+radio: {{environment: urban_macro}}
+gnbs:
+  a: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+  b: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 500, y: 0}}}}
+phones: {{one: {{supi: imsi-999700000009999, gnb: a}}}}
+profiles:
+  plain: {{}}
+  talker: {{open_session_after: 1s, traffic: {{every: 1s, uplink: {{packets: 1, octets: 100}}}}}}
+  second: {{slice: \"2\", subscription: unknown}}
+  driver: {{mobility: {{model: path, speed: 50km/h}}}}
+groups:
+  g: {{first_supi: imsi-999700000000001, gnbs: [a, b], {group}}}
+capture: {{interfaces: []}}
+stop: {{at: 1min}}
+timeline: {{{timeline}}}
+"
+    )
+}
+
+fn parse(yaml: &str) -> Scenario {
+    Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}\n{yaml}"))
+}
+
+/// The profile of each phone of the group `g`.
+fn profiles(scenario: &Scenario) -> Vec<String> {
+    let members = scenario.members().filter(|phone| phone.group.is_some());
+    let profiles = members.map(|phone| phone.profile.map_or_default(ToString::to_string));
+    profiles.collect()
+}
+
+fn counts(scenario: &Scenario) -> BTreeMap<String, u32> {
+    let mut counts = BTreeMap::new();
+    for profile in profiles(scenario) {
+        *counts.entry(profile).or_default() += 1;
+    }
+    counts
+}
+
+/// Expects these messages, each about the text before it.
+fn rejects(group: &str, expected: &[(&str, &str)]) {
+    let yaml = with(group, "");
+    points(&yaml, &Scenario::parse(&yaml).expect_err(group), expected);
+}
+
+fn points(yaml: &str, problems: &[Problem], expected: &[(&str, &str)]) {
+    assert_eq!(problems.len(), expected.len(), "{problems:?}");
+    for (problem, (word, message)) in problems.iter().zip(expected) {
+        assert_eq!(problem.message, *message);
+        let line = usize::try_from(problem.line).unwrap() - 1;
+        let column = usize::try_from(problem.column).unwrap() - 1;
+        let at = &yaml.lines().nth(line).unwrap()[column..];
+        assert!(at.starts_with(word), "{message}: points at {at:?}");
+    }
+}
+
+#[test]
+fn no_profile_is_off_by_a_whole_phone() {
+    let mixes: [&[(&str, u32)]; 5] = [
+        &[("driver", 0), ("plain", 70), ("second", 20), ("talker", 10)],
+        &[("driver", 1), ("plain", 1), ("second", 1), ("talker", 97)],
+        &[("driver", 33), ("plain", 33), ("second", 33), ("talker", 1)],
+        &[("plain", 50), ("talker", 50)],
+        &[("driver", 7), ("plain", 13), ("talker", 80)],
+    ];
+    for count in (1..=60).chain([99, 100, 101, 199, 250, 299, 300]) {
+        for mix in mixes {
+            let shares = mix.iter().filter(|(_, percent)| *percent > 0);
+            let shares: Vec<_> = shares
+                .map(|(name, percent)| format!("{name}: \"{percent}%\""))
+                .collect();
+            let group = format!("count: {count}, profile: {{{}}}", shares.join(", "));
+            let found = counts(&parse(&with(&group, "")));
+            assert_eq!(found.values().sum::<u32>(), count);
+            for (name, percent) in mix {
+                let found = found.get(*name).copied().unwrap_or_default();
+                let off = (found * 100).abs_diff(count * percent);
+                assert!(off < 100, "{found} of {count} have {name}, not {percent}%");
+            }
+        }
+        let group = format!("count: {count}, profile: [talker, plain, second]");
+        let found = counts(&parse(&with(&group, "")));
+        let each: Vec<_> = ["plain", "second", "talker"]
+            .map(|name| found.get(name).copied().unwrap_or_default())
+            .into();
+        let (least, most) = (each.iter().min().unwrap(), each.iter().max().unwrap());
+        assert!(most - least <= 1, "{count}: {found:?}");
+    }
+}
+
+#[test]
+fn the_seed_and_the_identity_choose_the_profile() {
+    let mix = "profile: {plain: \"50%\", talker: \"30%\", second: \"20%\"}";
+    let of = |yaml: &str| profiles(&parse(yaml));
+    let yaml = with(&format!("count: 100, {mix}"), "");
+    let before = of(&yaml);
+    assert_eq!(before, of(&yaml.replace("  g:", "  other-name:")));
+    assert_eq!(before, of(&yaml.replace("gnbs: [a, b]", "gnbs: [b]")));
+    assert_ne!(before, of(&yaml.replace("seed: 1", "seed: 2")));
+    assert_ne!(before, of(&yaml.replace("000000001,", "000000501,")));
+    // They are mixed, and not one profile after the other.
+    let changes = before.windows(2).filter(|pair| pair[0] != pair[1]);
+    assert!(changes.count() > 30);
+
+    // One more phone changes few others.
+    let of = |count| of(&with(&format!("count: {count}, {mix}"), ""));
+    for count in 100..130 {
+        let (fewer, more) = (of(count), of(count + 1));
+        let others = fewer.iter().zip(&more).filter(|(old, new)| old != new);
+        assert!(others.count() <= 2);
+    }
+}
+
+#[test]
+fn a_phone_is_what_its_profile_says() {
+    let group =
+        "count: 20, profile: [second, talker], area: {from: {x: 0, y: 0}, to: {x: 9, y: 9}}";
+    let scenario = parse(&with(group, ""));
+    let phones = scenario.every_phone();
+    for member in scenario.members().filter(|phone| phone.group.is_some()) {
+        let phone = &phones[&member.name];
+        assert_eq!(phone.supi, member.supi);
+        let is_second = member.profile.unwrap().as_str() == "second";
+        assert_eq!(phone.slice.is_some(), is_second);
+        // Those without `mobility` stand still.
+        assert!(phone.movement.is_some());
+        let (supi, subscription) = scenario.subscriber(&member.name).unwrap();
+        assert_eq!((supi, subscription), (phone.supi, phone.subscription));
+    }
+    // What concerns the subscriber can be in the group, if no profile has it.
+    let group = "count: 9, profile: [plain, talker], slice: \"2\", server: near";
+    let scenario = parse(&with(group, ""));
+    let mut phones = scenario.every_phone().into_values();
+    assert_eq!(
+        phones
+            .by_ref()
+            .filter(|phone| phone.slice.is_some())
+            .count(),
+        9
+    );
+    let portions = &scenario.groups["g"].portions;
+    let server = |at: usize| portions[at].profile.traffic.as_ref()?.server.clone();
+    assert_eq!((server(0), server(1).unwrap().as_str()), (None, "near"));
+}
+
+/// Old recordings and those of groups without profiles keep their hash.
+#[test]
+fn the_hash_has_what_phones_do() {
+    let two = include_str!("../../../../scenarios/two-groups.yaml");
+    assert_eq!(
+        parse(two).hash(),
+        "d299f68b1a4c7e9c780e68867c926ba60143869cb3d4ad598f9967620cbc1ced"
+    );
+    let hash = |group: &str| parse(&with(group, "")).hash();
+    let mix = hash("count: 10, profile: {plain: \"50%\", talker: \"50%\"}");
+    assert_eq!(mix, hash("count: 10, profile: [talker, plain]"));
+    assert_ne!(
+        mix,
+        hash("count: 10, profile: {plain: \"40%\", talker: \"60%\"}")
+    );
+    assert_ne!(mix, hash("count: 10, profile: [talker, second]"));
+    assert_ne!(mix, hash("count: 10, profile: talker"));
+}
+
+#[test]
+fn rejects_mixes_that_cannot_be() {
+    for (group, expected) in [
+        (
+            "count: 9, profile: nobody",
+            &[("nobody", "there is no profile named nobody")][..],
+        ),
+        (
+            "count: 9, profile: [plain, talker, plain]",
+            &[("plain]", "plain is already on line 15")],
+        ),
+        (
+            "count: 9, profile: []",
+            &[("[]", "this needs at least one profile")],
+        ),
+        (
+            "count: 9, profile: {plain: \"50%\", talker: \"49%\"}",
+            &[(
+                "{plain",
+                "these shares have to add up to 100%, but give 99%",
+            )],
+        ),
+        (
+            "count: 9, profile: {plain: \"100%\", talker: \"0%\"}",
+            &[(
+                "\"0%\"",
+                "no phone would have this profile, so leave it out",
+            )],
+        ),
+        (
+            "count: 9, profile: plain, open_session_after: 1s",
+            &[(
+                "1s",
+                "`open_session_after` belongs into a profile, because this group has the key \
+                 `profile`",
+            )],
+        ),
+        (
+            "count: 9, profile: [plain, second], slice: \"1\"",
+            &[(
+                "\"1\"",
+                "the profile second has `slice` too. Either the group or its profiles can say it",
+            )],
+        ),
+        (
+            "count: 9, profile: driver, area: {from: {x: 0, y: 0}, to: {x: 9, y: 9}}",
+            &[
+                (
+                    "driver",
+                    "these phones move with the model `path`, so the group needs the key `points`",
+                ),
+                (
+                    "{from",
+                    "`area` means nothing here, because no phone of the group moves so that it \
+                     needs it",
+                ),
+            ],
+        ),
+    ] {
+        rejects(group, expected);
+    }
+}
+
+#[test]
+fn hints_are_about_what_is_probably_not_meant() {
+    let hints = |group: &str| {
+        let yaml = with(group, "");
+        let (scenario, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        assert_eq!(scenario, parse(&yaml));
+        let hints = hints.into_iter().map(|hint| hint.message);
+        // Each case uses only some of the profiles.
+        let hints = hints.filter(|hint| !hint.starts_with("no group has"));
+        hints.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        hints("count: 20, profile: {plain: \"99%\", talker: \"1%\"}"),
+        ["no phone gets the profile talker, because the group has only 20"]
+    );
+    assert_eq!(
+        hints("count: 2, profile: [plain, driver]"),
+        [
+            "`mobility` has no effect in this group, because it does not say where its phones are, with \
+          `area` or `points`"
+        ]
+    );
+    assert_eq!(
+        hints("count: 100, profile: {plain: \"99%\", talker: \"1%\"}"),
+        [""; 0]
+    );
+    let (_, unused) = Scenario::parse_with_hints(&with("count: 2, profile: plain", "")).unwrap();
+    assert_eq!(unused.len(), 3);
+    assert_eq!(Scenario::parse_with_hints(EXAMPLE).unwrap().1, []);
+}
+
+#[test]
+fn a_step_can_choose_by_profile() {
+    let mix = "count: 10, profile: {plain: \"50%\", talker: \"50%\"}";
+    let start = "a: {at: 0s, who: [g, one], do: register}, ";
+    let valid = |who: &str, action: &str| {
+        parse(&with(
+            mix,
+            &format!("{start}b: {{at: 9s, who: {who}, do: {action}}}"),
+        ))
+    };
+    let scenario = valid("{of: g, profile: [talker, plain], count: 7}", "ping");
+    let What::Phones { who, .. } = &scenario.timeline["b"].what else {
+        panic!("a step of phones");
+    };
+    let names: Vec<_> = who.profiles.iter().map(ToString::to_string).collect();
+    assert_eq!(names, ["plain", "talker"]);
+    valid("{profile: talker, share: \"10%\"}", "ping");
+
+    for (who, action, expected) in [
+        (
+            "{profile: nobody}",
+            "ping",
+            ("nobody", "there is no profile named nobody"),
+        ),
+        (
+            "{of: g, profile: second}",
+            "ping",
+            ("second", "nobody who could do this step has such a profile"),
+        ),
+        (
+            "{of: g, profile: talker, count: 6}",
+            "ping",
+            ("6", "there are only 5 to choose from"),
+        ),
+        (
+            "{of: one, profile: talker}",
+            "ping",
+            ("talker", "nobody who could do this step has such a profile"),
+        ),
+        (
+            "{of: a, profile: talker}",
+            "disconnect",
+            (
+                "talker",
+                "only phones have a profile, and this step is not for them",
+            ),
+        ),
+    ] {
+        let yaml = with(
+            mix,
+            &format!("{start}b: {{at: 9s, who: {who}, do: {action}}}"),
+        );
+        let problems = Scenario::parse(&yaml).expect_err(who);
+        points(&yaml, &problems, &[expected]);
+    }
+}
+
+#[test]
+fn a_server_that_does_not_exist_is_reported_where_it_is_named() {
+    let yaml = with("count: 9, profile: [plain, talker]", "");
+    let unknown = yaml.replace("talker: {", "talker: {server: nowhere, ");
+    let problems = Scenario::parse(&unknown).unwrap_err();
+    points(
+        &unknown,
+        &problems,
+        &[("nowhere", "there is no server named nowhere")],
+    );
+}
+
+/// The phones of one profile can have steps that others do not have.
+#[test]
+fn each_profile_has_its_own_order_of_steps() {
+    let mix = "count: 10, profile: [plain, talker]";
+    let steps = |more: &str| with(mix, &format!("a: {{at: 1s, who: g, do: register}}, {more}"));
+    parse(&steps(
+        "b: {at: 9s, who: {profile: talker}, do: deregister}, \
+         c: {at: 10s, who: {profile: plain}, do: deregister}",
+    ));
+    // Only talkers have a session by themselves.
+    parse(&steps(
+        "b: {at: 9s, who: {profile: talker}, do: close_session}",
+    ));
+    for (step, message) in [
+        (
+            "b: {at: 9s, who: {profile: talker}, do: deregister}, \
+             c: {at: 10s, who: {profile: talker}, do: close_session}",
+            "g with the profile talker",
+        ),
+        (
+            "b: {at: 9s, who: {profile: plain}, do: close_session}",
+            "g with the profile plain",
+        ),
+    ] {
+        let problems = Scenario::parse(&steps(step)).expect_err(step);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].message.contains(message), "{problems:?}");
+    }
+}
+
+#[test]
+fn a_run_can_get_more_groups_and_profiles() {
+    let yaml = with("count: 10, profile: [plain, talker]", "");
+    let open = OpenScenario::parse(&yaml).unwrap();
+    let add = |piece: &str| open.add(piece, Duration::from_secs(1));
+    let piece = "profiles: {new: {open_session_after: 2s}}
+groups:
+  h: {count: 10, first_supi: imsi-999700000001001, gnbs: [a], profile: [new, talker]}
+timeline: {later: {at: 1s, who: {of: [g, h], profile: talker}, do: register}}";
+    let added = add(piece).unwrap_or_else(|problems| panic!("{problems:?}"));
+    assert_eq!(added.new.groups["h"].portions.len(), 2);
+    let taken = "profiles: {plain: {open_session_after: 2s}}";
+    assert!(add(taken).is_err());
+}
+
+/// `serve` answers nobody meanwhile. This test takes minutes if the time grows with the steps times
+/// the phones.
+#[test]
+fn many_steps_for_profiles_are_checked_soon() {
+    let who = "{profile: [talker, plain], count: 9}";
+    let steps = (1..=4_000)
+        .map(|number| format!("s{number}: {{at: {number}ms, who: {who}, do: register}}, "));
+    let names: Vec<_> = (0..100).map(|number| format!("p{number}")).collect();
+    let mix = names.join(", ");
+    let profiles = names
+        .iter()
+        .map(|name| format!("  {name}: {{open_session_after: 1s}}\n"));
+    let groups = (1..200).map(|number| {
+        let supi = format!("imsi-99970{number:03}0000001");
+        format!("  h{number}: {{count: 1000, first_supi: {supi}, gnbs: [a], profile: [{mix}]}}\n")
+    });
+    let steps = steps.collect::<String>();
+    let yaml = with("count: 10, profile: [plain, talker]", &steps);
+    let (profiles, groups) = (profiles.collect::<String>(), groups.collect::<String>());
+    let yaml = yaml.replace("profiles:\n", &format!("profiles:\n{profiles}"));
+    parse(&yaml.replace("groups:\n", &format!("groups:\n{groups}")));
+}

@@ -84,11 +84,11 @@ Two things change the time:
 
 ## Phones that move
 
-Phones with [`mobility`](scenarios.md) measure all cells five times per second unless the scenario says
+Phones [with a place](scenarios.md#movement) measure all cells five times per second unless the scenario says
 otherwise. This is the scenario from above, but the gNBs are 500 m apart and the phones walk between them, so
 that they are also handed over. A phone is there for half of the run on average, and measures
 50 cells 140 times. On 27 December 2026, on a shared cloud machine that needs 21 s for phones
-without `mobility`, this took:
+without a place, this took:
 
 | | Time | Per phone | Memory |
 |---|---|---|---|
