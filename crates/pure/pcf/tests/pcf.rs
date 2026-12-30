@@ -13,18 +13,18 @@ use rusty_core_codec::{
         RecoveryTime, Request, RequestId, Response,
         npcf::{
             self, AmError, AmPolicy, AmPolicyRef, CreateAmPolicy, CreateSmPolicy, DeleteAmPolicy,
-            DeleteSmPolicy, Error, SessionRule, SmPolicy, SmPolicyRef, UpdateAmPolicy,
+            DeleteSmPolicy, Error, FlowRule, SessionRule, SmPolicy, SmPolicyRef, UpdateAmPolicy,
             UpdateNotify,
         },
         nsmf::SmContextRef,
         nudm::DefaultQos,
     },
-    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, SessionType},
+    session::{Ambr, Arp, ArpPriority, BitRate, FiveQi, PacketsOf, SessionType},
 };
 use rusty_core_node::{EventKind, NodeId, Observer, RunEvent, Time};
-use rusty_core_pcf::{Change, Command, Event, Limit, Message, Pcf, Timer};
+use rusty_core_pcf::{Change, Command, Event, FlowsOfPhones, Limit, Message, Pcf, Timer};
 use rusty_core_sim::Sim;
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{PduSessionId, SmallMap, Snssai, Supi};
 
 const PCF: NodeId = NodeId::new(1, 0);
 const SMF: NodeId = NodeId::new(2, 0);
@@ -95,8 +95,12 @@ struct Network(Sim<Pcf>);
 
 impl Network {
     fn new() -> Self {
+        Self::with(Pcf::new())
+    }
+
+    fn with(pcf: Pcf) -> Self {
         let mut sim = Sim::new(1);
-        sim.insert(PCF, Pcf::new(), Time::ZERO).unwrap();
+        sim.insert(PCF, pcf, Time::ZERO).unwrap();
         Self(sim)
     }
 
@@ -162,7 +166,7 @@ impl Network {
         match &log.sent[..] {
             [(to, npcf::Message::CreateSmPolicyResponse(response))] => {
                 assert_eq!((*to, response.id), (smf, id));
-                (response.result, log.reported)
+                (response.result.clone(), log.reported)
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -303,19 +307,21 @@ fn open_sessions_follow_a_change_of_their_slice() {
     let second = network.create_from(OTHER_SMF, 2, 5, 1);
 
     let notices = network.change(1, SLOW);
-    let expected = |policy: SmPolicy, phone, decision| UpdateNotify {
+    let expected = |policy: &SmPolicy, phone, decision| UpdateNotify {
         policy: policy.reference,
         context: context(phone, 5),
         decision,
+        flows: vec![],
     };
     let of = |notices: &[(NodeId, Request<UpdateNotify>)]| -> Vec<_> {
         let each = notices.iter();
-        each.map(|(to, notice)| (*to, notice.operation)).collect()
+        each.map(|(to, notice)| (*to, notice.operation.clone()))
+            .collect()
     };
     let slow = rule(5000, 2000, 9);
     let slowed = [
-        (SMF, expected(first, 1, slow)),
-        (OTHER_SMF, expected(second, 2, slow)),
+        (SMF, expected(&first, 1, slow)),
+        (OTHER_SMF, expected(&second, 2, slow)),
     ];
     assert_eq!(of(&notices), slowed);
     assert_ne!(notices[0].1.id, notices[1].1.id);
@@ -326,11 +332,93 @@ fn open_sessions_follow_a_change_of_their_slice() {
     // Nothing is different.
     assert_eq!(network.change(1, SLOW), []);
     let before = [
-        (SMF, expected(first, 1, subscribed())),
-        (OTHER_SMF, expected(second, 2, subscribed())),
+        (SMF, expected(&first, 1, subscribed())),
+        (OTHER_SMF, expected(&second, 2, subscribed())),
     ];
     assert_eq!(of(&network.revert(1)), before);
     assert_eq!(network.revert(1), []);
+}
+
+/// The rule with this number, for calls on a port of its own.
+fn flow(id: u16, five_qi: u8) -> FlowRule {
+    FlowRule {
+        id,
+        packets: vec![PacketsOf {
+            protocol: Some(17),
+            phone_port: Some(id),
+            ..PacketsOf::default()
+        }],
+        qos: rule(1, 1, five_qi).default_qos,
+        rates: None,
+    }
+}
+
+/// These rules, and which of them count for session 5 of each phone.
+fn flows(rules: &[FlowRule], phones: &[(u32, &[u16])]) -> FlowsOfPhones {
+    let sessions = |rules: &[u16]| SmallMap::from([(session(5), rules.to_vec())]);
+    let phones = phones.iter();
+    FlowsOfPhones {
+        rules: rules.to_vec(),
+        phones: phones
+            .map(|(phone, own)| (supi(*phone), sessions(own)))
+            .collect(),
+    }
+}
+
+/// TS 29.512 §4.2.2.2 and §4.2.3.2.
+#[test]
+fn sessions_of_chosen_phones_have_flows_of_their_own() {
+    let (call, game) = (flow(7, 5), flow(8, 3));
+    let first = flows(&[call.clone(), game.clone()], &[(1, &[7]), (2, &[8, 9, 7])]);
+    let mut network = Network::with(Pcf::with_flows(first));
+    assert_eq!(network.create(1, 5, 1).flows, std::slice::from_ref(&call));
+    assert_eq!(network.create(1, 6, 1).flows, []);
+    // There is no rule 9.
+    assert_eq!(network.create(2, 5, 2).flows, [game.clone(), call.clone()]);
+    assert_eq!(network.create(3, 5, 1).flows, []);
+
+    // A change of a slice says all that counts, and leaves the flows as they are.
+    let changed = network.change(1, SLOW);
+    let of = |notices: Vec<(NodeId, Request<UpdateNotify>)>| -> Vec<_> {
+        let each = notices.into_iter().map(|(_, notice)| notice.operation);
+        let each = each.map(|it| (it.policy.supi, it.policy.session, it.decision, it.flows));
+        each.collect()
+    };
+    let slow = rule(5000, 2000, 9);
+    let slowed = [
+        (supi(1), session(5), slow, vec![call.clone()]),
+        (supi(1), session(6), slow, vec![]),
+        (supi(3), session(5), slow, vec![]),
+    ];
+    assert_eq!(of(changed), slowed);
+
+    let mut set = |flows: FlowsOfPhones| {
+        let log = network.send(OPERATOR, Command::SetFlows(flows));
+        let sessions = u32::try_from(log.sent.len()).unwrap();
+        assert_eq!(log.reported, [Event::FlowsChanged { sessions }]);
+        of(notices(log))
+    };
+    // One loses its flow, one gets one, and phone 4 has no session yet.
+    let expected = [
+        (supi(1), session(5), slow, vec![]),
+        (supi(3), session(5), slow, vec![game.clone()]),
+    ];
+    let second = flows(&[], &[(1, &[]), (2, &[8, 7]), (3, &[8]), (4, &[7])]);
+    assert_eq!(set(second.clone()), expected);
+    assert_eq!(set(second), []);
+    // Another rule with a known number counts for all who have it.
+    let better = flow(8, 4);
+    let expected = [
+        (
+            supi(2),
+            session(5),
+            subscribed(),
+            vec![better.clone(), call.clone()],
+        ),
+        (supi(3), session(5), slow, vec![better.clone()]),
+    ];
+    assert_eq!(set(flows(&[better], &[])), expected);
+    assert_eq!(network.create(4, 5, 2).flows, [call]);
 }
 
 #[test]
@@ -414,7 +502,7 @@ fn drops_what_only_a_pcf_can_say() {
     let messages = [
         npcf::Message::CreateSmPolicyResponse(Response {
             id: ID,
-            result: Ok(policy),
+            result: Ok(policy.clone()),
         }),
         npcf::Message::UpdateNotify(Request {
             id: ID,
@@ -422,6 +510,7 @@ fn drops_what_only_a_pcf_can_say() {
                 policy: policy.reference,
                 context: context(1, 5),
                 decision: subscribed(),
+                flows: vec![],
             },
         }),
         npcf::Message::DeleteSmPolicyResponse(Response {
@@ -457,7 +546,7 @@ fn drops_what_only_a_pcf_can_say() {
 fn a_message_is_shown_as_what_it_carries() {
     let slice = slice(1);
     let command = Command::Revert { slice };
-    let shown = format!("{:?}", Message::Command(command));
+    let shown = format!("{:?}", Message::Command(command.clone()));
     assert_eq!(shown, format!("{command:?}"));
 }
 
@@ -504,7 +593,7 @@ fn requests_of_the_same_moment_keep_their_order() {
     };
     let open = ask(SMF, 8).unwrap();
     assert_eq!(ask(SMF, 7), Err(Error::LateOverlappingRequest));
-    assert_eq!(ask(SMF, 8), Ok(open));
+    assert_eq!(ask(SMF, 8), Ok(open.clone()));
     // The numbers of another SMF say nothing.
     let other = ask(OTHER_SMF, 3).unwrap();
     assert_ne!(other.reference, open.reference);

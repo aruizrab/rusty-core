@@ -614,7 +614,7 @@ pub const EXCHANGES: &[Exchange] = &[
         EventInterface::Command,
         THE_TIMELINE,
         THE_PCF,
-        &["Change", "EndLimit", "LimitPhones", "Revert"],
+        &["Change", "EndLimit", "LimitPhones", "Revert", "SetFlows"],
     ),
     exchange(
         EventInterface::Command,
@@ -794,6 +794,7 @@ pub const REPORTS: &[Reports] = &[
         names: &[
             "AmfRefused",
             "ChangeRefused",
+            "FlowsChanged",
             "Ignored",
             "LimitEnded",
             "LimitRefused",

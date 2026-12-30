@@ -258,6 +258,10 @@ fn message_name(message: &Message) -> String {
         Message::PcfCommand(pcf::Command::EndLimit) => {
             "command to end the limit for phones".to_owned()
         }
+        Message::PcfCommand(pcf::Command::SetFlows(flows)) => {
+            let phones = flows.phones.len();
+            format!("command to give {phones} phones other flows of their own")
+        }
         Message::GnbCommand(command) => gnb_command_name(command),
         Message::NssfCommand(command) => nssf_command_name(command),
     }
@@ -933,6 +937,10 @@ fn pcf_event(event: &pcf::Event, names: &BTreeMap<NodeId, String>) -> String {
         pcf::Event::PhonesLimited { limit, phones } => format!(
             "limited each phone to {}, which changes it for {phones} registered phones",
             limit_of_phones(limit)
+        ),
+        pcf::Event::FlowsChanged { sessions } => format!(
+            "gave some phones other flows of their own, which concerns {}",
+            open_sessions(*sessions)
         ),
         pcf::Event::LimitEnded { phones } => {
             format!("ended the limit for phones, which changes it for {phones} registered phones")

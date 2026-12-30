@@ -502,27 +502,40 @@ fn what_a_command_says_about_rules() {
     assert_eq!(command(&message), Ok(expected));
 }
 
-/// TS 24.501 §6.3.2.4 a and b.
-#[test]
-fn a_phone_works_out_the_new_rules() {
-    use RuleChange::{Create, Delete};
-    let port = |port| Matches::Components(vec![0x50, 0, port]);
+fn port(port: u8) -> Matches {
+    Matches::Components(vec![0x50, 0, port])
+}
+
+fn web() -> QosRule {
+    rule(6, 11, port(80))
+}
+
+/// The default rule and another one, which a phone has already.
+fn known_rules() -> [QosRule; 2] {
     let usual = QosRule {
         default: true,
         ..rule(1, 255, Matches::All)
     };
-    let (dns, web) = (rule(5, 10, port(53)), rule(6, 11, port(80)));
-    let change = |changes: &[RuleChange]| {
-        let command = ModificationCommand {
-            rules: changes.to_vec(),
-            ..ModificationCommand::default()
-        };
-        let before = [usual.clone(), dns.clone()];
-        // The numbers of the flows 1 and 2 stand for guaranteed rates.
-        let flows = [description(1, 9)];
-        let changed = command.change(&before, &flows, SessionType::Ipv4);
-        changed.map(|(rules, _)| rules)
+    [usual, rule(5, 10, port(53))]
+}
+
+/// What rules it has after these changes.
+fn new_rules(changes: &[RuleChange]) -> Result<Vec<QosRule>, NotChanged> {
+    let command = ModificationCommand {
+        rules: changes.to_vec(),
+        ..ModificationCommand::default()
     };
+    // The numbers of the flows 1 and 2 stand for guaranteed rates.
+    let flows = [description(1, 9)];
+    let changed = command.change(&known_rules(), &flows, SessionType::Ipv4);
+    changed.map(|(rules, _)| rules)
+}
+
+/// TS 24.501 §6.3.2.4 a.
+#[test]
+fn a_phone_works_out_the_new_rules() {
+    use RuleChange::{Create, Delete};
+    let ([usual, dns], web) = (known_rules(), web());
     let other = rule(5, 12, port(80));
     for (changes, expected) in [
         (vec![], vec![&usual, &dns]),
@@ -545,9 +558,15 @@ fn a_phone_works_out_the_new_rules() {
         ),
     ] {
         let expected = expected.into_iter().cloned().collect();
-        assert_eq!(change(&changes), Ok(expected), "{changes:?}");
+        assert_eq!(new_rules(&changes), Ok(expected), "{changes:?}");
     }
+}
 
+/// TS 24.501 §6.3.2.4 a and b.
+#[test]
+fn a_phone_refuses_rules_that_do_not_fit() {
+    use RuleChange::{Create, Delete};
+    let ([usual, _], web) = (known_rules(), web());
     let semantic = Err(NotChanged::Refused(SmCause::SemanticQosError));
     let syntactical = Err(NotChanged::Refused(SmCause::SyntacticalQosError));
     let released = Err(NotChanged::Released(SmCause::SemanticQosError));
@@ -610,7 +629,7 @@ fn a_phone_works_out_the_new_rules() {
             syntactical,
         ),
     ] {
-        assert_eq!(change(&changes), expected, "{changes:?}");
+        assert_eq!(new_rules(&changes), expected, "{changes:?}");
     }
     // Case 10, deviating (issue #158).
     let command = ModificationCommand {

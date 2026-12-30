@@ -57,6 +57,10 @@ use rusty_core_smf::{
 use rusty_core_types::{Dnn, PduSessionId, Qfi, Supi, Teid};
 use rusty_core_upf as upf;
 
+/// The PCF wants flows for some packets of a session.
+#[path = "data_sessions/flows.rs"]
+mod flows;
+
 /// The PCF decides what a session may do, and changes that.
 #[path = "data_sessions/policy.rs"]
 mod policy;
