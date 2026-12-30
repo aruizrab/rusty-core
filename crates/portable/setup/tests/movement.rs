@@ -1135,6 +1135,52 @@ fn a_step_leads_phones_to_another_gnb_during_heavy_traffic() {
     assert!(log.done.iter().all(|(phone, _)| *phone != camera));
 }
 
+/// Each round leads somewhere else, whatever another step does between two rounds.
+#[test]
+fn commuters_go_to_another_place_each_time() {
+    let goals = |work: &str| {
+        let yaml = format!(
+            "
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west]
+    area: {{from: {{x: 0, y: 0}}, to: {{x: 9, y: 9}}}}
+timeline:
+  home:
+    at: 10s
+    who: g
+    do: move
+    to: {{from: {{x: 0, y: 0}}, to: {{x: 200, y: 200}}}}
+    speed: 100m/s
+    every: 20s
+    times: 4
+{work}capture: {{interfaces: []}}
+stop: {{at: 100s}}
+"
+        );
+        let (_, log) = run_moves(&yaml);
+        let goals: Vec<_> = log.goals.iter().map(|(_, to)| (to.x, to.y)).collect();
+        goals
+    };
+    let home = goals("");
+    let work = "  work: {at: 20s, who: g, do: move, every: 20s, times: 3, \
+                mobility: {model: random_waypoint, speed: 9m/s}, \
+                area: {from: {x: 400, y: 0}, to: {x: 600, y: 200}}}\n";
+    let both = goals(work);
+    assert_eq!((home.len(), both.len()), (4, 7));
+    assert_eq!(BTreeSet::from_iter(&both).len(), 7);
+    assert!(both.iter().step_by(2).eq(&home));
+}
+
 /// `at_gnb` finds phones that `validate` would refuse by their names.
 #[test]
 fn phones_that_never_hear_a_gnb_are_not_sent_there() {

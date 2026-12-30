@@ -389,7 +389,7 @@ registers on. `data` has:
 
 If a step tells a phone to [move](scenarios.md#moving-phones-during-a-run), it reports `Moves`, and `data` has the positions
 `from`, where it is, and `to`, where it goes first. In a handover that a step ordered, the cause in the request between the gNBs or to the AMF is
-`Unspecified`, because 3GPP has none for that.
+`OmIntervention`: operation and maintenance want it (TS 38.413 §9.3.1.2, TS 38.423 §9.2.3.2).
 
 If the scenario has the section [`radio`](scenarios.md#movement), `data` in the `started` row of each gNB has its `antenna`:
 

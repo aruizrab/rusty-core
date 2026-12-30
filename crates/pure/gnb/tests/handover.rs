@@ -18,8 +18,8 @@ use common::{
 use rusty_core_codec::{
     gtpu::{self, Packet, PduSessionContainer},
     ngap::{
-        Cause, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize, ChainingCount, FlowToMove,
-        GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel,
+        Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize, ChainingCount,
+        FlowToMove, GlobalCell, GlobalGnbId, HandoverAcceptedTransfer, HandoverCancel,
         HandoverCancelAcknowledge, HandoverCommand, HandoverCommandTransfer, HandoverFailure,
         HandoverNotify, HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge,
         HandoverRequired, HandoverRequiredTransfer, HandoverTarget, HandoverType, KGnb,
@@ -1301,8 +1301,9 @@ fn an_operator_can_hand_a_phone_over() {
     let [Did::ToAmf(Ngap::HandoverRequired(request)), asked] = &done[..] else {
         panic!("{done:?}");
     };
-    // TS 38.413 §9.3.1.2 has no cause for that.
-    assert_eq!(request.cause, Some(failed(CauseRadioNetwork::Unspecified)));
+    // TS 38.413 §9.3.1.2: operation and maintenance want it.
+    let cause = Cause::Misc(CauseMisc::OmIntervention);
+    assert_eq!(request.cause, Some(cause));
     assert_eq!(*asked, requested());
     // What the phone hears changes nothing now, and the operator hears why.
     assert_eq!(bench.phone(PHONE, BETTER), []);

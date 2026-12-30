@@ -347,7 +347,8 @@ enum Happens {
 #[derive(Clone, Serialize, Deserialize)]
 struct Line {
     step: u32,
-    undoes: bool,
+    /// Which round of the step this is, from 1. `None` if the step is undone.
+    round: Option<u32>,
     /// The event that says so, once it has a number.
     cause: Option<EventId>,
     /// The next one last.
@@ -492,7 +493,7 @@ impl Timeline {
                     found.push((Some(place.at), *step, None));
                 }
                 Happens::Next(line) => {
-                    let line = self.lines.get(line).filter(|line| !line.undoes);
+                    let line = self.lines.get(line).filter(|line| line.round.is_some());
                     let Some(line) = line else { continue };
                     // `cut_short` has everything after the end.
                     let left = line.left.iter().rev();
@@ -937,7 +938,7 @@ impl Timeline {
             let next_round = Happens::NextRound(round.saturating_add(1), number, nodes);
             self.enqueue(now.after(every), Turn::Begun, self.rank(number), next_round);
         }
-        self.announce(number, false, times, None, of_each);
+        self.announce(number, Some(round), times, None, of_each);
         Some(self.say(
             number,
             TIMELINE,
@@ -987,7 +988,9 @@ impl Timeline {
             let next_stage = Happens::NextStage(stage.saturating_add(1), number, parts);
             self.enqueue(next, Turn::Begun, self.rank(number), next_stage);
         }
-        self.announce(number, false, times, None, lasts.map(|(lasts, _)| lasts));
+        // Nobody is in two stages.
+        let lasts = lasts.map(|(lasts, _)| lasts);
+        self.announce(number, Some(1), times, None, lasts);
         let members = nodes.len();
         Some(self.say(
             number,
@@ -1024,7 +1027,7 @@ impl Timeline {
                 // If newer ones count, nothing goes back.
                 let message = self.changes.end(number)?;
                 if !is_replaced {
-                    self.announce(number, true, vec![(self.now, node)], Some(message), None);
+                    self.announce(number, None, vec![(self.now, node)], Some(message), None);
                 }
                 node
             }
@@ -1050,7 +1053,7 @@ impl Timeline {
         if !is_due {
             return None;
         }
-        self.announce(number, true, vec![(self.now, phone)], None, None);
+        self.announce(number, None, vec![(self.now, phone)], None, None);
         Some(self.say(number, phone, StepEvent::Undone(name)))
     }
 
@@ -1068,7 +1071,7 @@ impl Timeline {
     fn announce(
         &mut self,
         step: u32,
-        undoes: bool,
+        round: Option<u32>,
         left: Vec<(Time, NodeId)>,
         message: Option<Message>,
         lasts: Option<Duration>,
@@ -1076,13 +1079,17 @@ impl Timeline {
         let Some((first, _)) = left.last() else {
             return;
         };
-        let turn = if undoes { Turn::Undone } else { Turn::Begun };
+        let turn = if round.is_some() {
+            Turn::Begun
+        } else {
+            Turn::Undone
+        };
         let line = self.next_number;
         self.enqueue(*first, turn, self.rank(step), Happens::Next(line));
         self.announced = Some(line);
         let line_of_step = Line {
             step,
-            undoes,
+            round,
             cause: None,
             left,
             message,
@@ -1102,7 +1109,7 @@ impl Timeline {
         let Some(line) = self.lines.get_mut(&number) else {
             return;
         };
-        let (step, undoes, cause) = (line.step, line.undoes, line.cause);
+        let (step, round, cause) = (line.step, line.round, line.cause);
         let (message, lasts) = (line.message.clone(), line.lasts);
         let next = line.left.pop();
         if let Some((at, _)) = line.left.last() {
@@ -1115,11 +1122,11 @@ impl Timeline {
             (Some((_, to)), Some(message)) => {
                 self.due.push_back(Due::Told { cause, to, message });
             }
-            (Some((_, node)), None) if undoes => {
-                self.tell(node, &Order::Phone(Command::Register), cause, expected);
-            }
             (Some((_, node)), None) => {
-                self.apply(step, node, cause, nodes, expected);
+                let Some(round) = round else {
+                    return self.tell(node, &Order::Phone(Command::Register), cause, expected);
+                };
+                self.apply((step, round), node, cause, nodes, expected);
                 if let Some(end) = lasts.map(|lasts| self.now.after(lasts))
                     && end < self.stop
                 {
@@ -1132,10 +1139,10 @@ impl Timeline {
         }
     }
 
-    /// Does to this node what the step says.
+    /// Does to this node what the step says in this round.
     fn apply(
         &mut self,
-        number: u32,
+        (number, round): (u32, u32),
         node: NodeId,
         cause: Option<EventId>,
         nodes: &dyn Nodes<AnyNode>,
@@ -1150,7 +1157,7 @@ impl Timeline {
         }
         let step = number;
         match does {
-            Does::Tell(order) => self.tell(node, &order, cause, expected),
+            Does::Tell(order) => self.tell(node, &order.in_round(round), cause, expected),
             Does::HandOver(to) => {
                 if let Some(AnyNode::Phone(phone)) = nodes.node(node) {
                     let message = gnb::Command::HandOver {

@@ -13,7 +13,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{
-        AmfUeNgapId, Cause, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize,
+        AmfUeNgapId, Cause, CauseMisc, CauseProtocol, CauseRadioNetwork, CellIdentity, CellSize,
         CriticalityDiagnostics, FlowToMove, GlobalCell, HandoverAcceptedTransfer, HandoverCancel,
         HandoverCancelAcknowledge, HandoverCommand, HandoverFailure, HandoverNotify,
         HandoverPreparationFailure, HandoverRequest, HandoverRequestAcknowledge, HandoverRequired,
@@ -319,20 +319,22 @@ pub(crate) enum Reason {
 }
 
 impl Reason {
-    /// No cause of TS 38.413 §9.3.1.2 means the operator.
+    /// The cause of TS 38.413 §9.3.1.2.
     const fn on_n2(self) -> Cause {
-        Cause::RadioNetwork(match self {
-            Self::Radio => CauseRadioNetwork::HandoverDesirableForRadioReason,
-            Self::Operator => CauseRadioNetwork::Unspecified,
-        })
+        match self {
+            Self::Radio => Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReason),
+            Self::Operator => Cause::Misc(CauseMisc::OmIntervention),
+        }
     }
 
-    /// Nor one of TS 38.423 §9.2.3.2.
+    /// The cause of TS 38.423 §9.2.3.2.
     pub(crate) const fn on_xn(self) -> xnap::Cause {
-        xnap::Cause::RadioNetwork(match self {
-            Self::Radio => xnap::CauseRadioNetwork::HandoverDesirableForRadioReasons,
-            Self::Operator => xnap::CauseRadioNetwork::Unspecified,
-        })
+        match self {
+            Self::Radio => {
+                xnap::Cause::RadioNetwork(xnap::CauseRadioNetwork::HandoverDesirableForRadioReasons)
+            }
+            Self::Operator => xnap::Cause::Misc(xnap::CauseMisc::OmIntervention),
+        }
     }
 }
 

@@ -141,16 +141,12 @@ impl Route {
         self.arrival = now.after(self.duration());
     }
 
-    /// The phone moves like this from now on, and begins where it is. If it does so already, it goes
-    /// to its next place at once. Returns where it goes first.
+    /// The phone moves like this from now on, and begins where it is. With another key, it goes to
+    /// other random places. Returns where it goes first.
     pub fn change(&mut self, mobility: Mobility, key: u64, now: Time) -> Position {
-        let here = self.position(now);
-        let is_same = self.key == key && self.mobility == mobility;
-        let goes_on = is_same && !matches!(self.mobility, Mobility::Path { .. });
-        self.turns = if goes_on { self.turns + 1 } else { 0 };
-        (self.mobility, self.key) = (mobility, key);
-        self.from = here;
-        self.to = self.place(self.turns);
+        self.from = self.position(now);
+        (self.mobility, self.key, self.turns) = (mobility, key, 0);
+        self.to = self.place(0);
         self.start(now);
         self.to
     }
@@ -445,19 +441,24 @@ mod tests {
     }
 
     #[test]
-    fn whoever_is_told_the_same_again_goes_to_another_place() {
+    fn the_key_decides_where_a_phone_goes() {
         let mobility = Mobility::To {
             area: SQUARE,
             speed: 100_000,
         };
-        let mut route = walk(1);
-        let mut places: Vec<_> = (1..5)
-            .map(|round| route.change(mobility.clone(), 9, later(round * 1_000)))
-            .collect();
-        let mut other = walk(2);
-        assert_eq!(other.change(mobility, 9, later(1)), places[0]);
-        places.dedup();
-        assert_eq!(places.len(), 4);
+        // It does not matter what each did before.
+        let [mut one, mut other] = [walk(1), walk(2)];
+        let mut places = Vec::new();
+        for key in 1..5 {
+            let place = one.change(mobility.clone(), key, later(key * 1_000));
+            other.change(Mobility::Still(SQUARE), 9, later(key * 1_000));
+            assert_eq!(
+                other.change(mobility.clone(), key, later(key * 1_000)),
+                place
+            );
+            assert!(!places.contains(&place));
+            places.push(place);
+        }
     }
 
     #[test]

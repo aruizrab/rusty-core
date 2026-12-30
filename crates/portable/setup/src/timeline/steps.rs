@@ -505,6 +505,16 @@ impl Order {
         }
     }
 
+    /// The same in a round of its step, from 1. Phones go to other places in each.
+    pub(super) fn in_round(mut self, round: u32) -> Self {
+        if let Self::Move { purpose, .. } = &mut self
+            && round > 1
+        {
+            *purpose = format!("{purpose}/{round}");
+        }
+        self
+    }
+
     /// Whom to tell what, if this is about `phone`. The run ends at `stop`.
     pub(super) fn message(&self, phone: NodeId, now: Time, stop: Time) -> (NodeId, Message) {
         match self {
