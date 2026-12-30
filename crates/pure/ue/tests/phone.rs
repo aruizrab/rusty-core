@@ -195,6 +195,7 @@ fn derives_the_same_keys_as_other_cores() {
             concealment_key: None,
             slices: Vec::new(),
             movement: None,
+            enforces_rates: false,
             traffic: None,
         });
         bench.register();
@@ -1117,6 +1118,7 @@ fn a_removed_phone_doubts_as_before() {
         register_again: false,
         access: AccessType::ThreeGpp,
         cause: Some(cause),
+        wait: None,
     });
     bench.network = None;
     bench.radio(Downlink::Release);
@@ -1326,4 +1328,26 @@ fn belongs_to_its_network() {
         ..config()
     };
     assert_eq!(Phone::new(config).err(), Some(WrongNetwork));
+}
+
+/// It may still hear what the gNB sent before (TS 38.300 §9.2.6).
+#[test]
+fn ignores_what_belongs_to_a_connection_that_it_dropped() {
+    let mut bench = Bench::registering();
+    bench
+        .sim
+        .send(USER, PHONE, Message::Command(Command::Register), &mut ());
+    bench.sim.run_until(bench.sim.now(), &mut ());
+    let nothing: [Did; 0] = [];
+    assert_eq!(bench.plain(challenge(1).0), nothing);
+    assert_eq!(bench.radio(Downlink::Release), nothing);
+    assert_eq!(bench.radio(Downlink::Reject { wait: None }), nothing);
+    // Another attempt was the first one.
+    assert_eq!(bench.radio(Downlink::Heard(0)), nothing);
+    assert_eq!(bench.plain(challenge(1).0), nothing);
+
+    assert_eq!(bench.radio(Downlink::Heard(1)), nothing);
+    let (challenge, expected) = challenge(2);
+    let response = AuthenticationResponse::ResStar(expected.res_star);
+    assert_eq!(bench.plain(challenge)[0], Did::Said(response.into()));
 }

@@ -89,6 +89,7 @@ fn refuses_a_phone_whose_device_is_prohibited() {
     let reject = RegistrationReject {
         cause,
         refused_slices: Vec::new(),
+        wait: None,
     };
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
     assert_eq!(log.udm, []);

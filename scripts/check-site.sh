@@ -16,6 +16,7 @@ mkdir "$work/saved"
 node site/tests/run.mjs "$work/site" "$work/saved"
 
 node site/tests/console.mjs "$work/site" "$work/console"
+SITE=$work/site node --test site/tests/console.test.mjs
 
 "$core" sim "$work/saved/network.yaml" "$work/dataset" >/dev/null
 # The checksum of a dataset is that of its manifest.

@@ -17,7 +17,7 @@ yourself, see [Work on the web console](../console/README.md#work-on-it).
 A core in the browser runs only a little ahead of what you see, and waits when you pause. If the filters hide what it does, it goes on
 until something happens that they show. *Run until* lets it run until that happens or the scenario ends. It gives the same events as `rusty-core sim` with the same scenario and version, which *About this
 run* names. The strip next to the buttons ends where the core is now. The page forgets the run when you close it or open another. In a test, 910 phones with 760,000 events took 10 seconds until the
-end. The core has its own [limits](browser.md) for the size of a scenario.
+end. 3.7 million events need about 0.65 GB of memory while they are shown, and more for a moment when they are read. The core has its own [limits](browser.md) for the size of a scenario.
 
 A recording can come from somebody you do not know. Whatever it says is shown as text and can start nothing, neither in the page nor on a
 core. If it is damaged, or made to be too much for the page, a message says what is wrong with it: no name can have more than 1,000
@@ -56,10 +56,11 @@ A live run that meets its first fault later goes there when you look for a fault
   the old gNB until the phone goes to the new one. Choose the phone to read from where to where it went, on which way and why, or what went wrong. *Show how*
   goes to its first message and lists only the messages of handovers. Of a group, only the phone that you follow and the one that does something
   now have the dashed line.
-- **Choose a line** to open a window with the messages that went over it until now. A finger may land up to 22 px beside a line or the middle of a mark. It goes on with the playback. With a phone that you
+- **Choose a line** to open a window with the messages that went over it until now. It goes on with the playback. With a phone that you
   follow, it starts with the messages of that phone only, and *Only* and its name at the bottom shows those of all. Choose a message in it to see its content and why it was sent: the playback goes to it, and the
   window keeps the later ones in gray. Up to eight windows can be open, and one more closes the oldest. If you scroll up in one, it stays there until
-  you scroll back to the end. On a phone, a window takes half of the screen.
+  you scroll back to the end. On a phone, a window takes half of the screen,
+  and a finger may land up to 22 px beside a line or the middle of a mark.
 - **Save a window** with the button next to its name, to open its messages in [Wireshark](https://www.wireshark.org), up to 4 GB. What core functions ask
   each other is not encoded, so there is nothing to save. The addresses in the file are made up, because the table has none, but each has the name
   of its node. For whole interfaces as they would look on a network, ask the run for a [capture](datasets.md#capture).
@@ -69,7 +70,8 @@ A live run that meets its first fault later goes there when you look for a fault
   and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
 - **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do two fingers and the buttons at the right.
-  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Tab leads to the lines
+  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Its size changes by dragging its corner,
+  or with Shift and the arrow keys on its title. Tab leads to the lines
   of the network, and the arrow keys from one to the next.
 
 The canvas plays what the filters let through, and nothing else.
@@ -91,7 +93,8 @@ The canvas plays what the filters let through, and nothing else.
 - **Choose a line** to see why it happened. Each cause can be opened, back to the first. What comes again and again, such as a
   timer or a heartbeat, is one line, which can be opened too. Where a phone asked for another gNB, it says how strong the old one
   was then, and the new one when the phone first measured it there. If a timer ran out, it also names the message that
-  was sent when the timer was set and never arrived. With the list in focus, the arrow keys go from one line to the next.
+  was sent when the timer was set and never arrived, or the answer to it that got lost. With the list in focus, the arrow keys go
+  from one line to the next.
 - **About this run** has the hash of the scenario, the seed and the version, to [repeat the run](datasets.md#repeat-a-run).
 
 If a recording of `run` has [gaps](run.md), the console does not say so yet
@@ -118,4 +121,5 @@ what the whole run would, also which phone and procedure an event belongs to. So
 led to directly. Where something is outside of the open part, such as the arrival of a message, the details of an event say so.
 
 For that, the console reads all of the run, which works for up to 16 million events. A larger run opens only as a span of time, and what
-began before the span can lack its phone and procedure there. The console says so above the list.
+began before the span can lack its phone and procedure there. The console says so above the list. A timer that is set there and
+runs out later can also stand under a phone although it is for a heartbeat or an N4 association, which only shows when it runs out.

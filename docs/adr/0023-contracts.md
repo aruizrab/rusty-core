@@ -161,7 +161,11 @@ flows:
 - **A run with such a rate, or with data that can run out, succeeds as one with limits**: `expect` says what must be
   true.
 - Nothing waits at a rate. Rates of sessions and phones are measured over two seconds (TS 24.501 §6.2.5.1.2, TS 23.501
-  §5.7.2.6). [#168](https://github.com/aruizrab/rusty-core/issues/168) decides how, and documents it.
+  §5.7.2.6). So after a quiet time, as much as the rate allows in two seconds passes at once, and then only as much as
+  the rate allows, however long it lasts. When a rate changes, what passed in the two seconds before counts as if it had
+  taken as much time at the new one. 3GPP leaves open how to measure, and
+  [#168](https://github.com/aruizrab/rusty-core/issues/168) chose this, because a strict sum over the last two seconds
+  would stop a busy phone again and again for up to two seconds.
 
 ### Included data
 

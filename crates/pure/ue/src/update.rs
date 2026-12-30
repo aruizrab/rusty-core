@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Ctx, Event, Failure, Phone, Registered, SessionFailure, State, Timer, Uplink,
+    barring::wait_for_core,
     registration::{ANSWER_TIMEOUT, LONG_PAUSE, MAX_ATTEMPTS, SHORT_PAUSE},
     release::RELEASE_TIMEOUT,
     session::CAPABILITY,
@@ -252,6 +253,7 @@ impl Phone {
                 cause: RrcEstablishmentCause::MoSignalling,
                 s_tmsi: may_name_amf.then(|| guti.s_tmsi()),
                 nas: octets.into(),
+                attempt: None,
                 can_use_two: self.can_use_two(),
             };
             self.send_signaling(connect, ctx);
@@ -349,6 +351,13 @@ impl Phone {
         }
         let failure = Failure::Rejected(cause);
         ctx.emit(|| Event::RegistrationUpdateFailed(failure));
+        if let Some(wait) = wait_for_core(cause, reject.wait) {
+            let is_protected = registered.session.is_protected();
+            self.reset_attempts(ctx);
+            self.start_waiting_for_core(wait, is_protected, ctx);
+            registered.is_outdated = true;
+            return self.refused(registered, ctx);
+        }
         // An answer to an update with cause 28 is an abnormal case. It says nothing about areas,
         // other than for a service.
         let mut registered = if cause == GmmCause::RestrictedServiceArea {

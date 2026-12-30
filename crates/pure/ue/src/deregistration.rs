@@ -1,6 +1,6 @@
 //! How a phone leaves the network, because it wants to or has to (TS 24.501 §5.5.2).
 
-use core::time::Duration;
+use core::{num::NonZeroU16, time::Duration};
 
 use rusty_core_codec::{
     nas::{
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Ctx, Departure, Deregistered, Event, Failure, Known, Occasion, Phone, Registered, State, Timer,
     Uplink,
+    barring::wait_for_core,
     refusals::forbids_area,
     registration::LONG_PAUSE,
     session::{Outcome, Session},
@@ -176,7 +177,7 @@ impl Phone {
         else {
             return gone(known, departure(switch_off), ctx);
         };
-        if self.has_to_wait(ctx) {
+        if self.has_to_wait_for_room(ctx) {
             let security = Some(security);
             return gone(Known { guti, security }, departure(switch_off), ctx);
         }
@@ -193,6 +194,7 @@ impl Phone {
             cause: RrcEstablishmentCause::MoSignalling,
             s_tmsi: guti.map(Guti::s_tmsi),
             nas: octets.into(),
+            attempt: None,
             can_use_two: self.can_use_two(),
         };
         self.send_signaling(connect, ctx);
@@ -218,7 +220,7 @@ impl Phone {
 
     /// Ends the connection because the network does not let the phone go. It counts itself as
     /// gone.
-    pub(crate) fn stop_leaving(&self, leaving: Leaving, ctx: &mut Ctx<'_>) -> State {
+    pub(crate) fn stop_leaving(&mut self, leaving: Leaving, ctx: &mut Ctx<'_>) -> State {
         self.drop_connection(ctx);
         gone(leaving.end(ctx), Departure::Wanted, ctx)
     }
@@ -254,9 +256,10 @@ impl Phone {
                 if request.register_again {
                     self.waits.registers_again();
                     self.expect_release(ctx);
+                    self.stop_waiting_for_core(ctx);
                     return gone(known, Departure::Wanted, ctx);
                 }
-                return self.removed(known, request.cause, ctx);
+                return self.removed(known, (request.cause, request.wait), ctx);
             }
             Outcome::Other(Nas::AuthenticationReject(_)) => {
                 // The phone wants to leave, so it does not matter when it could register again.
@@ -301,16 +304,31 @@ impl Phone {
             ctx.emit(|| Event::Deregistered(Departure::ToRegisterAgain));
             return self.register_on_release(known, ctx);
         }
-        self.removed(known, request.cause, ctx)
+        self.removed(known, (request.cause, request.wait), ctx)
     }
 
     /// Does what the cause asks for, if the phone should not register again at once.
     ///
     /// A real phone also looks for another network. This one only looks for another tracking area,
     /// see [`Phone::check_area`].
-    fn removed(&mut self, known: Known, cause: Option<GmmCause>, ctx: &mut Ctx<'_>) -> State {
+    fn removed(
+        &mut self,
+        known: Known,
+        (cause, wait): (Option<GmmCause>, Option<NonZeroU16>),
+        ctx: &mut Ctx<'_>,
+    ) -> State {
         self.reset_attempts(ctx);
         let departure = Departure::Removed(cause);
+        if let Some(wait) = cause.and_then(|cause| wait_for_core(cause, wait)) {
+            ctx.emit(|| Event::Deregistered(departure));
+            self.start_waiting_for_core(wait, true, ctx);
+            self.expect_release(ctx);
+            return State::Deregistered(Deregistered {
+                known,
+                register_on: Some(Occasion::MayConnect),
+                ..Deregistered::default()
+            });
+        }
         if let Some(cause) = cause {
             self.refused_here(cause, false, ctx.now());
         }

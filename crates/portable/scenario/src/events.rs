@@ -157,6 +157,9 @@ const THE_EIR: Kind = Kind::Other(EIR);
 pub(crate) const TIMELINE: &str = "timeline";
 const THE_TIMELINE: Kind = Kind::Other(TIMELINE);
 
+/// What a cell gives back to its sender, because the phone has left. Nobody sends it, it only arrives.
+pub(crate) const NOT_SENT: &str = "NotSent";
+
 /// The messages of GTP-U.
 const IN_TUNNELS: &[&str] = &[
     "Data",
@@ -239,6 +242,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "HearsBetter",
             "Listen",
             "LostSecond",
+            NOT_SENT,
             "Release",
             "Silence",
             "StopListening",
@@ -253,9 +257,11 @@ pub const EXCHANGES: &[Exchange] = &[
             "Arrived",
             "Data",
             "HandOver",
+            "Heard",
             "LeaveSecond",
             "NewKey",
             "NoConnection",
+            NOT_SENT,
             "Page",
             "Reject",
             "Release",
@@ -629,6 +635,7 @@ pub const EXCHANGES: &[Exchange] = &[
             "MoveSessions",
             "ReleaseSecond",
             "ReplaceSecond",
+            "TakePhones",
         ],
     ),
 ];
@@ -686,6 +693,7 @@ pub const REPORTS: &[Reports] = &[
             "SlicesAvailable",
             "SlicesChanged",
             "SlicesNotConfirmed",
+            "SmfSilent",
             "StillRegistered",
             "TransferRefused",
             "UnexpectedNas",
@@ -733,6 +741,7 @@ pub const REPORTS: &[Reports] = &[
             "DataSessionChanged",
             "DataSessionNotChanged",
             "DataSessionOpened",
+            "DataSessionQuiet",
             "DataSessionRefused",
             "DataSessionReleased",
             "DataSessionWaits",
@@ -770,6 +779,7 @@ pub const REPORTS: &[Reports] = &[
             "Refused",
             "SessionDeleted",
             "SessionEstablished",
+            "SessionInactive",
             "SessionModified",
             "TunnelLost",
             "Unreadable",
@@ -820,6 +830,7 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Gnb,
         names: &[
+            "AboveRate",
             "AmfLost",
             "ArrivalRefused",
             "CommandIgnored",
@@ -885,11 +896,13 @@ pub const REPORTS: &[Reports] = &[
     Reports {
         node: Kind::Phone,
         names: &[
+            "AboveRate",
             "BurstNotSent",
             "BurstSent",
             "CameBack",
             "CellFound",
             "ChallengeRefused",
+            "CoreIsBusy",
             "Deregistered",
             "Disconnected",
             "EapChallengeRefused",

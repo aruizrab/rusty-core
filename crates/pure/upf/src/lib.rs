@@ -19,12 +19,31 @@
 //! [`traffic`](rusty_core_codec::traffic). The UPF does the same with it as with one
 //! packet, but counts all of them.
 //!
+//! # Rates
+//!
+//! If [`Config::enforces_rates`] says so, packets above the maximum rate of a rule for quality of service are
+//! dropped (TS 29.244 §5.4.4), in each direction for itself. Several detection rules can share the rate of
+//! one rule, and a packet has to keep to the rates of all rules that its detection rule names. The module
+//! [`rate`](rusty_core_codec::rate) says how rates are measured. If only some packets fit of those that a
+//! message stands for, it goes on for these, and the others are dropped.
+//!
 //! # When it buffers
 //!
 //! If a rule says so, packets for a phone wait until the rule changes, up to 32 messages for
 //! each session and 64 MiB for all of them together. The first of each flow is reported to the SMF, if the rule asks for that. A
 //! buffering action rule (BAR) can only be empty, because the UPF announces none of the
 //! features that its parameters need.
+//!
+//! # What it measures
+//!
+//! Usage reporting rules count the traffic that passes, or the time from the first packet on (TS 29.244
+//! §5.2.2). The UPF reports that regularly, at a threshold, when a quota is used up, when the SMF asks,
+//! and at the end. After a quota, nothing passes until the SMF gives more. A threshold of 0 counts as
+//! none, because it would be reached all the time. A message that goes beyond a limit still passes as a
+//! whole and is counted in full.
+//!
+//! If the SMF says how long a session may be without packets, the UPF reports once when that time is
+//! over (TS 29.244 §5.11.2), and again only after another packet or when the SMF sets a new time.
 //!
 //! # When a phone moved
 //!
@@ -39,15 +58,17 @@
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
-//! part, because without that part the rule would mean something else. It has no usage
-//! reports, predefined rules, detection of applications or of inactivity, no
+//! part, because without that part the rule would mean something else. It has no
+//! predefined rules, no detection of applications, no usage reports about events, with monitoring
+//! times, for linked rules, or that stop when nothing comes, no
 //! addresses for phones to choose from, no tunnels to other UPFs (N9), no rules that buffer
 //! packets from phones, no marking of packets to data networks, no rules for packets that
 //! belong to no session, and only IPv4 sessions.
 //!
 //! # What it ignores
 //!
-//! - The bit rates of rules for quality of service. Nothing limits traffic yet (#168).
+//! - The guaranteed bit rates of rules for quality of service, because the UPF itself never gets full.
+//! - The number that joins such rules of several sessions. Each session has the whole rate for itself.
 //! - The network instance of packets from phones, because all gNBs are in one network.
 //! - That a gNB lost a tunnel. It reports an event, but does not tell the SMF
 //!   (#169).
@@ -62,8 +83,10 @@ mod early;
 mod filter;
 mod forwarding;
 mod interface;
+mod rates;
 mod rules;
 mod sessions;
+mod usage;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::{net::Ipv4Addr, time::Duration};
@@ -103,6 +126,8 @@ pub struct Config {
     /// its gNB waits up to a second, but only a few packets, so this is only for where strangers can
     /// be.
     pub checks_senders: bool,
+    /// Whether to drop what is above the maximum rates of the rules for quality of service.
+    pub enforces_rates: bool,
     /// What it reaches on N6. A rule that names no data network means the only one, and sends
     /// nothing if there are several.
     pub data_networks: BTreeMap<NodeId, DataNetwork>,
@@ -169,8 +194,10 @@ impl Gnbs {
 enum Purpose {
     /// Whether it still works.
     Heartbeat,
-    /// To know that packets wait for the phone of a session.
-    Report(Seid, DownlinkData),
+    /// To know that packets wait for the phone of a session. With the number of the report.
+    Report(Seid, DownlinkData, u64),
+    /// To know how much a session used, or that nothing happens there.
+    Usage(Seid),
 }
 
 /// The state of a UPF.
@@ -196,6 +223,8 @@ pub struct Upf {
     next_session: u64,
     /// How many octets of memory the packets take that wait for phones.
     waiting: u64,
+    /// The number of the last report about them.
+    last_report: u64,
     /// What came from gNBs that the SMF has not named yet.
     early: BTreeMap<Seid, Early>,
 }
@@ -217,6 +246,7 @@ impl Upf {
             served: BTreeSet::new(),
             next_session: 0,
             waiting: 0,
+            last_report: 0,
             early: BTreeMap::new(),
         }
     }
@@ -280,7 +310,15 @@ impl Upf {
     ) {
         match purpose {
             Purpose::Heartbeat => self.heartbeat_answered(smf, result, ctx),
-            Purpose::Report(session, data) => self.report_answered(session, data, result, ctx),
+            Purpose::Report(session, data, number) => {
+                self.report_answered(session, (data, number), result, ctx);
+            }
+            Purpose::Usage(session) => {
+                let is_accepted = matches!(result, Ok(Body::SessionReportResponse(response)) if response.cause.is_accepted());
+                if !is_accepted {
+                    ctx.emit(|| Event::NotReported(session));
+                }
+            }
         }
     }
 
@@ -355,6 +393,9 @@ impl Node for Upf {
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),
                 Timer::Early(session) => self.give_up_early(session, ctx),
+                Timer::Period(session, urr) => self.period_is_over(session, urr, ctx),
+                Timer::UsageTime(session, urr) => self.usage_time_is_up(session, urr, ctx),
+                Timer::Silence(session) => self.may_be_silent(session, ctx),
             },
         }
     }

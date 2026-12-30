@@ -27,6 +27,20 @@ fn vanish(bench: &mut Bench, keeps_keys: bool) -> Vec<Did> {
     bench.send(USER, Message::Command(command))
 }
 
+/// What a gNB sent before may still be on its way when the phone is back.
+#[test]
+fn it_numbers_its_connection_when_it_comes_back() {
+    let mut bench = Bench::registered();
+    vanish(&mut bench, false);
+    let end = bench.sim.now();
+    let register = Message::Command(Command::Register);
+    bench.sim.send(USER, PHONE, register, &mut ());
+    bench.sim.run_until(end, &mut ());
+    assert_eq!(bench.radio(Downlink::Release), NOTHING);
+    assert_eq!(bench.radio(Downlink::Heard(1)), NOTHING);
+    assert_ne!(bench.radio(Downlink::Release), NOTHING);
+}
+
 /// What the phone says first when it registers again: who it is, and with which keys.
 fn comes_back(bench: &mut Bench) -> (MobileIdentity, bool) {
     let did = bench.register();
@@ -95,6 +109,7 @@ fn a_refused_phone_can_vanish_before_its_connection_has_ended() {
     bench.protected(ServiceReject {
         cause: GmmCause::NoSuitableCells,
         sessions: None,
+        wait: None,
     });
     assert!(bench.phone().is_registered());
     assert_eq!(vanish(&mut bench, false), gone);

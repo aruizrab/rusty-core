@@ -15,6 +15,7 @@
 //!   (TS 29.281 and TS 38.415).
 //! - [`traffic`]: the packets of users themselves, with the pings ([`icmp`]) and
 //!   the test traffic ([`load`] and [`stream`]) among them.
+//! - [`rate`]: whether that traffic keeps to a highest bit rate.
 //! - [`session`]: values that several of them use to describe a data session.
 //! - [`damage`]: random damage to any of them, for tests.
 //!
@@ -47,6 +48,7 @@ pub mod load;
 pub mod nas;
 pub mod ngap;
 pub mod pfcp;
+pub mod rate;
 pub mod rrc;
 pub mod sbi;
 pub mod session;

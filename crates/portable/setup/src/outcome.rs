@@ -8,7 +8,7 @@ use rusty_core_node::NodeId;
 use rusty_core_types::PduSessionId;
 use rusty_core_ue::{Phone, TrafficCounts};
 
-use crate::{AMF, AnyNode, Missing, Simulation, outside_name};
+use crate::{AnyNode, Missing, Simulation, outside_name};
 
 impl Simulation {
     /// What there is at the end of a run, and what is not as it should be: a gNB that is not
@@ -72,10 +72,6 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
     let mut sessions = BTreeSet::new();
     let mut failed = Vec::new();
     let explained = Explained::new(simulation, &mut totals);
-    let amf = match sim.node(AMF) {
-        Some(AnyNode::Amf(amf)) => Some(amf),
-        _ => None,
-    };
     for (id, node) in sim.nodes() {
         let name = || name(names, id);
         match node {
@@ -98,9 +94,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
             }
             AnyNode::Phone(phone) => {
                 totals.phones += 1;
-                // A phone that the core gave up takes itself for registered until it hears of it.
-                let is_registered =
-                    phone.is_registered() && amf.is_some_and(|amf| amf.is_registered(phone.supi()));
+                let is_registered = simulation.is_registered(phone);
                 totals.registered += u32::from(is_registered);
                 // Nobody can say when the core gives up a phone that hears no gNB.
                 let has_cell = !phone
@@ -114,7 +108,7 @@ fn outcome(simulation: &Simulation) -> (Totals, Vec<String>) {
                 match (is_registered, expected.registered.contains(&id)) {
                     _ if !is_predictable => {}
                     (false, true) if phone.is_registered() => {
-                        failed.push(format!("the core has given up {}", name()));
+                        failed.push(format!("{} is not registered in the core any more", name()));
                     }
                     (false, true) if !phone.is_in_reach() => failed.push(format!(
                         "{} is not registered, because it hears no gNB that it may use",

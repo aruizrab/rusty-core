@@ -172,7 +172,7 @@ GROUP BY ALL ORDER BY ALL;
 If there is no DuckDB and nothing may be installed, add `tables: [jsonl]` to `capture`, run again, and read `events.jsonl` with
 Python or `jq`.
 
-- **Time is virtual.** Messages take no time unless a fault delays them, so a duration of 0 is right and not a bug.
+- **Time is virtual.** Messages take no time unless a limit or a fault delays them, so a duration of 0 is right and not a bug.
 - **A label misses some effects.** A dropped message has no followers. To find all effects, run the same scenario and seed without
   the fault and compare. See "Labels" in `references/docs/datasets.md`.
 - **Phone and core can disagree.** After a restart of the AMF, a phone thinks that it is registered until it next sends something. The reports
@@ -197,6 +197,7 @@ In the documents, `scenarios/` is `references/scenarios/`.
 |---|---|
 | Commands, exit codes, output | `docs/command-line.md` |
 | A guided first run | `docs/quick-start.md` |
+| Typical phones to start from, which `rusty-core presets` lists | `docs/presets.md` |
 | Keys of a scenario, steps, groups, traffic, movement, faults, misbehaving phones, and what cannot be simulated | `docs/scenarios.md`, `docs/scenario.schema.json` |
 | Examples of scenarios | `scenarios/` |
 | Files, columns, labels and measurements of a recording | `docs/datasets.md` |

@@ -417,7 +417,7 @@ impl Phone {
     }
 
     /// Whether the phone has come to another area since the last attempt, and may try there.
-    fn is_elsewhere(&self) -> bool {
+    pub(crate) fn is_elsewhere(&self) -> bool {
         self.moving.as_ref().is_some_and(|moving| {
             let area = moving.usable_area(self.gnb);
             area.is_some() && area != moving.tried_in
