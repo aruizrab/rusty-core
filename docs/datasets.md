@@ -24,6 +24,7 @@ breaks messages.
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
+| `phones.parquet`, `phones.jsonl` | [What each phone is](#phones), as a table in the same formats as the events | By `sim` |
 | `metrics.txt` | The [measurements](#measurements) for Prometheus | Always |
 | `n1.pcapng` | The messages between phones and the AMF (NAS) | If `interfaces` in `capture` has `n1` |
 | `n1-decrypted.pcapng` | The same, [without encryption](#encrypted-messages) | If `decrypted_n1` in `capture` is `true` |
@@ -302,6 +303,31 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 `schema` in the manifest, and `rusty_core.schema` in the metadata of the Parquet file,
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
+
+### Phones
+
+A recording of a simulation has a second table, with one row for each phone, in the same formats as the events. First come
+the phones that the scenario lists, then those of each group by their numbers.
+
+| Column | Type | Holds |
+|---|---|---|
+| `phone` | Text | What the phone is called, as `node` in the events |
+| `supi` | Text | Its permanent identity |
+| `group` | Text | Its group, if it is in one |
+| `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
+| `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
+
+This counts the messages that phones of each profile sent:
+
+```sql
+SELECT profile, count(*) AS messages
+FROM 'runs/first/events.parquet' JOIN 'runs/first/phones.parquet' ON node = phone
+WHERE kind = 'sent' GROUP BY profile;
+```
+
+Phones that were [added to a live run](control-api.md#calls) are not in it. `rusty_core.schema` in the metadata of
+the Parquet file is the version of its columns, always 1 for now.
 
 ### Limits
 

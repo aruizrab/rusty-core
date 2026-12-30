@@ -402,7 +402,8 @@ fn a_phone_is_missed_whose_last_message_was_late() {
     first_supi: imsi-999700000001001
     gnbs: [west, middle]
     open_session_after: 1s
-    mobility: {{model: path, points: [{{x: 0, y: 30}}, {{x: 500, y: 30}}], speed: 50km/h}}
+    points: [{{x: 0, y: 30}}, {{x: 500, y: 30}}]
+    mobility: {{model: path, speed: 50km/h}}
 timeline:
   start: {{at: 1s, who: bus, do: register}}
   slow: {{at: 0s, who: {{interface: radio}}, do: delay, by: 80ms, fault: false}}

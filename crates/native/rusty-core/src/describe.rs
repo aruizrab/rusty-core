@@ -1900,7 +1900,6 @@ timeline:
         );
     }
 
-    /// No scenario leads to some of these.
     #[test]
     fn tells_which_stream_traffic_belongs_to() {
         let session = PduSessionId::new(2).unwrap();
@@ -1947,6 +1946,7 @@ timeline:
         }
     }
 
+    /// No scenario leads to some of these.
     #[test]
     fn tells_what_happens_to_data_sessions() {
         let session = PduSessionId::new(1).unwrap();

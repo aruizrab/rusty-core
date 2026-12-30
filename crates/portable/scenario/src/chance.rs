@@ -16,6 +16,12 @@ pub fn bits(purpose: &str, seed: u64, who: &impl Display) -> u64 {
     u64::from_be_bytes(std::array::from_fn(|i| hash[i]))
 }
 
+/// Whether a phone sends and gets every packet, if this share of its group does.
+#[must_use]
+pub fn sends_real_packets(percent: u8, seed: u64, phone: &impl Display) -> bool {
+    is_in_share(percent, bits("real packets", seed, phone))
+}
+
 /// A time from zero up to `limit`, but not `limit` itself unless that is zero.
 #[must_use]
 pub fn time(purpose: &str, seed: u64, who: &impl Display, limit: Duration) -> Duration {

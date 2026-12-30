@@ -13,7 +13,7 @@ use rusty_core_gnb::{self as gnb, Gnb};
 use rusty_core_node::{EventId, NodeId, Observer, Time};
 use rusty_core_radio::RadioMap;
 use rusty_core_scenario::{
-    Added, Gnb as GnbSection, GroupTraffic, Name, NamedStep, Phone as PhoneSection, Radio,
+    Added, Gnb as GnbSection, Group, GroupTraffic, Name, NamedStep, Phone as PhoneSection, Radio,
     Scenario, Subscription, What, chance, stream_key, traffic_key,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
@@ -335,19 +335,36 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
 
 /// The phones that the core does not know, or not with their key.
 fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, SetupError> {
-    let phones = scenario.phones.iter();
-    let phones = phones.map(|(name, phone)| (name, phone.subscription));
-    let groups = scenario.groups.iter();
-    let groups = groups.map(|(name, group)| (name, group.subscription));
+    let is_refused = |subscription| subscription != Subscription::Valid;
+    // Nor does the core let in who is in a device that its register does not allow.
+    let eir = scenario.network.eir.as_ref();
+    let is_prohibited = |name| eir.is_some_and(|eir| eir.prohibited.contains(name));
     let mut refused = ByPhone::default();
-    for (name, subscription) in phones.chain(groups) {
-        if subscription != Subscription::Valid {
+    for (name, phone) in &scenario.phones {
+        if is_refused(phone.subscription) || is_prohibited(name) {
             refused.insert(directory.find(name)?, ());
         }
     }
-    // Nor does the core let in who is in a device that its register does not allow.
-    for name in scenario.network.eir.iter().flat_map(|eir| &eir.prohibited) {
-        refused.insert(directory.find(name)?, ());
+    for (name, group) in &scenario.groups {
+        let row = directory.find(name)?;
+        let portions = group.portions.iter();
+        let portions = portions.map(|portion| is_refused(portion.profile.subscription));
+        let portions: Vec<_> = portions.collect();
+        if is_prohibited(name) || portions.iter().all(|is_refused| *is_refused) {
+            refused.insert(row, ());
+        } else if portions.contains(&true) {
+            // They can be anywhere in the group.
+            let mix = group.mix(scenario.seed);
+            let phones = (0..row.count).filter(|index| {
+                portions
+                    .get(mix.portion(*index))
+                    .copied()
+                    .unwrap_or_default()
+            });
+            for index in phones {
+                refused.insert(Row::one(row.node(index)), ());
+            }
+        }
     }
     Ok(refused)
 }
@@ -359,11 +376,12 @@ fn traffic(
 ) -> Result<ByPhone<BTreeSet<PduSessionId>>, SetupError> {
     let mut found = ByPhone::default();
     for (name, group) in &scenario.groups {
-        let Some(traffic) = &group.traffic else {
-            continue;
-        };
-        let sessions = traffic.streams.values().map(|it| it.session);
-        found.insert(directory.find(name)?, sessions.collect());
+        let sessions = group.portions.iter().map(|portion| {
+            let traffic = portion.profile.traffic.as_ref()?;
+            Some(traffic.streams.values().map(|it| it.session).collect())
+        });
+        let mix = group.mix(scenario.seed);
+        found.insert_mixed(directory.find(name)?, mix, sessions.collect());
     }
     Ok(found)
 }
@@ -487,7 +505,10 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
 
     let mut map = scenario.radio_map()?;
     let groups = scenario.groups.values();
-    let moving = groups.filter_map(|group| Some((group.mobility.as_ref()?.area(), group.count)));
+    let portions = groups.flat_map(Group::counts);
+    let portions = portions.filter(|(_, count)| *count > 0);
+    let moving = portions
+        .filter_map(|(portion, count)| Some((portion.profile.mobility.as_ref()?.area(), count)));
     let all = moving
         .reduce(|(area, count), (other, more)| (area.union(other), count.saturating_add(more)));
     if let Some((area, count)) = all {
@@ -497,14 +518,15 @@ fn radio_map(scenario: &Scenario) -> Option<RadioMap> {
     Some(map)
 }
 
-/// Makes the phones of a group share their streams if they all have the same.
+/// Makes the phones of a group with the same profile share their streams if they all have the same.
 struct Apps<'a> {
     seed: u64,
     until: Time,
-    groups: ByPhone<GroupApps<'a>>,
+    portions: ByPhone<PortionApps<'a>>,
 }
 
-struct GroupApps<'a> {
+/// What the phones of a group with the same profile send.
+struct PortionApps<'a> {
     traffic: &'a GroupTraffic,
     host: Ipv4Addr,
     shared: Option<Arc<[ue::App]>>,
@@ -512,40 +534,42 @@ struct GroupApps<'a> {
 
 impl<'a> Apps<'a> {
     fn new(scenario: &'a Scenario, directory: &Directory) -> Result<Self, SetupError> {
-        let mut groups = ByPhone::default();
+        let mut portions = ByPhone::default();
         for (name, group) in &scenario.groups {
-            let Some(traffic) = &group.traffic else {
-                continue;
-            };
-            let is_shared = traffic.is_the_same_for_all();
-            let of_group = GroupApps {
-                traffic,
-                host: directory.host(traffic.server.as_ref())?,
-                shared: is_shared.then(|| apps(traffic, scenario.seed, group.first_supi)),
-            };
-            groups.insert(directory.find(name)?, of_group);
+            let of_group = group.portions.iter().map(|portion| {
+                let Some(traffic) = &portion.profile.traffic else {
+                    return Ok(None);
+                };
+                let is_shared = traffic.is_the_same_for_all();
+                Ok(Some(PortionApps {
+                    traffic,
+                    host: directory.host(traffic.server.as_ref())?,
+                    // Any phone will do.
+                    shared: is_shared.then(|| apps(traffic, scenario.seed, group.first_supi)),
+                }))
+            });
+            let of_group = of_group.collect::<Result<_, SetupError>>()?;
+            portions.insert_mixed(directory.find(name)?, group.mix(scenario.seed), of_group);
         }
         Ok(Self {
             seed: scenario.seed,
             until: Time::ZERO.after(scenario.traffic_end()),
-            groups,
+            portions,
         })
     }
 
     fn of(&self, phone: Supi) -> Option<ue::Traffic> {
-        let node = phone_node(phone);
-        let GroupApps {
+        let PortionApps {
             traffic,
             host,
             shared,
-        } = self.groups.get(node)?;
+        } = self.portions.get(phone_node(phone))?;
         let shared = shared.as_ref().map(Arc::clone);
-        let bits = chance::bits("real packets", self.seed, &Identity(node));
         Some(ue::Traffic {
             host: *host,
             apps: shared.unwrap_or_else(|| apps(traffic, self.seed, phone)),
             key: traffic_key(self.seed, phone),
-            real: chance::is_in_share(traffic.real_percent, bits),
+            real: chance::sends_real_packets(traffic.real_percent, self.seed, &phone),
             until: self.until,
         })
     }

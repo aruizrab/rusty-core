@@ -453,7 +453,8 @@ groups:
     gnbs: [west, east]
     open_session_after: 1s
     traffic: {{app: {{every: 20ms, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 5, octets: 200}}}}}}
-    mobility: {{model: path, points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}], speed: 300km/h}}
+    points: [{{x: 100, y: 30}}, {{x: 900, y: 30}}]
+    mobility: {{model: path, speed: 300km/h}}
 timeline:
   start: {{at: 1s, who: bus, do: register}}
   lost: {{at: 4s, do: drop, who: {{interface: n4, to: {to}}}, count: 1}}
@@ -528,7 +529,8 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [west, east]
     open_session_after: 10080ms
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 500, y: 30}], speed: 30m/s}
+    points: [{x: 0, y: 30}, {x: 500, y: 30}]
+    mobility: {model: path, speed: 30m/s}
 timeline:
   start: {at: 1s, who: bus, do: register}
   slow: {at: 10s, for: 3s, do: delay, by: 100ms, who: {interface: n2, from: west}}
@@ -927,7 +929,8 @@ groups:
     gnbs: [west, middle, east]
     slice: "3"
     open_session_after: 1s
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 2000, y: 30}], speed: 20m/s}
+    points: [{x: 0, y: 30}, {x: 2000, y: 30}]
+    mobility: {model: path, speed: 20m/s}
 timeline:
   arrive: {at: 1s, who: bus, do: register}
   no-slice: {at: 0s, who: nssf, do: withdraw_slice, slice: "3", tracking_areas: ["000002"]}
@@ -988,7 +991,8 @@ groups:
     count: 1
     first_supi: imsi-999700000001001
     gnbs: [west, east]
-    mobility: {{model: path, points: [{{x: 50, y: 10}}, {{x: 550, y: 10}}], speed: 30m/s}}
+    points: [{{x: 50, y: 10}}, {{x: 550, y: 10}}]
+    mobility: {{model: path, speed: 30m/s}}
 timeline:
   a: {{at: 1s, who: w-1, do: register}}
   b: {{at: 1500ms, who: w-1, do: open_session}}

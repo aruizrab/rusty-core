@@ -32,9 +32,9 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [gnb-1, gnb-2]
     open_session_after: 1s
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
     mobility:
       model: path
-      points: [{x: 0, y: 30}, {x: 600, y: 30}]
       speed: 100km/h
     traffic:
       hello:

@@ -23,7 +23,7 @@ fn parse(yaml: &str) -> Scenario {
 }
 
 fn traffic(scenario: &Scenario, group: &str) -> Option<GroupTraffic> {
-    scenario.groups[group].traffic.clone()
+    scenario.groups[group].portions[0].profile.traffic.clone()
 }
 
 /// Expects one problem, at the line that starts like this and with this in its message.
@@ -113,15 +113,19 @@ fn phones_send_what_their_group_or_device_says() {
     let shares = ["people", "cameras", "meters"]
         .map(|group| traffic(&scenario, group).unwrap().real_percent);
     assert_eq!(shares, [10, 0, 100]);
-    assert_eq!(scenario.groups["cameras"].device, Some(Device::Camera));
-    assert_eq!(scenario.groups["meters"].device, None);
+    let device = |group: &str| scenario.groups[group].portions[0].profile.device;
+    assert_eq!(device("cameras"), Some(Device::Camera));
+    assert_eq!(device("meters"), None);
 }
 
 #[test]
 fn a_group_can_replace_the_traffic_of_its_device() {
     let yaml = edited("    traffic:\n", "    device: sensor\n    traffic:\n");
     let changed = parse(&yaml);
-    assert_eq!(changed.groups["meters"].device, Some(Device::Sensor));
+    assert_eq!(
+        changed.groups["meters"].portions[0].profile.device,
+        Some(Device::Sensor)
+    );
     let original = parse(EXAMPLE);
     assert_eq!(traffic(&changed, "meters"), traffic(&original, "meters"));
 }
@@ -206,6 +210,7 @@ fn each_phone_keeps_what_it_drew() {
         "traffic/photos/first",
         "traffic/video/uplink/octets",
         "traffic/video/downlink/rate",
+        "traffic/video/first",
     ];
     assert_eq!(keys, expected);
     assert!((60..=100).contains(&one[2].1), "{one:?}");
@@ -225,7 +230,11 @@ fn each_phone_keeps_what_it_drew() {
     let uplink = rusty_core_codec::stream::Size::Packets(Random::Fixed(1), octets);
     assert_eq!(video.uplink, Some(uplink));
 
-    let same = parse(EXAMPLE).groups["people"].traffic.clone().unwrap();
+    let same = parse(EXAMPLE).groups["people"].portions[0]
+        .profile
+        .traffic
+        .clone()
+        .unwrap();
     assert!(same.is_the_same_for_all());
     assert_eq!(same.drawn(1, first.parse().unwrap()).count(), 0);
 }

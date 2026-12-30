@@ -523,7 +523,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 20] = [
+const WORDS: [(&str, &str, &str, &str); 23] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -618,6 +618,24 @@ const WORDS: [(&str, &str, &str, &str); 20] = [
         "camera",
     ),
     (
+        "/$defs/ProfileFile/properties/subscription",
+        "timeline:",
+        "profiles:\n  a: {subscription: WORD}\ntimeline:",
+        "wrong_key",
+    ),
+    (
+        "/$defs/ProfileFile/properties/authentication",
+        "timeline:",
+        "profiles:\n  a: {authentication: WORD}\ntimeline:",
+        "5g_aka",
+    ),
+    (
+        "/$defs/ProfileFile/properties/device",
+        "timeline:",
+        "profiles:\n  a: {open_session_after: 1ms, device: WORD}\ntimeline:",
+        "camera",
+    ),
+    (
         "/$defs/Link/properties/interface",
         "timeline:",
         "timeline:\n  a: {at: 1s, who: {interface: WORD}, do: drop}",
@@ -646,8 +664,8 @@ const WORDS: [(&str, &str, &str, &str); 20] = [
         "gnbs:\n  gnb-1:",
         "radio: {environment: rural_macro}\n\
              groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             mobility: {model: WORD, \
-             area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}}\n\
+             mobility: {model: WORD}, \
+             area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}\n\
              gnbs:\n  gnb-1:\n    position: {x: 0, y: 0}",
         "still",
     ),

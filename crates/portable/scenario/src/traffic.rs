@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusty_core_codec::stream::{First, Size, Stream};
+use rusty_core_codec::stream::{First, Key, Size, Stream};
 use rusty_core_types::{PduSessionId, Random, Supi};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -186,10 +186,26 @@ impl GroupTraffic {
             values.map(move |(key, value)| (purpose(name, &key), value))
         });
         let kept = all.filter(|(_, value)| value.is_drawn_once());
-        kept.map(move |(way, value)| {
+        let kept = kept.map(move |(way, value)| {
             let drawn = value.of_phone(&way, seed, phone).average();
             (way, drawn)
-        })
+        });
+        let random = self
+            .streams
+            .values()
+            .any(|it| it.first == FirstBurst::Random);
+        let streams = random.then(|| self.of_phone(seed, phone));
+        let streams = streams.into_iter().flatten().zip(self.streams.values());
+        let streams = streams.filter(|(_, stream)| stream.first == FirstBurst::Random);
+        let first = streams.map(move |((name, _, stream), _)| {
+            let key = Key::new(traffic_key(seed, phone), stream_key(name));
+            let nanos = stream.wait(key, 0).as_nanos();
+            (
+                purpose(name, "first"),
+                u64::try_from(nanos).unwrap_or(u64::MAX),
+            )
+        });
+        kept.chain(first)
     }
 }
 

@@ -46,7 +46,7 @@ groups:
 |---|---|
 | Only the group or phone | How many, which identities, `gnbs`, the place (`area`, `points`), `real_packets` |
 | The profile | `open_session_after`, `traffic`, `behaviors`, `habits`, `early_or_late`, `mobility`, `on_failure`, and what later issues add about the device, such as how it [sleeps](https://github.com/aruizrab/rusty-core/issues/721) |
-| Either | What concerns the subscriber: `subscription`, `authentication`, `requested_slices`, and `contract` ([ADR 23](0023-contracts.md)) or `slice` |
+| Either | What concerns the subscriber: `subscription`, `authentication`, `requested_slices`, and `contract` ([ADR 23](0023-contracts.md)) or `slice`. Also `server`, because a preset can't know the servers of a network |
 
 - **`profile` of a phone is one name. That of a group is a name, a list for equal parts, or names with shares** that
   add up to 100%. A name is a profile of the file, or a preset with its version. Names of the file's own profiles have

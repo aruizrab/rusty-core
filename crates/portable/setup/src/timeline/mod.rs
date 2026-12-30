@@ -157,6 +157,8 @@ pub(crate) struct Addition {
     waiters: Waiters,
     /// After how long phones open a data session by themselves once they register.
     habits: ByPhone<Duration>,
+    /// The profile of each phone with one.
+    profiles: ByPhone<Name>,
     /// How the nodes start that one of the steps can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
 }
@@ -178,10 +180,16 @@ impl Addition {
         let steps = steps.map(|step| Planned::new(step, scenario.seed, directory, &number));
         let steps: Vec<_> = steps.collect::<Result<_, SetupError>>()?;
         let mut habits = ByPhone::default();
+        let mut profiles = ByPhone::default();
         for (name, group) in &scenario.groups {
-            if let Some(wait) = group.open_session_after {
-                habits.insert(directory.find(name)?, wait);
-            }
+            let row = directory.find(name)?;
+            let mix = group.mix(scenario.seed);
+            let portions = group.portions.iter();
+            let names = portions.map(|portion| portion.name.clone()).collect();
+            profiles.insert_mixed(row, mix.clone(), names);
+            let portions = group.portions.iter();
+            let waits = portions.map(|portion| portion.profile.open_session_after);
+            habits.insert_mixed(row, mix, waits.collect());
         }
         let find = |name: &Name| {
             if name.as_str() == TIMELINE_NAME {
@@ -201,6 +209,7 @@ impl Addition {
             ranks: scenario.ranks(),
             steps,
             habits,
+            profiles,
             fresh,
         })
     }
@@ -219,6 +228,8 @@ pub(crate) struct Timeline {
     changes: Changes,
     /// After how long phones open a data session by themselves once they register.
     habits: ByPhone<Duration>,
+    /// The profile of each phone with one.
+    profiles: ByPhone<Name>,
     gnbs: Vec<NodeId>,
     /// How the nodes start that a step can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
@@ -399,9 +410,11 @@ impl Timeline {
             ranks,
             waiters,
             habits,
+            profiles,
             fresh,
         } = new;
         self.habits.extend(habits);
+        self.profiles.extend(profiles);
         self.fresh.extend(fresh);
         self.now = now;
         self.starting = Some(now);
@@ -440,7 +453,7 @@ impl Timeline {
         let steps = self.steps.iter();
         let steps = steps.filter(|step| matches!(step.does, Does::Tell(Order::Misbehave { .. })));
         steps
-            .flat_map(|step| step.who.all_possible(step.dice(self.seed)))
+            .flat_map(|step| step.who.all_possible(step.dice(self.seed), &self.profiles))
             .collect()
     }
 
@@ -734,7 +747,9 @@ impl Timeline {
                 continue;
             };
             let dice = step.dice(self.seed);
-            let members = step.who.choose(dice, Some(&times), &self.begun, nodes);
+            let members = step
+                .who
+                .choose(dice, Some(&times), &self.begun, &self.profiles, nodes);
             let members = members.into_iter().filter_map(|node| {
                 // That can be long ago for a step that was added later.
                 let at = times.get(&node)?.after(wait).max(self.now);
@@ -855,8 +870,13 @@ impl Timeline {
 
     /// Those who do this step if it begins now.
     fn members(&self, step: &Planned, nodes: &dyn Nodes<AnyNode>) -> Vec<NodeId> {
-        step.who
-            .choose(step.dice(self.seed), None, &self.begun, nodes)
+        step.who.choose(
+            step.dice(self.seed),
+            None,
+            &self.begun,
+            &self.profiles,
+            nodes,
+        )
     }
 
     /// Those of them who do each stage.

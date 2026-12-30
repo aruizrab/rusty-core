@@ -235,9 +235,9 @@ fn check_repeats(yaml: &str, pieces: [&str; 4]) {
 }
 
 const MOBILITY: &str = "
+    points: [{x: 0, y: 30}, {x: 1000, y: 30}]
     mobility:
       model: path
-      points: [{x: 0, y: 30}, {x: 1000, y: 30}]
       speed: 500km/h
 ";
 
