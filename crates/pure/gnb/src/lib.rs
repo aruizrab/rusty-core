@@ -454,6 +454,7 @@ impl Gnb {
             Uplink::LostSecond { identity } => self.lost_second(phone, identity, ctx),
             Uplink::Listen(identity) => self.listeners.add(identity, phone),
             Uplink::StopListening(identity) => self.listeners.remove(identity, phone),
+            Uplink::Silence => self.hears_nothing(phone, ctx),
             Uplink::Release => {
                 let was_guest =
                     self.leave_phone(phone, CauseRadioNetwork::RadioConnectionWithUeLost, ctx);
@@ -508,6 +509,7 @@ impl Node for Gnb {
                 self.request_setup(ctx);
             }
             Input::Timer(Timer::Release(id)) => self.release_expired(id, ctx),
+            Input::Timer(Timer::Silence(id)) => self.silence_expired(id, ctx),
             Input::Timer(Timer::Inactivity(id)) => self.inactivity_expired(id, ctx),
             Input::Timer(Timer::Handover(id)) => self.handover_expired(id, ctx),
             Input::Timer(Timer::PathSwitch(id)) => self.switch_expired(id, ctx),

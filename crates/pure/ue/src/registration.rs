@@ -370,6 +370,7 @@ impl Phone {
             register_on: None,
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
             power_off: None,
+            vanished: None,
         })
     }
 }

@@ -29,8 +29,8 @@ use crate::{
 /// The time between two messages of a phone that misbehaves only once does not matter.
 const ONLY_ONCE: Duration = Duration::from_millis(100);
 
-const ENDING: &str = "`drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` and \
-                      `change_limits`";
+const ENDING: &str = "`vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice`, `change_policy` \
+                      and `change_limits`";
 
 /// Something that happens.
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -88,8 +88,9 @@ pub(super) struct StepFile {
     #[serde(rename = "do")]
     #[schemars(with = "ActionWord")]
     pub(super) action: Spanned<Word<ActionWord>>,
-    /// After how long it is undone: messages are safe again, a slice comes back, or a policy
-    /// ends. It can be a range. Until the end of the run if absent.
+    /// After how long it is undone: messages are safe again, a slice comes back, a policy ends, or
+    /// each phone that vanished registers again, counted from its own turn. It can be a
+    /// range. Until the end of the run if absent.
     #[serde(default, rename = "for", deserialize_with = "present")]
     #[schemars(with = "SpanFile", transform = without_default)]
     pub(super) lasts: Option<Spanned<SpanFile>>,
@@ -125,6 +126,11 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "u8", range(min = 1, max = 15), extend("default" = DEFAULT_SESSION.get()))]
     session: Option<Spanned<PduSessionId>>,
+    /// Whether a phone still has its keys when it comes back after `vanish`. Without it, a phone
+    /// that was not deregistered before has lost them, as with an empty battery (TS 24.501 §4.4.2.1).
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "bool", extend("default" = false))]
+    keeps_keys: Option<Spanned<bool>>,
     /// The server that has to answer a `ping`, by its name in `servers`. If absent, `internet`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Name", extend("default" = DATA_NETWORK))]
@@ -236,6 +242,9 @@ pub(super) enum ActionWord {
     /// The phone deregisters because it is being switched off, so it does not
     /// wait for an answer (TS 24.501 §5.5.2.2).
     SwitchOff,
+    /// The phone is gone from one moment to the next and tells nobody, as with an empty battery.
+    /// With `for`, it registers again after that time, if it was registered before or about to be.
+    Vanish,
     /// The network deregisters the phone (TS 24.501 §5.5.2.3).
     NetworkDeregister,
     /// The phone asks for a data session (TS 24.501 §6.4.1).
@@ -299,6 +308,7 @@ impl ActionWord {
             Self::Register
             | Self::Deregister
             | Self::SwitchOff
+            | Self::Vanish
             | Self::NetworkDeregister
             | Self::OpenSession
             | Self::CloseSession
@@ -341,7 +351,8 @@ impl ActionWord {
 
     /// Whether `for` can undo it.
     const fn can_end(self) -> bool {
-        matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
+        matches!(self, Self::Vanish)
+            || matches!(self.is_for(), For::Links | For::Function(_) | For::Limits)
     }
 }
 
@@ -449,6 +460,12 @@ impl StepFile {
                 "`open_session`",
             ),
             ("dnn", place(self.dnn.as_ref()), opens, "`open_session`"),
+            (
+                "keeps_keys",
+                place(self.keeps_keys.as_ref()),
+                word == ActionWord::Vanish,
+                "`vanish`",
+            ),
             ("chance", place(self.chance.as_ref()), links, of_links),
             ("skip", place(self.skip.as_ref()), links, of_links),
             ("count", place(self.count.as_ref()), links, of_links),
@@ -598,6 +615,9 @@ impl StepFile {
         match self.word() {
             ActionWord::Deregister => Action::Deregister,
             ActionWord::SwitchOff => Action::SwitchOff,
+            ActionWord::Vanish => Action::Vanish {
+                keeps_keys: self.keeps_keys.as_ref().is_some_and(|keeps| keeps.value),
+            },
             ActionWord::NetworkDeregister => Action::NetworkDeregister,
             ActionWord::OpenSession => {
                 let session_type = self.session_type.as_ref();

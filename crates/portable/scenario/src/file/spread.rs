@@ -342,6 +342,17 @@ impl File {
                 }
                 Spread::Over(time) => Some(("`over`", time)),
             };
+            // Everybody has a time of their own until it is undone.
+            let whole = whole.map(|(key, whole)| match &step.lasts {
+                Some(lasts) if step.spread() != Spread::Together => {
+                    let lasts = lasts.value.span().longest();
+                    (
+                        format!("{key} and `for` together"),
+                        whole.saturating_add(lasts),
+                    )
+                }
+                _ => (key.to_owned(), whole),
+            });
             if let Some((key, whole)) = whole
                 && whole > every.value.0
             {

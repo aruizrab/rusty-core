@@ -192,6 +192,10 @@ pub enum Uplink {
     Listen(STmsi),
     /// The phone does not listen here any more with this identity.
     StopListening(STmsi),
+    /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
+    /// message. It stands for the end of its signal, which the gNB notices only
+    /// [after a while](Timer::Silence).
+    Silence,
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -214,6 +218,7 @@ impl HideKeys for Uplink {
             | Self::LostSecond { .. }
             | Self::Listen(_)
             | Self::StopListening(_)
+            | Self::Silence
             | Self::Release => self.clone(),
             Self::Data {
                 session,
@@ -355,6 +360,9 @@ pub enum Timer {
     Release(RanUeNgapId),
     /// The phone with this number may have been quiet for long enough to let it go.
     Inactivity(RanUeNgapId),
+    /// The gNB has not heard the phone with this number for a while. If it did not connect again
+    /// meanwhile, it is gone.
+    Silence(RanUeNgapId),
     /// The phone with this number should have moved to another gNB.
     Handover(RanUeNgapId),
     /// Ask the AMF again to switch the path of the phone with this number.
@@ -752,6 +760,8 @@ pub enum ReleaseReason {
     Command(Option<Cause>),
     /// The phone dropped the connection.
     PhoneLost,
+    /// The gNB does not hear the phone any more.
+    PhoneSilent,
     /// The phone connected again.
     Reconnected,
     /// The gNB and the AMF do not agree on its numbers (TS 38.413 §10.6).

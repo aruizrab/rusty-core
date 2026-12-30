@@ -255,6 +255,8 @@ impl Amf {
             return self.reject(id, GmmCause::ProtocolErrorUnspecified, ctx);
         };
         ctx.emit(|| Event::Authenticated(id));
+        let is_first = self.phones.supi(id) != Some(supi) && request.registered.is_none();
+        self.report_still_registered(id, supi, is_first, ctx);
         // This is the same phone, so its older connection is of no use any more
         // (§5.5.1.2.8 f).
         if let Some(old) = self.phones.authenticated(id, supi) {

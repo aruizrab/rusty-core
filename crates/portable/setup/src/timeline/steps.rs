@@ -439,6 +439,9 @@ impl Order {
             Action::Register => Command::Register,
             Action::Deregister => Command::Deregister,
             Action::SwitchOff => Command::SwitchOff,
+            Action::Vanish { keeps_keys } => Command::Vanish {
+                keeps_keys: *keeps_keys,
+            },
             Action::OpenSession(open) => open_session(open),
             Action::CloseSession(session) => Command::CloseSession(*session),
             Action::Ping(ping) => Command::Ping {
@@ -470,8 +473,22 @@ impl Order {
         matches!(
             self,
             Self::NetworkDeregister
-                | Self::Phone(Command::Register | Command::Deregister | Command::SwitchOff)
+                | Self::Phone(
+                    Command::Register
+                        | Command::Deregister
+                        | Command::SwitchOff
+                        | Command::Vanish { .. }
+                )
         )
+    }
+
+    /// Whether this counts for a phone that vanished, instead of what was to happen to it later.
+    pub(super) const fn decides_over_vanished(&self) -> bool {
+        match self {
+            Self::Misbehave { .. } => true,
+            Self::NetworkDeregister => false,
+            _ => self.ends_registration(),
+        }
     }
 
     /// Whom to tell what, if this is about `phone`. The run ends at `stop`.

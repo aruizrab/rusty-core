@@ -473,6 +473,41 @@ fn asks_the_amf_to_let_a_lost_phone_go() {
     assert_eq!(did[1], Did::Reported(Event::WrongPhone(UNKNOWN)));
 }
 
+/// How long that takes is our choice.
+#[test]
+fn takes_a_phone_for_gone_that_it_does_not_hear() {
+    let mut bench = Bench::with_phone(7);
+    assert_eq!(bench.phone(PHONE, Uplink::Silence), []);
+    // The gNB still sends to it.
+    assert_ne!(bench.amf(downlink_nas(7, 0)), []);
+    bench.save_and_load();
+    assert_eq!(bench.run_until(seconds(4)), []);
+    assert_eq!(
+        bench.run_until(seconds(5)),
+        [
+            to_amf(release_request()),
+            released(PHONE, 0, ReleaseReason::PhoneSilent),
+        ]
+    );
+
+    // Nothing is left to do if it connected again, or the AMF let it go before.
+    let mut bench = Bench::with_phone(7);
+    bench.phone(PHONE, Uplink::Silence);
+    bench.phone(PHONE, connect());
+    bench.amf(release(both()));
+    assert_eq!(bench.run_until(seconds(100)), []);
+    assert_eq!(bench.gnb().known_phones(), 1);
+
+    let mut bench = Bench::with_phone(7);
+    bench.phone(PHONE, Uplink::Silence);
+    bench.amf(release(both()));
+    assert_eq!(bench.run_until(seconds(100)), []);
+
+    // Without a connection, the gNB cannot miss it.
+    assert_eq!(bench.phone(PHONE, Uplink::Silence), []);
+    assert_eq!(bench.run_until(seconds(200)), []);
+}
+
 #[test]
 fn forgets_a_lost_phone_that_the_amf_gave_no_number() {
     let mut bench = Bench::ready();
