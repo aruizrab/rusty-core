@@ -653,9 +653,8 @@ impl Problems {
         (self.found).sort_by_key(|problem| (problem.line, problem.column));
         // The gNBs of a group are at the same place, and often wrong for the same reasons.
         let mut said = BTreeSet::new();
-        self.found.retain(|problem| {
-            said.insert((problem.line, problem.column, problem.message.clone()))
-        });
+        self.found
+            .retain(|problem| said.insert((problem.line, problem.column, problem.message.clone())));
         if self.found.is_empty() {
             Ok(())
         } else {
