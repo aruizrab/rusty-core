@@ -11,7 +11,7 @@ use rusty_core_setup::{Simulation, TIMELINE, TIMELINE_NAME};
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
     steps: usize,
-    names: usize,
+    added: usize,
 }
 
 /// What came to a run through a change, for whoever has a name for everything in its events.
@@ -19,8 +19,9 @@ pub struct Known {
 pub struct News {
     /// The new steps, whose numbers come after those of the others.
     pub steps: Vec<NamedStep>,
-    /// The names of all nodes, also of those from before, if there are new ones.
-    pub names: Option<BTreeMap<NodeId, String>>,
+    /// The names of the new nodes. Those from before are not here, because many small changes would
+    /// then need much memory while they wait to be recorded.
+    pub names: BTreeMap<NodeId, String>,
 }
 
 impl Known {
@@ -29,22 +30,25 @@ impl Known {
     pub fn new(simulation: &Simulation) -> Self {
         Self {
             steps: simulation.steps.len(),
-            names: simulation.names.len(),
+            added: simulation.added.len(),
         }
     }
 
     /// What has come since the last time, if anything has. This is fast if there is nothing.
     pub fn learn(&mut self, simulation: &Simulation) -> Option<News> {
         let before = std::mem::replace(self, Self::new(simulation));
-        let has_names = self.names > before.names;
-        (has_names || self.steps > before.steps).then(|| News {
+        let name = |id: &NodeId| Some((*id, simulation.names.get(id)?.clone()));
+        let has_news = self.added > before.added || self.steps > before.steps;
+        has_news.then(|| News {
             steps: simulation
                 .steps
                 .iter()
                 .skip(before.steps)
                 .cloned()
                 .collect(),
-            names: has_names.then(|| simulation.names.clone()),
+            names: (simulation.added.iter().skip(before.added))
+                .filter_map(name)
+                .collect(),
         })
     }
 }

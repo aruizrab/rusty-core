@@ -239,11 +239,13 @@ fn only_what_is_new_is_told() {
         run.playback.change(change, &mut run.recorder).unwrap();
         let news = run.known.learn(run.playback.simulation()).unwrap();
         let steps: Vec<_> = news.steps.into_iter().map(|step| step.name).collect();
-        (steps, news.names.is_some())
+        (steps, news.names.into_values().collect::<Vec<_>>())
     };
     let step = "timeline: {more: {at: 1s, who: phone-1, do: ping}}";
-    assert_eq!(names_in(step, &mut run), (vec!["more".to_owned()], false));
+    assert_eq!(names_in(step, &mut run), (vec!["more".to_owned()], vec![]));
     let phone = "phones: {late: {supi: imsi-999700000000901, gnb: gnb-1}}";
-    assert_eq!(names_in(phone, &mut run), (vec![], true));
+    assert_eq!(names_in(phone, &mut run), (vec![], vec!["late".to_owned()]));
+    let next = "phones: {later: {supi: imsi-999700000000902, gnb: gnb-1}}";
+    assert_eq!(names_in(next, &mut run), (vec![], vec!["later".to_owned()]));
     assert!(run.known.learn(run.playback.simulation()).is_none());
 }
