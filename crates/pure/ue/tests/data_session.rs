@@ -1606,17 +1606,23 @@ fn a_phone_that_is_refused_a_service_can_stay_registered() {
             assert_eq!(did[0], service_rejected(cause));
         }
     }
-    for (cause, hears_the_end) in [
-        (GmmCause::RestrictedServiceArea, true),
-        (GmmCause::RestrictedServiceArea, false),
-        (GmmCause::NotAuthorizedForCag, true),
+    let no_connection = Downlink::Reject { wait: None };
+    for (cause, end) in [
+        (GmmCause::RestrictedServiceArea, Some(Downlink::Release)),
+        (
+            GmmCause::RestrictedServiceArea,
+            Some(Downlink::NoConnection),
+        ),
+        (GmmCause::RestrictedServiceArea, Some(no_connection)),
+        (GmmCause::RestrictedServiceArea, None),
+        (GmmCause::NotAuthorizedForCag, Some(Downlink::Release)),
     ] {
         let mut bench = asking();
         bench.protected(refusal(cause));
         assert!(bench.phone().is_registered());
         // After the first, it updates its registration.
-        let did = if hears_the_end {
-            bench.radio(Downlink::Release)
+        let did = if let Some(end) = end {
+            bench.radio(end)
         } else {
             let mut did = bench.wait(T3540);
             assert_eq!(did.remove(0), Did::Left);

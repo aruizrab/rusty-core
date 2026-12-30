@@ -244,6 +244,9 @@ impl Phone {
         }
         let at = self.gnb;
         ctx.emit(|| Event::NotArrived { at });
+        if self.waits_for_release() {
+            return self.not_released(ctx);
+        }
         self.drop_connection(ctx);
         self.handle_downlink(Downlink::NoConnection, ctx);
     }
@@ -450,6 +453,7 @@ impl Phone {
             code,
             stays: false,
         };
+        self.move_remainder(to);
         ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });
     }

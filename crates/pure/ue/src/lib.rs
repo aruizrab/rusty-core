@@ -612,7 +612,12 @@ impl Phone {
                 phone.called(registered, identity, ctx)
             }
             // It does not have this identity any more, or gets another one.
-            (state, Downlink::Page(_)) => state,
+            // Or it does not wait for the end of its connection any more.
+            (state, Downlink::Page(_))
+            | (
+                state @ State::Deregistered(_),
+                Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
+            ) => state,
             // It knows already, and may be connecting again. If the gNB lost that new connection
             // and did not say so, the phone finds out when T3517 or T3510 expires.
             (State::Registered(registered), Downlink::NoConnection) if !registered.connected => {
@@ -630,11 +635,6 @@ impl Phone {
                 State::Leaving(leaving),
                 Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
             ) => deregistration::gone(leaving.end(ctx), Departure::Wanted, ctx),
-            // With a reject, the gNB says that it had none.
-            (
-                State::Deregistered(deregistered),
-                Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. },
-            ) => phone.connection_has_ended(deregistered, ctx),
             (
                 state,
                 Downlink::Nas(_)
@@ -700,6 +700,7 @@ impl Phone {
             Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::Release => return self.not_released(ctx),
             _ => {}
         }
         if timer == Timer::Burst {
@@ -730,7 +731,6 @@ impl Phone {
                     other => other,
                 }
             }
-            (state, Timer::Release) => phone.not_released(state, ctx),
             (State::Registered(registered), Timer::ReleaseForUpdate) => {
                 phone.stop_waiting_for_release(registered, ctx)
             }
@@ -933,25 +933,6 @@ impl Phone {
         self.listening = wanted;
     }
 
-    /// T3540 expired: the network did not end a connection that the phone does not use any more.
-    fn not_released(&mut self, state: State, ctx: &mut Ctx<'_>) -> State {
-        self.end_remainder(ctx);
-        match state {
-            State::Deregistered(deregistered) => self.connection_has_ended(deregistered, ctx),
-            State::Registered(registered) => self.stay(registered, ctx),
-            State::Registering(_) | State::Leaving(_) => state,
-        }
-    }
-
-    /// What a phone that is not registered does without its connection. The network ended it, or
-    /// the phone waited long enough for that.
-    fn connection_has_ended(&mut self, deregistered: Deregistered, ctx: &mut Ctx<'_>) -> State {
-        if matches!(deregistered.register_on, Some(Occasion::Release)) {
-            return self.register(deregistered.known, ctx);
-        }
-        State::Deregistered(deregistered)
-    }
-
     fn drop_connection(&self, ctx: &mut Ctx<'_>) {
         ctx.send(self.gnb, Message::Uplink(Uplink::Release));
     }
@@ -1013,24 +994,21 @@ impl Node for Phone {
     type Event = Event;
 
     fn handle(&mut self, input: Input<Message, Timer>, ctx: &mut Ctx<'_>) {
-        let ends_remainder = matches!(&input, Input::Message { from, message: Message::Downlink(it) }
-            if self.ends_remainder(*from, it));
-        if ends_remainder {
-            self.release_heard(ctx);
-        }
         match input {
             Input::Start => {}
             Input::Timer(timer) => self.handle_timer(timer, ctx),
             Input::Message { from, message } => match message {
                 Message::Command(command) => self.handle_command(command, ctx),
+                // Also from a gNB that the phone used before.
+                Message::Downlink(downlink) if self.ends_remainder(from, &downlink) => {
+                    self.released(ctx);
+                }
                 Message::Downlink(downlink) if from == self.gnb => {
                     self.handle_downlink(downlink, ctx);
                 }
                 Message::Downlink(downlink) if self.is_second_gnb(from) => {
                     self.hear_second(&downlink, ctx);
                 }
-                // From the gNB that the phone used before.
-                Message::Downlink(_) if ends_remainder => {}
                 Message::NotSent(uplink) => self.send_there(from, uplink, ctx),
                 Message::Downlink(_) | Message::Uplink(_) => {
                     ctx.emit(|| Event::Unexpected { from });

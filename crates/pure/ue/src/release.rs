@@ -5,7 +5,7 @@ use core::time::Duration;
 use rusty_core_node::{NodeId, TimerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, Downlink, Message, Phone, Timer, Uplink};
+use crate::{Ctx, Downlink, Message, Occasion, Phone, State, Timer, Uplink};
 
 /// T3540: how long the phone waits for the network to end the connection (TS 24.501 §10.2). It also
 /// runs where TS 24.501 §5.3.1.3 does not ask for it, after any refusal and when the phone has to
@@ -15,7 +15,7 @@ pub(crate) const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 /// What is left of a connection, until the network ends it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Remainder {
-    /// The gNB at the other end. The phone can have chosen another one since.
+    /// The gNB at the other end. A phone that stays registered can have chosen another one since.
     gnb: NodeId,
     timer: TimerId,
 }
@@ -29,7 +29,7 @@ impl Phone {
 
     /// The same with another time.
     pub(crate) fn expect_release_within(&mut self, within: Duration, ctx: &mut Ctx<'_>) {
-        self.release_heard(ctx);
+        self.forget_remainder(ctx);
         self.remainder = Some(Remainder {
             gnb: self.gnb,
             timer: ctx.set_timer(within, Timer::Release),
@@ -50,8 +50,40 @@ impl Phone {
         is_end && self.remainder.is_some_and(|it| it.gnb == from)
     }
 
-    /// The network has ended the connection.
-    pub(crate) fn release_heard(&mut self, ctx: &mut Ctx<'_>) {
+    /// The connection moves along when the network hands the phone over.
+    pub(crate) fn move_remainder(&mut self, to: NodeId) {
+        if let Some(remainder) = &mut self.remainder {
+            remainder.gnb = to;
+        }
+    }
+
+    /// The network has ended the connection, or never had it.
+    pub(crate) fn released(&mut self, ctx: &mut Ctx<'_>) {
+        self.stop_arriving(ctx);
+        self.forget_remainder(ctx);
+        self.go_on_without_remainder(ctx);
+    }
+
+    /// T3540 expired: the network did not end the connection, so the phone does.
+    pub(crate) fn not_released(&mut self, ctx: &mut Ctx<'_>) {
+        self.end_remainder(ctx);
+        self.go_on_without_remainder(ctx);
+    }
+
+    /// Does what had to wait for the end of the connection.
+    fn go_on_without_remainder(&mut self, ctx: &mut Ctx<'_>) {
+        self.advance(ctx, |phone, state, ctx| match state {
+            State::Deregistered(deregistered)
+                if matches!(deregistered.register_on, Some(Occasion::Release)) =>
+            {
+                phone.register(deregistered.known, ctx)
+            }
+            State::Registered(registered) => phone.stay(registered, ctx),
+            state => state,
+        });
+    }
+
+    fn forget_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(Remainder { timer, .. }) = self.remainder.take() {
             ctx.cancel_timer(timer);
         }
@@ -61,16 +93,15 @@ impl Phone {
     /// with another gNB, which would not hear of it.
     pub(crate) fn replace_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if self.remainder.is_some_and(|it| it.gnb == self.gnb) {
-            self.release_heard(ctx);
+            self.forget_remainder(ctx);
         } else {
             self.end_remainder(ctx);
         }
     }
 
-    /// The phone ends the connection itself, because the network did not.
-    pub(crate) fn end_remainder(&mut self, ctx: &mut Ctx<'_>) {
+    fn end_remainder(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(Remainder { gnb, .. }) = self.remainder {
-            self.release_heard(ctx);
+            self.forget_remainder(ctx);
             ctx.send(gnb, Message::Uplink(Uplink::Release));
         }
     }

@@ -549,6 +549,35 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
     assert_eq!(log.measured[0].2, EAST);
 }
 
+/// The command was on its way when the phone left. It still has a connection, which moves with it.
+#[test]
+fn a_phone_that_left_ends_its_connection_with_the_new_gnb() {
+    let release = || Message::Downlink(Downlink::Release);
+    // With the new gNB, or if that one says nothing, or if it ends the connection first.
+    for (arrives, is_released) in [(true, false), (false, false), (true, true)] {
+        let mut bench = Bench::registered_with(moving_config());
+        let sim = &mut bench.sim;
+        tell(sim, Command::SwitchOff);
+        let command = Downlink::HandOver {
+            to: EAST,
+            command: to_cell(7),
+            without: vec![],
+        };
+        sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
+        assert_eq!(run(sim, 0).sent, [(EAST, arrive(7))]);
+        // The old one has nothing to say about it any more.
+        sim.send(WEST, PHONE, release(), &mut ());
+        if arrives {
+            sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
+        }
+        if is_released {
+            sim.send(EAST, PHONE, release(), &mut ());
+        }
+        let expected = [(EAST, Uplink::Release)];
+        assert_eq!(run(sim, 20).sent, expected[usize::from(is_released)..]);
+    }
+}
+
 /// TS 24.501 §5.6.1.1, case e: the new gNB did not take the session, so the phone asks for it.
 #[test]
 fn asks_for_a_session_that_did_not_move_with_it() {
