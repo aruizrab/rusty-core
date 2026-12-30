@@ -8,6 +8,7 @@ use alloc::{
 use rusty_core_codec::{
     nas::Pdu,
     ngap::{AmfUeNgapId, CauseRadioNetwork, NasPdu, RanUeNgapId},
+    rate::BothWays,
     session::Ambr,
 };
 use rusty_core_node::{NodeId, Time, TimerId};
@@ -28,6 +29,9 @@ pub(crate) struct Connection {
     pub(crate) since: Time,
     /// The most that all its data sessions may use together, if the AMF or another gNB said so.
     pub(crate) limit: Option<Ambr>,
+    /// What these sessions used of it so far, if the gNB keeps phones to it.
+    #[serde(default)]
+    pub(crate) used: BothWays,
     /// Whether it can use a second gNB.
     #[serde(default)]
     pub(crate) can_use_two: bool,
@@ -110,6 +114,7 @@ impl Connections {
             amf_id: None,
             since: now,
             limit: None,
+            used: BothWays::default(),
             can_use_two,
             first: digest(first),
         });
@@ -161,6 +166,7 @@ impl Connections {
             amf_id: Some(amf_id),
             since: now,
             limit: Some(limit),
+            used: BothWays::default(),
             can_use_two,
             first: None,
         });
@@ -171,6 +177,11 @@ impl Connections {
         if let Some(connection) = self.by_ran_id.get_mut(&ran_id) {
             connection.limit = Some(limit);
         }
+    }
+
+    /// What a phone used so far of what its sessions may use together.
+    pub(crate) fn used(&mut self, ran_id: RanUeNgapId) -> Option<&mut BothWays> {
+        Some(&mut self.by_ran_id.get_mut(&ran_id)?.used)
     }
 
     /// Waits for a phone that is still at another gNB, like for the end of one that is gone.
@@ -202,6 +213,7 @@ impl Connections {
             amf_id,
             since: _,
             limit: _,
+            used: _,
             can_use_two: _,
             first: _,
         } = connection;

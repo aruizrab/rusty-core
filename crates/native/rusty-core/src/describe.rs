@@ -19,6 +19,7 @@ use rusty_core_codec::{
     },
     ngap,
     pfcp::{self, FailedRuleId, delivery::Datagram},
+    rate,
     sbi::{
         Response, namf, nausf,
         neir::{self, EquipmentStatus},
@@ -1234,6 +1235,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
         upf::DropReason::TooLong => "it does not fit in a tunnel",
@@ -1572,6 +1574,25 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
         gnb::Event::PacketDropped(reason) => {
             format!("dropped a packet: {}", dropped_by_gnb(*reason))
         }
+        gnb::Event::AboveRate {
+            phone,
+            session,
+            way,
+            rate,
+            amount,
+        } => format!(
+            "dropped {} {} {} in data session {session}: {}",
+            size(*amount),
+            match way {
+                rate::Way::Uplink => "from",
+                rate::Way::Downlink => "for",
+            },
+            name(phone),
+            match rate {
+                gnb::Rate::Phone => "the phone may not use more",
+                gnb::Rate::Sessions => "all its data sessions together may not use more",
+            }
+        ),
         gnb::Event::UnreadableTunnelPacket(error) => {
             format!("got a tunnel packet it cannot read: {error}")
         }
@@ -1773,6 +1794,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::NotHeard => "did not hear that, because it vanished".to_owned(),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),
         ue::Event::NothingToReplay => "has sent nothing that it could replay".to_owned(),
+        ue::Event::AboveRate { session, amount } => format!(
+            "did not send {}, because data session {session} may not send more",
+            size(*amount)
+        ),
         ue::Event::PacketDropped { session } => {
             format!("dropped a packet that it did not expect in data session {session}")
         }
