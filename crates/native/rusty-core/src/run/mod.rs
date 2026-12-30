@@ -524,9 +524,9 @@ fn warn_about_others(parsed: &Configuration, path: &Path) {
     }
     if has_open_links(parsed) {
         warn(format_args!(
-            "N2 and N3 are not encrypted, so whoever is on the way to a gNB can read and change \
-             what phones send. To solve it, protect them as docs/run.md describes, and then set \
-             protected_links to true in {}",
+            "N2 and N3 are not encrypted, so whoever is on the way to a gNB can read the keys \
+             of phones, and read and change what they send and receive. To solve it, protect \
+             them as docs/run.md describes, and then set protected_links to true in {}",
             path.display()
         ));
     }
