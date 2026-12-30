@@ -1420,7 +1420,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50ad8acfb622dd10b667e4923bf0272a7912a75fd3f6023c7fd377ddea64e923"
 dependencies = [
- "oxirush-utils",
+ "oxirush-utils 0.3.0",
  "pastey",
 ]
 
@@ -1431,7 +1431,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fff0c627cac5df3b243b4a305f8a19604292e831ea68c12e879a838515f031e"
 dependencies = [
  "oxirush-aper",
- "oxirush-utils",
+ "oxirush-utils 0.3.0",
 ]
 
 [[package]]
@@ -1440,7 +1440,7 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22eb6d4952e2cb71fc589c02af1464c97bd008e2181e07b276888a4373a809b8"
 dependencies = [
- "oxirush-utils",
+ "oxirush-utils 0.3.0",
  "pastey",
 ]
 
@@ -1452,6 +1452,12 @@ checksum = "235bba21416987cef44df42fa854f69bd430ef5af59b659d568f9266c35ba481"
 dependencies = [
  "pastey",
 ]
+
+[[package]]
+name = "oxirush-utils"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09f784b305e47c736a339b13303466400d3e4aa6e34992805eb8f0b2a7420895"
 
 [[package]]
 name = "p256"
@@ -2021,7 +2027,7 @@ dependencies = [
  "oxirush-nas",
  "oxirush-ngap",
  "oxirush-pfcp",
- "oxirush-utils",
+ "oxirush-utils 0.5.0",
  "peak_alloc",
  "proptest",
  "rusty-core-crypto",
