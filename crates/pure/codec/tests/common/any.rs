@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeSet,
     net::{Ipv4Addr, Ipv6Addr},
-    num::NonZeroU8,
+    num::{NonZeroU8, NonZeroU16},
 };
 
 use proptest::{
@@ -1123,6 +1123,12 @@ fn session_set() -> impl Strategy<Value = BTreeSet<PduSessionId>> {
     vec(session(), 0..=4).prop_map(|sessions| sessions.into_iter().collect())
 }
 
+/// T3346 in seconds, in each of its units (TS 24.008 table 10.5.163).
+fn wait() -> impl Strategy<Value = NonZeroU16> {
+    (1_u16..=31, prop::sample::select(vec![2, 60, 360]))
+        .prop_map(|(value, unit)| NonZeroU16::new(value * unit).unwrap())
+}
+
 #[expect(clippy::too_many_lines, reason = "a table with one entry per message")]
 pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
     use nas::{AccessType, Algorithm, IdentityType, RegistrationKind};
@@ -1229,10 +1235,11 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
                 }
             ),
         Just(nas::RegistrationComplete.into()),
-        (gmm_cause(), refused_slices()).prop_map(|(cause, refused_slices)| {
+        (gmm_cause(), refused_slices(), of(wait())).prop_map(|(cause, refused_slices, wait)| {
             nas::RegistrationReject {
                 cause,
                 refused_slices,
+                wait,
             }
             .into()
         }),
@@ -1267,14 +1274,17 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             }
         ),
         Just(nas::DeregistrationAccept.into()),
-        (any::<bool>(), left, of(gmm_cause())).prop_map(|(register_again, access, cause)| {
-            nas::NetworkDeregistrationRequest {
-                register_again,
-                access,
-                cause,
+        (any::<bool>(), left, of(gmm_cause()), of(wait())).prop_map(
+            |(register_again, access, cause, wait)| {
+                nas::NetworkDeregistrationRequest {
+                    register_again,
+                    access,
+                    cause,
+                    wait,
+                }
+                .into()
             }
-            .into()
-        }),
+        ),
         Just(nas::NetworkDeregistrationAccept.into()),
         (key_set(), abba(), authentication_challenge()).prop_map(|(key_set, abba, challenge)| {
             nas::AuthenticationRequest {
@@ -1344,11 +1354,14 @@ pub(crate) fn nas_message() -> impl Strategy<Value = nas::Message> {
             }
             .into()
         }),
-        (gmm_cause(), of(session_set())).prop_map(|(cause, sessions)| nas::ServiceReject {
-            cause,
-            sessions
-        }
-        .into()),
+        (gmm_cause(), of(session_set()), of(wait())).prop_map(|(cause, sessions, wait)| {
+            nas::ServiceReject {
+                cause,
+                sessions,
+                wait,
+            }
+            .into()
+        }),
         gmm_cause().prop_map(|cause| nas::GmmStatus { cause }.into()),
         (session(), nas_octets(), of(request), of(slice()), of(dnn())).prop_map(
             |(session, payload, request, slice, dnn)| {
