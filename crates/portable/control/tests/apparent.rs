@@ -1,0 +1,337 @@
+//! Only one call tells what a scenario does. All others can be left to somebody who has to find
+//! that out.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use prost::Message;
+use rusty_core_control::v1alpha1::{
+    ChangeRunRequest, CreateRunRequest, DeleteRunRequest, Event, EventFilter, ForkRunRequest,
+    GetRunRequest, HelloRequest, ListNodesRequest, ListRunsRequest, PauseRequest, PlayRequest, Run,
+    StartRecordingRequest, StepRequest, StopRecordingRequest, StreamEventsRequest,
+    StreamEventsResponse, step_request::To,
+};
+use rusty_core_control::{Code, Control, DEFINITION, Error, Limits, Next};
+
+const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
+/// Whatever a scenario can do is in one of them.
+const SCENARIOS: [&str; 7] = [
+    include_str!("../../../../scenarios/faults.yaml"),
+    include_str!("../../../../scenarios/misbehaving-phones.yaml"),
+    include_str!("../../../../scenarios/moving-phones.yaml"),
+    include_str!("../../../../scenarios/policy-changes.yaml"),
+    include_str!("../../../../scenarios/several-upfs.yaml"),
+    include_str!("../../../../scenarios/slice-outages.yaml"),
+    include_str!("../../../../scenarios/stolen-handover.yaml"),
+];
+
+fn call<A: Message + Default>(control: &mut Control, name: &str, request: &impl Message) -> A {
+    let answer = control.call(name, &request.encode_to_vec()).unwrap();
+    A::decode(&*answer).unwrap()
+}
+
+fn create(control: &mut Control, scenario: &str) {
+    let request = CreateRunRequest {
+        scenario: scenario.to_owned(),
+        ..CreateRunRequest::default()
+    };
+    let _: Run = call(control, "CreateRun", &request);
+}
+
+fn play(control: &mut Control, until_ns: Option<u64>) {
+    let request = PlayRequest {
+        run: "run-1".to_owned(),
+        until_ns,
+        ..PlayRequest::default()
+    };
+    let _: Run = call(control, "Play", &request);
+    while control.advance(Duration::ZERO, 1000).is_some() {}
+}
+
+fn ended(scenario: &str) -> Control {
+    let mut control = Control::new(Limits {
+        event_octets: usize::MAX,
+        ..Limits::default()
+    });
+    create(&mut control, scenario);
+    play(&mut control, None);
+    control
+}
+
+fn read(control: &Control, method: &str, filter: EventFilter) -> Result<Vec<Event>, Error> {
+    let request = StreamEventsRequest {
+        run: "run-1".to_owned(),
+        filter: Some(filter),
+        stop_at_newest: true,
+        ..StreamEventsRequest::default()
+    };
+    let mut stream = control.subscribe(method, &request.encode_to_vec())?;
+    let mut events = Vec::new();
+    while let Next::Answer(answer) = control.next(&mut stream)? {
+        let answer = StreamEventsResponse::decode(&*answer).unwrap();
+        assert_eq!(answer.dropped, 0);
+        events.extend(answer.events);
+    }
+    Ok(events)
+}
+
+fn events(control: &Control, method: &str) -> Vec<Event> {
+    read(control, method, EventFilter::default()).unwrap()
+}
+
+/// Whether an event shows what the scenario does, as `docs/control-api.md` says.
+fn is_hidden(event: &Event, misbehaviors: &BTreeSet<u64>) -> bool {
+    let is_from = |name: &str| event.node == name || event.peer.as_deref() == Some(name);
+    let name = event.name.as_deref().unwrap_or_default();
+    ["fault", "step"].contains(&&*event.kind)
+        || is_from("timeline")
+        || ["Misbehaves", "Misbehave", "NothingToReplay"].contains(&name)
+        // It has no name of its own.
+        || event.timer.is_some_and(|timer| misbehaviors.contains(&timer))
+}
+
+#[test]
+fn what_the_scenario_does_is_left_out_and_nothing_else() {
+    for scenario in SCENARIOS {
+        let control = ended(scenario);
+        let all = events(&control, "StreamLabeledEvents");
+        let timers = all.iter().filter(|event| {
+            event.name.as_deref() == Some("Misbehave") && event.kind == "timer_set"
+        });
+        let timers: BTreeSet<_> = timers.map(|event| event.id).collect();
+        let hidden = all.iter().filter(|event| is_hidden(event, &timers));
+        let hidden: BTreeSet<_> = hidden.map(|event| event.id).collect();
+        assert!(hidden.len() > 1);
+        let causes: BTreeMap<_, _> = all.iter().map(|event| (event.id, event.cause)).collect();
+
+        let expected = all.into_iter().filter(|event| !hidden.contains(&event.id));
+        let expected: Vec<_> = expected
+            .map(|event| {
+                let mut cause = event.cause;
+                while let Some(id) = cause.filter(|id| hidden.contains(id)) {
+                    cause = causes[&id];
+                }
+                let has_none = ["started", "measured"].contains(&&*event.kind);
+                Event {
+                    cause: cause.filter(|_| !has_none),
+                    label: None,
+                    ..event
+                }
+            })
+            .collect();
+
+        let found = events(&control, "StreamEvents");
+        assert_eq!(found.len(), expected.len());
+        for (found, expected) in found.iter().zip(&expected) {
+            assert_eq!(found, expected);
+        }
+    }
+}
+
+/// In the name of each fault, and nowhere else.
+const SECRET: &str = "zebra";
+
+/// With faults of all kinds, a phone that misbehaves, and a fault that strikes nothing.
+fn secretive() -> String {
+    let secrets = "
+timeline:
+  zebra-slow: {at: 0s, do: delay, who: {interface: n2}, by: 1ms, for: 2s}
+  zebra-broken: {at: 1s, do: change, who: {interface: radio}, chance: '50%', for: 3s}
+  zebra-lost: {at: 0s, do: drop, who: {interface: n4}, count: 1}
+  zebra-twice: {at: 0s, do: duplicate, who: {interface: n3}, by: 1ms, count: 2}
+  zebra-crash: {at: 2s, do: restart, who: amf}
+  zebra-cut: {at: 3s, do: disconnect, who: gnb-1}
+  zebra-liar: {at: 4s, who: phone-1, do: malformed, times: 20, every: 1ms}
+  zebra-never: {at: 4990ms, do: drop, who: {interface: n4}, count: 1}
+";
+    let scenario = PING.replace("\ntimeline:\n", secrets);
+    assert_ne!(scenario, PING);
+    scenario
+}
+
+fn has_secret(octets: &[u8]) -> bool {
+    let mut parts = octets.windows(SECRET.len());
+    parts.any(|part| part.eq_ignore_ascii_case(SECRET.as_bytes()))
+}
+
+/// All calls of the definition, with a request for each that does not show the truth by its nature.
+fn requests() -> BTreeMap<String, Option<Vec<u8>>> {
+    let run = || "run-1".to_owned();
+    let known = [
+        ("Hello", HelloRequest::default().encode_to_vec()),
+        (
+            "CreateRun",
+            CreateRunRequest {
+                scenario: secretive(),
+                ..CreateRunRequest::default()
+            }
+            .encode_to_vec(),
+        ),
+        ("ListRuns", ListRunsRequest::default().encode_to_vec()),
+        ("GetRun", GetRunRequest { run: run() }.encode_to_vec()),
+        (
+            "Play",
+            PlayRequest {
+                run: run(),
+                ..PlayRequest::default()
+            }
+            .encode_to_vec(),
+        ),
+        ("Pause", PauseRequest { run: run() }.encode_to_vec()),
+        (
+            "Step",
+            StepRequest {
+                run: run(),
+                to: Some(To::Messages(3)),
+            }
+            .encode_to_vec(),
+        ),
+        (
+            "ChangeRun",
+            ChangeRunRequest {
+                run: run(),
+                change: "timeline: {mine: {at: 0s, who: phone-1, do: ping}}".to_owned(),
+            }
+            .encode_to_vec(),
+        ),
+        ("ForkRun", ForkRunRequest { run: run() }.encode_to_vec()),
+        (
+            "StartRecording",
+            StartRecordingRequest { run: run() }.encode_to_vec(),
+        ),
+        (
+            "StopRecording",
+            StopRecordingRequest { run: run() }.encode_to_vec(),
+        ),
+        (
+            "ListNodes",
+            ListNodesRequest {
+                run: run(),
+                ..ListNodesRequest::default()
+            }
+            .encode_to_vec(),
+        ),
+        (
+            "StreamEvents",
+            StreamEventsRequest {
+                run: run(),
+                stop_at_newest: true,
+                ..StreamEventsRequest::default()
+            }
+            .encode_to_vec(),
+        ),
+        ("DeleteRun", DeleteRunRequest { run: run() }.encode_to_vec()),
+    ];
+    let mut known = BTreeMap::from(known);
+    let files = prost_types::FileDescriptorSet::decode(DEFINITION).unwrap();
+    let services = files.file.iter().flat_map(|file| &file.service);
+    let methods = services.flat_map(|service| &service.method);
+    let requests = methods.map(|method| (method.name().to_owned(), known.remove(method.name())));
+    requests.collect()
+}
+
+#[test]
+fn only_two_calls_name_a_fault() {
+    let mut control = Control::default();
+    create(&mut control, &secretive());
+    // In the middle of it, and after a fault was added by somebody else.
+    let change = ChangeRunRequest {
+        run: "run-1".to_owned(),
+        change: "timeline: {zebra-late: {at: 0s, do: delay, who: {interface: n2}, by: 1ms, \
+                 for: 1s}}"
+            .to_owned(),
+    };
+    play(&mut control, Some(1_500_000_000));
+    control.call("ChangeRun", &change.encode_to_vec()).unwrap();
+    for until in [Some(3_500_000_000), None] {
+        play(&mut control, until);
+        let mut without_request = Vec::new();
+        for (name, request) in requests() {
+            // Changes nothing of what the others show, and comes last.
+            if name == "DeleteRun" {
+                continue;
+            }
+            let Some(request) = request else {
+                without_request.push(name);
+                continue;
+            };
+            if Control::is_stream(&name) {
+                let mut stream = control.subscribe(&name, &request).unwrap();
+                while let Next::Answer(answer) = control.next(&mut stream).unwrap() {
+                    assert!(!has_secret(&answer), "{name}");
+                }
+                continue;
+            }
+            match control.call(&name, &request) {
+                Ok(answer) => assert!(!has_secret(&answer), "{name}"),
+                Err(error) => assert!(!has_secret(error.message.as_bytes()), "{name}: {error}"),
+            }
+        }
+        // The first two hold the scenario, and the last one is for whoever may know.
+        assert_eq!(
+            without_request,
+            ["RestoreRun", "SaveRun", "StreamLabeledEvents"]
+        );
+    }
+
+    // This finds what it looks for.
+    let labeled = events(&control, "StreamLabeledEvents");
+    let named: BTreeSet<_> = labeled
+        .iter()
+        .filter_map(|event| event.data.as_ref())
+        .filter_map(|data| data.split('"').find(|part| part.starts_with(SECRET)))
+        .collect();
+    assert_eq!(named.len(), 9, "{named:?}");
+
+    let labels: BTreeSet<_> = labeled.iter().filter_map(|event| event.label).collect();
+    assert!(labels.len() > 10, "{labels:?}");
+    for event in events(&control, "StreamEvents") {
+        assert_eq!(event.label, None);
+        for id in [Some(event.id), event.cause, event.timer]
+            .into_iter()
+            .flatten()
+        {
+            assert!(!labels.contains(&id), "{event:?}");
+        }
+    }
+}
+
+#[test]
+fn a_filter_finds_nothing_that_is_left_out() {
+    let control = ended(&secretive());
+    let words = |word: &str| vec![word.to_owned()];
+    let of_kind = |kind| EventFilter {
+        kinds: words(kind),
+        ..EventFilter::default()
+    };
+    let commands = EventFilter {
+        interfaces: words("command"),
+        ..EventFilter::default()
+    };
+    for filter in [of_kind("fault"), of_kind("step"), commands] {
+        let error = read(&control, "StreamEvents", filter.clone()).unwrap_err();
+        assert_eq!(error.code, Code::InvalidArgument);
+        assert!(
+            error.message.contains("only StreamLabeledEvents"),
+            "{error}"
+        );
+        assert_ne!(read(&control, "StreamLabeledEvents", filter).unwrap(), []);
+    }
+    let named = |name| EventFilter {
+        names: words(name),
+        ..EventFilter::default()
+    };
+    let timeline = EventFilter {
+        nodes: words("timeline"),
+        ..EventFilter::default()
+    };
+    for filter in [named("Restarted"), named("Misbehave"), timeline] {
+        assert_eq!(read(&control, "StreamEvents", filter.clone()).unwrap(), []);
+        assert_ne!(read(&control, "StreamLabeledEvents", filter).unwrap(), []);
+    }
+}
