@@ -239,12 +239,14 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
     assert_eq!(without, with);
 }
 
-/// The digger is a fault, and the village is small without any step.
+/// The digger is a fault, and the village is small without any step. The ghost gives up before all that.
 #[test]
 fn the_tables_name_the_steps_that_change_a_limit() {
     let yaml = include_str!("../../../../scenarios/crowded-cell.yaml");
     let slow = "timeline:\n  busy: {at: 9s, who: {interface: n3}, do: change_limits, delay: 6ms}\n  \
-                fewer: {at: 1s, who: village, do: change_limits, phones: 9, fault: true}";
+                fewer: {at: 1s, who: village, do: change_limits, phones: 9, fault: true}\n  \
+                ghost: {when: {kind: reported, node: townspeople-1, name: Registered, nth: 9}, within: 1s, \
+                optional: true, who: {interface: n3}, do: change_limits, delay: 1ms, fault: true}";
     let scenario = Scenario::parse(&yaml.replace("timeline:", slow)).unwrap();
     let mut simulation = Simulation::new(&scenario).unwrap();
     let mut watch = Watch {
@@ -261,6 +263,7 @@ fn the_tables_name_the_steps_that_change_a_limit() {
         row.unwrap_or_else(|| panic!("no {name} of {step}"))
     };
     let (digger, over) = (step("Began", "digger"), step("Undone", "digger"));
+    assert!(step("NeverBegan", "ghost").time_ns < digger.time_ns);
     let limit = |name, limit: &'static str| {
         let rows = watch.said.iter();
         let rows = rows.filter(move |row| row.data["limit"] == limit);

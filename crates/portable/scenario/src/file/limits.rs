@@ -666,8 +666,10 @@ impl ChangeFile<'_> {
     }
 
     /// Whether it sets a rate, for which messages can wait.
-    pub(super) const fn has_rate(&self) -> bool {
-        self.downlink.is_some() || self.uplink.is_some() || self.rate.is_some()
+    pub(super) fn has_rate(&self) -> bool {
+        let rates = [self.downlink, self.uplink, self.rate];
+        let mut rates = rates.into_iter().filter_map(new);
+        rates.any(|rate| rate != NewLimit::None)
     }
 
     /// Reports what makes no sense for a cell or link that has these limits without the step. `of` names it. Another
