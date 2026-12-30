@@ -118,15 +118,20 @@ With [`play`](playing.md#record-a-part) and the [control API](control-api.md#cal
 the same events, labels and messages as a recording of the whole run, also in `n1-decrypted.pcapng`. What happened before is
 missing, so:
 
-- **`start.json` says what there was.** It has the place of the start (`time_ns` and `next_event`) and two lists:
+- **`start.json` says what there was.** It has the place of the start (`time_ns` and `next_event`) and these lists:
   - `nodes` has everything but phones, each with its name (`node`) and the `number` that `data` in the event table calls it. A
     node on N3 or N4 also has its `address`, and a gNB says whether the AMF had accepted it (`ready`) and [where it is](#where-phones-are) (`antenna`).
   - `phones` has each phone with its `node`, `number` and `supi`, whether it takes itself for `registered`, and its `gnb`, or the
-    last one. A phone that has [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`. If it is connected, `connection` has the numbers that N2 calls it by, that of the AMF only once the gNB knows it.
-    `data_sessions` has the `number`, `address`, `data_network` and `slice` of each session, what N4 calls it (`n4`), and the numbers
-    of its tunnel on N3 (`n3`), which it only has while the phone is connected. The phone and the SMF can disagree, because a session is
+    last one. A phone that has [vanished](scenarios.md#phones-that-vanish) and is still away has `vanished: true`.
+    `data_sessions` has the `number`, `address`, `data_network` and `slice` of each session, and what N4 calls it (`n4`). The phone and the SMF can disagree, because a session is
     just being opened or a message was lost. `only_in_network` is `true` if the SMF has one that the phone does not know of. If only the
     phone has it, `n4` is missing. `n4` has no `upf_seid` while the UPF has not answered yet.
+  - `connections` has what each `gnb` has for a `phone`: the numbers that N2 calls it by, that of the AMF only once the gNB knows it, and
+    the tunnels on N3 of its `data_sessions`. A phone that changes its gNB can have two, because the new gNB prepares one before the phone
+    arrives, and the old one ends later. In `from_gnb_teid` the new gNB gets what still reaches the old one. A connection also stays
+    for a moment after its phone is gone. `phone` is missing if neither the gNB nor the AMF knows who it is.
+  - `passed_on` has the tunnels in which packets still reach the old `gnb` of a `phone` (`gnb_teid`), and where that one sends them:
+    `to` the new gNB, or to a UPF that knows the way.
 - **`cause` and `label` can name events that are not there.** Their numbers are lower than `next_event` in `started`. The same goes for
   `timer`.
 - **`keys.json` has the authentications that still matter.** These are the ones with whose keys a phone can still protect messages.

@@ -20,6 +20,7 @@ const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const MISBEHAVING: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
 const ON_THE_MOVE: &str = include_str!("../../../../scenarios/on-the-move.yaml");
+const STOLEN: &str = include_str!("../../../../scenarios/stolen-handover.yaml");
 const MIXED: &str = include_str!("../../../../scenarios/mixed-group.yaml");
 
 type Create = fn(&str) -> io::Result<Vec<u8>>;
@@ -267,22 +268,29 @@ fn it_lists_what_there_was() {
     assert_eq!(late["registered"], true);
     assert_eq!(late["data_sessions"], json!([]));
     assert_eq!(phone["gnb"], "gnb-1");
-    assert_eq!(
-        phone["connection"],
-        json!({"ran_ue_ngap_id": 0, "amf_ue_ngap_id": 1})
-    );
+    let connections = start["connections"].as_array().unwrap();
+    let of_phone = connections.iter().find(|it| it["phone"] == "phone-1");
+    let connection = of_phone.unwrap();
+    assert_eq!(connections.len(), 2);
+    assert_eq!(connection["gnb"], "gnb-1");
+    assert_eq!(connection["ran_ue_ngap_id"], 0);
+    assert_eq!(connection["amf_ue_ngap_id"], 1);
+    let tunnel = &connection["data_sessions"][0];
+    assert_eq!(tunnel["number"], 1);
+    assert!(tunnel.get("from_gnb_teid").is_none());
+    assert_eq!(start["passed_on"], json!([]));
     let session = &phone["data_sessions"][0];
     assert_eq!(session["number"], 1);
     assert_eq!(session["address"], "10.0.0.1");
     assert_eq!(session["n4"]["upf"], "upf");
     assert!(session.get("only_in_network").is_none());
     for (at, key) in [
-        ("n3", "gnb_teid"),
-        ("n3", "upf_teid"),
-        ("n4", "smf_seid"),
-        ("n4", "upf_seid"),
+        (tunnel, "gnb_teid"),
+        (tunnel, "upf_teid"),
+        (&session["n4"], "smf_seid"),
+        (&session["n4"], "upf_seid"),
     ] {
-        assert!(session[at][key].is_u64(), "{at} {key}: {session}");
+        assert!(at[key].is_u64(), "{key}: {at}");
     }
 
     // The keys are those of a phone that was there before, too.
@@ -291,6 +299,52 @@ fn it_lists_what_there_was() {
     assert_eq!(keys["added_phones"].as_object().unwrap().len(), 1);
     assert!(keys["phones"]["phone-1"].is_object());
     assert_eq!(keys["authentications"].as_array().unwrap().len(), 2);
+}
+
+/// Until the phone arrives, both gNBs have something for it, and what follows uses that.
+#[test]
+fn it_lists_both_connections_of_a_phone_on_its_way() {
+    let area = "tracking_area: \"000001\"";
+    let over_n2 = STOLEN.replace(area, &format!("{area}\n    xn: []"));
+    assert_ne!(over_n2, STOLEN);
+    for (yaml, next) in [(STOLEN, "east"), (&over_n2, "upf")] {
+        let mut run = Run::new(&everything(yaml));
+        run.play_to(12_000);
+        run.record();
+        run.play_to(15_000);
+        run.record();
+        let start = json(&run.finish(Rest::Unrecorded), "start.json");
+        let connections = start["connections"].as_array().unwrap();
+        let of_bus = connections.iter().filter(|it| it["phone"] == "bus-1");
+        let of_bus: Vec<_> = of_bus.collect();
+        let [old, new] = of_bus[..] else {
+            panic!("{start}");
+        };
+        assert_eq!((&old["gnb"], &new["gnb"]), (&json!("west"), &json!("east")));
+        assert!(new["amf_ue_ngap_id"].is_u64());
+        let [old, new] = [old, new].map(|it| &it["data_sessions"][0]);
+        assert_eq!(old["number"], new["number"]);
+        assert!(old.get("from_gnb_teid").is_none());
+        let from_gnb = &new["from_gnb_teid"];
+        assert!(from_gnb.is_u64());
+        let [passed_on] = &start["passed_on"].as_array().unwrap()[..] else {
+            panic!("{start}");
+        };
+        assert_eq!(passed_on["gnb"], "west");
+        assert_eq!(passed_on["phone"], "bus-1");
+        assert_eq!(passed_on["gnb_teid"], old["gnb_teid"]);
+        assert_eq!(passed_on["to"], next);
+        // The UPF has a tunnel of its own on the way.
+        assert_eq!(passed_on["to_teid"] == *from_gnb, next == "east");
+
+        // Afterwards, only the new one is left.
+        let start = json(&run.finish(Rest::Unrecorded), "start.json");
+        let connections = start["connections"].as_array().unwrap();
+        let of_bus = connections.iter().filter(|it| it["phone"] == "bus-1");
+        let gnbs: Vec<_> = of_bus.map(|it| &it["gnb"]).collect();
+        assert_eq!(gnbs, ["east"]);
+        assert_eq!(start["passed_on"], json!([]));
+    }
 }
 
 /// The network may still have a connection for it.
