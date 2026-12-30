@@ -418,8 +418,8 @@ A phone can [rest](scenarios.md#quiet-phones) while the core takes it for connec
 |---|---|---|
 | It is quiet, and rests | `Rests` | `PhoneRests` |
 | Something comes for it | | `RestingPhoneCalled`, for each call |
-| It comes back. `cause` says why: `Called`, `Signaling` or `Data` | `Resumed` | `PhoneResumed` |
-| It says that it is still there | `Rests` | `PhoneStillRests` |
+| It comes back. `cause` says why: `Called`, `Signaling` or `Data`, or `Update` if it wanted to say that it is still there but cannot go on resting | `Resumed` | `PhoneResumed` |
+| It says that it is still there | | `PhoneStillRests` |
 | It is at another gNB, or its gNB forgot it. Then it connects anew | `NotResumed` | `PhoneNotResumed` |
 | It does not come | | `PhoneReleased` with the reason `NotReached` |
 | It has not heard that it should rest, because a message got lost, and sends something | | `PhoneReleased` with the reason `MissedRest` |

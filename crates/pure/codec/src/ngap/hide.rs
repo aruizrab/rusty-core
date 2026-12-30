@@ -159,8 +159,8 @@ fn parts(message: &Message) -> Parts<'_> {
             allowed_slices: _,
             security_capabilities: _,
             assistance: _,
-reports: _,
-key,
+            reports: _,
+            key,
             nas,
         }) => Parts {
             key: Some(key),
@@ -185,8 +185,8 @@ key,
             allowed_slices: _,
             container,
             assistance: _,
-reports: _,
-guami: _,
+            reports: _,
+            guami: _,
         }) => Parts {
             key: Some(next_hop),
             container: Some(container),
@@ -206,8 +206,8 @@ guami: _,
             released: _,
             allowed_slices: _,
             assistance: _,
-reports: _,
-diagnostics: _,
+            reports: _,
+            diagnostics: _,
         }) => Parts {
             key: Some(next_hop),
             ..Parts::default()
@@ -336,14 +336,14 @@ diagnostics: _,
             amf_ue_id: _,
             ran_ue_id: _,
             ue_ambr: _,
-        assistance: _,
-reports: _,
-})
+            assistance: _,
+            reports: _,
+        })
         | Message::UeContextModificationResponse(UeContextModificationResponse {
             amf_ue_id: _,
             ran_ue_id: _,
             state: _,
-location: _,
+            location: _,
             diagnostics: _,
         })
         | Message::UeContextModificationFailure(UeContextModificationFailure {

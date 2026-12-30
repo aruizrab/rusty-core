@@ -299,7 +299,7 @@ pub struct Gnb {
     handovers: Handovers,
     links: Links,
     /// What was lost of the packets for each phone, because it was on its way.
-    missed: BTreeMap<NodeId, Amount>,
+    lost_between_gnbs: BTreeMap<NodeId, Amount>,
     /// The same because it rested.
     #[serde(default)]
     missed_at_rest: BTreeMap<NodeId, Amount>,
@@ -330,7 +330,7 @@ impl Gnb {
         ngap::Message::from(config.setup_request()).encode()?;
         Ok(Self {
             config,
-            missed: BTreeMap::new(),
+            lost_between_gnbs: BTreeMap::new(),
             missed_at_rest: BTreeMap::new(),
             lost_before_arrival: Amount::default(),
             out_of_reach: BTreeSet::new(),
@@ -380,8 +380,10 @@ impl Gnb {
 
     /// The phones that did not get all packets because they had just left for another gNB, with how
     /// much each one missed.
-    pub fn missed(&self) -> impl Iterator<Item = (NodeId, Amount)> {
-        self.missed.iter().map(|(phone, amount)| (*phone, *amount))
+    pub fn lost_between_gnbs(&self) -> impl Iterator<Item = (NodeId, Amount)> {
+        self.lost_between_gnbs
+            .iter()
+            .map(|(phone, amount)| (*phone, *amount))
     }
 
     /// The phones that did not get all packets because they rested: too many waited already, or the phone

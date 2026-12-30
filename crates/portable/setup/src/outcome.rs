@@ -194,7 +194,7 @@ impl Explained {
         };
         for node in nodes() {
             if let AnyNode::Gnb(gnb) = node {
-                for (phone, amount) in gnb.missed() {
+                for (phone, amount) in gnb.lost_between_gnbs() {
                     let of_phone = found.left.entry(phone).or_default();
                     *of_phone = of_phone.plus(amount);
                     totals.lost += amount.packets;

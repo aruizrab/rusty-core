@@ -303,7 +303,9 @@ impl Gnb {
 
     /// Whether a quiet phone rests. Then it has to come back before its connection ends, so that it knows.
     pub(crate) fn wakes_to_let_go(&mut self, id: RanUeNgapId, ctx: &mut Ctx<'_>) -> bool {
-        self.hold(id, || Held::LetGo, ctx)
+        let resting = self.rests.now.get(&id);
+        let is_known = resting.is_some_and(|it| it.held.iter().any(|it| matches!(it, Held::LetGo)));
+        is_known || self.hold(id, || Held::LetGo, ctx)
     }
 
     /// Keeps something for a phone that rests, and calls the phone. Returns `false` if it does not rest.
@@ -438,6 +440,9 @@ impl Gnb {
         }
         ctx.emit(|| Event::PhoneResumed { phone, cause });
         self.report_state(id, RrcState::Connected, ctx);
+        // Unless the phone or somebody else has something to send now.
+        let is_quiet = !matches!(cause, ResumeCause::Data | ResumeCause::Signaling);
+        let still_goes = is_quiet && held.len() == 1;
         for held in held {
             match held {
                 Held::N2(octets) => self.handle_n2(&octets, ctx),
@@ -447,7 +452,8 @@ impl Gnb {
                     }
                 }
                 Held::Command(command) => self.obey(command, ctx),
-                Held::LetGo => self.let_quiet_phone_go(id, ctx),
+                Held::LetGo if still_goes => self.let_quiet_phone_go(id, ctx),
+                Held::LetGo => {}
             }
         }
     }

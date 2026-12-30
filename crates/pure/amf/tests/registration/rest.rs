@@ -1,6 +1,8 @@
 //! Phones that rest. Their gNB decides that, and the AMF gives it what it needs for that (TS 23.501
 //! §5.3.3.2.5, TS 38.413 §9.3.1.15).
 
+use std::time::Duration;
+
 use rusty_core_amf::{Config, Event, Message as Sent, Rest};
 use rusty_core_codec::{
     nas::SecurityModeComplete,
@@ -72,6 +74,25 @@ fn a_gnb_learns_it_when_the_phone_connects() {
         let setup = set_up(&log);
         let told = (setup.assistance.clone(), setup.reports);
         assert_eq!(told, expected(rest, guti, "999-70-000001"));
+    }
+}
+
+/// The timer of phones has a unit that the one for gNBs has not (TS 24.008 §10.5.7.4a and TS 38.413
+/// §9.3.3.24).
+#[test]
+fn a_gnb_learns_any_time_after_which_a_phone_updates() {
+    let units = [2, 30, 60, 600, 3600, 36_000, 320 * 3600];
+    for seconds in units.into_iter().flat_map(|unit| [unit, 31 * unit]) {
+        let (mut network, mut phone) = Network::with_config(Config {
+            rest: Rest::Yes,
+            periodic_update: Duration::from_secs(seconds),
+            ..config()
+        })
+        .secure();
+        let log = network.finish(&mut phone, SecurityModeComplete::default());
+        let told = set_up(&log).assistance.as_ref().unwrap().periodic_update;
+        let expected = u32::try_from(seconds.min(310 * 3600)).unwrap();
+        assert_eq!(told, PeriodicUpdate::Seconds(expected), "{seconds}");
     }
 }
 

@@ -2,6 +2,7 @@
 //! that (TS 38.413 §9.3.1.15, §9.3.1.91 and §9.3.1.92).
 
 use alloc::vec::Vec;
+use core::time::Duration;
 
 use oxirush_aper::Writer;
 use rusty_core_types::{STmsi, Tai};
@@ -137,6 +138,19 @@ const ALSO_HOURS: u64 = 0b110;
 const DEACTIVATED: u64 = 0b111;
 /// How many bits have the number of units.
 const COUNT_BITS: u32 = 5;
+
+/// The longest time that can be encoded.
+const LONGEST: u32 = 31 * 36_000;
+
+impl PeriodicUpdate {
+    /// This time, or the longest one that can be encoded. Phones can be told longer ones (TS 24.008
+    /// §10.5.7.4a).
+    #[must_use]
+    pub fn at_most(every: Duration) -> Self {
+        let seconds = u32::try_from(every.as_secs()).unwrap_or(LONGEST);
+        Self::Seconds(seconds.min(LONGEST))
+    }
+}
 
 impl Aper for PeriodicUpdate {
     fn read(from: &mut Decoder<'_>) -> Read<Self> {

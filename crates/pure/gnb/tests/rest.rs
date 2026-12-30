@@ -576,6 +576,42 @@ fn a_phone_that_is_quiet_for_longer_comes_back_to_be_let_go() {
     assert_eq!(bench.run_until(at(15)), call());
 }
 
+/// It is asked for once, however often the phone was called for it.
+#[test]
+fn a_phone_that_comes_back_to_say_something_is_not_let_go() {
+    let resting = || {
+        let mut bench = resting_with(Config {
+            inactivity_timer: Some(Duration::from_secs(3)),
+            ..restful()
+        });
+        // It has been quiet for long enough twice.
+        let did = bench.run_until(at(6));
+        assert_eq!(did.iter().filter(|did| **did == call()[0]).count(), 1);
+        bench
+    };
+    let releases = |did: &[Did]| {
+        let is_release =
+            |did: &&Did| matches!(did, Did::ToAmf(ngap::Message::UeContextReleaseRequest(_)));
+        did.iter().filter(is_release).count()
+    };
+    for (cause, expected) in [
+        (ResumeCause::Called, 1),
+        (ResumeCause::Update, 1),
+        (ResumeCause::Data, 0),
+        (ResumeCause::Signaling, 0),
+    ] {
+        assert_eq!(
+            releases(&resume(&mut resting(), cause)),
+            expected,
+            "{cause:?}"
+        );
+    }
+    // Something came for it meanwhile.
+    let mut bench = resting();
+    bench.send(common::UPF, from_upf(1));
+    assert_eq!(releases(&resume(&mut bench, ResumeCause::Called)), 0);
+}
+
 /// It hears only calls. What it misses, it learns when it comes back.
 #[test]
 fn a_resting_phone_is_told_nothing() {

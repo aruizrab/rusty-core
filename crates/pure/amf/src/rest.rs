@@ -31,13 +31,10 @@ impl Amf {
     /// and then gets this area.
     pub(crate) fn assistance(&self, guti: Option<Guti>, area: Tai) -> Option<InactiveAssistance> {
         let guti = guti.filter(|_| self.config.rest != Rest::No)?;
-        let every = self.config.periodic_update.as_secs();
         Some(InactiveAssistance {
             index: guti.s_tmsi().into(),
             drx: None,
-            // No phone has to do so after a time that is too long to say.
-            periodic_update: u32::try_from(every)
-                .map_or(PeriodicUpdate::Never, PeriodicUpdate::Seconds),
+            periodic_update: PeriodicUpdate::at_most(self.config.periodic_update),
             areas: [area].into(),
         })
     }

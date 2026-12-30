@@ -345,7 +345,7 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let lost = match phone {
-            Some(phone) => self.missed.entry(phone).or_default(),
+            Some(phone) => self.lost_between_gnbs.entry(phone).or_default(),
             None => &mut self.lost_before_arrival,
         };
         *lost = lost.plus(amount);
@@ -362,7 +362,7 @@ impl Gnb {
             let lost = core::mem::take(&mut here.lost);
             if lost != Amount::default() {
                 // Now it is known whose packets these were.
-                let of_phone = self.missed.entry(phone).or_default();
+                let of_phone = self.lost_between_gnbs.entry(phone).or_default();
                 *of_phone = of_phone.plus(lost);
                 let unknown = &mut self.lost_before_arrival;
                 unknown.packets = unknown.packets.saturating_sub(lost.packets);
