@@ -405,6 +405,16 @@ fn steps_send_phones_somewhere() {
     assert_eq!((who.of[0].as_str(), to.as_str()), ("bus-1", "west"));
 }
 
+/// Reports exactly these problems for a step.
+fn assert_problems(step: &str, messages: &[&str]) {
+    let problems = with_step(step).expect_err(step);
+    let found: Vec<_> = problems.iter().map(Problem::to_string).collect();
+    assert_eq!(found.len(), messages.len(), "{step}: {found:?}");
+    for (found, message) in found.iter().zip(messages) {
+        assert!(found.contains(message), "{step}: {found}");
+    }
+}
+
 #[test]
 fn rejects_ways_that_cannot_be() {
     let area = "{from: {x: 0, y: 0}, to: {x: 9, y: 9}}";
@@ -483,7 +493,15 @@ fn rejects_ways_that_cannot_be() {
             &format!("who: bus, do: move, mobility: {{model: still}}, area: {area}"),
             &["write `to` and `speed` instead"],
         ),
-        ("who: bus, do: hand_over", &["needs the name of a gNB"]),
+    ] {
+        assert_problems(step, messages);
+    }
+}
+
+#[test]
+fn rejects_gnbs_that_cannot_be() {
+    for (step, messages) in [
+        ("who: bus, do: hand_over", &["needs the name of a gNB"][..]),
         (
             "who: bus, do: hand_over, to: {x: 1, y: 1}",
             &["needs the name of a gNB"],
@@ -501,12 +519,7 @@ fn rejects_ways_that_cannot_be() {
             &["`to` only belongs to `move` and `hand_over`"],
         ),
     ] {
-        let problems = with_step(step).expect_err(step);
-        let found: Vec<_> = problems.iter().map(Problem::to_string).collect();
-        assert_eq!(found.len(), messages.len(), "{step}: {found:?}");
-        for (found, message) in found.iter().zip(messages) {
-            assert!(found.contains(message), "{step}: {found}");
-        }
+        assert_problems(step, messages);
     }
 }
 
