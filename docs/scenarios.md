@@ -1356,6 +1356,22 @@ core functions can expire.
 - **The seed decides them.** The same seed gives the same delays.
 - **They are chosen, not measured**, so take numbers that fit your network.
 
+### Usual delays
+
+There is no single right value. These are for orientation, each for one direction:
+
+| Where | How long | Source |
+|---|---|---|
+| `cell` | 2 to 8 ms in private 5G networks | Measurements that [this study](https://arxiv.org/html/2511.21277v2) sums up |
+| `cell` | 4 ms as the target for normal mobile data, without sleeping phones | TR 38.913 §7.5 |
+| `cell`, with a satellite in between | up to 13 ms if it flies at 600 km, up to 271 ms if it is geostationary | TR 38.821 §4.2, which has twice that for both ways ([document](https://www.3gpp.org/ftp/Specs/archive/38_series/38.821/)) |
+| From the gNB to the end of the core: `n3`, and `n6` if you count it | 20 ms is what 3GPP sets aside for most services, 1 to 5 ms for the most urgent ones | TS 23.501 §5.7.4, the notes below the table |
+| Any link over a long distance | 0.5 ms for 100 km of fiber, without devices in between | Light needs about 5 µs for each kilometer there |
+| `n4` and `sbi`, between data centers of a region | below about 1 ms, because the way there and back should stay below about 2 ms | [Azure](https://learn.microsoft.com/en-us/azure/availability-zones/az-overview). [AWS](https://docs.aws.amazon.com/whitepapers/latest/aws-fault-isolation-boundaries/availability-zones.html) only says less than 10 ms |
+
+The targets of 3GPP are no measurements, and real networks can be slower. How much delays vary around such values depends on the
+network, and we found no public numbers for the links of an operator.
+
 ### Runs with short delays
 
 A `delay` of at most 100 ms on each interface only changes when things happen, and not how a run ends. So if the network has no
