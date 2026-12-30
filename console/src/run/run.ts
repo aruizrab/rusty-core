@@ -36,9 +36,14 @@ export const KINDS = [
   "fault",
   "measured",
   "step",
+  "limit",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 export const kindNumber = Object.fromEntries(KINDS.map((kind, number) => [kind, number])) as Record<Kind, number>;
+
+/** What can stand between a message and its arrival, one after the other. It has the node that sent the message. */
+export const isUnderWay = (kind: number | undefined) =>
+  kind === kindNumber.fault || kind === kindNumber.step || kind === kindNumber.limit;
 
 export type Role = "phone" | "gnb" | "timeline" | "function";
 
