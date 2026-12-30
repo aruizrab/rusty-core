@@ -36,7 +36,7 @@ use rusty_core_types::{Gather as _, PduSessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, DataSession, Downlink, Event, Gnb, Message, Setup, Timer,
+    Ctx, DataSession, Downlink, Event, Gnb, Message, OverTwo, Setup, Timer,
     forwarding::Onward,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -246,6 +246,20 @@ impl Gnb {
         let all = self.guests.all.values();
         let served = all.filter(|guest| guest.is_served());
         served.filter_map(|guest| Some((guest.phone?, guest.first)))
+    }
+
+    /// Each phone for which this gNB is the second one, is about to be, or was until just now, with the number under
+    /// which it has its [`Self::tunnels`].
+    pub fn as_second(&self) -> impl Iterator<Item = (RanUeNgapId, OverTwo)> {
+        self.guests.all.iter().map(|(id, guest)| {
+            let over_two = OverTwo {
+                other: guest.first,
+                first_id: guest.first_id,
+                second_id: Some(guest.second_id),
+                phone: guest.phone,
+            };
+            (*id, over_two)
+        })
     }
 
     /// How many phones the gNB keeps a number for because it is or was their second gNB.

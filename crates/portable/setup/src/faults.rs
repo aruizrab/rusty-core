@@ -265,6 +265,7 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
         | Message::Downlink(Downlink::Nas(nas)) => Some(&mut nas.0),
         Message::Uplink(
             Uplink::HearsBetter(_)
+            | Uplink::HearsSecond { .. }
             | Uplink::Arrive { .. }
             | Uplink::UsesSecond { .. }
             | Uplink::LostSecond { .. }

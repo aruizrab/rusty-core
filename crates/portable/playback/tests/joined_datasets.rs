@@ -26,6 +26,7 @@ const MIXED: &str = include_str!("../../../../scenarios/mixed-group.yaml");
 const CROWDED: &str = include_str!("../../../../scenarios/crowded-cell.yaml");
 const SLICES: &str = include_str!("../../../../scenarios/slices.yaml");
 const OUTAGES: &str = include_str!("../../../../scenarios/slice-outages.yaml");
+const TWO_GNBS: &str = include_str!("../../../../scenarios/two-gnbs.yaml");
 const UPFS: &str = include_str!("../../../../scenarios/several-upfs.yaml");
 
 type Create = fn(&str) -> io::Result<Vec<u8>>;
@@ -403,6 +404,77 @@ fn it_lists_both_connections_of_a_phone_on_its_way() {
         assert_eq!(gnbs, ["east"]);
         assert_eq!(start["passed_on"], json!([]));
     }
+}
+
+/// The same for phones with two gNBs. Fewer of them, and without traffic, or this would take minutes.
+#[test]
+fn it_explains_the_numbers_of_two_gnbs() {
+    let (before, rest) = TWO_GNBS.split_once("    traffic:\n").unwrap();
+    let (_, camera) = rest.split_once("  camera:\n").unwrap();
+    let (camera, rest) = camera.split_once("    traffic:\n").unwrap();
+    let (_, timeline) = rest.split_once("timeline:\n").unwrap();
+    let yaml = format!("{before}  camera:\n{camera}timeline:\n{timeline}");
+    let yaml = yaml.replace("count: 10", "count: 3");
+    check_numbers(&yaml);
+    let slow = "  slow-n2: {at: 0s, who: {interface: n2}, do: delay, by: 30ms, fault: false}
+  slow-xn: {at: 0s, who: {interface: xn}, do: delay, by: 100ms, fault: false}
+  slow-n4: {at: 0s, who: {interface: n4}, do: delay, by: 300ms, fault: false}";
+    check_numbers(&with(&yaml, slow));
+}
+
+/// The two can know different things: while the first one asks, when the phone uses both, and when only the second
+/// one still has something for it.
+#[test]
+fn it_lists_the_second_gnb_of_a_phone() {
+    let slow = "  slow: {at: 0s, who: {interface: xn}, do: delay, by: 100ms, fault: false}";
+    let mut run = Run::new(&everything(&with(TWO_GNBS, slow)));
+    let starts = [10_050, 10_150, 10_250, 15_000, 20_050, 20_150, 50_000].map(|millis| {
+        run.play_to(millis);
+        run.record();
+        let start = json(&run.finish(Rest::Unrecorded), "start.json");
+        let all = start["second_gnbs"].as_array().unwrap().iter();
+        let of_camera: Vec<_> = all
+            .filter(|it| it["phone"] == "camera-1")
+            .cloned()
+            .collect();
+        (start, of_camera)
+    });
+    let [asked, expected, begun, used, stopping, stopped, over] = &starts;
+    for (start, of_camera) in &starts[..6] {
+        let [it] = &of_camera[..] else {
+            panic!("{start}");
+        };
+        assert_eq!(
+            (&it["gnb"], &it["first_gnb"]),
+            (&json!("east"), &json!("west"))
+        );
+        assert_eq!(it["first_ue_xnap_id"], used.1[0]["first_ue_xnap_id"]);
+    }
+    assert_eq!(asked.1[0].get("second_ue_xnap_id"), None);
+    assert_eq!(asked.1[0]["data_sessions"], json!([]));
+
+    // The UPF sends to the second gNB, which has the session. The first one has only a connection.
+    let (start, second) = (&used.0, &used.1[0]);
+    let tunnel = &second["data_sessions"][0];
+    // The first one passes on what it still gets, until the UPF has said that this was all.
+    let before = &begun.1[0]["data_sessions"][0]["from_gnb_teid"];
+    assert!(before.is_string(), "{}", begun.0);
+    assert_eq!(tunnel.get("from_gnb_teid"), None);
+    let connections = start["connections"].as_array().unwrap();
+    let of_camera = connections.iter().find(|it| it["phone"] == "camera-1");
+    assert_eq!(of_camera.unwrap()["gnb"], "west");
+    let sessions = start["network_sessions"].as_array().unwrap();
+    let of_camera = sessions.iter().find(|it| it["phone"] == "camera-1");
+    let ways = &of_camera.unwrap()["n4"]["to_gnbs"];
+    let there = json!({"gnb": "east", "gnb_teid": tunnel["gnb_teid"]});
+    assert_eq!(ways, &json!([there]));
+    for (_, second) in [expected, begun, stopping, stopped] {
+        assert_eq!(
+            second[0]["second_ue_xnap_id"],
+            used.1[0]["second_ue_xnap_id"]
+        );
+    }
+    assert!(over.1.is_empty(), "{}", over.0);
 }
 
 /// The network may still have a connection for it.

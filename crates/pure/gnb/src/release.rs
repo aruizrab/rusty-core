@@ -50,6 +50,7 @@ impl Gnb {
         self.forget_paths(ran_ue_id, false, ctx);
         self.end_second(ran_ue_id, OnXnCause::RadioConnectionWithUeLost, ctx);
         self.handovers.forget(ran_ue_id, ctx);
+        self.seconds.refusals.forget(ran_ue_id);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
         if let Some(amf_ue_id) = connection.amf_id {
             // The numbers stay in use until the AMF answers (§10.6).
@@ -129,6 +130,7 @@ impl Gnb {
             }
             // From now on, it is like a phone that is gone.
             self.handovers.forget(id, ctx);
+            self.seconds.refusals.forget(id);
             let sessions = self.remove_sessions(id, false, ctx);
             if let Some((_, lost)) = self.connections.lost(id) {
                 lost.sessions = sessions;
@@ -286,6 +288,7 @@ impl Gnb {
         let is_expected = self.handovers.stop_expecting(id);
         self.tell_old_gnb(id, reason, ctx);
         self.handovers.forget(id, ctx);
+        self.seconds.refusals.forget(id);
         let mut sessions = self.remove_sessions(id, has_moved, ctx);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {
             return sessions;
