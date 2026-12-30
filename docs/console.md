@@ -76,7 +76,8 @@ A live run that meets its first fault later goes there when you look for a fault
   and the canvas says how many it leaves out.
 - **Words below a mark** are what a phone or gNB last said about itself. In a part of a run, they stay away until it says something.
 - **Move** the canvas or a mark by dragging, or with Shift and the arrow keys. The wheel zooms, as do two fingers and the buttons at the right.
-  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Tab leads to the lines
+  The last of them puts everything back. A window moves by its title, by dragging or with the arrow keys, and Escape closes it. Its size changes by dragging its corner,
+  or with Shift and the arrow keys on its title. Tab leads to the lines
   of the network, and the arrow keys from one to the next.
 
 The canvas plays what the filters let through, and nothing else.

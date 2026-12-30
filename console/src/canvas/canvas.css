@@ -189,7 +189,7 @@
 }
 
 /* While the causes of an event are lit, the rest steps back. */
-.lit .wire:not(.on) {
+.lit .wire:not(.on) line {
   opacity: 0.38;
 }
 
@@ -198,8 +198,8 @@
   stroke: var(--line);
 }
 
-.lit .node:not(.on) text {
-  opacity: 0.5;
+.lit .node:not(.on) .name {
+  fill: var(--ink-soft);
 }
 
 .lit .wire.on line {
@@ -801,7 +801,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .sheet .wire {
+  .sheet .wire line {
     transition: opacity 0.15s;
   }
 }

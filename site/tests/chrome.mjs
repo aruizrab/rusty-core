@@ -1,33 +1,25 @@
 // Drives a headless browser with real keys, clicks and fingers, over its DevTools protocol
 // (https://chromedevtools.github.io/devtools-protocol/) and without packages from npm.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, join } from "node:path";
+import { join } from "node:path";
+import { FLAGS, findBrowser, serve } from "../../crates/portable/browser/tests/browser.mjs";
 
-const TYPES = { ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".woff2": "font/woff2" };
 const KEYS = { Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, " ": 32 };
 const SHIFT = 8;
+/** What a page is asked takes a few seconds at most, so after so many it hangs. */
+const PATIENCE = 30_000;
+
+/** The browser or a page hangs or is gone. */
+class NoAnswer extends Error {}
 
 /** Serves a directory, and starts a browser with `profile` as its own. */
 export async function openBrowser(directory, profile) {
-  const chrome = process.env.CHROME ?? ["/usr/bin/google-chrome", "/usr/bin/chromium", "/opt/pw-browsers/chromium"].find(existsSync);
-  if (!chrome) throw new Error("found no browser, so say in CHROME where it is");
-  const server = createServer(async (request, response) => {
-    const { pathname } = new URL(request.url, "http://localhost");
-    const path = pathname.endsWith("/") ? `${pathname}index.html` : pathname;
-    try {
-      const content = await readFile(join(directory, path));
-      response.writeHead(200, { "Content-Type": TYPES[extname(path)] ?? "text/plain" }).end(content);
-    } catch {
-      response.writeHead(404).end();
-    }
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const chrome = findBrowser();
+  const server = await serve((path) => readFile(join(directory, path.endsWith("/") ? `${path}index.html` : path)));
 
   const browser = spawn(chrome, [
-    "--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
+    ...FLAGS, "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   const ended = new Promise((resolve) => browser.on("exit", resolve));
   const address = await new Promise((resolve, reject) => {
@@ -54,16 +46,30 @@ export async function openBrowser(directory, profile) {
       if (typeof listener === "function") listener(method, params);
       return;
     }
-    const { resolve, reject } = waiting.get(id);
-    waiting.delete(id);
+    // It can answer after nobody waits any more.
+    const { resolve, reject } = waiting.get(id) ?? {};
+    if (!waiting.delete(id)) return;
     if (error) reject(new Error(error.message));
     else resolve(result);
   };
   const send = (method, params = {}, sessionId) =>
     new Promise((resolve, reject) => {
-      waiting.set(++next, { resolve, reject });
-      socket.send(JSON.stringify({ id: next, method, params, sessionId }));
+      const id = ++next;
+      const giveUp = (why) => {
+        waiting.delete(id);
+        reject(new NoAnswer(`${why} (${method} ${params.expression ?? ""})`));
+      };
+      const late = setTimeout(giveUp, PATIENCE, `no answer in ${PATIENCE / 1000} s`);
+      const once = (then) => (value) => {
+        clearTimeout(late);
+        then(value);
+      };
+      waiting.set(id, { resolve: once(resolve), reject: once(reject), giveUp: once(giveUp) });
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
+  socket.onclose = () => {
+    for (const { giveUp } of [...waiting.values()]) giveUp("the browser is gone");
+  };
 
   return {
     /** Opens a page of its own. `isPhone` gives it a finger in place of a mouse. */
@@ -126,7 +132,9 @@ class Page {
   async until(what, isTrue, ...values) {
     for (let tries = 0; tries < 300; tries++) {
       // Until the page has started, it can lack everything.
-      const found = await this.do(isTrue, ...values).catch(() => undefined);
+      const found = await this.do(isTrue, ...values).catch((error) => {
+        if (error instanceof NoAnswer) throw new Error(`waited for this: ${what}`, { cause: error });
+      });
       if (found) return found;
       await wait(50);
     }
