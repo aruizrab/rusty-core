@@ -15,7 +15,7 @@ says itself whether it is valid.
 **If you used 0.3.0:** scenario files need changes, and scripts that start runs or read recordings may need some too.
 
 - **Scenario files** have `format: 2`, and files in `format: 1` are refused. `rusty-core validate` says for each place what
-  to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) has the whole list. Among it:
+  to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) shows how in short. Some of it:
   - A step has a name, and `who` says whom it is for. Faults and the arrival of groups are steps too.
   - `traffic` holds streams with names. `every` is exact, `timing` is gone, and packets have at least 40 octets.
   - The configuration of `run` and `serve` stays in format 1.
@@ -29,7 +29,8 @@ says itself whether it is valid.
   - The timer `PowerOff` of a phone that leaves is now `Release`.
   - A phone that asks for nothing for a minute, after five requests without an answer, now gives the reason `Pausing`. For
     pings and traffic it was `NoUserPlane`, and for data sessions `NoAnswer`. Both reasons remain for other cases.
-- **Control API:** steps are events of their own, and `NODE_KIND_TIMELINE` is gone.
+- **Control API:** steps are events of their own, and `NODE_KIND_TIMELINE` is gone. A run of `serve` that
+  plays for 24 hours, or gets very large, now fails at [a limit](docs/control-api.md#calls), which the configuration can raise.
 - **`run`:** the core asks gNBs to protect packets of phones on the radio. A gNB that cannot do that refuses the data
   session, unless `user_traffic` in the [configuration](docs/run.md#configuration) allows less.
 - **The core in your own page:** serve `recorder.js` and its wasm file too, or the page cannot record.
