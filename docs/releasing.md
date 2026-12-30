@@ -49,7 +49,8 @@ From the merge until the release is published, the quick start names a file that
    pull request again, and you would start over. During the
    [trial](../GOVERNANCE.md#trial-landing-without-being-up-to-date) GitHub does not refuse a pull request that is behind `main`,
    so look first that nothing landed after it was made. Otherwise it usually publishes nothing and has to be
-   [taken back](#if-something-goes-wrong).
+   [taken back](#if-something-goes-wrong). After yours, the checks of a later merge could finish before those of the release
+   and fail, because its tag is not there yet.
 
 CI then runs once more on `main`, and the release is published about a quarter of an hour after
 the merge. The pull request is not reviewed: the check `pr-policy` makes its commit

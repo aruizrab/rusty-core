@@ -17,6 +17,7 @@ on:
     paths: *paths
   schedule:
     - cron: "47 4 * * 3"
+  workflow_dispatch: # If a commit that repairs it changes none of these files.
 
 permissions: {}
 

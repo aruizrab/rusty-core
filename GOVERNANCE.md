@@ -85,12 +85,13 @@ together, and these rules hold:
 - **Before a merge**, `scripts/main-state.sh` says that `main` passes. If it is broken, only what repairs it lands.
 - **If `main` changed since the checks ran**, merge it on your own machine without pushing. A conflict needs a push and
   [another review](docs/review.md#after-the-review), as always. If either side changed code, compile the result with its
-  tests: `cargo check --workspace --all-targets --all-features --locked`.
+  tests: `cargo check --workspace --all-targets --all-features --locked`, and `npm run check` in `console/` for its code.
 - **What grows the core for browsers** counts what others landed since its checks: two changes that fit
   [the limit](crates/portable/browser/tests/limits.json) alone may not fit together.
 - **After a merge**, whoever merged watches the checks of that commit on `main`. If one fails, they write it at the top of
   [#938](https://github.com/aruizrab/rusty-core/issues/938) and repair it. If a fix is not in review within an hour, they
   take the change back with a pull request that reverts it. A check that failed by chance runs again, and gets an issue.
+  The workflow Cluster runs only when some files change, so start it on `main` by hand if a repair did not.
 - **A release or a candidate** is made only while `main` passes. The scripts also refuse a commit whose CI did not.
 
 To end it, turn on **Require branches to be up to date before merging** in the

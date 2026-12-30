@@ -200,6 +200,10 @@ jobs:
   scale:
     name: Speed and memory with 100,000 phones
     if: ${{ !github.event.pull_request.draft }}
+    # On main one waits for the other, because each adds a line to the history that the one before it kept.
+    concurrency:
+      group: scale-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+      queue: max # Cancels none that waits.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
