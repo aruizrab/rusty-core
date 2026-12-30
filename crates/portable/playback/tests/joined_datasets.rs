@@ -19,6 +19,7 @@ const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const FAULTS: &str = include_str!("../../../../scenarios/faults.yaml");
 const MISBEHAVING: &str = include_str!("../../../../scenarios/misbehaving-phones.yaml");
 const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+const MIXED: &str = include_str!("../../../../scenarios/mixed-group.yaml");
 
 type Create = fn(&str) -> io::Result<Vec<u8>>;
 type Files = Recorder<Vec<u8>, Create>;
@@ -204,6 +205,7 @@ fn it_is_the_end_of_a_whole_one() {
     check(FAULTS, &[3, 50, 111, 200, 300, 400], &[]);
     check(MISBEHAVING, &[50, 100, 150, 200, 300, 500, 700], &[]);
     check(MOVING, &[100, 500, 1000, 2000], &[]);
+    check(MIXED, &[100, 1000], &[]);
 }
 
 #[test]
@@ -285,6 +287,16 @@ fn it_lists_what_there_was() {
     assert_eq!(keys["added_phones"].as_object().unwrap().len(), 1);
     assert!(keys["phones"]["phone-1"].is_object());
     assert_eq!(keys["authentications"].as_array().unwrap().len(), 2);
+}
+
+/// The network may still have a connection for it.
+#[test]
+fn it_says_which_phones_are_gone() {
+    let steps = "  dead: {at: 2500ms, for: 1s, who: phone-1, do: vanish}
+";
+    let gone = |from| json(&part_with(steps, from), "start.json")["phones"][0]["vanished"].clone();
+    let found = [2, 3, 4].map(|second| gone(second * 1000));
+    assert_eq!(found, [Value::Null, json!(true), Value::Null]);
 }
 
 #[test]
