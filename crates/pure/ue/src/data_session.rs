@@ -18,7 +18,7 @@ use rusty_core_codec::{
     session::{Ambr, SessionType, SscMode},
 };
 use rusty_core_node::TimerId;
-use rusty_core_types::{Dnn, PduSessionId, SmallMap, Snssai};
+use rusty_core_types::{Dnn, PduSessionId, Qfi, SmallMap, Snssai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -159,15 +159,22 @@ impl DataSessions {
         self.all.get(&id).is_some_and(|entry| entry.has_user_plane)
     }
 
-    /// What an open session may send, what it sent so far, and its slice.
+    /// What an open session may send in this flow and others without a guaranteed rate, what it sent so far in all
+    /// of them, and its slice. `None` if the flow has a guaranteed rate, because this limit is not about it (TS
+    /// 23.501 §5.7.2.6).
     pub(crate) fn rate(
         &mut self,
         id: PduSessionId,
+        flow: Qfi,
     ) -> Option<(RateLimit, &mut Passed, Option<Snssai>)> {
         let entry = self.all.get_mut(&id)?;
         let State::Open(session) = &entry.state else {
             return None;
         };
+        let mut flows = session.flows.iter();
+        if flows.any(|it| it.flow == flow && it.rates.is_some()) {
+            return None;
+        }
         let limit = RateLimit {
             rate: session.ambr.uplink.get(),
             window: WINDOW,

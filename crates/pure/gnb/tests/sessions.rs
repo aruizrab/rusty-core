@@ -665,6 +665,33 @@ mod modification {
         }
     }
 
+    /// Nobody said how much the ordinary flow may use.
+    #[test]
+    fn refuses_a_flow_without_any_rate() {
+        let mut transfer = wanted();
+        transfer.ambr = None;
+        transfer.flows = vec![guaranteed(1, 1)];
+        let mut bench = Bench::with_phone(7);
+        bench.amf(set_up(vec![item(5, transfer.encode().unwrap())]));
+        let before = (None, vec![guaranteed(1, 1)]);
+        assert_eq!(found(&bench), before);
+        let did = bench.amf(modify(vec![change(5, None, &[flow(2, 9)])]));
+        let expected = [
+            not_modified(5, INVALID_QOS),
+            answer(&[], &[(5, INVALID_QOS)]),
+        ];
+        assert_eq!(did, expected);
+        assert_eq!(found(&bench), before);
+
+        // It is fine with one, and one for a guaranteed flow needs none.
+        let more = [guaranteed(3, 1)];
+        bench.amf(modify(vec![change(5, None, &more)]));
+        assert_eq!(found(&bench).1.len(), 2);
+        bench.amf(modify(vec![change(5, Some(rates(5000)), &[flow(2, 9)])]));
+        assert_eq!(found(&bench).0, Some(rates(5000)));
+        assert_eq!(found(&bench).1.len(), 3);
+    }
+
     #[test]
     fn changes_nothing_for_a_phone_that_is_gone() {
         let mut bench = with_sessions(&[5]);

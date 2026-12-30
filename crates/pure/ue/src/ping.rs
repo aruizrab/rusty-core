@@ -6,7 +6,7 @@ use core::{net::Ipv4Addr, time::Duration};
 use rusty_core_codec::{
     icmp::{Echo, EchoKind},
     nas::sm::{Direction, Matches, PduAddress, QosRule},
-    traffic::IpPacket,
+    traffic::{Amount, IpPacket},
 };
 use rusty_core_node::{Time, TimerId};
 use rusty_core_types::{PduSessionId, Qfi};
@@ -144,20 +144,21 @@ impl Phone {
     }
 
     /// Sends a packet in a session that can carry packets, or as much of what it stands for as the session may
-    /// send now.
+    /// send now. Returns how much that was, which can be nothing.
     pub(crate) fn send_packet(
         &mut self,
         session: PduSessionId,
         flow: Qfi,
         mut packet: IpPacket,
         ctx: &mut Ctx<'_>,
-    ) {
+    ) -> Amount {
+        let mut amount = packet.amount();
         if self.enforces_rates
             && let State::Registered(registered) = &mut self.state
-            && let Some((limit, sent, slice)) = registered.sessions.rate(session)
+            && let Some((limit, sent, slice)) = registered.sessions.rate(session, flow)
         {
             let all = packet.traffic();
-            let amount = sent.pass(limit, ctx.now(), all);
+            amount = sent.pass(limit, ctx.now(), all);
             let rest = all.amount.minus(amount);
             if rest.packets > 0 {
                 ctx.emit(|| Event::AboveRate {
@@ -167,7 +168,7 @@ impl Phone {
                 });
             }
             if amount.packets == 0 {
-                return;
+                return amount;
             }
             packet.stands_for = packet.stands_for.map(|all| all.first(amount));
         }
@@ -177,6 +178,7 @@ impl Phone {
             packet,
         };
         ctx.send(self.gnb, Message::Uplink(uplink));
+        amount
     }
 
     /// A packet arrived in a session. The phone only understands answers to its pings, and
