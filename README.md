@@ -10,7 +10,7 @@
 [![Rust version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Faruizrab%2Frusty-core%2Fmain%2FCargo.toml&query=%24.workspace.package.rust-version&style=flat-square&label=rust&suffix=%2B&labelColor=1c1e21&color=a84616)](Cargo.toml)
 [![License](https://img.shields.io/github/license/aruizrab/rusty-core?style=flat-square&labelColor=1c1e21&color=a84616)](LICENSE)
 
-**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
+**[Try it in your browser](https://aruizrab.github.io/rusty-core/)** · [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/quick-start.md) · [Read the docs](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -81,7 +81,7 @@ A phone registers, opens a data session and pings a host. This is how it ends:
 ```
 
 The dataset is now in `runs/first`. Without that name, the run is only printed. The
-[quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
+[quick start](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/quick-start.md) opens it in Wireshark, queries it as a table and adds a fault.
 
 There is also a [container image](docs/container.md). It should run on macOS and Windows with Docker too, but we have
 not tried that, and there are no [programs for them](https://github.com/aruizrab/rusty-core/issues/242) yet. To change
@@ -97,7 +97,7 @@ Before you run it, check that it was built from this repository. This needs the
 [GitHub CLI](https://cli.github.com), signed in to any account:
 
 ```sh
-tag=v0.3.0 # The release that you downloaded.
+tag=v0.4.0 # The release that you downloaded.
 file=rusty-core-$tag-x86_64-unknown-linux-musl.tar.gz
 gh attestation verify "$file" --repo aruizrab/rusty-core \
   --signer-workflow aruizrab/rusty-core/.github/workflows/release.yml \
@@ -116,13 +116,13 @@ The [container image](docs/container.md#verify) is signed in the same way. v0.2.
 ## Documentation
 
 The [documentation](docs/README.md) is in this repository, so each release has the one that fits it.
-[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/README.md) is for the program
+[That of the newest release](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/README.md) is for the program
 that you downloaded above. These links stay on the branch that you are reading, and `main` can be ahead:
 
 | To | Read |
 |---|---|
 | Install, update or remove it | [Installing](docs/install.md) |
-| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.3.0/docs/quick-start.md) |
+| Try it | [Quick start](https://github.com/aruizrab/rusty-core/blob/v0.4.0/docs/quick-start.md) |
 | Write your own experiment | [Scenarios](docs/scenarios.md) |
 | Use the recorded data | [Datasets](docs/datasets.md) |
 | Let your AI agent use it | [Skill for AI agents](docs/ai-agents.md) |

@@ -35,7 +35,12 @@ fn change(
         // Nothing of the request can be done, so the phone must not hear about it.
         return Err(failure(CauseRadioNetwork::InvalidQosCombination));
     }
-    session.ambr = request.ambr.or(session.ambr);
+    let ambr = request.ambr.or(session.ambr);
+    if ambr.is_none() && flows.iter().any(|flow| flow.rates.is_none()) {
+        // Our choice, as for a new session (§8.2.1.4). Nobody would know how much this flow may use.
+        return Err(failure(CauseRadioNetwork::InvalidQosCombination));
+    }
+    session.ambr = ambr;
     for new in &flows {
         let earlier = session.flows.iter_mut().find(|flow| flow.id == new.id);
         match earlier {

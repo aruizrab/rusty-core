@@ -14,9 +14,10 @@ use rusty_core_codec::{
     ngap::{
         AmfUeNgapId, BearerForwarding, BearerId, Cause, CauseMisc, CauseProtocol, ConnectionIds,
         Criticality, CriticalityDiagnostics, EncodeError, Fault, HandoverCommandTransfer,
-        IeDiagnostics, IeError, KGnb, Message, NasPdu, NgReset, PathNotSwitchedTransfer,
+        IeDiagnostics, IeError, KGnb, Kind, Message, NasPdu, NgReset, PathNotSwitchedTransfer,
         RanUeNgapId, ResetType, SessionItem, SetupFailureTransfer, SetupRequestTransfer,
-        SetupResponseTransfer, Transfer, TransferError, TriggeringMessage, without_keys,
+        SetupResponseTransfer, Transfer, TransferError, TriggeringMessage, readable_without_keys,
+        without_keys,
     },
     session::{BitRate, FiveQi},
 };
@@ -1062,7 +1063,13 @@ fn an_encoded_message_without_keys_differs_only_in_the_key() {
             }
             _ => {}
         }
-        assert_eq!(without_keys(&octets), expected.encode().unwrap());
+        let kind = Kind {
+            name: expected.name(),
+            is_ue_associated: expected.is_ue_associated(),
+        };
+        let expected = expected.encode().unwrap();
+        assert_eq!(without_keys(&octets), expected);
+        assert_eq!(readable_without_keys(&octets), Some((expected, kind)));
     }
     assert_eq!(with_key, 3);
 }
@@ -1242,6 +1249,7 @@ fn nothing_of_an_unreadable_message_is_left() {
         let mut octets = message.encode().unwrap();
         octets.pop();
         assert_eq!(without_keys(&octets), vec![0; octets.len()]);
+        assert_eq!(readable_without_keys(&octets), None);
     }
     assert_eq!(without_keys(&[]), []);
 }
