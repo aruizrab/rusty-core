@@ -201,17 +201,16 @@ impl Phone {
     /// Sends a burst, or tells the host to begin a stream.
     pub(crate) fn send_burst(
         &mut self,
-        due: Due,
+        (session, due): (PduSessionId, Due),
         (from, flow): (Ipv4Addr, Qfi),
         ctx: &mut Ctx<'_>,
     ) {
+        let gnb = self.gnb_for(session);
         let Some(own) = &mut self.traffic else { return };
         let Some((app, progress)) = own.app(due.stream) else {
             return;
         };
-        let App {
-            session, stream, ..
-        } = *app;
+        let stream = app.stream;
         let (key, name) = (progress.key, Arc::clone(&app.name));
         let source = SocketAddrV4::new(from, port_of(due.stream));
         let number = own.first_number().saturating_add(progress.wanted);
@@ -221,7 +220,7 @@ impl Phone {
                 flow,
                 packet,
             };
-            ctx.send(self.gnb, Message::Uplink(uplink));
+            ctx.send(gnb, Message::Uplink(uplink));
         };
         let Some(uplink) = stream.uplink(key, due.burst) else {
             let schedule = Schedule {
