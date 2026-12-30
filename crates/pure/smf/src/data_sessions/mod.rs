@@ -97,7 +97,7 @@ struct DataSession {
     is_registered: bool,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
-    /// A handover, which can only go on while the session is active.
+    /// A handover, which can only go on while the session can move ([`Stage::can_move`]).
     handover: Option<Box<Handover>>,
     /// A tunnel through the UPF from the old gNB to the new one, during a handover and for a while
     /// after it.

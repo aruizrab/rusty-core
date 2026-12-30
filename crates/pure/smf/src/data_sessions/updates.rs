@@ -150,8 +150,8 @@ impl Smf {
         if session.newest > request {
             return true;
         }
-        // A session that is not active is not handed over, so what its gNB says still counts.
-        if handover.is_none() || session.stage == Stage::Active {
+        // Without a session that can move, a handover does nothing, so what the gNB says still counts.
+        if handover.is_none() || session.stage.can_move() {
             session.newest = request;
         }
         false

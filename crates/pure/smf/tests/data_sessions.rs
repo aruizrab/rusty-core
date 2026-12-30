@@ -2281,6 +2281,46 @@ fn a_late_handover_does_not_begin_after_its_end() {
         .unwrap();
 }
 
+/// The same while the UPF is busy with another tunnel of the old gNB, after each step of a handover.
+#[test]
+fn a_late_word_does_not_disturb_a_handover_while_the_upf_is_busy() {
+    let steps = [
+        (HandoverState::Preparing, Some(wants_to_move())),
+        (HandoverState::Prepared, Some(takes_over(1))),
+        (HandoverState::Completed, None),
+    ];
+    let late: [fn(&mut Core, SmContextRef); 3] = [
+        |core, context| core.update_from(AMF, context, None, Some(wants_tunnel(GNB, 1))),
+        Core::suspend,
+        |core, context| core.say_in_handover(context, HandoverState::Cancelled, None),
+    ];
+    for arrives in late {
+        for moment in 0..steps.len() {
+            let mut core = Core::new();
+            let context = core.opened(1);
+            core.network.fate = common::lose_first(common::MODIFICATION, 1);
+            core.update_from(AMF, context, None, Some(wants_tunnel(GNB, 1)));
+            for (number, (state, said)) in steps.iter().enumerate() {
+                core.last += 100;
+                core.say_in_handover(context, *state, said.clone());
+                if number == moment {
+                    let before = core.last;
+                    core.last -= 50;
+                    arrives(&mut core, context);
+                    core.last = before;
+                }
+            }
+            core.network.run(SECONDS * 15);
+            let answers = core.all_updated();
+            let errors = answers.iter().filter_map(|answer| answer.as_ref().err());
+            let errors: Vec<_> = errors.map(|error| error.error).collect();
+            assert_eq!(errors, [nsmf::Error::TimedOutRequest], "{moment}");
+            assert_eq!(answers.len(), 5);
+            assert_eq!(gnb_of_upf(&core), Some(NEW_GNB), "{moment}");
+        }
+    }
+}
+
 /// A session that is being set up does not move, so the word of its gNB still counts.
 #[test]
 fn a_refused_handover_does_not_make_the_gnb_late() {
