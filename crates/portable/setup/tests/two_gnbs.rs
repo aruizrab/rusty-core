@@ -604,6 +604,9 @@ fn packets_follow_after_late_copies() {
 #[test]
 fn packets_follow_through_several_gnbs() {
     let ways = ["from: amf, to: west", "from: west, to: amf"];
+    // Here, all gNBs are connected to each other.
+    let yaml = slow_network().replace("    xn: [east]\n", "");
+    assert_ne!(yaml, slow_network());
     let [east, middle] = [Some("east"), Some("middle")];
     for way in ways {
         for start in [6000, 8400] {
@@ -618,7 +621,7 @@ fn packets_follow_through_several_gnbs() {
                 [east, None, middle, east],
             ] {
                 let steps = [6500, 8500, 10_500, 24_500].into_iter().zip(seconds);
-                packets_follow(&slow_network(), &loss, steps, 250);
+                packets_follow(&yaml, &loss, steps, 250);
             }
         }
     }

@@ -157,9 +157,7 @@ type Waiting = (Link, NodeId, TunnelDatagram);
 impl Forwards {
     /// Whether another gNB sends packets in this tunnel.
     pub(crate) fn uses(&self, tunnel: Teid) -> bool {
-        self.from_gnbs.contains_key(&tunnel)
-            || self.away.contains_key(&tunnel)
-            || self.replaced.contains_key(&tunnel)
+        self.from_gnbs.contains_key(&tunnel) || self.away.contains_key(&tunnel)
     }
 
     /// The UPF should send the packets of a session in another tunnel, but may go on with this one.
@@ -767,5 +765,51 @@ impl Gnb {
             .of(id)
             .map(|(_, data)| data.downlink)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(seconds: u64) -> Time {
+        Time::ZERO.after(Duration::from_secs(seconds))
+    }
+
+    #[test]
+    fn the_newest_tunnel_takes_the_place_of_all_before_it() {
+        let mut forwards = Forwards::default();
+        let [first, second, third, other, new] = [1, 2, 3, 4, 5].map(Teid);
+        forwards.replace(first, second, at(0));
+        forwards.replace(second, third, at(0));
+        forwards.replace(other, new, at(0));
+        let newest = |forwards: &Forwards, seconds| {
+            [first, second, other].map(|it| forwards.replaced_by(it, at(seconds)))
+        };
+        assert_eq!(newest(&forwards, 99), [Some(third), Some(third), Some(new)]);
+        // Those of another session stay, and a second time changes nothing.
+        forwards.settle(third, at(100));
+        forwards.settle(third, at(103));
+        assert_eq!(
+            newest(&forwards, 104),
+            [Some(third), Some(third), Some(new)]
+        );
+        assert_eq!(newest(&forwards, 105), [None, None, Some(new)]);
+        // What is over goes with the next one.
+        assert_eq!(forwards.replaced.len(), 3);
+        forwards.replace(new, Teid(6), at(105));
+        assert_eq!(forwards.replaced.len(), 2);
+        assert_eq!(forwards.replaced_by(other, at(105)), Some(Teid(6)));
+    }
+
+    /// The core refused to send the packets in the new one.
+    #[test]
+    fn a_tunnel_can_come_back() {
+        let mut forwards = Forwards::default();
+        let [first, second] = [1, 2].map(Teid);
+        forwards.replace(first, second, at(0));
+        forwards.replace(second, first, at(1));
+        assert_eq!(forwards.replaced_by(first, at(1)), None);
+        assert_eq!(forwards.replaced_by(second, at(1)), Some(first));
     }
 }

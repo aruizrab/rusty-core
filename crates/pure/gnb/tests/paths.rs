@@ -961,6 +961,55 @@ mod first {
         assert_eq!(upf(&mut bench, packet(1, 1)), ["lost, UnknownTunnel"]);
     }
 
+    /// The same for a phone whose packets went straight to it from there, because the core has not answered.
+    #[test]
+    fn a_replaced_tunnel_outlives_the_phone_that_goes_away() {
+        let (mut bench, mut core) = shared();
+        release(&mut bench, &mut core);
+        says(&mut bench, OTHER_GNB, stopped());
+        bench.run_until(after(12));
+        upf(&mut bench, packet(1, 1));
+        assert_eq!(brief(&bench.run_until(after(14))), ["phone gets 1"]);
+        bench.phone(PHONE, Uplink::HearsBetter(THIRD_GNB));
+        let mut ready = ready(2);
+        ready.admitted.as_mut().unwrap()[0].forwarding = Some(Forwarding {
+            flows: vec![flow(1, 9).id],
+            downlink: Some(Tunnel {
+                address: TunnelAddress::V4([192, 0, 2, 3].into()),
+                teid: Teid(7),
+            }),
+        });
+        says(&mut bench, THIRD_GNB, ready);
+        let release = UeContextRelease {
+            source_id: UeXnapId(2),
+            target_id: THERE,
+        };
+        says(&mut bench, THIRD_GNB, release);
+        let done = upf(&mut bench, packet(1, 2));
+        assert!(done[0].starts_with("third gets 2"), "{done:?}");
+        bench.run_until(after(20));
+        assert_eq!(upf(&mut bench, packet(1, 3)), ["lost, UnknownTunnel"]);
+        // It has an end, or the gNB would keep it for ever.
+        let state = serde_json::to_string(&bench.0).unwrap();
+        let (_, replaced) = state.split_once(r#""replaced":{"00000001":{"#).unwrap();
+        let (replaced, _) = replaced.split_once('}').unwrap();
+        assert!(!replaced.contains("null"), "{replaced}");
+    }
+
+    /// The core refuses the new tunnel for good, so the session has the old one again.
+    #[test]
+    fn a_refused_tunnel_leads_to_the_old_one() {
+        let (mut bench, mut core) = last_try();
+        core.refuses(&mut bench);
+        assert_eq!(upf(&mut bench, packet(1, 1)), ["phone gets 1"]);
+        assert_eq!(upf(&mut bench, packet(3, 2)), ["phone gets 2"]);
+        bench.amf(common::release(&[5]));
+        for tunnel in [1, 3] {
+            let done = upf(&mut bench, packet(tunnel, 3));
+            assert_eq!(done, ["lost, UnknownTunnel"], "{tunnel}");
+        }
+    }
+
     /// The tunnel of a session at its second gNB can have the same number as one here.
     #[test]
     fn a_phone_that_goes_away_does_not_end_the_tunnel_of_another_one() {
@@ -1491,6 +1540,24 @@ mod second {
         };
         let done = says(&mut bench, OTHER_GNB, confirm);
         assert_eq!(done, ["other gets 1 in 50", "other gets 2 in 50"]);
+    }
+
+    /// The first gNB wants only some flows, so the other packets are lost.
+    #[test]
+    fn packets_of_flows_that_nobody_wants_do_not_go_back() {
+        let mut bench = serving();
+        bench.phone(PHONE, Uplink::Release);
+        assert_eq!(upf(&mut bench, packet(1, 1)), [""; 0]);
+        let mut addresses = wanted(&[5]);
+        addresses[0].forwarding.flows = vec![flow(2, 9).id];
+        let confirm = SNodeReleaseConfirm {
+            first_id: FIRST,
+            second_id: HERE,
+            released: Some(AfterRelease(addresses)),
+            diagnostics: None,
+        };
+        let done = says(&mut bench, OTHER_GNB, confirm);
+        assert_eq!(done, ["lost, BetweenGnbs"]);
     }
 
     /// So many packets wait for the first gNB to say where it wants them, and not more.
