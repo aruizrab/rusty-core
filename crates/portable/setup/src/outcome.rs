@@ -173,6 +173,8 @@ pub struct Totals {
     /// Packets of traffic.
     sent: u64,
     received: u64,
+    /// Packets that came once more.
+    repeated: u64,
     /// Packets for phones that had just left for another gNB.
     lost: u64,
     bursts_not_sent: u64,
@@ -182,6 +184,7 @@ impl Totals {
     const fn add_traffic(&mut self, traffic: &TrafficCounts) {
         self.sent = self.sent.saturating_add(traffic.sent.packets);
         self.received = self.received.saturating_add(traffic.received.packets);
+        self.repeated = self.repeated.saturating_add(traffic.repeated.packets);
         self.bursts_not_sent = self.bursts_not_sent.saturating_add(traffic.bursts_not_sent);
     }
 }
@@ -197,6 +200,7 @@ impl fmt::Display for Totals {
             answers,
             sent,
             received,
+            repeated,
             lost,
             bursts_not_sent,
         } = self;
@@ -215,6 +219,9 @@ impl fmt::Display for Totals {
                 f,
                 ", {sent} packets of traffic sent and {received} received"
             )?;
+        }
+        if *repeated > 0 {
+            write!(f, ", {repeated} packets received again")?;
         }
         if *lost > 0 {
             write!(f, ", {lost} packets lost in handovers")?;

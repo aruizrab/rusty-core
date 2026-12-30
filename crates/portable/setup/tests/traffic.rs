@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use rusty_core_codec::traffic::Amount;
+use rusty_core_gnb::Downlink;
 use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, Timer};
@@ -10,9 +11,14 @@ use rusty_core_sim::Sim;
 use rusty_core_ue::{self as ue, TrafficCounts};
 
 const EXAMPLE: &str = include_str!("../../../../scenarios/traffic.yaml");
+const APPS: &str = include_str!("../../../../scenarios/apps.yaml");
 
 fn edited(changes: &[(&str, &str)]) -> String {
-    let mut yaml = EXAMPLE.to_owned();
+    changed(EXAMPLE, changes)
+}
+
+fn changed(example: &str, changes: &[(&str, &str)]) -> String {
+    let mut yaml = example.to_owned();
     for (from, to) in changes {
         assert!(yaml.contains(from), "the example does not contain {from:?}");
         yaml = yaml.replace(from, to);
@@ -25,6 +31,8 @@ fn edited(changes: &[(&str, &str)]) -> String {
 struct Log {
     phones: BTreeMap<String, Vec<(u64, ue::Event)>>,
     on_n3: usize,
+    /// How often the core called a phone that slept.
+    calls: usize,
 }
 
 struct Watch<'a>(&'a Simulation, Log);
@@ -35,6 +43,8 @@ impl Observer<AnyNode> for Watch<'_> {
             EventKind::Reported(Event::Phone(report)) => report,
             EventKind::Sent { message, .. } => {
                 self.1.on_n3 += usize::from(matches!(message.with_keys(), Message::N3(_)));
+                let call = matches!(message.with_keys(), Message::Downlink(Downlink::Page(_)));
+                self.1.calls += usize::from(call);
                 return;
             }
             _ => return,
@@ -61,6 +71,8 @@ struct Run {
     phones: BTreeMap<String, TrafficCounts>,
     /// The phones whose traffic may get lost.
     uncounted: Vec<String>,
+    /// What the last line of the run says.
+    totals: String,
     /// Uplink, downlink and what was dropped, for all sessions in the UPF.
     upf: [Amount; 3],
 }
@@ -68,7 +80,7 @@ struct Run {
 impl Run {
     fn new(yaml: &str) -> Self {
         let scenario = Scenario::parse(yaml).expect("a valid scenario");
-        let simulation = Simulation::new(&scenario).expect("a scenario that can run");
+        let mut simulation = Simulation::new(&scenario).expect("a scenario that can run");
         let mut sim = simulation.sim.clone();
         let mut watch = Watch(&simulation, Log::default());
         sim.run_until(Time::ZERO.after(scenario.stop.at), &mut watch);
@@ -78,6 +90,7 @@ impl Run {
             log: watch.1,
             phones: BTreeMap::new(),
             uncounted: uncounted.collect(),
+            totals: String::new(),
             upf: [Amount::default(); 3],
         };
         for (id, node) in sim.nodes() {
@@ -98,6 +111,8 @@ impl Run {
                 _ => {}
             }
         }
+        simulation.sim = sim;
+        run.totals = simulation.outcome().0.to_string();
         run
     }
 
@@ -182,18 +197,20 @@ fn a_phone_that_the_core_refuses_sends_nothing() {
 
 #[test]
 fn a_saved_run_goes_on_with_its_traffic() {
-    let scenario = Scenario::parse(EXAMPLE).unwrap();
-    let mut sim = Simulation::new(&scenario).unwrap().sim;
-    sim.run_until(Time::from_nanos(7_000_000_000), &mut ());
-    let text = serde_json::to_string(&sim).unwrap();
-    let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&text).unwrap();
-    let end = Time::from_nanos(15_000_000_000);
-    sim.run_until(end, &mut ());
-    restored.run_until(end, &mut ());
-    assert_eq!(
-        serde_json::to_string(&restored).unwrap(),
-        serde_json::to_string(&sim).unwrap()
-    );
+    for (yaml, saved, end) in [(EXAMPLE, 7, 15), (APPS, 50, 70)] {
+        let scenario = Scenario::parse(yaml).unwrap();
+        let mut sim = Simulation::new(&scenario).unwrap().sim;
+        sim.run_until(Time::from_nanos(saved * 1_000_000_000), &mut ());
+        let text = serde_json::to_string(&sim).unwrap();
+        let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&text).unwrap();
+        let end = Time::from_nanos(end * 1_000_000_000);
+        sim.run_until(end, &mut ());
+        restored.run_until(end, &mut ());
+        assert_eq!(
+            serde_json::to_string(&restored).unwrap(),
+            serde_json::to_string(&sim).unwrap()
+        );
+    }
 }
 
 /// It opens its data session again each time, and its traffic goes on with it.
@@ -242,4 +259,149 @@ fn traffic_of_phones_that_misbehave_is_not_checked() {
 ";
     let run = Run::new(&edited(&[("timeline:\n", steps)]));
     assert_eq!(run.uncounted, ["cameras-1", "cameras-2"]);
+}
+
+/// How many bursts of a stream a group sent, and how many octets they had.
+fn of_stream(run: &Run, group: &str, wanted: &str) -> (u64, u64) {
+    let mut found = (0, 0);
+    for (_, events, _) in run.group(group) {
+        for (_, event) in events {
+            if let ue::Event::BurstSent { stream, amount, .. } = event
+                && **stream == *wanted
+            {
+                found = (found.0 + 1, found.1 + amount.octets);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn phones_have_several_streams_and_hosts_wake_them_up() {
+    let run = Run::new(APPS);
+    assert_eq!(run.uncounted, [""; 0]);
+    for (phone, counts) in &run.phones {
+        assert_eq!(counts.received, counts.wanted, "{phone}");
+        assert_eq!(counts.repeated, Amount::default(), "{phone}");
+        assert_eq!(counts.bursts_not_sent, 0, "{phone}");
+    }
+    assert!(of_stream(&run, "people", "video").0 > 20 * 50);
+    assert!(of_stream(&run, "people", "photos").0 > 10);
+    for (phone, events, counts) in run.group("pagers") {
+        let [(_, ue::Event::TrafficOrdered { stream, amount, .. })] = &events[..] else {
+            panic!("{phone}: {events:?}");
+        };
+        assert_eq!((&**stream, *amount), ("messages", counts.wanted));
+        assert_eq!(counts.sent.packets, 1, "{phone}");
+    }
+    assert!(run.log.calls > 20, "{}", run.log.calls);
+}
+
+/// What a scenario says is what a long run has on average.
+#[test]
+fn a_long_run_has_the_averages_of_its_scenario() {
+    let yaml = changed(
+        APPS,
+        &[
+            ("    inactivity_timer: 10s\n", ""),
+            (
+                "count: 20\n    first_supi: imsi-999700000000001",
+                "count: 100\n    first_supi: imsi-999700000000001",
+            ),
+            ("at: 2min", "at: 20min"),
+        ],
+    );
+    let run = Run::new(&yaml);
+    let near = |found: u64, expected: u64, percent: u64, what: &str| {
+        let allowed = expected * percent / 100;
+        assert!(
+            found.abs_diff(expected) < allowed,
+            "{what}: {found}, not {expected}"
+        );
+    };
+    let (videos, octets) = of_stream(&run, "people", "video");
+    near(videos, 100 * 600, 1, "videos");
+    assert_eq!(octets, videos * 1000);
+    let (photos, octets) = of_stream(&run, "people", "photos");
+    near(photos, 100 * 20, 10, "photos");
+    // `at_most` takes a part of the average away.
+    let average = octets / photos;
+    assert!((600_000..800_000).contains(&average), "{average}");
+    // 70% at 1 Mbit/s and 30% at 4 Mbit/s.
+    let people = run.group("people");
+    let received = people.iter().map(|(.., counts)| counts.received.octets);
+    near(
+        received.sum(),
+        100 * 1200 * 1_900_000 / 8,
+        15,
+        "octets of videos",
+    );
+}
+
+#[test]
+fn streams_can_use_different_sessions() {
+    let run = Run::new(&edited(&[
+        (
+            "        uplink: {packets: 2, octets: 200}\n",
+            "        uplink: {packets: 2, octets: 200}\n      news:\n        every: 1s\n        session: 2\n        downlink: {packets: 1, octets: 100}\n",
+        ),
+        (
+            "timeline:\n",
+            "timeline:\n  second: {at: 15s, who: meters, do: open_session, session: 2}\n  end: {at: 20s, who: meters-1, do: close_session, session: 2}\n",
+        ),
+    ]));
+    assert_eq!(run.uncounted, ["meters-1"]);
+    for (phone, events, counts) in run.group("meters") {
+        if phone != "meters-1" {
+            assert_eq!(counts.received, counts.wanted, "{phone}");
+            // The first one a second after the order, the last one before 29 s.
+            assert_eq!(counts.received.packets, 13, "{phone}");
+        }
+        for (_, event) in events {
+            let (ue::Event::BurstSent {
+                session, stream, ..
+            }
+            | ue::Event::TrafficOrdered {
+                session, stream, ..
+            }) = event
+            else {
+                panic!("{phone}: {event:?}");
+            };
+            assert_eq!(session.get(), if **stream == *"news" { 2 } else { 1 });
+        }
+    }
+}
+
+/// Neither the copies of an order nor those of its packets count twice.
+#[test]
+fn copies_are_told_apart() {
+    let faults = "timeline:\n  copies: {at: 0s, who: {interface: n3}, do: duplicate}\n";
+    let without = Run::new(APPS);
+    let run = Run::new(&changed(APPS, &[("timeline:\n", faults)]));
+    let mut repeated = 0;
+    for (phone, counts) in &run.phones {
+        assert_eq!(counts.wanted, without.phones[phone].wanted, "{phone}");
+        assert_eq!(counts.received, counts.wanted, "{phone}");
+        repeated += counts.repeated.packets;
+    }
+    assert!(repeated > 1000, "{repeated}");
+    let told = format!(", {repeated} packets received again");
+    assert!(run.totals.contains(&told), "{}", run.totals);
+}
+
+/// The UPF keeps only so many packets for a phone that sleeps.
+#[test]
+fn large_bursts_for_phones_that_sleep_are_not_checked() {
+    let large = |octets: &str| {
+        let burst = format!("downlink: {{packets: {octets}, octets: 100}}");
+        let old =
+            "downlink: {packets: {each_time: {from: 1, to: 5}}, octets: {from: 100, to: 1358}}";
+        Run::new(&changed(APPS, &[(old, &burst)]))
+    };
+    assert_eq!(large("33").uncounted.len(), 20);
+    let small = large("32");
+    assert_eq!(small.uncounted, [""; 0]);
+    for (phone, _, counts) in small.group("pagers") {
+        assert_eq!(counts.received, counts.wanted, "{phone}");
+    }
 }

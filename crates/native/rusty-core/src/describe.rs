@@ -1604,7 +1604,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             amount,
         } => {
             let size = size(*amount);
-            format!("got again {size} of {stream} in data session {session}")
+            format!("got {size} of {stream} again in data session {session}")
         }
         ue::Event::BurstNotSent {
             session,
@@ -1761,6 +1761,52 @@ timeline:
     }
 
     /// No scenario leads to some of these.
+    #[test]
+    fn tells_which_stream_traffic_belongs_to() {
+        let session = PduSessionId::new(2).unwrap();
+        let stream: std::sync::Arc<str> = "video".into();
+        let amount = Amount {
+            packets: 3,
+            octets: 4000,
+        };
+        for (event, text) in [
+            (
+                Event::BurstSent {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "sent 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficOrdered {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "asked for 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficReceived {
+                    session,
+                    stream: stream.clone(),
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video in data session 2",
+            ),
+            (
+                Event::TrafficRepeated {
+                    session,
+                    stream,
+                    amount,
+                },
+                "got 3 packets (4000 octets) of video again in data session 2",
+            ),
+        ] {
+            assert_eq!(phone_event(&event, &BTreeMap::new()).as_deref(), Some(text));
+        }
+    }
+
     #[test]
     fn tells_what_happens_to_data_sessions() {
         let session = PduSessionId::new(1).unwrap();

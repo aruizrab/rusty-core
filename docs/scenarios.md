@@ -741,9 +741,8 @@ gnbs:
 ```
 
 It connects again when it has something to send. If a packet for it arrives, the core calls it through the gNBs of its
-tracking area, and the UPF keeps the packet meanwhile. The hosts in the data network only answer, so with
-a scenario alone this is rare ([#416](https://github.com/aruizrab/rusty-core/issues/416)). Without an
-`inactivity_timer`, a phone stays connected until it leaves.
+tracking area, and the UPF keeps the packet meanwhile. That happens with [traffic](#traffic) that the host begins,
+as in [`apps.yaml`](../scenarios/apps.yaml). Without an `inactivity_timer`, a phone stays connected until it leaves.
 
 A phone that moves tells the core when it comes to a gNB in another tracking area, asleep or not. It connects for that
 and updates its registration, so that the core knows where to call it. Until the core has accepted that, a
@@ -809,7 +808,7 @@ timeline:
 | `requested_slices` | The slices that each phone asks for, up to 8. They need not be in the subscription or the network | The core chooses |
 | `open_session_after` | Time from when a phone starts to register until it opens data session 1, with IPv4, each time that the timeline makes it register. More than zero. If it is not registered by then, it opens the session as soon as it is. If the timeline makes it register again or leave before, it does not | No data session by itself |
 | `device` | Kind of [device](#traffic), which decides what the phones send | No kind |
-| `traffic` | What the phones send, instead of what the `device` does | That of the `device`, or none |
+| `traffic` | What the phones send and get, instead of what the `device` does | That of the `device`, or none |
 | `server` | The [server](#upfs-and-servers) that the phones exchange this traffic with | `internet` |
 | `mobility` | How the phones [move](#movement) | They always hear their gNB |
 | `real_packets` | Which share of the phones sends every packet, such as `"10%"` | `"100%"` |
@@ -936,37 +935,68 @@ for each phone and measurement, so choose a longer `measure_every` for many phon
 
 ### Traffic
 
-A phone with `traffic` sends bursts of UDP packets to a host in the data network, through the
-gNB and its UPF. The key `server` of the group says to [which one](#upfs-and-servers). For each burst, the host can send one back. Try
-[`traffic.yaml`](../scenarios/traffic.yaml).
+A phone with `traffic` exchanges bursts of UDP packets with a host in the data network, through the
+gNB and its UPF. The key `server` of the group says with [which one](#upfs-and-servers). There can be up to 32
+streams at the same time, each with a name of your choice, such as one for each app. Try
+[`traffic.yaml`](../scenarios/traffic.yaml) and [`apps.yaml`](../scenarios/apps.yaml).
 
 ```yaml
 groups:
-  meters:
+  people:
     # and everything else that a group needs
     open_session_after: 1s
     traffic:
-      every: 5s
-      timing: steady
-      uplink: {packets: 2, octets: 200}
-      downlink: {packets: 1, octets: 60}
+      video:
+        every: 2s
+        uplink: {size: 1kB}
+        downlink: {rate: 4Mbps}
+      messages: # Without `uplink`, the host begins.
+        every: {each_time: {average: 40s}}
+        downlink: {packets: 1, octets: 400}
     real_packets: "10%"
 ```
 
-| Key | Says | If absent |
+| Key of a stream | Says | If absent |
 |---|---|---|
-| `every` | Time from one burst to the next, and before the first | Required |
-| `timing` | `steady`: always this time. `random`: a random time from zero up to twice as long | `random` |
-| `uplink` | What the phone sends: 1 to 10,000 `packets` of 32 to 1358 `octets` each, with the IP header | Required |
-| `downlink` | What the host sends back, in the same form | Nothing |
+| `every` | Time from one burst to the next | Required |
+| `first` | Time from the start of the stream to its first burst. `random` is a time within one `every`, which each phone draws once | One `every` |
+| `uplink` | What the phone sends in a burst | The host begins by itself |
+| `downlink` | What the host sends: an answer to `uplink`, or by itself without it | Nothing. One of the two is required |
+| `session` | Number of the data session that it uses. It has to be one with IPv4 | 1 |
 
-Instead, a group can say what `device` its phones are:
+There are three ways to say how large a burst is. All count IP packets with their headers, and all packets of a
+burst are sent at once:
 
-| `device` | Every | `timing` | `uplink` | `downlink` |
+| Written | Means |
+|---|---|
+| `{packets: 2, octets: 200}` | 1 to 10,000 packets of 40 to 1358 octets each |
+| `{size: 500kB}` | So much in all, from 40 B to 13,580,000 B, in packets that are as long as possible. Units are `B`, `kB`, `MB` and `GB`, in steps of 1000 |
+| `{rate: 4Mbps}` | What this rate gives until the next burst, within the same limits |
+
+Each of these times, sizes, rates and numbers can also be random:
+
+| Written | Each phone draws |
+|---|---|
+| `{from: 1Mbps, to: 4Mbps}` | once, a value in this range, which it keeps |
+| `{one_of: {1Mbps: "70%", 4Mbps: "30%"}}` | once, one of these, which it keeps. The chances add up to 100% |
+| `{each_time: {from: 1, to: 5}}` | for each burst, a value in this range |
+| `{each_time: {average: 40s}}` | for each burst, from an exponential distribution, as when things happen independently of each other |
+| `{each_time: {median: 200kB, average: 800kB}}` | for each burst, from a log-normal distribution: mostly small, with a few very large ones |
+
+The last two can have `at_most`, and what is more than that becomes that, which lowers the average a little. A burst that
+they would make larger or smaller than possible gets the nearest size that is. So with `rate`, keep the average
+burst well below the limit, or the phone gets less than the rate. `first` cannot have `each_time`.
+
+What a phone draws depends on the seed, its identity, and the names of the stream and the key. So nothing else in the file
+changes it.
+
+Instead, a group can say what `device` its phones are. Each kind has one stream:
+
+| `device` | Name | `every` | `uplink` | `downlink` |
 |---|---|---|---|---|
-| `smartphone` | 20 s | `random` | 20 packets of 100 octets | 100 packets of 1358 octets |
-| `sensor` | 60 s | `random` | 1 packet of 100 octets | 1 packet of 60 octets |
-| `camera` | 1 s | `steady` | 100 packets of 1358 octets | 5 packets of 60 octets |
+| `smartphone` | `app` | `{each_time: {from: 0s, to: 40s}}` | 20 packets of 100 octets | 100 packets of 1358 octets |
+| `sensor` | `readings` | `{each_time: {from: 0s, to: 2min}}` | 1 packet of 100 octets | 1 packet of 60 octets |
+| `camera` | `video` | `1s` | 100 packets of 1358 octets | 5 packets of 60 octets |
 
 These are simple examples that we chose, not measurements of real devices. For a study of
 real traffic, write your own numbers in `traffic`.
@@ -978,10 +1008,25 @@ has [fewer packets](datasets.md#capture). The seed decides which phones send eve
 with a larger share, those phones still do. The share is the chance of each phone, so a small
 group can differ from it: with 20 phones and `"10%"`, about one seed in eight picks none.
 
-The traffic starts when the phone opens the data session, and ends one second before the run,
-so that everything arrives. A phone that cannot send a burst, for example because its
-session is not open yet, reports that and drops it. That is not a failure of the run, but
-its last line says how many there were.
+A stream starts when the phone opens its data session, stops when the phone loses that, and starts over with the next
+one, with other random numbers. All end one second before the run, so that everything arrives. A phone that cannot send a
+burst, for example because the core does not answer, reports that and drops it. That is not a failure of the run, but its
+last line says how many there were.
+
+For a stream that the host begins, the phone sends one packet when the stream starts, which tells the host what to
+send and when. That stands for signing in to a server that sends messages. The host goes on if the phone leaves without
+a word, as a real one would, and the UPF drops these packets. If the phone [sleeps](#quiet-phones), they
+wake it up. The UPF keeps only 32 messages for a phone that sleeps and drops the others. So if more than 32 packets can come at once,
+the run does not check whether the phone gets all.
+
+Each packet has a number, with which phones notice the ones that come twice, for example because of a
+[fault](#faults). These do not count as received, and the last line says how many there were, for example
+`, 53 packets received again`. A phone keeps track of at most 31 gaps where packets are missing. With more, a late packet
+can count as repeated.
+
+In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
+second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
+of the phones have the name of the stream.
 
 ## Faults
 
@@ -1087,6 +1132,7 @@ short:
 | `arrival: {start: 1s, pattern: random, within: 9s}` | `{at: 1s, who: sensors, do: register, over: 9s}` |
 | `outages` of `nssf`, `changes` of `pcf` | `nssf: {}` or `pcf: {}`, and steps with `withdraw_slice` or `change_policy` |
 | `from` and `until` | `at` and `for`, which is the time in between |
+| `traffic: {every: 5s, uplink: ...}` | A name for each stream, and `every` says what is random: `traffic: {app: {every: {each_time: {from: 0s, to: 10s}}, uplink: ...}}`. With `timing: steady`, just `every: 5s` |
 | `count` of a phone that misbehaves, which was 1 if absent, and `every`, which was `100ms` | `times` and `every`. Without both, it sends one message |
 
 Steps at the same moment were in the order of the list and are now in that of their names. A recorded run has other

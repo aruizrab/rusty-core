@@ -137,7 +137,7 @@ What the report does not say:
 - **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
   `network_close_session` of a session that does not exist.
 - **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
-  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+  such as a `flood` that has many messages left.
 - **That a recording of `run` reached the end of the run.** One that ended at its
   [size limit](run.md) passes, because what it has is complete. Only `run` says that it ended there.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
