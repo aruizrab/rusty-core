@@ -12,7 +12,7 @@
 //! Once registered, it [opens](Command::OpenSession) and
 //! [closes](Command::CloseSession) data sessions, and keeps what the network gives it for
 //! each ([`DataSession`]). In an open IPv4 session it can [ping](Command::Ping) a host, and
-//! exchange [test traffic](Command::StartTraffic) with it.
+//! exchange [test traffic](Traffic) with it, also such that the host begins.
 //!
 //! It leaves the network when it is told to [deregister](Command::Deregister) or is
 //! [switched off](Command::SwitchOff), or when the network says so. A phone without a
@@ -115,6 +115,7 @@
 
 extern crate alloc;
 
+mod arrivals;
 mod authentication;
 mod barring;
 mod data_session;
@@ -142,8 +143,8 @@ mod waits;
 pub use data_session::DataSession;
 pub use identity::{ConcealmentKey, ReservedKeyId};
 pub use interface::{
-    Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior, SendFailure,
-    SessionEnd, SessionFailure, Timer, Timing, Traffic, Uplink,
+    App, Command, Departure, Downlink, EapRefusal, Event, Failure, Message, Misbehavior,
+    SendFailure, SessionEnd, SessionFailure, Timer, Traffic, Uplink,
 };
 pub use movement::{Cells, Movement};
 pub use traffic::TrafficCounts;
@@ -206,6 +207,8 @@ pub struct Config {
     pub slices: Vec<Snssai>,
     /// How it moves. Without this, it is nowhere, and always hears its gNB.
     pub movement: Option<Movement>,
+    /// What it sends and receives whenever it has a data session, if anything.
+    pub traffic: Option<Traffic>,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -243,7 +246,8 @@ pub struct Phone {
     /// The data sessions that it asks for once it is registered.
     wanted: Vec<Wanted>,
     pings: Pings,
-    traffic: OwnTraffic,
+    /// Only for a phone that has some.
+    traffic: Option<Box<OwnTraffic>>,
     /// What waits for a user plane, in the order in which it came.
     unsent: Vec<Unsent>,
     /// Only for a phone that misbehaves, because an honest one needs nothing of it.
@@ -363,6 +367,7 @@ impl Phone {
             concealment_key,
             slices,
             movement,
+            traffic,
         } = config;
         Ok(Self {
             gnb,
@@ -379,7 +384,7 @@ impl Phone {
             waits: Waits::default(),
             wanted: Vec::new(),
             pings: Pings::default(),
-            traffic: OwnTraffic::default(),
+            traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic))),
             unsent: Vec::new(),
             misbehaving: None,
             moving: movement.map(|movement| Box::new(Moving::new(movement))),
@@ -423,10 +428,20 @@ impl Phone {
         self.pings.answered()
     }
 
+    /// How many streams of traffic it has, and how many gaps it remembers in what arrived. They take
+    /// memory.
+    #[must_use]
+    pub fn size_of_traffic(&self) -> [usize; 2] {
+        self.traffic
+            .as_ref()
+            .map_or_default(|traffic| traffic.size())
+    }
+
     /// What it did with its traffic so far.
     #[must_use]
-    pub const fn traffic(&self) -> TrafficCounts {
-        self.traffic.counts()
+    pub fn traffic(&self) -> TrafficCounts {
+        let traffic = self.traffic.as_ref();
+        traffic.map_or_else(TrafficCounts::default, |traffic| traffic.counts())
     }
 
     /// Whether the phone, in this state, is registering or does so later by itself.
@@ -469,14 +484,12 @@ impl Phone {
             }
             Command::Deregister => {
                 self.behave(ctx);
-                self.traffic.stop(ctx);
                 self.advance(ctx, |phone, state, ctx| {
                     phone.leave_network(state, false, ctx)
                 });
             }
             Command::SwitchOff => {
                 self.behave(ctx);
-                self.traffic.stop(ctx);
                 self.stop_measuring(ctx);
                 self.advance(ctx, |phone, state, ctx| {
                     phone.leave_network(state, true, ctx)
@@ -514,15 +527,6 @@ impl Phone {
                 phone.stay(registered, ctx)
             }),
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
-            Command::StartTraffic {
-                session,
-                to,
-                traffic,
-                until,
-            } => {
-                self.give_up_bursts(ctx);
-                self.traffic.start(session, to, (traffic, until), ctx);
-            }
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
                 self.start_misbehaving(how, count, every, ctx);
@@ -708,14 +712,10 @@ impl Phone {
             Timer::SecondArrival => return self.lose_second(ctx),
             Timer::Misbehave => return self.misbehave(ctx),
             Timer::NoRoom => return self.try_again_for_room(ctx),
+            Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
+            Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             _ => {}
-        }
-        if timer == Timer::Burst {
-            if let Some(session) = self.burst_is_due(ctx) {
-                self.send_in(session, What::Burst, ctx);
-            }
-            return;
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
             (State::Deregistered(deregistered), Timer::ShortPause | Timer::LongPause) => {
@@ -1034,6 +1034,7 @@ impl Node for Phone {
         self.forget_second_if_idle(ctx);
         self.open_wanted(ctx);
         self.send_waiting(ctx);
+        self.follow_sessions(ctx);
         self.listen_if_idle(ctx);
     }
 }

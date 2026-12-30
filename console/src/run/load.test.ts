@@ -124,7 +124,7 @@ describe("a part of a run", () => {
 
   test("has phones that sent nothing in it", async () => {
     for (const table of [{ parquet }, { jsonl }]) {
-      const { run } = await read(table, { span: { from: 30.6e9, to: 31.9e9 } });
+      const { run } = await read(table, { span: { from: 34.1e9, to: 38.9e9 } });
       const used = new Set(run.interface);
       assert.ok(!used.has(run.interfaces.indexOf("n1")) && !used.has(run.interfaces.indexOf("radio")));
       assert.deepEqual(

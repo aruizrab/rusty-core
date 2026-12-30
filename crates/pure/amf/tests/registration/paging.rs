@@ -17,7 +17,7 @@ use rusty_core_types::STmsi;
 use crate::{
     data_sessions::{
         FIRST, SECOND, activated, activations, answer_update, assert_set_up_again, session,
-        transferred, with_sessions,
+        transferred, wants_to_send, with_sessions,
     },
     network::*,
     recovery::protected,
@@ -99,6 +99,34 @@ fn a_phone_answers_and_gets_its_user_plane() {
     let log = packets_wait(&mut network, 6);
     assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
     assert_set_up_again(&log.n2[0], 6);
+}
+
+/// The phone comes back by itself just when packets wait for it, so the SMF hears of both and says
+/// twice what the gNB needs. The gNB must not let go of the session in between, or it loses what the
+/// phone sends at once.
+#[test]
+fn a_user_plane_that_two_sides_want_is_set_up_once() {
+    // What the SMF says the second time, and after how many seconds.
+    for (second, after, is_same) in [(5, 0, true), (7, 0, false), (5, 5, false)] {
+        let (mut network, mut phone) = with_sessions();
+        let request = wants_to_send(&network);
+        network.disconnect();
+        let log = network.connect_in(1, phone.protect_initial(request).unwrap());
+        let asked = activations(&log.smf);
+        let log = packets_wait(&mut network, 5);
+        assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+        assert_set_up_again(&log.n2[0], 5);
+        network.wait(Duration::from_secs(after));
+        let log = answer_update(&mut network, &asked[0], Ok(activated(second)));
+        assert_eq!(log.n2.is_empty(), is_same, "{:?}", log.n2);
+        // The other way round.
+        if is_same {
+            answer_update(&mut network, &asked[1], Ok(activated(6)));
+            let log = packets_wait(&mut network, 6);
+            assert_eq!(log.smf, transferred(Ok(Transferred::Initiated)));
+            assert_eq!(log.n2, []);
+        }
+    }
 }
 
 #[test]

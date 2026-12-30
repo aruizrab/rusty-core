@@ -9,6 +9,10 @@ use crate::{AnyNode, Message, Network, Timer};
 
 /// What a phone needs with everything that the core and its gNB remember of it.
 const PHONE: usize = 11 << 10;
+/// What each stream of its traffic needs, in the phone, in the scenario and in the host.
+const STREAM: usize = 1200;
+/// What a phone needs for each gap in a stream.
+const GAP: usize = 32;
 /// What a gNB needs for another one that it knows.
 const NEIGHBOR: u64 = 80;
 /// What each octet of a scenario needs once it is read. It is most for many short steps.
@@ -31,10 +35,14 @@ const ENTRY: usize =
 pub fn memory(run: &Network) -> u64 {
     let on_their_way: usize = run.inputs().map(size).sum();
     let at_limits = run.hook().keeps().saturating_mul(AT_A_LIMIT);
-    let phones = run
-        .nodes()
-        .filter(|(_, node)| matches!(node, AnyNode::Phone(_)));
-    let phones = phones.count().saturating_mul(PHONE);
+    let phones = run.nodes().filter_map(|(_, node)| match node {
+        AnyNode::Phone(phone) => {
+            let [streams, gaps] = phone.size_of_traffic();
+            Some(PHONE + streams * STREAM + gaps * GAP)
+        }
+        _ => None,
+    });
+    let phones: usize = phones.sum();
     let sum = on_their_way
         .saturating_add(at_limits)
         .saturating_add(phones);
@@ -46,7 +54,10 @@ pub fn memory(run: &Network) -> u64 {
 #[must_use]
 pub fn memory_of(size: &Size, text: usize) -> u64 {
     let phones = size.phones.saturating_mul(PHONE as u64);
-    phones.saturating_add(memory_besides(size, text))
+    let streams = size.streams.saturating_mul(STREAM as u64);
+    phones
+        .saturating_add(streams)
+        .saturating_add(memory_besides(size, text))
 }
 
 /// Says how large such a scenario is, for the message that it needs too much memory. Nobody has counted the phones
