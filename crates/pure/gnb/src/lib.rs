@@ -94,13 +94,14 @@ mod release;
 mod reset;
 mod second;
 mod sessions;
+mod slice_rates;
 mod user_plane;
 mod xn;
 mod xn_handover;
 
 pub use message::{
     Command, Downlink, DropReason, Event, HandoverCause, HandoverPath, Message, Rate,
-    ReleaseReason, Timer, Uplink, WhyNoHandover,
+    ReleaseReason, Room, Timer, Uplink, WhyNoHandover,
 };
 pub use sessions::DataSession;
 

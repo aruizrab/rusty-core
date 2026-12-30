@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use rusty_core_codec::session::{ArpPriority, BitRate, FiveQi, FlowRates, PriorityLevel};
-use rusty_core_types::Supi;
+use rusty_core_types::{Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{Mix, Name, ProfileName, Scenario, chance, profile::rounded};
@@ -18,6 +18,9 @@ pub struct Contract {
     /// The most of all data sessions of a phone together.
     #[serde(skip_serializing_if = "Rates::is_absent")]
     pub phone_rate: Rates,
+    /// The most of all data sessions of a phone in one slice together, with their flows with a guaranteed rate.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub slice_rate: BTreeMap<Snssai, Rates>,
     /// How the ordinary flow of each data session is treated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub five_qi: Option<FiveQi>,

@@ -9,8 +9,8 @@ use rusty_core_codec::{
     sbi::Challenge,
     session::{
         Ambr, Arp, ArpPriority, BitRate, CheckedRate, CheckedRates, FiveQi, FlowRates,
-        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SscMode,
-        TrafficProtection,
+        PriorityLevel, Protected, Protection, SecurityPolicy, SessionType, SliceRate, SliceRates,
+        SscMode, TrafficProtection,
     },
     xnap,
 };
@@ -473,6 +473,7 @@ fn handover(amf_ue_id: ngap::AmfUeNgapId, ran_ue_id: ngap::RanUeNgapId) -> Vec<n
             allowed_slices: slices(),
             container: source_container().encode().unwrap(),
             guami: "999-70-010041".parse().unwrap(),
+            slice_rates: Some(slice_rates()),
         }
         .into(),
         ngap::HandoverRequestAcknowledge {
@@ -655,6 +656,7 @@ pub(crate) fn ngap() -> Vec<ngap::Message> {
             },
             key: ngap::KGnb::from_bytes(KEY),
             nas: Some(nas.clone()),
+            slice_rates: Some(slice_rates()),
         }
         .into(),
         ngap::InitialContextSetupResponse {
@@ -1241,6 +1243,15 @@ pub(crate) fn nas() -> Vec<nas::Message> {
     ]
 }
 
+/// For both slices.
+fn slice_rates() -> SliceRates {
+    let rates = slices().into_iter().map(|slice| SliceRate {
+        slice,
+        most: ambr(),
+    });
+    SliceRates::new(rates).unwrap()
+}
+
 fn xnap_handover_request() -> xnap::HandoverRequest {
     let ngap::SourceContainer {
         rrc,
@@ -1287,6 +1298,7 @@ fn xnap_handover_request() -> xnap::HandoverRequest {
             ambr: ambr(),
             sessions: vec![first, second],
             rrc: rrc.0.into(),
+            slice_rates: Some(slice_rates()),
         },
         history: Some(xnap::History(history)),
     }

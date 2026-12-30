@@ -550,7 +550,7 @@ impl Amf {
                 };
                 match (step, response.result) {
                     (Step::AccessData { request, k_gnb }, Ok(data)) => {
-                        self.keep_subscribed_limit(id, data.ue_ambr);
+                        self.keep_subscribed_limits(id, data.ue_ambr, data.slice_rates);
                         let slices = data.slices;
                         if let Some(nssf) = self.config.nssf {
                             return self.ask_slices(nssf, id, (request, slices), k_gnb, ctx);
@@ -810,6 +810,7 @@ impl Amf {
             security_capabilities: capability.into(),
             key: ngap::KGnb::from_bytes(*k_gnb.as_bytes()),
             nas,
+            slice_rates: self.slice_rates_of(id, allowed_slices),
         };
         send_ngap(connection.gnb, &setup.into(), ctx);
         self.phones.use_key(id, k_gnb.clone());

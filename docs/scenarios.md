@@ -509,6 +509,7 @@ run](control-api.md#calls), that counts from then on.
 |---|---|
 | Of a data session | The phone for what it sends, and the UPF in both directions |
 | Of all data sessions of a phone together | The gNB in both directions |
+| Of all data sessions of a phone in one slice, if its contract has a `slice_rate` | The gNB in both directions |
 | `highest` of a [flow of its own](#flows-of-their-own) | The gNB and the UPF in both directions |
 
 - **A rate is an average over two seconds.** After a quiet time, a phone can use what two seconds allow at once.
@@ -1061,6 +1062,7 @@ timeline:
 |---|---|---|
 | `session_rate` | The most that each data session may use, as `uplink`, `downlink` or both | 50 Mbit/s up, 100 Mbit/s down |
 | `phone_rate` | The most that all data sessions of a phone may use together | 1 Gbit/s in each direction |
+| `slice_rate` | The most that all data sessions of a phone in one slice may use together, by slice, such as `{"2": {downlink: 5Mbps}}` | No such limit |
 | `five_qi` | How the traffic of its data sessions is treated, with the same numbers as in [`change_policy`](#policies-that-change) | 9, or that of the subscriber |
 | `serving_priority` | What goes first in a [full cell](#who-goes-first-in-a-full-cell), 1 to 127. Lower goes first | That of the 5QI, which is 90 for 9 |
 | `admission_priority` | Whose flows [get in first](#who-gets-in-when-a-cell-is-full) when a cell has no room for all guaranteed rates, 1 to 15. Lower gets in first | 8 |
@@ -1078,6 +1080,10 @@ timeline:
 - **A step `change_policy` wins over the contract**, for the time that it holds and only for what it says.
 - **A phone with one data session never gets more than its `session_rate`**, also if `phone_rate` is higher. `validate`
   prints a hint about that.
+- **`slice_rate` counts everything in the slice**, unlike the other two: also [flows](#flows-of-their-own) with a
+  guaranteed rate (TS 23.501 §5.15.13). Such a flow always gets what it is guaranteed, and the rest of the phone's traffic in the
+  slice then gets less. So all that a phone is guaranteed in a slice has to fit into this rate. The gNB
+  [refuses](#who-gets-in-when-a-cell-is-full) what is too much, also in an empty cell.
 
 Included data, prices and more will follow. [ADR 23](adr/0023-contracts.md) has the plan.
 
@@ -1477,6 +1483,9 @@ rescuers get the places of others.
 - **The data session goes on without the flow.** Its streams then share the ordinary flow with everything else, also
   its rate. The flow does not come back by itself when there is room again. It gets another chance when the phone goes
   to another cell or connects again, when a step changes the flows of the data session, or with a new data session.
+- **What a phone is guaranteed in a slice also needs room in its [`slice_rate`](#contracts)**, if its contract has one.
+  There, a flow can only take the place of others of the same phone in the slice. `full` in the event says where there
+  was no room: `Cell` or `SliceRate`.
 - **Everything without a guaranteed rate always gets in.** So `admission_priority` does not count for it, and not for
   the number of `phones` either, because a gNB does not know it yet when a phone connects.
 - **Flows that a phone brings from another cell** are treated as new ones. A gNB that serves a phone together with

@@ -383,6 +383,7 @@ pub(crate) fn handover_request() -> HandoverRequest {
                 forwarding: vec![Qfi::new(1).unwrap()],
             }],
             rrc: Transfer(rrc::handover_preparation(true).to_vec()),
+            slice_rates: None,
         },
         history: Some(History(vec![VisitedCell {
             cell: GlobalCell {

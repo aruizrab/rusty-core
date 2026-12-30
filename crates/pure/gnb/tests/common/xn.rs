@@ -22,7 +22,7 @@ use rusty_core_codec::{
         UserLocation,
     },
     rrc,
-    session::{Ambr, BitRate},
+    session::{Ambr, BitRate, SliceRate, SliceRates},
     traffic::{IpPacket, TunnelDatagram},
     xnap::{
         self, AdmittedSession, Algorithms, AmfRegion, Bearers, Cause, CauseRadioNetwork,
@@ -184,6 +184,18 @@ pub(crate) fn with_context(bench: Bench) -> Bench {
     with_context_at(bench, HERE)
 }
 
+/// What the phone may use in its slice.
+pub(crate) fn slice_rates() -> Option<SliceRates> {
+    let rate = |rate| BitRate::new(rate).unwrap();
+    SliceRates::new([SliceRate {
+        slice: "1".parse().unwrap(),
+        most: Ambr {
+            downlink: rate(800_000),
+            uplink: rate(400_000),
+        },
+    }])
+}
+
 fn with_context_at(mut bench: Bench, ran_ue_id: RanUeNgapId) -> Bench {
     bench.amf(downlink_nas(7, ran_ue_id.0));
     bench.amf(InitialContextSetupRequest {
@@ -194,6 +206,7 @@ fn with_context_at(mut bench: Bench, ran_ue_id: RanUeNgapId) -> Bench {
         security_capabilities: CAPABILITIES,
         key: KGnb::from_bytes(FIRST_KEY),
         nas: None,
+        slice_rates: slice_rates(),
     });
     bench
 }
@@ -524,5 +537,6 @@ pub(crate) fn request_of_amf(sessions: Vec<ngap::SessionToTakeOver>) -> ngap::Ha
         allowed_slices: config().slices,
         container: container.encode().unwrap(),
         guami: over_xn.guami,
+        slice_rates: None,
     }
 }

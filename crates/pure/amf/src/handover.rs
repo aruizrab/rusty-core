@@ -334,6 +334,7 @@ impl Amf {
         let profile = self.phones.profile(id);
         let allowed_slices = self.slices_for_next_gnb(id);
         let limit = self.limit_of(id);
+        let slice_rates = self.slice_rates_of(id, &allowed_slices);
         let (Some((security_context, has_new_key)), Some((gnb, new_id)), Some(profile)) =
             (key, target, profile)
         else {
@@ -355,6 +356,7 @@ impl Amf {
             allowed_slices,
             container,
             guami: self.config.guami,
+            slice_rates,
         };
         if let Some(handover) = self.phones.handover(id) {
             handover.limit = limit;

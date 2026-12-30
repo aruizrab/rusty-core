@@ -19,9 +19,11 @@ use rusty_core_codec::{
 use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, Snssai};
 
-use crate::{Capacity, Ctx, Event, Gnb};
+use crate::{Capacity, Ctx, Event, Gnb, Room};
 
 const NO_ROOM: Cause = Cause::RadioNetwork(CauseRadioNetwork::RadioResourcesNotAvailable);
+const NO_ROOM_IN_SLICE: Cause =
+    Cause::RadioNetwork(CauseRadioNetwork::ResourcesNotAvailableForTheSlice);
 const FOR_ANOTHER: Cause = Cause::RadioNetwork(CauseRadioNetwork::ReleaseDueToPreEmption);
 
 /// Guaranteed rates together, in bits per second.
@@ -62,8 +64,16 @@ pub(crate) type Place = (RanUeNgapId, PduSessionId, Qfi);
 struct Placed {
     phone: RanUeNgapId,
     session: PduSessionId,
+    slice: Snssai,
     flow: QosFlow,
     rates: FlowRates,
+}
+
+impl Placed {
+    fn is(&self, other: &Self) -> bool {
+        let place = |it: &Self| (it.phone, it.session, it.flow.id);
+        place(self) == place(other)
+    }
 }
 
 impl Gnb {
@@ -178,7 +188,7 @@ impl Gnb {
     }
 
     /// Leaves only those flows for a session for which there is room, or for which less important ones of others
-    /// make room now. Returns the rest. The more important ones choose first.
+    /// make room now: in the cell, and in what the phone may use in the slice. Returns the rest. The more important ones choose first.
     pub(crate) fn find_room(
         &mut self,
         (phone, session, slice): (RanUeNgapId, PduSessionId, Snssai),
@@ -186,50 +196,70 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) -> Vec<(Qfi, Cause)> {
         let capacity = self.config.capacity;
+        let of_slice = self.connections.in_slices.capacity(phone, slice);
         let has_rates = flows.iter().any(|flow| flow.rates.is_some());
-        if capacity == Capacity::default() || !has_rates {
+        let is_limited = capacity != Capacity::default() || of_slice.is_some();
+        if !(is_limited && has_rates) {
             return Vec::new();
         }
         let is_new = |id| flows.iter().any(|flow| flow.id == id);
         let mut placed: Vec<_> = self.placed().collect();
         placed.retain(|it| (it.phone, it.session) != (phone, session) || !is_new(it.flow.id));
-        let mut sum = (placed.iter()).fold(Sum::default(), |sum, it| sum.with(it.rates));
         // The least important ones first, and of those, the ones of the phones that came last.
         placed.sort_by_key(|it| Reverse((it.flow.arp.priority, it.phone, it.session, it.flow.id)));
 
-        let mut wanted: Vec<_> = flows
-            .iter()
-            .filter_map(|it| Some((*it, it.rates?)))
-            .collect();
-        wanted.sort_by_key(|(flow, _)| flow.arp.priority);
+        let new = flows.iter().filter_map(|it| {
+            Some(Placed {
+                phone,
+                session,
+                slice,
+                flow: *it,
+                rates: it.rates?,
+            })
+        });
+        let mut wanted: Vec<_> = new.collect();
+        wanted.sort_by_key(|it| it.flow.arp.priority);
         let mut refused = Vec::new();
-        for (flow, rates) in wanted {
-            let ended = self.places_for(
-                &flow,
-                &placed,
-                (sum.with(rates), capacity),
-                (phone, session),
-            );
-            let Some(ended) = ended else {
-                refused.push((flow.id, NO_ROOM));
+        for new in wanted {
+            let importance = new.flow.arp.priority;
+            let in_slice = |it: &&Placed| (it.phone, it.slice) == (phone, slice);
+            let of_phone: Vec<_> = placed.iter().filter(in_slice).copied().collect();
+            let rooms = [
+                (Room::SliceRate, of_slice.unwrap_or_default(), of_phone),
+                (Room::Cell, capacity, placed.clone()),
+            ];
+            let mut ended: Vec<(Placed, Room)> = Vec::new();
+            let full = rooms.into_iter().find_map(|(room, capacity, mut others)| {
+                others.retain(|it| !ended.iter().any(|(gone, _)| gone.is(it)));
+                match self.places_for(&new, &others, capacity) {
+                    Some(more) => {
+                        ended.extend(more.into_iter().map(|it| (it, room)));
+                        None
+                    }
+                    None => Some(room),
+                }
+            });
+            if let Some(full) = full {
+                let why = match full {
+                    Room::Cell => NO_ROOM,
+                    Room::SliceRate => NO_ROOM_IN_SLICE,
+                };
+                refused.push((new.flow.id, why));
                 let phone = self.connections.of_ran_id(phone).and_then(|it| it.phone);
                 ctx.emit(|| Event::FlowRefused {
+                    full,
                     phone,
                     session,
                     slice,
-                    flow: flow.id,
-                    importance: flow.arp.priority,
+                    flow: new.flow.id,
+                    importance,
                 });
                 continue;
-            };
-            sum = sum.with(rates);
-            for it in ended {
-                sum = sum.without(it.rates);
-                placed.retain(|other| {
-                    (other.phone, other.session, other.flow.id)
-                        != (it.phone, it.session, it.flow.id)
-                });
-                self.end_flow(it, flow.arp.priority, ctx);
+            }
+            placed.retain(|it| !ended.iter().any(|(gone, _)| gone.is(it)));
+            placed.push(new);
+            for (it, full) in ended {
+                self.end_flow(it, importance, full, ctx);
             }
         }
         flows.retain(|flow| !refused.iter().any(|(id, _)| *id == flow.id));
@@ -243,6 +273,7 @@ impl Gnb {
                 Some(Placed {
                     phone,
                     session,
+                    slice: data.slice,
                     flow: *flow,
                     rates: flow.rates?,
                 })
@@ -250,24 +281,26 @@ impl Gnb {
         })
     }
 
-    /// Which flows have to end for a new one, so that the sum with it fits. `None` if that is not enough.
+    /// Which of the others have to end for a new flow, so that all fit. `None` if that is not enough.
     fn places_for(
         &self,
-        new: &QosFlow,
-        placed: &[Placed],
-        (mut sum, capacity): (Sum, Capacity),
-        place: (RanUeNgapId, PduSessionId),
+        new: &Placed,
+        others: &[Placed],
+        capacity: Capacity,
     ) -> Option<Vec<Placed>> {
         let mut ended = Vec::new();
+        let sum = (others.iter()).fold(Sum::default(), |sum, it| sum.with(it.rates));
+        let mut sum = sum.with(new.rates);
         if sum.fits(capacity) {
             return Some(ended);
         }
-        if !new.arp.may_preempt {
+        if !new.flow.arp.may_preempt {
             return None;
         }
-        for it in placed {
-            let is_less = it.flow.arp.priority > new.arp.priority && it.flow.arp.preemptable;
-            if is_less && (it.phone, it.session) != place && self.can_end(it) {
+        for it in others {
+            let is_less = it.flow.arp.priority > new.flow.arp.priority && it.flow.arp.preemptable;
+            let is_same_session = (it.phone, it.session) == (new.phone, new.session);
+            if is_less && !is_same_session && self.can_end(it) {
                 sum = sum.without(it.rates);
                 ended.push(*it);
                 if sum.fits(capacity) {
@@ -301,7 +334,7 @@ impl Gnb {
     }
 
     /// Ends a flow and tells the SMF (TS 38.413 §8.2.4.2). The SMF tells the phone.
-    fn end_flow(&mut self, it: Placed, other: ArpPriority, ctx: &mut Ctx<'_>) {
+    fn end_flow(&mut self, it: Placed, other: ArpPriority, full: Room, ctx: &mut Ctx<'_>) {
         let Placed {
             phone: id,
             session,
@@ -319,6 +352,7 @@ impl Gnb {
         let slice = data.slice;
         self.seconds.note_change(id, session);
         ctx.emit(|| Event::FlowEnded {
+            full,
             phone,
             session,
             slice,

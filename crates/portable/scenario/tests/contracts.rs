@@ -356,6 +356,70 @@ fn what_is_added_has_its_own_mix() {
     );
 }
 
+/// The scenario of [`with`] whose contract `basic` has this `slice_rate`.
+fn with_slice_rate(rates: &str) -> String {
+    with("", "").replace("  basic: {", &format!("  basic: {{slice_rate: {rates}, "))
+}
+
+#[test]
+fn a_contract_says_rates_of_slices() {
+    let scenario = parse(&with_slice_rate(
+        "{\"2\": {downlink: 5Mbps}, \"1\": {downlink: 7Mbps, uplink: 1Mbps}}",
+    ));
+    let rates = scenario.contracts["basic"].slice_rate.iter();
+    let rates: Vec<_> = rates
+        .map(|(slice, rates)| {
+            let rates = [rates.uplink, rates.downlink];
+            (
+                slice.sst(),
+                rates.map(|rate| rate.map(|rate| rate.get() / 1_000_000)),
+            )
+        })
+        .collect();
+    assert_eq!(rates, [(1, [Some(1), Some(7)]), (2, [None, Some(5)])]);
+    assert!(scenario.contracts["fast"].slice_rate.is_empty());
+}
+
+#[test]
+fn rejects_rates_of_slices_that_cannot_be() {
+    for (rates, expected) in [
+        ("{}", &[("{}", "`slice_rate` needs at least one slice")][..]),
+        (
+            "{\"1\": {uplink: 1Mbps}, \"3\": {uplink: 1Mbps}}",
+            &[("\"3\"", "the network has no slice 3")],
+        ),
+        (
+            "{\"1\": {}}",
+            &[(
+                "{}",
+                "the rate of slice 1 needs `uplink`, `downlink` or both",
+            )],
+        ),
+        (
+            "{\"1\": {uplink: 1Mbps}, \"01\": {uplink: 2Mbps}}",
+            &[("\"01\"", "the rate of slice 1 is already on line 7")],
+        ),
+    ] {
+        rejects(&with_slice_rate(rates), expected);
+    }
+    // The flow gets 2 Mbit/s to the phone and 1 Mbit/s from it.
+    let with_call = |rates: &str| {
+        let yaml = with_flows(STREAMS, CALL, "");
+        yaml.replace("  caller: {", &format!("  caller: {{slice_rate: {rates}, "))
+    };
+    parse(&with_call("{\"1\": {downlink: 1Mbps}}"));
+    parse(&with_call(
+        "{\"1\": {downlink: 1Mbps}, \"2\": {downlink: 2Mbps, uplink: 1Mbps}}",
+    ));
+    rejects(
+        &with_call("{\"1\": {downlink: 1999kbps}, \"2\": {uplink: 999kbps}}"),
+        &[(
+            "{streams: [a, c]",
+            "the flow call is guaranteed more than `slice_rate` allows in any slice, so nobody can get it",
+        )],
+    );
+}
+
 /// The scenario of [`with`], where the phones of a group send these streams and `caller` has these flows.
 fn with_flows(streams: &str, flows: &str, timeline: &str) -> String {
     let group = group(

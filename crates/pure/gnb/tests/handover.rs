@@ -672,6 +672,7 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
         allowed_slices: config().slices,
         container: container.encode().unwrap(),
         guami: "999-70-010041".parse().unwrap(),
+        slice_rates: None,
     }
 }
 

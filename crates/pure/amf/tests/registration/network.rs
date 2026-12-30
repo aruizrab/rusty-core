@@ -24,7 +24,7 @@ use rusty_core_codec::{
         nsmf::{self, SmContextRef},
         nudm::{self, AccessData, SubscribedSlices},
     },
-    session::Ambr,
+    session::{Ambr, BitRate, SliceRate, SliceRates},
 };
 use rusty_core_crypto::{
     NasAlgorithm,
@@ -594,7 +594,14 @@ impl Network {
     pub(crate) fn answer_with_limit(&mut self, asked: &Log, ue_ambr: Option<Ambr>) -> Log {
         let subscribed = SubscribedSlices::new(slices(&["1"]), slices(&["2", "3", "4"]));
         let slices = subscribed.unwrap();
-        self.answer_access_data_with(asked, Ok(AccessData { slices, ue_ambr }))
+        self.answer_access_data_with(
+            asked,
+            Ok(AccessData {
+                slices,
+                ue_ambr,
+                slice_rates: slice_rates(),
+            }),
+        )
     }
 
     pub(crate) fn answer_access_data_with(
@@ -747,4 +754,15 @@ pub(crate) fn is_recognized(log: &Log) -> bool {
         ));
     }
     recognized
+}
+
+/// What the subscription says about the first slice.
+pub(crate) fn slice_rates() -> Option<SliceRates> {
+    SliceRates::new([SliceRate {
+        slice: "1".parse().unwrap(),
+        most: Ambr {
+            downlink: BitRate::new(5_000_000).unwrap(),
+            uplink: BitRate::new(1_000_000).unwrap(),
+        },
+    }])
 }

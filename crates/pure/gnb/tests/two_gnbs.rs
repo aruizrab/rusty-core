@@ -126,6 +126,7 @@ fn serve(number: u64, ran_ue_id: ngap::RanUeNgapId) -> Vec<ngap::Message> {
         security_capabilities: CAPABILITIES,
         key: KGnb::from_bytes(FIRST_KEY),
         nas: None,
+        slice_rates: None,
     };
     let sessions = ngap::PduSessionResourceSetupRequest {
         amf_ue_id: amf_id(number),

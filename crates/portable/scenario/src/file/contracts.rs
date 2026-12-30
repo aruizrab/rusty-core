@@ -1,16 +1,20 @@
 //! The section `contracts` as written, and who has which contract.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
+use rusty_core_codec::session::BitRate;
+use rusty_core_types::Snssai;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::flows::{FlowFile, FlowFiles, into_flows};
 use super::profiles::{MixFile, PortionFile};
 use super::timeline::RatesFile;
 use super::values::{AdmissionPriority, FiveQiNumber, ServingPriority};
-use super::{File, GroupFile, Problems, present, without_default};
+use super::{File, GroupFile, Problems, SliceText, present, without_default};
 use crate::{Contract, ContractMix, Contracts, Name, Rates, spanned::Spanned};
 
 /// The section `contracts`.
@@ -31,6 +35,11 @@ pub(super) struct ContractFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "RatesFile", transform = without_default)]
     phone_rate: Option<Spanned<RatesFile>>,
+    /// The most that all data sessions of a phone in one slice may use together, by slice. Unlike the other two, it
+    /// includes flows with a guaranteed rate. If absent, there is no such limit.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "BTreeMap<SliceText, RatesFile>", extend("minProperties" = 1), transform = without_default)]
+    slice_rate: Option<Spanned<SliceRateFiles>>,
     /// The number that says how the ordinary flow of each data session is treated (5QI, TS 23.501 table
     /// 5.7.4-1). If absent, 9, for traffic without special needs.
     #[serde(default, deserialize_with = "present")]
@@ -53,6 +62,34 @@ pub(super) struct ContractFile {
     pub(super) flows: Option<Spanned<FlowFiles>>,
 }
 
+/// Rates by slice, as often as they are written.
+#[derive(Clone)]
+struct SliceRateFiles(Vec<(Spanned<Snssai>, Spanned<RatesFile>)>);
+
+impl<'de> Deserialize<'de> for SliceRateFiles {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BySlice;
+
+        impl<'de> Visitor<'de> for BySlice {
+            type Value = SliceRateFiles;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("rates by slice, such as {\"1\": {downlink: 5Mbps}}")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut all = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    all.push(entry);
+                }
+                Ok(SliceRateFiles(all))
+            }
+        }
+
+        deserializer.deserialize_map(BySlice)
+    }
+}
+
 impl ContractFile {
     pub(super) fn into_contract(self) -> Contract {
         let rates = |rates: Option<Spanned<RatesFile>>| {
@@ -61,6 +98,11 @@ impl ContractFile {
         Contract {
             session_rate: rates(self.session_rate),
             phone_rate: rates(self.phone_rate),
+            slice_rate: self.slice_rate.map_or_default(|all| {
+                let all = all.value.0.into_iter();
+                all.map(|(slice, rate)| (slice.value, Rates::new(rate.value.into_rates())))
+                    .collect()
+            }),
             five_qi: self.five_qi.map(|number| number.value.0),
             serving_priority: self.serving_priority.map(|it| it.value.0),
             admission_priority: self.admission_priority.map(|it| it.value.0),
@@ -137,6 +179,7 @@ impl File {
                     problems.add(rate.referenced, message);
                 }
             }
+            self.check_slice_rate(&contract.value, problems);
         }
         for profile in self.profiles.values() {
             self.check_contract_mix(profile.value.contract.as_ref(), problems);
@@ -147,6 +190,63 @@ impl File {
                 && !self.contracts.contains_key(&contract.value)
             {
                 problems.add(contract.referenced, no_contract(&contract.value));
+            }
+        }
+    }
+
+    fn check_slice_rate(&self, contract: &ContractFile, problems: &mut Problems) {
+        let Some(rates) = &contract.slice_rate else {
+            return;
+        };
+        let SliceRateFiles(all) = &rates.value;
+        if all.is_empty() {
+            let message = "`slice_rate` needs at least one slice".to_owned();
+            problems.add(rates.referenced, message);
+        }
+        for (slice, rate) in all {
+            if !self
+                .network
+                .slices
+                .value
+                .iter()
+                .any(|it| it.value == slice.value)
+            {
+                let message = format!("the network has no slice {}", slice.value);
+                problems.add(slice.referenced, message);
+            }
+            if rate.value.is_empty() {
+                let message = format!(
+                    "the rate of slice {} needs `uplink`, `downlink` or both",
+                    slice.value
+                );
+                problems.add(rate.referenced, message);
+            }
+        }
+        let slices = all.iter().map(|(slice, _)| (slice.referenced, slice.value));
+        problems.repeats(slices.collect(), |slice, place| {
+            format!("the rate of slice {slice} is already {place}")
+        });
+        // A flow that is let in in no slice.
+        let slices = self.network.slices.value.iter();
+        let most: Vec<_> = slices
+            .map(|slice| {
+                let rate = all.iter().find(|(other, _)| other.value == slice.value);
+                rate.map_or((None, None), |(_, rate)| rate.value.clone().into_rates())
+            })
+            .collect();
+        for (name, flow) in contract.flows.iter().flat_map(|flows| &flows.value) {
+            let Some(rates) = flow.value.rates() else {
+                continue;
+            };
+            let is_too_much = |(uplink, downlink): &(Option<BitRate>, Option<BitRate>)| {
+                uplink.is_some_and(|most| rates.guaranteed_uplink > most)
+                    || downlink.is_some_and(|most| rates.guaranteed_downlink > most)
+            };
+            if !most.is_empty() && most.iter().all(is_too_much) {
+                let message = format!(
+                    "the flow {name} is guaranteed more than `slice_rate` allows in any slice, so nobody can get it"
+                );
+                problems.add(flow.referenced, message);
             }
         }
     }

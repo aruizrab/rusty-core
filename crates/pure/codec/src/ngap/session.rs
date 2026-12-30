@@ -24,7 +24,7 @@ use super::{
 };
 use crate::session::{
     Ambr, Arp, ArpPriority, BitRate, FiveQi, FlowRates, PriorityLevel, Protected, SecurityPolicy,
-    SessionType,
+    SessionType, SliceRate, SliceRates,
 };
 
 /// `maxnoofPDUSessions` (TS 38.413 §9.4.7).
@@ -207,6 +207,39 @@ impl Aper for Ambr {
         begin_sequence(to, []);
         self.downlink.write(to)?;
         self.uplink.write(to)
+    }
+}
+
+/// `UESliceMaximumBitRateItem` (§9.3.1.231), which is the same in `XnAP` (TS 38.423 §9.2.3.167).
+impl Aper for SliceRate {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        from.sequence(|from, []| {
+            Ok(Self {
+                slice: Aper::read(from)?,
+                most: Ambr {
+                    downlink: Aper::read(from)?,
+                    uplink: Aper::read(from)?,
+                },
+            })
+        })
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        begin_sequence(to, []);
+        self.slice.write(to)?;
+        self.most.downlink.write(to)?;
+        self.most.uplink.write(to)
+    }
+}
+
+/// `UESliceMaximumBitRateList`.
+impl Aper for SliceRates {
+    fn read(from: &mut Decoder<'_>) -> Read<Self> {
+        Ok(Self(from.list(Self::MOST)?.into()))
+    }
+
+    fn write(&self, to: &mut Writer<'_>) -> Write {
+        write_list(&self.0, Self::MOST, to)
     }
 }
 
