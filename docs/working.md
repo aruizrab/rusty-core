@@ -43,7 +43,8 @@ These find them:
 ## While a pull request waits
 
 - **Compile and test after each merge of `main`**, also if Git finds no conflict. A new field or variant on one side and a new use on the
-  other merge cleanly and do not build.
+  other merge cleanly and do not build. During the [trial](../GOVERNANCE.md#trial-landing-without-being-up-to-date), compile the merge on your own
+  machine right before you land.
 - **Write a changelog entry into [a file of its own](../changelog/README.md).** In `CHANGELOG.md` it conflicts with others, which
   costs [another review](review.md#after-the-review). If yours is still there, look where it is after a merge: if a release came out
   meanwhile, Git can put it into the section of that release without a conflict.

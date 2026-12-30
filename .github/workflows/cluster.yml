@@ -17,11 +17,13 @@ on:
     paths: *paths
   schedule:
     - cron: "47 4 * * 3"
+  workflow_dispatch: # If a commit that repairs it changes none of these files.
 
 permissions: {}
 
+# Each commit on main has a group of its own, see ci.yml.
 concurrency:
-  group: cluster-${{ github.ref }}
+  group: cluster-${{ github.ref }}${{ github.event_name == 'push' && github.sha || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
