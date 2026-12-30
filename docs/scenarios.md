@@ -1239,9 +1239,9 @@ last line says how many packets these were.
 Each packet has a number, with which phones notice the ones that come twice, for example because of a
 [fault](#faults). These do not count as received, and the last line says how many there were, for example
 `, 53 packets received again`. While packets
-of a stream are missing, a phone remembers at least its last 16,320 packets. What comes from before that can be new or a copy,
-so it is not counted as either. The phone reports it as `TrafficTooLate`, and the last line says how many packets
-that were.
+of a stream are missing, a phone remembers at least its last 16,320 packets. If one comes that is older than what it remembers,
+nobody knows whether it is new or a copy, so it counts as neither. The phone reports it as `TrafficTooLate`, and the last line
+says how many packets that were.
 
 In a capture, each stream has its own port: the phone uses 50000 for the first one in the order of the names, 50001 for the
 second, and so on. The host has port 50000, and 49999 for the packets that order a stream. The [events](datasets.md#events)
