@@ -818,7 +818,7 @@ fn a_contract_says_what_data_costs() {
         balance: None,
         when_empty: WhenEmpty::Stop,
         ..
-    } = pay("price: 3, per: 1B").unwrap().then
+    } = pay("price: 3, per: 3B").unwrap().then
     else {
         panic!("absent keys");
     };
@@ -883,6 +883,12 @@ fn wrong_prices_are_reported() {
     rejects(
         &with_pay("price: 1, per: 1MB, when_empty: stop", "", ""),
         &[("stop", empty)],
+    );
+    let too_much =
+        "`price` can be at most 1 for each octet of `per`, so that the cost never gets too large";
+    rejects(
+        &with_pay("price: 3.000001, per: 3B", "", ""),
+        &[("3.000001", too_much)],
     );
     for (then, at) in [
         ("{}", "{}"),

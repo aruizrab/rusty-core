@@ -774,6 +774,7 @@ pub const REPORTS: &[Reports] = &[
             "AssociationRefused",
             "AssociationReleased",
             "CannotProtect",
+            "ChargeLost",
             "DataSessionChanged",
             "DataSessionNotChanged",
             "DataSessionOpened",

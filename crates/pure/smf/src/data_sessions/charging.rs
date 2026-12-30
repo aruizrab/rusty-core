@@ -111,6 +111,19 @@ impl DataSession {
     }
 }
 
+/// What a request says that a session used.
+pub(super) const fn told_to_chf(message: &nchf::Message) -> Option<(ChargingRef, UsedUnits)> {
+    match message {
+        nchf::Message::Update(Request { operation, .. }) => {
+            Some((operation.charging, operation.used))
+        }
+        nchf::Message::Release(Request { operation, .. }) => {
+            Some((operation.charging, operation.used))
+        }
+        _ => None,
+    }
+}
+
 /// All together, whatever it was counted under.
 fn units(used: &[Used]) -> UsedUnits {
     let units = used.iter().map(|used| UsedUnits {

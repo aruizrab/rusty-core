@@ -7,7 +7,8 @@ use rusty_core_codec::sbi::RequestId;
 use rusty_core_node::{Ctx, NodeId, TimerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Message, Smf, Timer};
+use super::charging::told_to_chf;
+use crate::{Event, Message, Smf, Timer};
 
 /// How long somebody may take before it is asked again. Each pause after that is twice as long as the
 /// one before. Our choice, as for the requests of our AMF.
@@ -71,7 +72,12 @@ impl Smf {
         };
         request.expiries += 1;
         if request.expiries == LAST_EXPIRY {
-            repeated.remove(&id);
+            if let Some(request) = repeated.remove(&id)
+                && let Message::Nchf(message) = &request.message
+                && let Some((charging, used)) = told_to_chf(message)
+            {
+                ctx.emit(|| Event::ChargeLost { charging, used });
+            }
             return self.report_is_over(id, ctx);
         }
         let pause = FIRST_PAUSE * (1 << request.expiries);

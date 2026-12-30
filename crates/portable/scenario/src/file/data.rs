@@ -99,7 +99,7 @@ struct ElseFile {
     /// It pays. Needs `chf` in `network`.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PayFile", transform = without_default)]
-    pay: Option<PayFile>,
+    pay: Option<Box<PayFile>>,
 }
 
 /// The rates of a phone that has used up its data. At least one of them. What is absent stays as before.

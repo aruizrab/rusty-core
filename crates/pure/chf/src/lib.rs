@@ -18,8 +18,9 @@
 //!
 //! At most one portion of the size that the operator chose, and at most an equal part of what the phone
 //! has, if it has several sessions. What is set aside for one session is not there for another one, so
-//! together they cannot use more than there is. When a session gives something back, those that got too
-//! little hear of it.
+//! together they cannot use more than there is. If a session gets less than its part because others hold
+//! more than theirs, the CHF has those ask again. When a session gives something back, those that got
+//! too little hear of it.
 //!
 //! The CHF charges only for what was used: first for the included data, then for whole units at the
 //! price of the contract. What is left of a unit stays for the next session and the next period.
@@ -97,7 +98,7 @@ pub enum Command {
         /// How many octets.
         amount: u64,
     },
-    /// Included data of a phone is gone, without anybody using it. What a session may still use stays.
+    /// Included data of a phone is gone, without anybody using it.
     UseUpData {
         /// The phone.
         supi: Supi,
@@ -337,9 +338,15 @@ impl Chf {
                 ctx.emit(|| Event::DataAdded { supi, amount, left });
             }
             Command::UseUpData { amount, .. } => {
-                let amount = account.take_data(amount, sessions.reserved());
+                let amount = account.take_data(amount);
                 let left = account.included_left();
                 ctx.emit(|| Event::DataTaken { supi, amount, left });
+                if amount > 0 {
+                    sessions.settle(Before::Taken);
+                    phone.report(supi, ctx);
+                    self.ask_all(supi, ctx);
+                }
+                return;
             }
             Command::AddMoney { amount, .. } => {
                 account.add_money(amount);
@@ -371,7 +378,13 @@ impl Chf {
         phone.is_data_over = false;
         phone.report(supi, ctx);
         phone.sessions.settle(Before::Period);
-        let all: Vec<_> = phone.sessions.open().collect();
+        self.ask_all(supi, ctx);
+    }
+
+    /// Has all sessions say what they used until now, and gives them something new.
+    fn ask_all(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        let phone = self.phones.get(&supi);
+        let all: Vec<_> = phone.map_or_else(Vec::new, |it| it.sessions.open().collect());
         for number in all {
             self.notify(ChargingRef { supi, number }, ctx);
         }
@@ -401,27 +414,28 @@ impl Chf {
     }
 
     fn receive(&mut self, from: NodeId, message: nchf::Message, ctx: &mut Ctx<'_, Self>) {
-        let (supi, answer, error) = match message {
+        let (supi, answer, error, number) = match message {
             nchf::Message::Create(request) => {
                 let supi = request.operation.supi;
                 let result = self.create(from, &request, ctx);
+                let number = result.ok().map(|created| created.reference.number);
                 let error = result.err();
                 let answer = nchf::Message::CreateResponse(request.respond(result));
-                (supi, answer, error)
+                (supi, answer, error, number)
             }
             nchf::Message::Update(request) => {
-                let supi = request.operation.charging.supi;
+                let ChargingRef { supi, number } = request.operation.charging;
                 let result = self.update(from, &request, ctx);
                 let error = result.err();
                 let answer = nchf::Message::UpdateResponse(request.respond(result));
-                (supi, answer, error)
+                (supi, answer, error, Some(number))
             }
             nchf::Message::Release(request) => {
                 let supi = request.operation.charging.supi;
                 let result = self.release(from, request.operation, ctx);
                 let error = result.err();
                 let answer = nchf::Message::ReleaseResponse(request.respond(result));
-                (supi, answer, error)
+                (supi, answer, error, None)
             }
             nchf::Message::NotifyResponse(response) => {
                 return self.notified(from, &response, ctx);
@@ -435,6 +449,9 @@ impl Chf {
             ctx.emit(|| Event::Refused(error));
         }
         ctx.send(from, Message::Nchf(answer));
+        if let Some(number) = number {
+            self.share(ChargingRef { supi, number }, ctx);
+        }
         self.offer_more(supi, ctx);
     }
 }

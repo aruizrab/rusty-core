@@ -311,9 +311,15 @@ fn sessions_share_what_there_is() {
     let mut network = Network::new(TERMS, 1000);
     let (one, granted) = network.open(1);
     assert_eq!(granted, portion(1000));
-    // Half of all would be 700, but only 400 are not set aside.
-    let (two, granted) = network.open(2);
+    // Half of all would be 700, but only 400 are not set aside. So the first one has to say what it used.
+    let request = network.asks(2);
+    let (created, log) = network.create(request);
+    let Created {
+        reference: two,
+        granted,
+    } = created.unwrap();
     assert_eq!(granted, last(400));
+    assert_eq!(log.notified(), [one]);
     // One used nothing, and has to share now. The other one hears that there is more.
     let (granted, log) = network.uses(one, 0);
     assert_eq!(granted, portion(700));
@@ -347,8 +353,8 @@ fn the_last_octets_are_not_cut_into_ever_smaller_parts() {
     let one = network.open(1).0;
     let two = network.open(2).0;
     assert_eq!(network.uses(two, 400).0, last(0));
-    // Half of the 120 that are left would be 60.
-    assert_eq!(network.uses(one, 880).0, portion(100));
+    // Half of the 12 that are left would be 6.
+    assert_eq!(network.uses(one, 988).0, portion(10));
 }
 
 #[test]
@@ -412,4 +418,36 @@ fn it_refuses_who_is_unknown() {
     assert_eq!(notice.without_keys(), notice);
     let log = network.send(SMF, Message::Nchf(notice));
     assert_eq!((log.reported, log.sent.len()), (vec![Event::Ignored], 0));
+}
+
+/// It opened first and does nothing. Without this, the other one would have to wait for its end.
+#[test]
+fn an_idle_session_does_not_keep_all_for_itself() {
+    let mut network = Network::new(TERMS, 5000);
+    let idle = network.open(1).0;
+    let request = network.asks(2);
+    let (created, log) = network.create(request);
+    let Created {
+        reference: busy,
+        granted,
+    } = created.unwrap();
+    assert_eq!((granted, log.notified()), (last(0), vec![idle]));
+    network.answer(&log, idle);
+    let mut total = 0;
+    let mut log = network.uses(idle, 0).1;
+    while log.notified() == [busy] {
+        network.answer(&log, busy);
+        let (Granted::Portion { octets, .. } | Granted::Last { octets }) = network.uses(busy, 0).0
+        else {
+            panic!("it is not free");
+        };
+        total += octets;
+        log = network.uses(busy, octets).1;
+        if log.notified() == [idle] {
+            network.answer(&log, idle);
+            log = network.uses(idle, 0).1;
+        }
+    }
+    // At most a hundredth of a portion stays with the idle one.
+    assert_eq!(total, ALL - 50);
 }

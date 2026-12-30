@@ -342,6 +342,7 @@ impl Core {
                     | Event::WrongProtection { .. }
                     | Event::DataSessionQuiet { .. }
                     | Event::NotCharged { .. }
+                    | Event::ChargeLost { .. }
             )
         });
         events

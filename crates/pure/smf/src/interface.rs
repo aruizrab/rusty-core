@@ -12,7 +12,9 @@ use rusty_core_codec::{
         delivery::{Datagram, Failure, Unanswered},
     },
     sbi::{
-        RequestId, namf, nchf, npcf,
+        RequestId, namf,
+        nchf::{self, ChargingRef, UsedUnits},
+        npcf,
         nsmf::{self, SmContextRef},
         nudm,
     },
@@ -329,6 +331,13 @@ pub enum Event {
         session: PduSessionId,
         /// Why.
         reason: ChargingFailure,
+    },
+    /// The CHF never answered what a data session used, so it is missing in the bill.
+    ChargeLost {
+        /// The name that the CHF gave the session.
+        charging: ChargingRef,
+        /// What it used since the last report.
+        used: UsedUnits,
     },
     /// A phone does not get a data session.
     DataSessionRefused {

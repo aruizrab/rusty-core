@@ -136,16 +136,33 @@ impl Phone {
         self.report(supi, ctx);
     }
 
-    /// Sets something aside for a session. The size of the smallest part is our choice: without it, the
-    /// sessions would share the last octets again and again.
+    /// What each session can have: a portion, or an equal part of what there is. The size of the smallest
+    /// part is our choice: without it, the sessions would share the last octets again and again.
+    fn part(&self, portion: u64) -> u64 {
+        let sessions = u64::try_from(self.sessions.len()).unwrap_or(u64::MAX);
+        let part = self.account.affordable().div_ceil(sessions.max(1));
+        part.max(portion.div_ceil(100)).min(portion)
+    }
+
+    /// The sessions that hold what another one lacks: more than their part, or something for a session
+    /// that the phone has replaced.
+    fn hold_too_much(&self, number: u64, portion: u64) -> Vec<u64> {
+        let part = self.part(portion);
+        let offered = self.sessions.0.get(&number).and_then(|it| it.offered);
+        if offered.is_none_or(|offered| offered >= part) {
+            return Vec::new();
+        }
+        let others = self.sessions.0.iter().filter(|(_, it)| {
+            let fair = if it.is_replaced { 0 } else { part };
+            it.reserved > fair
+        });
+        others.map(|(&other, _)| other).collect()
+    }
+
+    /// Sets something aside for a session.
     fn grant(&mut self, number: u64, portion: u64) -> Granted {
         let available = self.sessions.available(number, &self.account);
-        let sessions = u64::try_from(self.sessions.len())
-            .unwrap_or(u64::MAX)
-            .max(1);
-        let part = self.account.affordable().div_ceil(sessions);
-        let part = part.max(portion.div_ceil(10));
-        let octets = portion.min(available).min(part);
+        let octets = self.part(portion).min(available);
         let is_all = octets == available;
         let has_no_end = self.account.when_empty() == WhenEmpty::LetPass;
         let Some(session) = self.sessions.0.get_mut(&number) else {
@@ -188,7 +205,8 @@ impl Phone {
         });
     }
 
-    /// The phone has a new session with this number, so the old one is gone. What it used may still come.
+    /// The phone has a new session with this number, so the old one is gone. What it used may still come,
+    /// so what is set aside for it stays until then.
     fn replace(
         &mut self,
         supi: Supi,
@@ -198,7 +216,6 @@ impl Phone {
     ) {
         for session in self.sessions.0.values_mut().filter(|it| it.id == id) {
             session.is_replaced = true;
-            session.reserved = 0;
             session.forget_notice(notices, ctx);
         }
         let mut replaced = self.sessions.0.iter().filter(|(_, it)| it.is_replaced);
@@ -274,10 +291,8 @@ impl Chf {
         };
         phone.sessions.0.insert(number, new);
         let granted = phone.grant(number, self.portion);
-        Ok(Created {
-            reference: ChargingRef { supi, number },
-            granted,
-        })
+        let reference = ChargingRef { supi, number };
+        Ok(Created { reference, granted })
     }
 
     /// Charges for what was used, and gives more. A copy of the last request gets the same answer, and so
@@ -304,6 +319,17 @@ impl Chf {
             return Ok(Granted::Last { octets: 0 });
         }
         Ok(phone.grant(number, self.portion))
+    }
+
+    /// If a session got less than its part, those that hold too much say what they used, and get less.
+    /// Then there is more for this one. An SMF that does not have such a session any more says so.
+    pub(crate) fn share(&mut self, charging: ChargingRef, ctx: &mut Ctx<'_, Self>) {
+        let supi = charging.supi;
+        let phone = self.phones.get(&supi);
+        let others = phone.map(|it| it.hold_too_much(charging.number, self.portion));
+        for number in others.unwrap_or_default() {
+            self.notify(ChargingRef { supi, number }, ctx);
+        }
     }
 
     /// Charges for what a session used in the end.

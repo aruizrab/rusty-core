@@ -44,12 +44,17 @@ impl Run {
     }
 
     fn step(&mut self) {
-        let log = match self.random(7) {
+        let log = match self.random(8) {
             0 if self.open.len() < 4 => {
                 self.opened += 1;
-                let (charging, granted) = self.network.open(1 + self.opened % 15);
-                self.open.push(Traffic { charging, granted });
-                return;
+                let request = self.network.asks(1 + self.opened % 15);
+                let (created, log) = self.network.create(request);
+                let created = created.unwrap();
+                self.open.push(Traffic {
+                    charging: created.reference,
+                    granted: created.granted,
+                });
+                log
             }
             1 => {
                 let amount = self.random(300);
@@ -68,6 +73,13 @@ impl Run {
                 })
             }
             3 => return self.end_one(),
+            4 => {
+                let amount = Some(self.random(300));
+                self.network.command(Command::UseUpData {
+                    supi: supi(),
+                    amount,
+                })
+            }
             _ => {
                 let Some(which) = self.one_of_them() else {
                     return;

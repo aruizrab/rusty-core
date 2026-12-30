@@ -42,10 +42,17 @@ fn a_new_session_replaces_one_with_the_same_number() {
     let renewed = network.command(Command::RenewData { supi: supi() });
     assert_eq!(renewed.notified(), [old]);
     network.wait(Duration::from_secs(1));
-    let (new, granted) = network.open(1);
-    // Nothing is set aside for the old one any more, and nobody tells its SMF something again.
-    assert_eq!(granted, last(ALL));
+    let next = network.asks(1);
+    let (created, log) = network.create(next);
+    let Created {
+        reference: new,
+        granted,
+    } = created.unwrap();
+    // What the old one may have used is not there until its SMF says how much that was.
+    assert_eq!(granted, last(0));
     assert_ne!(new, old);
+    assert_eq!(log.notified(), [old]);
+    network.answer(&log, old);
     assert_eq!(network.wait(Duration::from_mins(9)).notified(), []);
     // An older request does not replace a newer one.
     let mut older = request;
@@ -53,14 +60,14 @@ fn a_new_session_replaces_one_with_the_same_number() {
     assert_eq!(network.create(older).0, Err(Error::ChargingFailed));
     // What the old one used still counts, and it gets no more. The first is of the period before.
     let (granted, log) = network.uses(old, 1000);
-    assert_eq!((granted, log.reported), (last(0), vec![]));
+    assert_eq!((granted, &log.reported[..]), (last(0), &[][..]));
+    assert_eq!(log.notified(), [new]);
     let log = network.release(old, 1100).1;
     let events = [
         Event::DataUsedUp { supi: supi() },
         charged((old, pdu(1)), 2100, (2000, 100, 0, 2)),
     ];
     assert_eq!(log.reported, events);
-    assert_eq!(log.notified(), []);
     assert_eq!(network.uses(new, 0).0, last(300));
 }
 
@@ -101,7 +108,10 @@ fn an_smf_that_restarted_has_no_sessions() {
         let message = nchf::Message::Create(request.clone());
         let log = network.send(OTHER_SMF, Message::Nchf(message));
         match &log.sent[..] {
-            [(OTHER_SMF, nchf::Message::CreateResponse(answer))] => {
+            [
+                (OTHER_SMF, nchf::Message::CreateResponse(answer)),
+                (SMF, nchf::Message::Notify(_)),
+            ] => {
                 let created = answer.result.unwrap();
                 (created.reference, created.granted)
             }
@@ -192,13 +202,14 @@ fn a_restart_loses_only_what_was_set_aside() {
     assert_eq!(granted, last(0));
     network.wait(Duration::from_secs(3));
     let (mut network, log) = network.restarted();
-    // The other one can have it now.
-    assert_eq!((log.notified(), log.reported), (vec![two], vec![]));
+    // The first one shall still share, and the other one can have it now.
+    assert_eq!((log.notified(), log.reported), (vec![one, two], vec![]));
+    // The notice for the first one was repeated before, so its next pause is longer.
     assert_eq!(network.wait(Duration::from_secs(2)).notified(), [two]);
     network.uses(one, 1000);
     // Notices and periods go on.
     let (mut network, log) = network.restarted();
-    assert_eq!(log.notified()[0], two);
+    assert_eq!(log.notified()[..2], [one, two]);
     let log = network.wait(Duration::from_secs(5));
     let began = Event::PeriodBegan {
         supi: supi(),
@@ -208,4 +219,24 @@ fn a_restart_loses_only_what_was_set_aside() {
     let log = network.release(one, 0).1;
     let cost = charged((one, pdu(1)), 1000, (1000, 0, 0, 0));
     assert_eq!(log.reported, [cost]);
+}
+
+/// Its SMF gave up while nobody could reach the CHF, so what it used is not known. It keeps nothing back.
+#[test]
+fn a_replaced_session_that_its_smf_forgot_ends() {
+    let mut network = Network::new(TERMS, 5000);
+    let (old, _) = network.open(1);
+    network.uses(old, 100);
+    let request = network.asks(1);
+    let (created, log) = network.create(request);
+    let new = created.unwrap().reference;
+    let [(_, nchf::Message::Notify(notify))] = &log.sent[..] else {
+        panic!("{:?}", log.sent);
+    };
+    let answer = nchf::Message::NotifyResponse(notify.respond(Err(Error::NotFound)));
+    let log = network.send(SMF, Message::Nchf(answer));
+    let bill = charged((old, pdu(1)), 100, (100, 0, 0, 0));
+    assert_eq!(log.reported, [bill]);
+    assert_eq!(log.notified(), [new]);
+    assert_eq!(network.uses(new, 0).0, last(ALL - 100));
 }

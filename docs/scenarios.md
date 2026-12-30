@@ -1150,7 +1150,7 @@ timeline:
 
 | Key of `pay` | Says | If absent |
 |---|---|---|
-| `price` | What `per` costs: a number up to 1000000000 with at most six decimals, without a currency | Required |
+| `price` | What `per` costs: a number up to 1000000000 with at most six decimals, without a currency. At most 1 for each octet of `per` | Required |
 | `per` | How much data that buys, such as `1MB`. One that has begun costs the whole `price` | Required |
 | `balance` | How much money there is at the start | No limit, the phone pays later |
 | `when_empty` | What happens when the balance is not enough for the next `per`: `stop`, or `let_pass`, with which all goes on and costs nothing. Needs `balance` | `stop` |
@@ -1165,20 +1165,23 @@ timeline:
   there. So `portion` should be at least five times what a phone sends and gets in one burst.
 - **With faults, a phone can still get more than it can pay for**: if messages between the SMF and the UPF are late, or
   if the CHF restarts, because then it no longer knows what it has granted. That is at most what was granted before, and
-  it counts as `unpaid`.
-- **Each data session has a portion of its own.** What is granted to one is not there for the others, until it is used or
-  the session ends. So one session can be stopped while another one still has a bit.
+  it counts as `unpaid`, as the last packet does.
+- **Each data session has a portion of its own.** If there is not enough for all, each gets an equal part, and the CHF
+  asks those that hold more to give it back. At most a hundredth of a portion stays with a session that does not use it,
+  so another one can be stopped while there is still a bit.
+- **The CHF learns only from the SMF what was used**, so `DataUsedUp` and `MoneyUsedUp` can come up to a portion late.
 - **`stop` drops all traffic at the UPF**, as for included data. A step `add_money`, more data or a new period lets it
   go on at once, also in open data sessions.
 - **If the CHF doesn't answer within 5 seconds, the data session ends**, and a new one is refused, because nobody would
-  charge for it. That happens to phones with `pay` only.
+  charge for it. That happens to phones with `pay` only. The SMF goes on telling the CHF what was used, for up to 8
+  minutes and a half for each report. Then it gives up and reports `ChargeLost`, and the bill misses that. If this was
+  the end of the session, there may be no bill at all.
 - **The CHF remembers all accounts when it restarts.** What an SMF or UPF had counted and not reported yet is lost when
   it restarts, so nobody pays for it.
 
 `add_money` adds `amount` to the balance, a number above zero. A phone that pays later does not need it, and it changes
 nothing then. At least one of the phones of the step has to be able to have a contract with `pay`. `add_data`,
-`use_up_data` and `renew_data` work as [above](#included-data). They change no balance, and a portion that was granted
-before can still be used after `use_up_data`.
+`use_up_data` and `renew_data` work as [above](#included-data). They change no balance.
 
 In the event tables, the messages between SMF and CHF are on the interface `nchf`. The CHF reports `DataUsedUp`,
 `MoneyUsedUp`, `MoneyAdded`, and the same as the PCF about added, taken and renewed data. When a data session ends, its

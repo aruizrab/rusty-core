@@ -175,12 +175,24 @@ fn data_can_be_added_and_taken() {
         amount,
         left,
     };
-    assert_eq!(network.command(take(Some(100))).reported, [taken(100, 900)]);
-    // What the session may use stays.
-    assert_eq!(network.command(take(None)).reported, [taken(600, 300)]);
-    let (granted, log) = network.uses(session, 300);
-    assert_eq!(granted, portion(300));
-    assert_eq!(log.reported, [Event::DataUsedUp { supi: supi() }]);
+    let log = network.command(take(Some(100)));
+    assert_eq!(log.reported, [taken(100, 900)]);
+    assert_eq!(log.notified(), [session]);
+    network.answer(&log, session);
+    // This was used before.
+    network.uses(session, 30);
+    assert_eq!(left(&mut network), 870);
+    // The session has to say what it used, and gets something else instead.
+    let used_up = Event::DataUsedUp { supi: supi() };
+    let log = network.command(take(None));
+    assert_eq!(log.reported, [taken(870, 0), used_up]);
+    assert_eq!(log.notified(), [session]);
+    network.answer(&log, session);
+    let (granted, log) = network.uses(session, 40);
+    assert_eq!((granted, log.reported), (portion(300), vec![]));
+    // There is nothing to take, so nobody has to ask.
+    let log = network.command(take(None));
+    assert_eq!((log.reported, log.sent.len()), (vec![taken(0, 0)], 0));
     let log = network.command(Command::AddData {
         supi: supi(),
         amount: 500,
@@ -196,7 +208,6 @@ fn data_can_be_added_and_taken() {
     assert_eq!(left(&mut network), 200);
     let log = network.release(session, 0).1;
     assert_eq!(session_charge(&log).cost, Money(0));
-    // Now nothing is set aside, so all can go.
     let used_up = Event::DataUsedUp { supi: supi() };
     let log = network.command(take(None));
     assert_eq!(log.reported, [taken(200, 0), used_up]);

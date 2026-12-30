@@ -1188,6 +1188,10 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             };
             format!("could not change session {session} of a phone: {reason}")
         }
+        smf::Event::ChargeLost { used, .. } => format!(
+            "could not tell the CHF what a session of a phone used: {} octets are missing in the bill",
+            used.total()
+        ),
         smf::Event::NotCharged {
             session, reason, ..
         } => {

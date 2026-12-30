@@ -67,6 +67,8 @@ impl Charge {
 pub(crate) enum Before {
     /// Before a new period began. The included data of that is not for them.
     Period,
+    /// Before included data was taken away. It was still there then.
+    Taken,
     /// While the phone had nothing, before it got data or money.
     Supply,
 }
@@ -76,7 +78,8 @@ pub(crate) struct Account {
     terms: Terms,
     /// How many included octets are left.
     left: u64,
-    /// The same of the period before, for what was used then and is not reported yet.
+    /// The same before a new period began or some was taken away, for what was used then and is not
+    /// reported yet.
     left_before: u64,
     /// How many octets are paid for and not used. They stay when a period ends.
     rest: u64,
@@ -141,6 +144,10 @@ impl Account {
         };
         let free = octets.min(*included);
         *included -= free;
+        if before == Some(Before::Taken) {
+            // It was used before the rest was taken, so it is not there any more either.
+            self.left = self.left.saturating_sub(free);
+        }
         let to_pay = octets - free;
         let missing = to_pay.saturating_sub(self.rest);
         let per = self.terms.per;
@@ -162,10 +169,10 @@ impl Account {
         self.left = self.left.saturating_add(amount);
     }
 
-    /// Takes included data away, but not what sessions may still use.
-    pub(crate) fn take_data(&mut self, amount: Option<u64>, reserved: u64) -> u64 {
-        let most = self.left.saturating_sub(reserved);
-        let amount = amount.map_or(most, |amount| amount.min(most));
+    /// Takes included data away. Returns how much.
+    pub(crate) fn take_data(&mut self, amount: Option<u64>) -> u64 {
+        let amount = amount.map_or(self.left, |amount| amount.min(self.left));
+        self.left_before = self.left;
         self.left -= amount;
         amount
     }
@@ -284,12 +291,17 @@ mod tests {
     }
 
     #[test]
-    fn what_a_session_may_use_is_not_taken_away() {
+    fn what_was_used_before_data_was_taken_was_still_there() {
         let mut account = account(TERMS);
-        assert_eq!(account.take_data(Some(5), 20), 5);
-        assert_eq!(account.take_data(None, 20), 35);
-        assert_eq!(account.included_left(), 20);
-        assert_eq!(account.take_data(Some(5), 20), 0);
+        let late = Some(Before::Taken);
+        assert_eq!(account.take_data(Some(5)), 5);
+        // Of the 60 there were, 7 were used and 5 taken.
+        assert_eq!(account.charge(7, late), charge(7, 0, 0, 0));
+        assert_eq!(account.included_left(), 48);
+        assert_eq!(account.take_data(None), 48);
+        assert_eq!(account.charge(8, late), charge(8, 0, 0, 0));
+        assert_eq!(account.included_left(), 0);
+        assert_eq!(account.take_data(Some(5)), 0);
     }
 
     #[test]

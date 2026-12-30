@@ -680,3 +680,20 @@ fn a_portion_stays_while_the_phone_sleeps() {
     assert!(!core.passes(50));
     core.asks_with(units(100, 0));
 }
+
+/// After some minutes the SMF gives up, and says what is missing in the bill.
+#[test]
+fn a_bill_that_the_chf_never_hears_of_is_reported() {
+    let lost = |uplink| Event::ChargeLost {
+        charging: charging(),
+        used: units(uplink, 0),
+    };
+    let (mut core, _) = Core::paying(portion(1000, 200));
+    assert!(core.passes(800));
+    core.asks_with(units(800, 0));
+    // First the report, then the end of the session, which waited for that.
+    core.network.run(SECONDS * 1200);
+    let mut events = core.reported();
+    events.retain(|event| matches!(event, Event::ChargeLost { .. }));
+    assert_eq!(events, [lost(800), lost(0)]);
+}
