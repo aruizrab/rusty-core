@@ -35,8 +35,8 @@ A run fails if, at the end:
 - a phone with a `valid` subscription did not get an answer to each `ping` in a data
   session that is open before that moment and that no step ends at that moment, or a phone got any other answer;
 - a phone in a group did not get all the [traffic](#traffic) that it asked for, apart from packets that
-  were lost while it went to another gNB, or dropped because too many waited while it [slept](#quiet-phones). The last
-  line says how many these were;
+  were lost while it went to another gNB, dropped because too many waited while it [slept](#quiet-phones), or waited in
+  vain because it was at a gNB that its [UPF](#upfs-and-servers) does not reach. The last line says how many these were;
 - a step that is not `optional` never began, because what it [waited for](#waiting-for-something-to-happen) did not happen, or
   the run ended before everybody had done it.
 
