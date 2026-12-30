@@ -271,6 +271,29 @@ fn a_session_ends_if_the_next_gnb_cannot_protect_it() {
     }
 }
 
+/// The UPF has not answered yet about the tunnel to the gNB before.
+#[test]
+fn a_session_also_ends_while_the_smf_waits_for_the_upf() {
+    let (mut core, context, _) = suspended();
+    core.activate(context);
+    core.updated().0.unwrap();
+    core.update_from(AMF, context, None, Some(gnb_is_ready()));
+    let refusal = FromGnb::NotSetUp(failure(NO_INTEGRITY));
+    core.update_from(AMF, context, None, Some(refusal));
+    let sent = core.sent().into_iter().map(|(_, message)| message);
+    let is_answer = |message: &Message| {
+        matches!(
+            message,
+            Message::Nsmf(nsmf::Message::UpdateSmContextResponse(_))
+        )
+    };
+    let (answers, others): (Vec<_>, Vec<_>) = sent.partition(is_answer);
+    assert_eq!(answers.len(), 2);
+    assert_released(&others, false);
+    assert_eq!(core.reported(), [cannot_protect()]);
+    assert_eq!(core.network.sessions_of_upf(), []);
+}
+
 /// TS 23.502 §4.9.1.3.2. The old gNB still has the session.
 #[test]
 fn a_session_ends_if_the_gnb_of_a_handover_cannot_protect_it() {
