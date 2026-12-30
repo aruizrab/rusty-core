@@ -236,7 +236,7 @@ A phone that leaves and one that vanishes differ:
 | The gNB reports | `PhoneReleased` with the reason `Command`, because the AMF asked for it | `PhoneReleased` with the reason `PhoneSilent`, after five seconds |
 | The AMF reports | `Deregistered` with `Wanted` or `SwitchedOff` | `Deregistered` with `Silent` when it gives the phone up, or `StillRegistered` if the phone is back before |
 
-Without a `StillRegistered`, the network had given up the phone that is back. The phone reports `NotHeard` for what is sent to
+Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
 it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later

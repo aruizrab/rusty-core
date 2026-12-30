@@ -431,6 +431,18 @@ fn a_phone_that_misbehaved_is_missed_too() {
     }
 }
 
+/// It was about to register again.
+#[test]
+fn a_phone_that_stopped_to_misbehave_at_the_same_moment_comes_back() {
+    let (_, log) = run(&with(&[
+        JOIN,
+        "a: {at: 5s, who: phone-1, do: flood}",
+        "b: {at: 5s, who: phone-1, do: register}",
+        "c: {at: 5s, for: 2s, who: phone-1, do: vanish}",
+    ]));
+    assert_eq!(log.times("came back"), [7000]);
+}
+
 #[test]
 fn the_example_does_what_it_says() {
     let (simulation, log) = run(DEAD_BATTERY);

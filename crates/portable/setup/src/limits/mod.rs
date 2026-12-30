@@ -830,7 +830,11 @@ mod tests {
     }
 
     fn sim() -> Sim<AnyNode, Between> {
-        let cells = BTreeMap::from([(GNB, LIMITS)]);
+        sim_with(LIMITS)
+    }
+
+    fn sim_with(limits: CellLimits) -> Sim<AnyNode, Between> {
+        let cells = BTreeMap::from([(GNB, limits)]);
         let limits = NetworkLimits {
             cells,
             ..NetworkLimits::default()
@@ -1023,6 +1027,35 @@ mod tests {
             (3600, "waited 2800"),
             (5800, "signaling"),
             (6600, "1 packets"),
+        ];
+        assert_eq!(seen.0, said(expected));
+        assert_eq!(sim.waiting(), 0);
+    }
+
+    /// What it still had to say is gone, but its gNB goes on.
+    #[test]
+    fn who_vanishes_says_nothing_more() {
+        let [one, _] = PHONES;
+        let mut sim = sim_with(CellLimits {
+            uplink: LIMITS.downlink,
+            ..LIMITS
+        });
+        sim.send(GNB, one, data(5), &mut ());
+        for _ in 0..2 {
+            let nas = NasPdu(vec![0; 100]);
+            sim.send(one, GNB, Message::Uplink(Uplink::Nas(nas)), &mut ());
+        }
+        let mut seen = Log::default();
+        sim.send(one, GNB, Message::Uplink(Uplink::Silence), &mut seen);
+        sim.run_until(Time::from_nanos(100_000_000), &mut seen);
+        let expected = [
+            (0, "returned 0"),
+            (0, "returned 0"),
+            (0, "signaling"),
+            (0, "signaling"),
+            (0, "signaling"),
+            (4000, "waited 3200"),
+            (7000, "5 packets"),
         ];
         assert_eq!(seen.0, said(expected));
         assert_eq!(sim.waiting(), 0);

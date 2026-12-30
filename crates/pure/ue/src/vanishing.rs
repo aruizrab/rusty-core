@@ -46,6 +46,8 @@ impl Phone {
         ctx.emit(|| Event::Vanished);
         // Its state does not say whether it has a connection then. A gNB without one ignores it.
         let may_have_connection = self.has_misbehaved();
+        // Reads what the next line forgets.
+        let is_coming_back = self.is_coming_back();
         self.behave(ctx);
         self.traffic.stop(ctx);
         self.unsent.clear();
@@ -54,10 +56,11 @@ impl Phone {
         self.forget_wanted(ctx);
         self.forget_until_switched_on(ctx);
         self.advance(ctx, |phone, state, ctx| {
-            let was_registered =
-                phone.will_register(&state) || matches!(state, State::Registered(_));
+            let was_registered = is_coming_back
+                || phone.will_register(&state)
+                || matches!(state, State::Registered(_));
             // One that left before stored its keys then. All others would store them only when they
-            // leave (TS 24.501 §4.4.2.1), but not the temporary identity (annex C.1).
+            // leave (TS 24.501 §4.4.2.1), but not the temporary identity (§C.1).
             let has_stored_keys = matches!(state, State::Deregistered(_));
             let Known { guti, security } = phone.stop_silently(state, may_have_connection, ctx);
             State::Deregistered(Deregistered {
@@ -93,7 +96,8 @@ impl Phone {
 
     /// The phone does not hear this. If it is an answer, what the phone said last was still on its way
     /// when it vanished, or its gNB would not have a connection for it. So the gNB learned only then
-    /// that there is a phone, and has to notice anew that it hears nothing of it.
+    /// that there is a phone, and has to notice anew that it hears nothing of it. If the radio loses
+    /// the answer too, the gNB never notices.
     pub(crate) fn miss(from: NodeId, downlink: &Downlink, ctx: &mut Ctx<'_>) {
         ctx.emit(|| Event::NotHeard);
         if matches!(downlink, Downlink::Nas(_) | Downlink::Arrived) {

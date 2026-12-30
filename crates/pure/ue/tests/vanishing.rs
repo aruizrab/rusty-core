@@ -84,7 +84,7 @@ fn nobody_hears_that_a_phone_without_a_connection_is_gone() {
     assert_eq!(bench.listens, None);
 }
 
-/// TS 24.501 §4.4.2.1 and annex C.1.
+/// TS 24.501 §4.4.2.1 and §C.1.
 #[test]
 fn it_loses_its_keys_unless_it_stored_them() {
     for (keeps_keys, has_left) in [(false, false), (true, false), (false, true), (true, true)] {
