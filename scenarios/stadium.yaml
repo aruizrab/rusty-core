@@ -47,9 +47,10 @@ groups:
       model: random_waypoint
       speed: 3km/h
     traffic:
-      every: 1s
-      uplink: {packets: 2, octets: 400}
-      downlink: {packets: 5, octets: 1000}
+      videos:
+        every: 1s
+        uplink: {packets: 2, octets: 400}
+        downlink: {packets: 5, octets: 1000}
 
 timeline:
   arrive: {at: 1s, who: fans, do: register, over: 10s}

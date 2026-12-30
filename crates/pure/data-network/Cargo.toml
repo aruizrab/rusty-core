@@ -15,6 +15,7 @@ serde.workspace = true
 
 [dev-dependencies]
 rusty-core-sim = { path = "../sim" }
+rusty-core-types = { path = "../types" }
 
 [lints]
 workspace = true

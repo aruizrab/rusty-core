@@ -23,6 +23,7 @@ use crate::{
     spanned::Spanned,
 };
 
+mod drawn;
 mod gnb_groups;
 mod groups;
 mod growth;
@@ -35,9 +36,11 @@ mod radio;
 mod spread;
 mod start;
 mod timeline;
+mod traffic;
 mod user_plane;
 mod values;
 mod who;
+mod yaml;
 
 use gnb_groups::GnbGroups;
 use groups::GroupFile;

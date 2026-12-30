@@ -149,6 +149,8 @@ impl Core<'_> {
                 // Each UPF knows itself which servers it reaches.
                 upfs: upfs.iter().map(|upf| upf.node).collect(),
                 host: server.address,
+                // Only simulated phones send any. Strangers could ask for more than there is time for.
+                takes_orders: !checks_senders,
             });
             let host = AnyNode::DataNetwork(Box::new(host));
             (server.node, server.name.clone(), host)

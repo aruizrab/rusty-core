@@ -315,7 +315,7 @@ fn a_phone_that_the_core_should_refuse_may_be_unable() {
 #[test]
 fn traffic_that_a_step_ends_is_not_a_step_that_failed() {
     let group = "groups:\n  m:\n    count: 1\n    gnbs: [gnb-1]\n    first_supi: imsi-999700000000100\n    \
-                 open_session_after: 1s\n    traffic: {every: 2s, timing: steady, uplink: {packets: 2, octets: 200}}\n";
+                 open_session_after: 1s\n    traffic: {app: {every: 2s, uplink: {packets: 2, octets: 200}}}\n";
     let reopen = "\n  other: {at: 15s, who: m-1, do: open_session, session: 2}";
     for (end, then) in [
         ("network_deregister", ""),

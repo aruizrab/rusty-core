@@ -82,7 +82,8 @@ taken away:
 - **What it had finished stays.** The Job starts a new pod for the same part, on any machine, and that makes only the
   runs that are missing.
 - **What it had not finished is lost** and made again, with the same bytes. Half a dataset never gets its name, and
-  the next pod that starts deletes what is left of it.
+  the next pod that starts there deletes what is left of it, or the next `batch`. If none starts, it stays in
+  `many/.unfinished` and only takes space.
 - **A machine that no longer answers** holds its parts up: the Job starts no other pods for them, because the ones there
   may still work. It goes on when the machine is back, or when the cluster removes the machine, as many clouds do by
   themselves. If you know that it is dead, an administrator can [tell the
@@ -93,8 +94,7 @@ taken away:
   only time.
 
 A part gets four tries. When the cluster takes a pod away, for example to empty a machine, that does not count. If a
-run fails, its part is tried again, which takes a minute or two and repeats no finished run, and then the Job is
-`Failed`. The other parts are done even so. The logs say which runs failed, and so do the lines next to the datasets.
+run fails, its part is not tried again, because it would fail again, and then the Job is `Failed`. The other parts are done even so. The logs say which runs failed, and so do the lines next to the datasets.
 
 ### Without a shared volume
 
@@ -115,28 +115,20 @@ file, as many at once as you like. This one in Python runs each file in `scenari
 its own:
 
 ```python
-import json, os, pathlib, shutil, subprocess
+import os, pathlib, subprocess
 from concurrent.futures import ThreadPoolExecutor
-
-def is_complete(dataset):
-    try:
-        json.loads((dataset / "manifest.json").read_text())
-        return True
-    except (OSError, ValueError):
-        return False
 
 def run(scenario):
     dataset = pathlib.Path("runs") / scenario.stem
-    if is_complete(dataset):
+    if dataset.exists():
         return f"{scenario.stem}: was there before"
-    shutil.rmtree(dataset, ignore_errors=True)  # What a run left that was cut short.
     ended = subprocess.run(["rusty-core", "sim", scenario, dataset],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    if not is_complete(dataset):
-        return f"{scenario.stem}: no dataset, exit code {ended.returncode}: {ended.stderr.strip()}"
-    if ended.returncode != 0:
-        return f"{scenario.stem}: the run failed: {ended.stderr.strip()}"
-    return f"{scenario.stem}: done"
+    if ended.returncode == 0:
+        return f"{scenario.stem}: done"
+    if ended.returncode == 3:
+        return f"{scenario.stem}: recorded, but the run failed: {ended.stderr.strip()}"
+    return f"{scenario.stem}: no dataset, exit code {ended.returncode}: {ended.stderr.strip()}"
 
 with ThreadPoolExecutor(max_workers=os.cpu_count()) as runs:
     for line in runs.map(run, sorted(pathlib.Path("scenarios").glob("*.yaml"))):
@@ -145,33 +137,33 @@ with ThreadPoolExecutor(max_workers=os.cpu_count()) as runs:
 
 What such a program can rely on:
 
-| Exit code | `manifest.json` | Means |
+| Exit code | Dataset | Means |
 |---|---|---|
-| 0 | Is there | All is well |
-| 1 | Is there | The dataset is complete, but the run [did not end as it should](scenarios.md#run). It would end the same way again |
-| 1 | Is missing or no valid JSON | There is no dataset, for example because the scenario is wrong or the disk is full. Delete the directory before you try again |
-| 2 | Is missing | The command is wrong |
-| Ended by a signal | Is missing or no valid JSON | It was killed, for example because the memory ran out. Delete the directory before you try again |
+| 0 | Complete | All is well |
+| 3 | Complete | The run [did not end as it should](scenarios.md#run). It would end the same way again, unless you give it a [`--max-time`](scenarios.md#limits), which a busy machine reaches earlier |
+| 2 | None | The command or the scenario is wrong, or the directory is there already |
+| 1 | None | Something was in the way, such as a full disk. Trying again can help |
+| Ended by a signal | None | It was killed, for example because the memory ran out. Trying again can help |
 
-- **The manifest decides, not the directory:** `sim` makes the directory at its start and `manifest.json` at its end.
-  Changes to that are proposed in [#960](https://github.com/aruizrab/rusty-core/issues/960), and other exit codes in
-  [#961](https://github.com/aruizrab/rusty-core/issues/961).
+- **If the directory is there, the dataset is complete,** also after a power failure. [Until then](scenarios.md#run) it
+  has another name next to it, and the same command deletes what a killed run left there. Two runs for the same
+  directory at the same time are no danger: the second ends with 1. If they are on several machines, the shared file
+  system must [pass on file locks](scenarios.md#several-machines).
+- **Read the output or send it to `/dev/null`.** If you close standard output early, the run ends with 1, although the dataset is complete.
 - **Messages:** what went wrong is on standard error, a line for each thing. Standard output has a line for each
   message in the network, so send it to `/dev/null` unless you want it.
   [`validation.json`](datasets.md#is-the-dataset-valid) says for programs whether the dataset is valid.
 - **Check first:** `rusty-core validate` finds every mistake in a scenario without a run.
-- **The seed** is the key `seed` in the scenario, so a program that wants another one writes a file with it. `sim` has
-  no option for that ([#959](https://github.com/aruizrab/rusty-core/issues/959)).
+- **The seed** is that of the scenario, or `--seed`: `rusty-core sim --seed 7 mine.yaml runs/7`.
 - **Nothing is shared:** a run reads its scenario and writes into its directory. It uses no temporary files, no
-  settings, no port and no lock. Many can start in the same moment, also if the directory above theirs does not exist
+  settings, no port, and no lock but its own. Many can start in the same moment, also if the directory above theirs does not exist
   yet.
 - **Processors:** start as many runs at once as there are processors. A `sim` that records can use a second one, but
-  with half as many, 24 runs of `first-dataset.yaml` took 12 to 14 s on 4 processors instead of 11 s. One `batch` with
-  all of them took 9 to 10 s.
+  with half as many, 24 runs of `first-dataset.yaml` took 13 to 16 s on 4 processors instead of 12 s. One `batch` with
+  all of them took 9 to 11 s.
 
-To leave out most of this, start `rusty-core batch --jobs 1 --record runs mine.yaml` for each file instead. It prints
-one line, gives a directory its name only when it is complete, and deletes what a killed one left. Several can record
-into the same `runs`.
+If you have many files and no order of your own, start `rusty-core batch --jobs 1 --record runs mine.yaml` for each. It
+prints one line, and writes down [how the run ended](scenarios.md#which-runs-there-are). Several can record into the same `runs`.
 
 ## How it is tested
 

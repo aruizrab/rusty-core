@@ -292,6 +292,7 @@ mod tests {
             readers: Readers::Usual,
             limit: None,
             beside,
+            is_made: false,
         };
         let new = |create| Recorder::new(&scenario, yaml, names, addresses, create);
         let recording = Recording::start(directory, &options, new).unwrap();

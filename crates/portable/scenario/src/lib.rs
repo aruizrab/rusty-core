@@ -33,6 +33,7 @@ mod start;
 mod timeline;
 mod traffic;
 mod user_plane;
+mod value;
 
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
@@ -52,8 +53,11 @@ pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };
-pub use traffic::{Device, GroupTraffic, Timing};
+pub use traffic::{
+    BurstSize, Device, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key,
+};
 pub use user_plane::{Upf, UpfChoice};
+pub use value::Value;
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.
@@ -493,6 +497,8 @@ pub struct Size {
     pub turns: u64,
     /// How many other gNBs all gNBs have to know together, at most, because phones can go there.
     pub neighbors: u64,
+    /// The streams of traffic that all phones have together.
+    pub streams: u64,
 }
 
 /// A format of the event table. Each has the same rows.
@@ -537,6 +543,11 @@ pub struct Name(#[schemars(regex(pattern = r"^[a-z0-9-]{1,63}$"))] String);
 impl Name {
     /// The most characters that a name has.
     const MAX_LENGTH: usize = 63;
+
+    /// One of our own, which has to be valid.
+    pub(crate) fn known(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 
     /// The name as text.
     #[must_use]
