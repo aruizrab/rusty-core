@@ -60,6 +60,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/slices.yaml
       - run: cargo run --locked -- sim scenarios/slice-outages.yaml
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
+      - run: cargo run --locked -- sim scenarios/crowded-cell.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml

@@ -6,6 +6,7 @@ use libfuzzer_sys::fuzz_target;
 use rusty_core_codec::{
     nas::{Side, sm::Message},
     ngap,
+    rrc::HandoverCommand,
 };
 use rusty_core_fuzz::bounded;
 
@@ -43,5 +44,10 @@ fuzz_target!(|octets: &[u8]| {
         ModifyRequestTransfer ModifyResponseTransfer
         ReleaseCommandTransfer ReleaseResponseTransfer HandoverRequiredTransfer HandoverAcceptedTransfer
         HandoverCommandTransfer HandoverRefusedTransfer SourceContainer TargetContainer
+        PathSwitchTransfer PathSwitchedTransfer PathNotSwitchedTransfer
+    }
+
+    if let Some(command) = bounded(64, octets, HandoverCommand::decode) {
+        assert_eq!(command.encode(), octets);
     }
 });
