@@ -147,7 +147,8 @@ What such a program can rely on:
 
 - **If the directory is there, the dataset is complete,** also after a power failure. [Until then](scenarios.md#run) it
   has another name next to it, and the same command deletes what a killed run left there. Two runs for the same
-  directory at the same time are no danger: the second ends with 1.
+  directory at the same time are no danger: the second ends with 1. If they are on several machines, the shared file
+  system must [pass on file locks](scenarios.md#several-machines).
 - **Read the output or send it to `/dev/null`.** If you close standard output early, the run ends with 1, although the dataset is complete.
 - **Messages:** what went wrong is on standard error, a line for each thing. Standard output has a line for each
   message in the network, so send it to `/dev/null` unless you want it.

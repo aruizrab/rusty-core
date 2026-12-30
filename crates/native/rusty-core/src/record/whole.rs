@@ -14,6 +14,8 @@ use crate::files::{is_one_file, sync, sync_directory};
 /// what a run left.
 const MARK: &[u8] = b"rusty-core sim\n";
 
+const BUSY: &str = "another run is being recorded there now";
+
 /// The longest name, in octets, that the names of what is unfinished repeat.
 const LONGEST: usize = 200;
 
@@ -21,11 +23,14 @@ const LONGEST: usize = 200;
 /// `runs/.7.unfinished`.
 ///
 /// Whoever records there has a lock on `runs/.7.lock`. If its process is killed, the system unlocks
-/// that, and the next one with the same name deletes what is left.
+/// that, and the next one with the same name deletes what is left. On a file system without locks,
+/// only the one that makes the directory records there.
 pub(crate) struct Unfinished {
     /// Where the recording belongs.
     place: PathBuf,
     directory: PathBuf,
+    /// Whether this process made what is in that place now, so that it may delete it.
+    is_mine: bool,
     lock_path: PathBuf,
     /// The directories above it that were made for it, from the outside to the inside.
     above: Vec<PathBuf>,
@@ -33,8 +38,8 @@ pub(crate) struct Unfinished {
 }
 
 impl Unfinished {
-    /// Fails if something is at this place already, so that no run is ever overwritten, or if
-    /// another process records a run for it now.
+    /// Makes the directory for the files. Fails if something is at this place already, so that no
+    /// run is ever overwritten, or if another process records a run for it now.
     pub(crate) fn start(place: &Path) -> Result<Self, Failure> {
         // A `.` at the end is no part of the name, but the system would look for it.
         let place = &*place.components().collect::<PathBuf>();
@@ -67,6 +72,13 @@ impl Unfinished {
         } = lock.ok_or_else(|| cannot(&"it is not locked"))?;
         let shown = directory.display();
         if let Ok(found) = fs::symlink_metadata(&directory) {
+            if found.is_dir() && !is_locked {
+                return Err(cannot(&format!(
+                    "{shown} is there, and this file system cannot say whether another run uses \
+                     it. If none does, delete it"
+                ))
+                .into());
+            }
             if !is_marked {
                 // What cannot be deleted is only an empty file.
                 drop(fs::remove_file(&lock_path));
@@ -76,47 +88,50 @@ impl Unfinished {
                     "{shown} is in the way, and no run left it there"
                 ))));
             }
-            if !is_locked {
-                return Err(cannot(&format!(
-                    "{shown} is there, and this file system cannot say whether another run uses \
-                     it. If none does, delete it"
-                ))
-                .into());
-            }
         }
         let marked = if is_marked {
             Ok(())
         } else {
+            // If the power fails, a directory without the mark would look like that of somebody else.
             file.write_all(MARK)
+                .and_then(|()| file.sync_all())
+                .and_then(|()| sync_directory(parent(place)))
         };
-        // From here on, what is there belongs to this run, and goes away with it.
-        let unfinished = Self {
+        // From here on, the lock file goes away with this run.
+        let mut unfinished = Self {
             place: place.to_owned(),
             directory,
+            is_mine: false,
             lock_path,
             above,
             _lock: file,
         };
         marked.map_err(|error| cannot(&error))?;
-        // Another process may have completed it before this one got the lock.
+        let failed = |error: io::Error| Failure::of(error.kind(), cannot(&error));
+        if is_locked && is_there(&unfinished.directory) {
+            fs::remove_dir_all(&unfinished.directory).map_err(failed)?;
+        }
+        fs::create_dir(&unfinished.directory).map_err(|error| match error.kind() {
+            // Only where nothing can be locked.
+            ErrorKind::AlreadyExists => cannot(&BUSY).into(),
+            _ => failed(error),
+        })?;
+        unfinished.is_mine = true;
+        // Another process may have completed it before this one had the lock and the directory.
         if is_there(place) {
             return Err(refuse());
-        }
-        if is_there(&unfinished.directory) {
-            fs::remove_dir_all(&unfinished.directory)
-                .map_err(|error| Failure::of(error.kind(), cannot(&error)))?;
         }
         Ok(unfinished)
     }
 
-    /// Where the files go for now.
+    /// Where the files go for now. It is empty at first.
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
     }
 
     /// Gives the recording its name, once it is on the disk. So it is whole if it is there, also
     /// after a power failure.
-    pub(crate) fn complete(self) -> io::Result<()> {
+    pub(crate) fn complete(mut self) -> io::Result<()> {
         sync(&self.directory)?;
         // Linux would replace an empty directory.
         if is_there(&self.place) {
@@ -124,9 +139,8 @@ impl Unfinished {
             return Err(io::Error::new(ErrorKind::AlreadyExists, why));
         }
         fs::rename(&self.directory, &self.place)?;
-        let parent = self.place.parent();
-        let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
-        sync_directory(parent.unwrap_or(Path::new(".")))
+        self.is_mine = false;
+        sync_directory(parent(&self.place))
     }
 }
 
@@ -134,12 +148,21 @@ impl Unfinished {
 impl Drop for Unfinished {
     fn drop(&mut self) {
         // What cannot be deleted now is deleted by the next run with this name.
-        let removed = fs::remove_dir_all(&self.directory);
-        let is_gone = removed.map_or_else(|error| error.kind() == ErrorKind::NotFound, |()| true);
-        if is_gone && fs::remove_file(&self.lock_path).is_ok() {
+        if self.is_mine {
+            drop(fs::remove_dir_all(&self.directory));
+        }
+        // As long as there is a directory, the mark in the lock file says that a run made it.
+        if !is_there(&self.directory) && fs::remove_file(&self.lock_path).is_ok() {
             remove_empty(&self.above);
         }
     }
+}
+
+/// The directory that this is in.
+fn parent(path: &Path) -> &Path {
+    let parent = path.parent();
+    let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
+    parent.unwrap_or(Path::new("."))
 }
 
 /// Also if it is a link to nothing.
@@ -179,8 +202,7 @@ fn take(path: &Path) -> io::Result<Lock> {
         let is_locked = match file.try_lock() {
             Ok(()) => true,
             Err(TryLockError::WouldBlock) => {
-                let why = "another run is being recorded there now";
-                return Err(io::Error::new(ErrorKind::ResourceBusy, why));
+                return Err(io::Error::new(ErrorKind::ResourceBusy, BUSY));
             }
             Err(TryLockError::Error(_)) => false,
         };
@@ -218,7 +240,6 @@ mod tests {
         let root = std::env::temp_dir().join(format!("appears-{}", std::process::id()));
         let place = root.join("run");
         let unfinished = Unfinished::start(&place).unwrap();
-        fs::create_dir(unfinished.directory()).unwrap();
         fs::create_dir(&place).unwrap();
 
         let error = unfinished.complete().unwrap_err();
@@ -244,5 +265,28 @@ mod tests {
         assert!(failure.message.contains("is in the way"), "{failure:?}");
         assert!(foreign.join("mine").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Without locks, several can get as far as making the directory, but only one makes it.
+    #[test]
+    fn a_run_that_did_not_make_the_directory_leaves_it_alone() {
+        let root = std::env::temp_dir().join(format!("other-{}", std::process::id()));
+        let of_another = Unfinished::start(&root.join("run")).unwrap();
+        fs::write(of_another.directory().join("file"), "").unwrap();
+        let lock_path = of_another.lock_path.clone();
+
+        drop(Unfinished {
+            place: of_another.place.clone(),
+            directory: of_another.directory.clone(),
+            is_mine: false,
+            lock_path: lock_path.clone(),
+            above: vec![root.clone()],
+            _lock: File::open(&lock_path).unwrap(),
+        });
+
+        assert!(of_another.directory().join("file").exists());
+        assert!(lock_path.exists());
+        drop(of_another);
+        assert!(!root.exists(), "the one that made it takes everything away");
     }
 }

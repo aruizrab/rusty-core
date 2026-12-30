@@ -247,8 +247,13 @@ impl Sim {
             print_run(path, &scenario, simulation, recording.observer())
         };
         let place = unfinished.directory();
-        let (result, completed) = record::record(place, &scenario, &yaml, 1, &mut simulation, run)
-            .map_err(cannot_record)?;
+        let options = record::Options {
+            is_made: true,
+            ..record::Options::simulation(1)
+        };
+        let (result, completed) =
+            record::record(place, &scenario, &yaml, &options, &mut simulation, run)
+                .map_err(cannot_record)?;
         unfinished.complete().map_err(cannot_record)?;
         let printed = print_recorded(directory, &completed);
         result.and(printed.map_err(Failure::from))

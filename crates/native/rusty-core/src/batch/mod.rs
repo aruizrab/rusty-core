@@ -387,7 +387,7 @@ impl Batch {
             &directory,
             &scenario,
             &yaml,
-            jobs,
+            &record::Options::simulation(jobs),
             &mut simulation,
             |it, seen| {
                 let end = Time::ZERO.after(simulated);
