@@ -112,6 +112,21 @@ if $serves; then
   control "$work/server" "the image"
   docker stop check-published >/dev/null
 fi
+steps=$(block container.md "Connect simulators" 1)
+if [[ $steps == tag=* ]]; then # Up to v0.3.0, it built the image.
+  steps=tag=$tag$'\n'${steps#*$'\n'}
+  echo "$steps"
+  # shellcheck disable=SC2016 # That shell expands it.
+  (cd "$work" && bash -euo pipefail -c "$steps"'
+    trap "docker compose --profile core down" EXIT
+    docker compose --profile core up --detach --no-build
+    for _ in {1..100}; do
+      ! docker compose --profile core logs core | grep --quiet " n2 .* using " || exit 0
+      sleep 0.1
+    done
+    docker compose --profile core logs core
+    exit 1')
+fi
 latest=$(gh api repos/aruizrab/rusty-core/releases/latest --jq .tag_name)
 if [[ $tag == "$latest" ]]; then # The newest official one.
   docker pull "${image%:*}:latest"

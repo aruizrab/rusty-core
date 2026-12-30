@@ -1,7 +1,7 @@
 # The command line
 
-Everything that Rusty Core can do starts with one program, `rusty-core`. If you build it from source, write
-`cargo run --release --` in place of its name.
+Everything that Rusty Core can do starts with one program, `rusty-core`.
+[Installing](install.md) says how to get it.
 
 `rusty-core --help` prints this:
 

@@ -13,13 +13,7 @@ docker pull ghcr.io/aruizrab/rusty-core:latest
 docker tag ghcr.io/aruizrab/rusty-core:latest rusty-core # The name that the rest of this page uses.
 ```
 
-To build it yourself instead, you need Docker and a clone of this repository, and some minutes:
-
-```sh
-docker build --tag rusty-core .
-```
-
-With either, read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
+Read [who may attach](run.md#who-may-attach) before others can reach the command [`run`](run.md).
 
 ## Verify
 
@@ -80,7 +74,19 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD/runs:/runs" --volume "
 
 ## Connect simulators
 
-[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. Ctrl+C ends them. After an update of your clone, add `--build` once.
+[compose.yaml](../compose.yaml) has three profiles, for Docker Compose on Linux. This gets the files that they need and the image of the
+same release, under the names that Compose looks for:
+
+```sh
+tag=v0.3.0
+curl -fsSL https://github.com/aruizrab/rusty-core/archive/refs/tags/$tag.tar.gz | tar -xz
+cd rusty-core-${tag#v}
+docker pull ghcr.io/aruizrab/rusty-core:$tag
+docker tag ghcr.io/aruizrab/rusty-core:$tag rusty-core-core
+docker tag ghcr.io/aruizrab/rusty-core:$tag rusty-core-core-for-simulators
+```
+
+Without the last three lines, Compose builds the core from source. In that directory, start one of these. Ctrl+C ends it.
 
 | Command | Starts |
 |---|---|
@@ -141,3 +147,13 @@ docker run --rm --network host --user "$(id -u):$(id -g)" --cap-drop ALL --cap-a
 It runs as a normal user, number 65532 unless you choose another, and works with a file system that it cannot change.
 The only right that it can use is `NET_RAW`, for [its own SCTP](sctp.md). Docker grants it by default. Without it the
 container starts too, simulates, and can still use the SCTP of the kernel for radios.
+
+## Build it yourself
+
+To change Rusty Core, or for what is not in a release yet, build the image in a clone of this repository. It takes some minutes:
+
+```sh
+docker build --tag rusty-core .
+```
+
+After an update of your clone, add `--build` once to `docker compose`.

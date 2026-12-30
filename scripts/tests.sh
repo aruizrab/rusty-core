@@ -148,6 +148,13 @@ expect "the pages that say how to get a release name the same one" "docs/README.
 expect "no link to the documentation of a release has the version in its text" "" \
   "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
+# People who only use Rusty Core get a release. Whoever adds a section here says in it why it needs a clone.
+mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
+expect "the guides for users build nothing, except in these sections" \
+  "docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "$(awk 'FNR == 1 {inside = 0} /^```/ {inside = !inside && /^```sh$/} /^## / && !inside {heading = substr($0, 4)}
+    inside && /git clone|cargo |target\/release|docker build --tag rusty-core / && !seen[FILENAME, heading]++ {print FILENAME ": " heading}' \
+    README.md "${pages[@]}" | paste -sd ,)"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks
