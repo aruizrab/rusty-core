@@ -51,6 +51,9 @@ explicitly, and send it exactly this:
 > `gh api "repos/aruizrab/rusty-core/contents/docs/reviewer-prompt.md?ref=main" -H "Accept: application/vnd.github.raw"`
 > and follow what it prints.
 
+For a fix in the [private fork of an advisory](../SECURITY.md#how-a-fix-gets-out), put the name of
+the fork in place of `aruizrab/rusty-core` in the first sentence, and leave the rest as it is.
+
 With Claude Code this is the Agent tool with `subagent_type: general-purpose`
 and `model` set. This file is the instruction to use it. Start it from a
 checkout of `main` or from outside the repository, because the tool may load

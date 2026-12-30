@@ -175,12 +175,18 @@ impl Core {
         interrupted: &AtomicBool,
     ) -> Result<(), String> {
         let mut known = Known::new(self.playback().simulation());
-        while match &mut recording {
-            Some(recording) => self.advance(&mut recording.observer()),
-            None => self.advance(&mut ()),
-        }
-        .is_some()
-        {
+        loop {
+            let next = match &mut recording {
+                Some(recording) => self.advance(&mut recording.observer()),
+                None => self.advance(&mut ()),
+            };
+            let recorded = recording.as_mut();
+            if let Some(limit) = recorded.and_then(|it| self.limits.too_large(it)) {
+                return Err(Stopped(limit).to_string());
+            }
+            if next.is_none() {
+                break;
+            }
             // It stops right after each change that it repeats.
             if let Some(recording) = &mut recording
                 && let Some(news) = known.learn(self.playback().simulation())
