@@ -693,6 +693,26 @@ impl File {
         chosen.collect()
     }
 
+    /// Says which streams hardly any of these phones begin before the run ends, even if they are there
+    /// from its start.
+    fn say_rare_streams(&self, portion: &PortionFile<'_>, hints: &mut Problems) {
+        let end = u64::try_from(self.stop.at.0.as_nanos()).unwrap_or(u64::MAX);
+        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+            let percent = stream.begins_within(end);
+            if percent < 10 {
+                let message = format!(
+                    "the run is too short for the stream {name}: only about {} of these phones begin \
+                     it before the end. A longer run or a shorter `every` helps",
+                    match percent {
+                        0 => "1% or less".to_owned(),
+                        _ => format!("{percent}%"),
+                    }
+                );
+                hints.add(portion.at, message);
+            }
+        }
+    }
+
     /// What is not wrong, but probably not what somebody wants.
     pub(super) fn profile_hints(&self, hints: &mut Problems) {
         for group in self.groups.values() {
@@ -707,6 +727,9 @@ impl File {
                     );
                     hints.add(portion.at, message);
                 }
+            }
+            for portion in portions.iter().filter(|portion| portion.count > 0) {
+                self.say_rare_streams(portion, hints);
             }
             let mut moving = portions.iter();
             if group.place().is_none()

@@ -232,12 +232,13 @@ fn a_profile_changes_its_preset() {
 
 #[test]
 fn says_what_is_wrong_in_a_change() {
-    let simple = "simple_camera/1, simple_phone/1, simple_sensor/1";
+    let all: Vec<_> = Preset::all().map(|preset| preset.name).collect();
+    let all = all.join(", ");
     for (profile, at, message) in [
         (
             "{preset: phone/1}",
             "phone/1",
-            format!("there is no preset phone/1, only {simple}"),
+            format!("there is no preset phone/1, only {all}"),
         ),
         (
             "{preset: simple_phone/9}",
@@ -428,8 +429,10 @@ fn no_preset_relies_on_a_default() {
                 assert!(!has_default || stream.get(&key).is_some(), "{name}: {key}");
             }
         }
-        // No model of movement that a preset uses has a default.
-        assert_eq!(values["mobility"]["model"], "still", "{name}");
+        // Of all models of movement, only this one has a key with a default.
+        let mobility = &values["mobility"];
+        let has_pause = mobility.get("pause").is_some();
+        assert_eq!(has_pause, mobility["model"] == "random_waypoint", "{name}");
     }
 }
 
@@ -443,4 +446,52 @@ fn the_documentation_has_each_preset() {
         format!("\n### `{}`\n\n```yaml\n{profile}```\n", preset.name)
     });
     assert_eq!(presets, expected.collect::<String>());
+}
+
+/// A meter that reports once a day sends nothing in most runs.
+#[test]
+fn a_run_can_be_too_short_for_a_device_that_hardly_ever_sends() {
+    let hints = |profile: &str, end: &str| {
+        let yaml = with(&format!("p: {profile}"), "profile: p");
+        let yaml = yaml.replace("at: 1min}", &format!("at: {end}}}"));
+        let (_, hints) = Scenario::parse_with_hints(&yaml).unwrap();
+        let hints = hints.into_iter().map(|hint| hint.message);
+        let hints = hints.map(|hint| {
+            let (_, share) = hint.split_once("only about ").unwrap();
+            share.split_once(" of these").unwrap().0.to_owned()
+        });
+        hints.collect::<Vec<_>>()
+    };
+    // Of all meters, 5% draw 30 minutes, 15% an hour, 40% 2 hours and 40% a day.
+    let meter = "{preset: smart_meter/1}";
+    assert_eq!(hints(meter, "1min"), ["1% or less"]);
+    assert_eq!(hints(meter, "10min"), ["7%"]);
+    assert_eq!(hints(meter, "1h"), [""; 0]);
+    for preset in [
+        "camera_drone",
+        "factory_sensor",
+        "traffic_camera",
+        "vehicle_tracker",
+    ] {
+        assert_eq!(hints(&format!("{{preset: {preset}/1}}"), "1min"), [""; 0]);
+    }
+
+    let stream = |keys: &str| {
+        format!("{{open_session_after: 1s, traffic: {{s: {{{keys}, uplink: {{size: 1kB}}}}}}}}")
+    };
+    for (keys, expected) in [
+        ("every: 61s", &["1% or less"][..]),
+        ("every: 60s", &[]),
+        ("every: 24h, first: 60s", &[]),
+        ("every: 1s, first: 61s", &["1% or less"]),
+        ("every: {from: 57s, to: 157s}", &["2%"]),
+        ("every: {each_time: {average: 30min}}", &["3%"]),
+        ("every: {each_time: {average: 5min}}", &[]),
+        (
+            "every: {each_time: {median: 5min, average: 10min}}",
+            &["8%"],
+        ),
+    ] {
+        assert_eq!(hints(&stream(keys), "1min"), expected, "{keys}");
+    }
 }
