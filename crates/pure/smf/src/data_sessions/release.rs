@@ -37,7 +37,7 @@ pub(super) struct Release {
     /// The same for the gNB.
     gnb: bool,
     expiries: u8,
-    /// How often the AMF had no time to send this.
+    /// How often the AMF had no time to send this, or the phone moved.
     #[serde(default)]
     refusals: u8,
     /// Whether it had none the last time, so that nobody was told.
@@ -56,6 +56,11 @@ impl Release {
             refusals: 0,
             is_refused: false,
         }
+    }
+
+    /// Another gNB has the session now.
+    pub(super) const fn moves(&mut self) {
+        self.gnb = true;
     }
 }
 
@@ -219,8 +224,11 @@ impl Smf {
     ) -> Updated {
         self.drop_user_plane(id, ctx);
         let session = self.data_sessions.contexts.get(&id);
-        for update in session.iter().flat_map(|session| session.stage.updates()) {
-            self.answer_update(update, Ok(Updated::default()), ctx);
+        // A phone that moved needs its connection to hear of the release.
+        let switched = session.and_then(DataSession::path_switched);
+        for (update, is_switch) in session.iter().flat_map(|session| session.stage.updates()) {
+            let gnb = switched.clone().filter(|_| is_switch);
+            self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
         self.enter(id, Stage::Releasing(release), Some(PHONE_TIMEOUT), ctx);
         let session = self.data_sessions.contexts.get(&id);
@@ -288,13 +296,17 @@ impl Smf {
             note(release);
             if !release.phone && !release.gnb {
                 self.close(id, End::Released, ctx);
+            } else if !release.phone && release.is_refused {
+                // The phone can open the session again now, so the gNB should not have it any more.
+                self.release_is_late(id, ctx);
             }
         }
     }
 
     /// The AMF has no time, because the phone registers for example. It is asked again soon (TS 23.502
-    /// §4.2.3.3, step 3b), but not for ever.
-    pub(super) fn release_was_refused(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
+    /// §4.2.3.3, step 3b), but not for ever. The same if the phone moved to another gNB meanwhile
+    /// (§4.9.1.2.1).
+    pub(super) fn tell_of_release_soon(&mut self, id: SmContextRef, ctx: &mut Ctx<'_, Self>) {
         let session = self.data_sessions.contexts.get(&id);
         let Some(Stage::Releasing(mut release)) = session.map(|session| session.stage.clone())
         else {

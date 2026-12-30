@@ -48,8 +48,6 @@
 //!   the order (TS 38.413 §8.4.1.3, §8.4.5), so only a fault can make one that late.
 //! - It knows how much the data sessions of a phone may use, but does not limit the rate of
 //!   packets, and treats all flows alike.
-//! - The AMF only hears of a NAS message that did not reach a phone if that left while the message waited in
-//!   a full cell, and not if it had left before (issue #499).
 //! - It takes every flow with a guaranteed rate, also if it could not keep the promise, and a change of
 //!   a session cannot remove a flow.
 //! - Pages go out at once, not only when a phone listens (TS 38.304 §7.1), and never get lost in a

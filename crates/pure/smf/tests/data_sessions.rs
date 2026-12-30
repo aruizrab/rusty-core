@@ -3754,6 +3754,90 @@ fn the_tunnel_follows_a_phone_that_moves_on() {
     assert_eq!(gnb_of_upf(&core), Some(NEW_GNB));
 }
 
+/// The old gNB could not tell the phone that its session ends, so the new one has to. If the session did
+/// not move, the phone might lose its connection (TS 23.502 §4.9.1.2.1).
+#[test]
+fn a_session_that_ends_moves_with_its_phone() {
+    let is_switched = |answer: Result<Updated, UpdateError>| {
+        let gnb = answer.unwrap().gnb;
+        assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+    };
+    // The old gNB may have let it go.
+    for was_released in [false, true] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.command(SmCause::RegularDeactivation);
+        let first = core.transfer();
+        core.answer_transfer(&first, Ok(Transferred::Initiated));
+        if was_released {
+            assert_eq!(core.gnb_says(context, gnb_released()), (DONE, vec![]));
+        }
+        let (answer, sent) = core.gnb_says(context, has_moved(1));
+        is_switched(answer);
+        assert_eq!(sent, []);
+        core.network.run(SECONDS * 2);
+        let second = core.transfer();
+        assert_eq!(second.operation, first.operation);
+
+        // It comes back at once, and the phone gets the first message there. Then the gNB should not
+        // keep the session for longer than the phone.
+        is_switched(core.gnb_says(context, has_moved(1)).0);
+        let complete = ReleaseComplete { cause: None };
+        let (answer, sent) = core.phone_says(context, None, complete);
+        assert_eq!(answer, DONE);
+        let [release] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let release = transfer_in(release.clone()).operation;
+        assert_eq!((release.nas, release.gnb), (None, first.operation.gnb));
+        let (answer, sent) = core.gnb_says(context, gnb_released());
+        assert_eq!(answer, DONE);
+        assert_ended(&sent, context, true);
+        core.reported();
+        core.assert_nothing_is_left();
+    }
+}
+
+/// The phone ends its session at the new gNB, while the UPF is still busy with the tunnel to that.
+#[test]
+fn a_session_can_end_while_its_phone_moves() {
+    for moves_on in [false, true] {
+        let mut core = Core::new();
+        let context = core.opened(1);
+        core.network.fate = common::lose_first(common::MODIFICATION, 1);
+        core.update_from(AMF, context, None, Some(has_moved(1)));
+        let mut moves = vec![RequestId(core.last)];
+        core.suspend(context);
+        let suspended = RequestId(core.last);
+        if moves_on {
+            core.update_from(AMF, context, None, Some(has_moved(1)));
+            moves.push(RequestId(core.last));
+            core.sent();
+            moves.remove(0);
+        }
+        let request = message(CLOSING, ReleaseRequest { cause: None });
+        core.update_from(AMF, context, Some(request), None);
+        let asked = RequestId(core.last);
+        let mut answers = BTreeMap::new();
+        for (_, message) in core.sent() {
+            if let Message::Nsmf(nsmf::Message::UpdateSmContextResponse(response)) = message {
+                answers.insert(response.id, response.result.unwrap());
+            }
+        }
+        for id in moves {
+            let gnb = answers[&id].gnb.as_ref();
+            assert!(matches!(gnb, Some(ToGnb::PathSwitched(_))), "{gnb:?}");
+        }
+        if !moves_on {
+            assert_eq!(answers[&suspended], Updated::default());
+        }
+        let command = answers.remove(&asked).unwrap();
+        assert!(command.nas.is_some());
+        // Otherwise the AMF has the gNB let it go.
+        assert_eq!(command.gnb.is_some(), moves_on);
+    }
+}
+
 /// Step 2b. The AMF then takes the user plane down.
 #[test]
 fn a_tunnel_that_cannot_follow_stays() {

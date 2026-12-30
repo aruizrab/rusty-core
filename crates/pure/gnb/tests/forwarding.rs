@@ -290,7 +290,11 @@ fn nothing_follows_a_phone_that_did_not_get_there() {
     let mut late = followed();
     late.run_until(after(10));
     let mut closed = followed();
-    closed.amf(release(&[5]));
+    let command = ngap::PduSessionResourceReleaseCommand {
+        nas: None,
+        ..release(&[5])
+    };
+    closed.amf(command);
     for mut bench in [late, closed] {
         assert_eq!(bench.upf(packet(FROM_UPF, 1))[0], UNKNOWN);
     }

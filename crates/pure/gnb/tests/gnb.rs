@@ -428,7 +428,13 @@ fn asks_the_amf_to_let_a_lost_phone_go() {
         ]
     );
     // What the AMF sent before it knew.
-    assert_eq!(bench.amf(downlink_nas(7, 0)), []);
+    let given_back = ngap::NasNonDeliveryIndication {
+        amf_ue_id: amf_id(7),
+        ran_ue_id: RanUeNgapId(0),
+        nas: Some(downlink_nas(7, 0).nas),
+        cause: release_request().cause,
+    };
+    assert_eq!(bench.amf(downlink_nas(7, 0)), [to_amf(given_back)]);
     let failure = ngap::InitialContextSetupFailure {
         amf_ue_id: amf_id(7),
         ran_ue_id: RanUeNgapId(0),

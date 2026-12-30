@@ -527,7 +527,7 @@ impl Smf {
             (
                 Stage::Releasing(_),
                 Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
-            ) => self.release_was_refused(id, ctx),
+            ) => self.tell_of_release_soon(id, ctx),
             // Another SMF has a newer session with this number, so the AMF must not be told
             // (TS 29.518 §5.2.2.3.1.2).
             (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {

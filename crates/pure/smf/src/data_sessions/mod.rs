@@ -176,23 +176,29 @@ enum Way {
 }
 
 impl Stage {
-    /// The updates of the AMF that wait for the UPF.
-    fn updates(&self) -> impl Iterator<Item = Asker> + use<> {
+    /// The updates of the AMF that wait for the UPF, and whether each is about a phone that moved
+    /// without the AMF.
+    fn updates(&self) -> impl Iterator<Item = (Asker, bool)> + use<> {
         let updates = match *self {
             Self::Connecting {
                 update,
-                is_switch: _,
+                is_switch,
                 then_suspend,
                 then_activate,
                 ref then_switch,
-            } => {
-                let then_switch = then_switch.as_ref().map(|switch| switch.0);
-                [Some(update), then_suspend, then_activate, then_switch]
-            }
+            } => [
+                Some((update, is_switch)),
+                then_suspend.map(|update| (update, false)),
+                then_activate.map(|update| (update, false)),
+                then_switch.as_ref().map(|switch| (switch.0, true)),
+            ],
             Self::Suspending {
                 update,
                 then_activate,
-            } => [update, then_activate, None, None],
+            } => {
+                let other = |update: Asker| (update, false);
+                [update.map(other), then_activate.map(other), None, None]
+            }
             _ => [None; 4],
         };
         updates.into_iter().flatten()
@@ -620,7 +626,7 @@ impl Smf {
                     Stage::Suspended
                 };
                 let error = nsmf::Error::UpfNotResponding;
-                for update in session.stage.updates() {
+                for (update, _) in session.stage.updates() {
                     self.answer_update(update, Err(update_error(error)), ctx);
                 }
                 self.enter(id, stage, None, ctx);
@@ -706,7 +712,7 @@ impl Smf {
             }
             stage => {
                 let error = nsmf::Error::ContextNotFound;
-                for update in stage.updates() {
+                for (update, _) in stage.updates() {
                     self.answer_update(update, Err(update_error(error)), ctx);
                 }
             }

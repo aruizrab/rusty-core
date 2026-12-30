@@ -258,10 +258,7 @@ impl Gnb {
         let Some(connection) = self.identify(amf_id, ran_id, ctx) else {
             return;
         };
-        // The AMF may not know yet that the phone is gone.
-        if let Some(phone) = connection.phone {
-            ctx.send(phone, Message::Downlink(Downlink::Nas(message.nas)));
-        }
+        self.send_nas(connection, message.nas, ctx);
         self.report_ignored((Some(amf_id), Some(ran_id)), ignored, ctx);
     }
 
