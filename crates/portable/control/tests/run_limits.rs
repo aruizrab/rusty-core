@@ -91,7 +91,7 @@ fn a_run_can_have_stricter_limits_but_no_looser_ones() {
         phones: Some(1),
         events: Some(2),
         seconds: Some(3),
-        memory_octets: Some(4),
+        memory_octets: Some(1 << 20),
         recording_octets: None,
     };
     assert_eq!(create(&mut control, strict).unwrap().limits, Some(strict));
@@ -173,7 +173,7 @@ fn a_run_can_have_as_many_events_as_its_limit() {
 fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
     let mut control = Control::default();
     let small = RunLimits {
-        memory_octets: Some(10 << 10),
+        memory_octets: Some(12 << 10),
         ..RunLimits::default()
     };
     create(&mut control, small).unwrap();
@@ -182,7 +182,7 @@ fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
     let other = to_the_end(&mut control, "run-2", 1000);
     let run = get(&mut control, "run-1");
     assert_eq!(run.state(), RunState::Failed);
-    let limit = ReachedLimit::MemoryOctets(10 << 10);
+    let limit = ReachedLimit::MemoryOctets(12 << 10);
     assert_eq!(control.reached("run-1"), Some(limit));
     assert_eq!(
         run.problem,
@@ -314,6 +314,27 @@ fn phones_that_come_later_count_too() {
     assert_eq!(error.code, Code::ResourceExhausted);
     assert!(error.message.contains("the limit is 1"), "{error}");
     change(&mut control, "run-2").unwrap();
+}
+
+#[test]
+fn phones_that_cannot_fit_are_refused() {
+    let mut control = Control::default();
+    let of = |octets| RunLimits {
+        memory_octets: Some(octets),
+        ..RunLimits::default()
+    };
+    let error = create(&mut control, of(1000)).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted);
+    let start = "the scenario has 1 phones, which need about 11264 octets of memory";
+    assert!(error.message.starts_with(start), "{error}");
+    create(&mut control, of(20_000)).unwrap();
+    let request = ChangeRunRequest {
+        run: "run-1".to_owned(),
+        change: LATE.to_owned(),
+    };
+    let error = call::<ChangeRunResponse>(&mut control, "ChangeRun", &request).unwrap_err();
+    assert_eq!(error.code, Code::ResourceExhausted);
+    assert!(error.message.contains("2 phones"), "{error}");
 }
 
 #[test]

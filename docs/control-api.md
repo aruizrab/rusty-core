@@ -119,6 +119,7 @@ jq -Rs '{scenario: ., limits: {phones: 100, events: 1000000, seconds: 60}}' scen
 - A run that goes beyond a limit fails: its state is `RUN_STATE_FAILED`, and `problem` says which limit it was, such as
   `the run has reached the limit of 1000000 events`. Others go on. Its events can still be read, and its recording is completed and
   [says so too](datasets.md#runs-with-limits). A run whose recording is full goes on.
+- A scenario or change is refused if its phones alone are too many or need more memory than the run may use.
 - Except for the time, the same run always ends at the same place.
 - Nobody can ask for more than the core allows, or for 0. A fork has the limits of its run, and time of its own.
 

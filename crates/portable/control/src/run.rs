@@ -10,7 +10,7 @@ use rusty_core_playback::{
     Speed, StartError, Until,
 };
 use rusty_core_scenario::{self as scenario, Growth, Scenario, Size};
-use rusty_core_setup::{AnyNode, Simulation};
+use rusty_core_setup::{AnyNode, Simulation, memory_of_phones};
 
 use crate::events::Events;
 use crate::recording::{Recordings, Tape};
@@ -662,6 +662,15 @@ fn check_size(size: &Size, what_has: &str, limits: &Limits) -> Result<(), Error>
             let message = format!("{what_has} {found} {what}, and the limit is {most}");
             return Err(Error::new(Code::ResourceExhausted, message));
         }
+    }
+    // What waits in the run comes on top, so it could not even begin.
+    let needs = memory_of_phones(size.phones);
+    if needs > limits.memory_octets {
+        let message = format!(
+            "{what_has} {} phones, which need about {needs} octets of memory, and the limit is {}",
+            size.phones, limits.memory_octets
+        );
+        return Err(Error::new(Code::ResourceExhausted, message));
     }
     Ok(())
 }
