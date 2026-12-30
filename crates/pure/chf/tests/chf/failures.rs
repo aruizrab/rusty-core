@@ -53,7 +53,10 @@ fn a_new_session_replaces_one_with_the_same_number() {
     assert_ne!(new, old);
     assert_eq!(log.notified(), [old]);
     network.answer(&log, old);
-    assert_eq!(network.wait(Duration::from_mins(9)).notified(), []);
+    // The CHF asks now and then whether its SMF still has it.
+    let log = network.wait(Duration::from_secs(11));
+    assert_eq!(log.notified()[0], old);
+    network.answer(&log, old);
     // An older request does not replace a newer one.
     let mut older = request;
     older.id = RequestId(99);
@@ -173,7 +176,7 @@ fn a_session_that_the_smf_does_not_have_ends() {
     });
     assert_eq!(log.notified(), [one]);
     let (two, granted) = network.open(2);
-    assert_eq!(granted, last(100));
+    assert_eq!(granted, portion(100));
     let (_, nchf::Message::Notify(notice)) = &log.sent[0] else {
         panic!("no notice");
     };

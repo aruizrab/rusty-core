@@ -10,7 +10,7 @@ use rusty_core_codec::sbi::{
     },
     nsmf::SmContextRef,
 };
-use rusty_core_node::{Ctx, NodeId, TimerId};
+use rusty_core_node::{Ctx, NodeId, Time, TimerId};
 use rusty_core_types::{PduSessionId, SmallMap, Supi};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,12 @@ const LAST_EXPIRY: u8 = 8;
 /// How many sessions of one phone may be known that another one replaced, without the SMF closing them.
 /// A phone has at most 15 at a time (TS 24.007 §11.2.3.1b).
 const MOST_REPLACED: usize = 16;
+
+/// How long a session may use nothing until the others get its part. Our choice, longer than most pauses
+/// of somebody who reads.
+const IDLE_AFTER: Duration = Duration::from_secs(10);
+/// One of so many parts of a portion is small. Our choice.
+const SMALL: u64 = 100;
 
 pub(crate) type Notices = BTreeMap<RequestId, ChargingRef>;
 
@@ -55,6 +61,10 @@ struct Session {
     notice: Option<Notice>,
     used: UsedUnits,
     charge: Charge,
+    /// When it last said that it used something, or had something to begin with.
+    last_used: Time,
+    /// Whether it used something and has got nothing since, so that it would probably use more.
+    is_out: bool,
 }
 
 /// The SMF has not said yet that it will ask again.
@@ -132,45 +142,73 @@ impl Phone {
         let charge = self.account.charge(used.total(), session.before.take());
         session.used = session.used.plus(used);
         session.charge = session.charge.plus(charge);
+        if used.total() > 0 {
+            session.last_used = ctx.now();
+            session.is_out = true;
+        }
         session.reserved = 0;
         self.report(supi, ctx);
     }
 
-    /// What each session can have: a portion, or an equal part of what there is. The size of the smallest
-    /// part is our choice: without it, the sessions would share the last octets again and again.
-    fn part(&self, portion: u64) -> u64 {
-        let sessions = u64::try_from(self.sessions.len()).unwrap_or(u64::MAX);
-        let part = self.account.affordable().div_ceil(sessions.max(1));
-        part.max(portion.div_ceil(100)).min(portion)
+    /// What a session can have: a portion, or an equal part of what there is for all that use something.
+    /// One that uses nothing gets just enough that the SMF hears when it begins, or nothing if another
+    /// one has to stop.
+    fn part(&self, number: u64, portion: u64, now: Time) -> u64 {
+        let Some(session) = self.sessions.0.get(&number).filter(|it| !it.is_replaced) else {
+            return 0;
+        };
+        let most = self.account.affordable().min(portion);
+        let others = self
+            .sessions
+            .0
+            .iter()
+            .filter(|(other, it)| **other != number && !it.is_replaced);
+        let mut busy = others
+            .map(|(_, it)| it)
+            .filter(|it| !it.is_idle(now))
+            .peekable();
+        if session.is_idle(now) && busy.peek().is_some() {
+            return if busy.any(|it| it.offered == Some(0)) {
+                0
+            } else {
+                most.div_ceil(SMALL)
+            };
+        }
+        let sharing = if session.is_idle(now) {
+            self.sessions.len()
+        } else {
+            busy.count() + 1
+        };
+        let sharing = u64::try_from(sharing).unwrap_or(u64::MAX).max(1);
+        let part = self.account.affordable().div_ceil(sharing);
+        // Without this, they would share the last octets again and again.
+        part.max(portion.div_ceil(SMALL)).min(portion)
     }
 
-    /// The sessions that hold what another one lacks: more than their part, or something for a session
-    /// that the phone has replaced.
-    fn hold_too_much(&self, number: u64, portion: u64) -> Vec<u64> {
-        let part = self.part(portion);
+    /// Whether a session got less than its part.
+    fn lacks(&self, number: u64, portion: u64, now: Time) -> bool {
         let offered = self.sessions.0.get(&number).and_then(|it| it.offered);
-        if offered.is_none_or(|offered| offered >= part) {
-            return Vec::new();
-        }
-        let others = self.sessions.0.iter().filter(|(_, it)| {
-            let fair = if it.is_replaced { 0 } else { part };
-            it.reserved > fair
-        });
-        others.map(|(&other, _)| other).collect()
+        offered.is_some_and(|offered| offered < self.part(number, portion, now))
     }
 
     /// Sets something aside for a session.
-    fn grant(&mut self, number: u64, portion: u64) -> Granted {
+    fn grant(&mut self, number: u64, portion: u64, now: Time) -> Granted {
         let available = self.sessions.available(number, &self.account);
-        let octets = self.part(portion).min(available);
+        let octets = self.part(number, portion, now).min(available);
         let is_all = octets == available;
         let has_no_end = self.account.when_empty() == WhenEmpty::LetPass;
+        // Others may give something back, so the SMF should ask in time.
+        let can_be_more = available < self.account.affordable();
         let Some(session) = self.sessions.0.get_mut(&number) else {
             return Granted::Last { octets: 0 };
         };
-        session.offered = is_all.then_some(available);
+        session.offered = (is_all || octets == 0).then_some(available);
         session.reserved = octets;
-        session.granted = if !is_all {
+        if session.is_out && octets > 0 {
+            session.is_out = false;
+            session.last_used = now;
+        }
+        session.granted = if octets > 0 && (!is_all || can_be_more) {
             Granted::Portion {
                 octets,
                 // Time enough to ask while the rest is used. Our choice.
@@ -288,9 +326,11 @@ impl Chf {
             notice: None,
             used: UsedUnits::default(),
             charge: Charge::default(),
+            last_used: ctx.now(),
+            is_out: false,
         };
         phone.sessions.0.insert(number, new);
-        let granted = phone.grant(number, self.portion);
+        let granted = phone.grant(number, self.portion, ctx.now());
         let reference = ChargingRef { supi, number };
         Ok(Created { reference, granted })
     }
@@ -318,17 +358,42 @@ impl Chf {
         if is_replaced {
             return Ok(Granted::Last { octets: 0 });
         }
-        Ok(phone.grant(number, self.portion))
+        Ok(phone.grant(number, self.portion, ctx.now()))
     }
 
-    /// If a session got less than its part, those that hold too much say what they used, and get less.
-    /// Then there is more for this one. An SMF that does not have such a session any more says so.
+    /// If a session got less than its part, those that hold more than theirs say what they used, and get
+    /// less. Then there is more for this one. An SMF that does not have such a session any more says so.
+    /// Those that hold no more than their part may stop using it, so the CHF looks again later.
     pub(crate) fn share(&mut self, charging: ChargingRef, ctx: &mut Ctx<'_, Self>) {
-        let supi = charging.supi;
-        let phone = self.phones.get(&supi);
-        let others = phone.map(|it| it.hold_too_much(charging.number, self.portion));
-        for number in others.unwrap_or_default() {
+        let ChargingRef { supi, number } = charging;
+        let (portion, now) = (self.portion, ctx.now());
+        let Some(phone) = self.phones.get_mut(&supi) else {
+            return;
+        };
+        if !phone.lacks(number, portion, now) || phone.sessions.reserved() == 0 {
+            return;
+        }
+        if !phone.looks_again {
+            phone.looks_again = true;
+            ctx.set_timer(IDLE_AFTER, Timer::Share(supi));
+        }
+        let all = phone.sessions.0.iter();
+        let too_much = all.filter(|(other, it)| it.reserved > phone.part(**other, portion, now));
+        let too_much: Vec<_> = too_much.map(|(&other, _)| other).collect();
+        for number in too_much {
             self.notify(ChargingRef { supi, number }, ctx);
+        }
+    }
+
+    /// Sessions that had something for themselves may be idle now.
+    pub(crate) fn share_again(&mut self, supi: Supi, ctx: &mut Ctx<'_, Self>) {
+        let Some(phone) = self.phones.get_mut(&supi) else {
+            return;
+        };
+        phone.looks_again = false;
+        let all: Vec<_> = phone.sessions.open().collect();
+        for number in all {
+            self.share(ChargingRef { supi, number }, ctx);
         }
     }
 
@@ -452,6 +517,11 @@ impl Chf {
 }
 
 impl Session {
+    /// As far as the CHF knows. Whether it is true, only the SMF can say.
+    fn is_idle(&self, now: Time) -> bool {
+        !self.is_out && now.since(self.last_used) >= IDLE_AFTER
+    }
+
     fn send_notice(
         &mut self,
         id: RequestId,

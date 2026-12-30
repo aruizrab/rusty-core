@@ -17,7 +17,8 @@
 //! # What a session gets
 //!
 //! At most one portion of the size that the operator chose, and at most an equal part of what the phone
-//! has, if it has several sessions. What is set aside for one session is not there for another one, so
+//! has, if several sessions use something. One that has used nothing for some time gets little. What is
+//! set aside for one session is not there for another one, so
 //! together they cannot use more than there is. If a session gets less than its part because others hold
 //! more than theirs, the CHF has those ask again. When a session gives something back, those that got
 //! too little hear of it.
@@ -159,6 +160,8 @@ impl fmt::Debug for Message {
 pub enum Timer {
     /// A new period begins for a phone.
     Renew(Supi),
+    /// Data sessions of a phone may be idle, so that others can have what they hold.
+    Share(Supi),
     /// The [`Notify`](nchf::Notify) with this number has no answer yet.
     Repeat(RequestId),
 }
@@ -255,6 +258,8 @@ struct Phone {
     /// Whether it was reported that this is used up.
     is_data_over: bool,
     is_money_over: bool,
+    /// Whether [`Timer::Share`] runs.
+    looks_again: bool,
 }
 
 impl Phone {
@@ -264,6 +269,7 @@ impl Phone {
             sessions: Sessions::default(),
             is_data_over: false,
             is_money_over: false,
+            looks_again: false,
         }
     }
 
@@ -466,6 +472,7 @@ impl Node for Chf {
         self.clone_from(before);
         for phone in self.phones.values_mut() {
             phone.sessions.lose_portions();
+            phone.looks_again = false;
         }
     }
 
@@ -483,6 +490,7 @@ impl Node for Chf {
                 Message::Nchf(message) => self.receive(from, message, ctx),
             },
             Input::Timer(Timer::Renew(supi)) => self.renewal_is_due(supi, ctx),
+            Input::Timer(Timer::Share(supi)) => self.share_again(supi, ctx),
             Input::Timer(Timer::Repeat(id)) => self.repeat(id, ctx),
         }
     }

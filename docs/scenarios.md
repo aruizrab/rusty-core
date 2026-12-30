@@ -1167,8 +1167,9 @@ timeline:
   if the CHF restarts, because then it no longer knows what it has granted. That is at most what was granted before, and
   it counts as `unpaid`, as the last packet does.
 - **Each data session has a portion of its own.** If there is not enough for all, each gets an equal part, and the CHF
-  asks those that hold more to give it back. At most a hundredth of a portion stays with a session that does not use it,
-  so another one can be stopped while there is still a bit.
+  asks those that hold more to give it back. A session that has used nothing for 10 seconds gets only a hundredth, and
+  nothing if another one would have to stop. So for up to 10 seconds, one can be stopped while another one still has a
+  part, and one that begins to use something just then may have to wait for more data or money.
 - **The CHF learns only from the SMF what was used**, so `DataUsedUp` and `MoneyUsedUp` can come up to a portion late.
 - **`stop` drops all traffic at the UPF**, as for included data. A step `add_money`, more data or a new period lets it
   go on at once, also in open data sessions.
@@ -1177,7 +1178,7 @@ timeline:
   minutes and a half for each report. Then it gives up and reports `ChargeLost`, and the bill misses that. If this was
   the end of the session, there may be no bill at all.
 - **The CHF remembers all accounts when it restarts.** What an SMF or UPF had counted and not reported yet is lost when
-  it restarts, so nobody pays for it.
+  it restarts, so nobody pays for it. The bills of the sessions of before come when the CHF next hears from the SMF.
 
 `add_money` adds `amount` to the balance, a number above zero. A phone that pays later does not need it, and it changes
 nothing then. At least one of the phones of the step has to be able to have a contract with `pay`. `add_data`,

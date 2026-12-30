@@ -44,7 +44,7 @@ impl Run {
     }
 
     fn step(&mut self) {
-        let log = match self.random(8) {
+        let log = match self.random(9) {
             0 if self.open.len() < 4 => {
                 self.opened += 1;
                 let request = self.network.asks(1 + self.opened % 15);
@@ -73,7 +73,9 @@ impl Run {
                 })
             }
             3 => return self.end_one(),
-            4 => {
+            // Long enough that one that uses nothing is idle.
+            4 => self.network.wait(Duration::from_secs(6)),
+            5 => {
                 let amount = Some(self.random(300));
                 self.network.command(Command::UseUpData {
                     supi: supi(),
