@@ -326,7 +326,11 @@ fn rejects_numbers_that_cannot_be() {
             "either `from` and `to`",
         ),
         ("every: 5s", "every: {}", "either `from` and `to`"),
-        ("every: 5s", "every: {each_time: 5s}", ""),
+        (
+            "every: 5s",
+            "every: {each_time: 5s}",
+            "expected a map with keys",
+        ),
         ("every: 5s", "every: {each_time: {}}", "`each_time` holds"),
         (
             "every: 5s",
@@ -381,7 +385,24 @@ fn rejects_numbers_that_cannot_be() {
             "inside of each other",
         ),
         ("every: 5s", "every: 5", "invalid time"),
-        ("every: 5s", "every: [5s]", ""),
+        ("every: 5s", "every: [5s]", "expected a value, or a map"),
+        ("every: 5s", "every:", "`every` has no value"),
+        (
+            "every: 5s",
+            "every: {one_of: 5s}",
+            "values with their shares",
+        ),
+        (
+            "every: 5s",
+            "every: {one_of: {5s: [100%]}}",
+            "expected a share",
+        ),
+        ("packets: 2", "packets: true", "invalid number"),
+        (
+            "uplink: {",
+            "uplink: 5kB\n        downlink: {",
+            "expected a map with keys",
+        ),
         ("every: 5s", "every: 500kB", "invalid time"),
         ("packets: 2", "packets: 2.5", "invalid number"),
         ("packets: 2", "packets: -2", "invalid number"),
@@ -437,7 +458,12 @@ fn rejects_numbers_that_cannot_be() {
             "invalid time",
         ),
         (UPLINK, "first: 1s", "needs `uplink` or `downlink`"),
-        ("every: 5s", "every: 5s\n        session: 16", ""),
+        (
+            "every: 5s",
+            "every: 5s\n        session: 16",
+            "from 1 to 15",
+        ),
+        ("every: 5s", "session: 1", "needs the key `every`"),
         (
             "every: 5s",
             "every: 5s\n        session: 2",

@@ -117,11 +117,11 @@ fn reads_steps_for_nodes() {
 #[test]
 fn knows_what_gets_in_the_way() {
     let interferes = |step: &str| {
-        Scenario::parse(&written(&[step]))
-            .unwrap()
-            .has_interference()
+        let scenario = Scenario::parse(&written(&[step])).unwrap();
+        scenario.named_steps().iter().any(|step| step.interferes)
     };
-    assert!(!Scenario::parse(EXAMPLE).unwrap().has_interference());
+    let example = Scenario::parse(EXAMPLE).unwrap().named_steps();
+    assert!(!example.iter().any(|step| step.interferes));
     for (step, expected) in [
         ("a: {at: 1s, do: restart, who: upf, fault: false}", true),
         ("a: {at: 1s, do: disconnect, who: gnb-1}", true),

@@ -19,8 +19,8 @@ use rusty_core_codec::{
     icmp::Echo,
     load::LoadPacket,
     nas::{
-        GmmCause, InitialMessage, KeySet, Message as Nas, ServiceAccept, ServiceReject,
-        ServiceRequest, ServiceType,
+        ConfigurationUpdateCommand, GmmCause, InitialMessage, KeySet, Message as Nas,
+        ServiceAccept, ServiceReject, ServiceRequest, ServiceType,
     },
     ngap::RrcEstablishmentCause,
     session::SessionType,
@@ -265,6 +265,21 @@ fn says_what_it_could_not_send() {
     let mut bench = asking();
     let did = bench.accept(Some(&[2]), &[1]);
     assert_eq!(did.last(), Some(&not_sent(1, SendFailure::NotOpen)));
+}
+
+/// §5.3.1.3 e. The network wants an update in a new connection, but T3540 only ends one without a
+/// user plane.
+#[test]
+fn keeps_a_connection_that_can_carry_packets() {
+    let mut bench = Bench::online();
+    bench.protected(ConfigurationUpdateCommand {
+        acknowledge: true,
+        register: true,
+        ..ConfigurationUpdateCommand::default()
+    });
+    assert_eq!(bench.wait(Duration::from_secs(60)), []);
+    let did = bench.radio(Downlink::Release);
+    assert!(matches!(did[..], [Did::Connected(..)]), "{did:?}");
 }
 
 /// §5.6.1.7 a. Each attempt asks for the same.

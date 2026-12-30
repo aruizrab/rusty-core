@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use js_sys::{Function, Uint8Array};
 use rusty_core_control::Code;
-use rusty_core_dataset::Recorder;
+use rusty_core_dataset::{Known, Recorder};
 use rusty_core_node::Time;
 use rusty_core_playback::{Playback, Restoring, Snapshot, Until};
 use wasm_bindgen::JsValue;
@@ -46,23 +46,21 @@ pub fn record_scenario(yaml: &str, take: &Function) -> Result<String, JsValue> {
 ///
 /// # Errors
 ///
-/// A [`Failure`] if the snapshot is wrong, or has changes. Otherwise what `take` throws.
+/// A [`Failure`] if the snapshot is wrong. Otherwise what `take` throws.
 #[wasm_bindgen(js_name = recordSnapshot)]
 pub fn record_snapshot(json: &str, take: &Function) -> Result<String, JsValue> {
     let snapshot = Snapshot::from_json(json.as_bytes()).map_err(wrong)?;
-    // A recorder learns at the start which nodes there are, and a dataset has one scenario.
-    if !snapshot.actions().is_empty() {
-        let problem =
-            "something was added to this run while it was running, so it cannot be recorded";
-        return Err(wrong(problem));
-    }
     let started = Restoring::start(snapshot);
     let (mut playback, restoring) = started.map_err(wrong)?;
     record(&playback.clone(), take, |recorder, files| {
+        let mut known = Known::new(playback.simulation());
         while !restoring
             .advance(&mut playback, SLICE, recorder)
             .map_err(wrong)?
         {
+            if let Some(news) = known.learn(playback.simulation()) {
+                recorder.learn(news);
+            }
             files.hand_over(PART)?;
         }
         files.hand_over(PART)?;
@@ -100,12 +98,7 @@ fn record(
     )
     .map_err(internal)?;
     let played = play(&mut recorder, &files)?;
-    if let Some(parent) = played.parent() {
-        recorder.forked_from(parent.clone());
-    }
-    if !played.has_ended() {
-        recorder.stopped_at(played.moment());
-    }
+    played.describe(&mut recorder).map_err(internal)?;
     let dataset = recorder
         .finish(Some(played.simulation()))
         .map_err(internal)?;
