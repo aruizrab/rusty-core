@@ -168,7 +168,7 @@ fn a_phone_sends_packets_over_its_second_gnb() {
     let yaml = EXAMPLE.replace("  middle:\n", "  middle:\n    inactivity_timer: 3s\n");
     let yaml = yaml.replace("  west:\n", "  west:\n    inactivity_timer: 3s\n");
     // Nobody else sends anything.
-    let yaml = yaml.replace("    device: smartphone\n", "");
+    let yaml = yaml.replace("preset: simple_phone/1", "open_session_after: 1s");
     let mut simulation = simulation(&yaml);
     let node = |name: &str| {
         let mut names = simulation.names.iter();
@@ -205,7 +205,8 @@ fn a_phone_sends_packets_over_its_second_gnb() {
 fn a_session_that_the_upf_lost_ends_at_both_gnbs() {
     let restart = "timeline:\n  crash: {at: 5s, who: upf, do: restart}\n";
     let yaml = EXAMPLE.replace("timeline:\n", restart);
-    let mut simulation = simulation(&yaml.replace("    device: smartphone\n", ""));
+    let mut simulation =
+        simulation(&yaml.replace("preset: simple_phone/1", "open_session_after: 1s"));
     let node = |name: &str| {
         let mut names = simulation.names.iter();
         *names.find(|(_, it)| *it == name).expect("a node").0

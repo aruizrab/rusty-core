@@ -90,6 +90,11 @@ impl Policy {
         }
     }
 
+    /// Whether the phone and the gNB are being told about a change.
+    pub(super) const fn is_changing(&self) -> bool {
+        self.modification.is_some()
+    }
+
     /// Whatever goes on with the session now comes first. The change starts again after that.
     pub(super) const fn abort(&mut self) {
         self.modification = None;

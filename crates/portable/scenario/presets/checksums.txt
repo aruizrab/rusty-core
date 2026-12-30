@@ -1,0 +1,3 @@
+cc9b78ad8defecd739cbd0e239491a69943fc88add1de5cfab6b02a3c8cce5f8  simple_camera/1
+51b154dcdbbe6f341a9cf66041e7c339a3306eacbad7779adc387c8ee43157ce  simple_phone/1
+4f886041ee86f2262b7748d5dada6bd23e0c9c5544711a8f55b9f6f5255af127  simple_sensor/1

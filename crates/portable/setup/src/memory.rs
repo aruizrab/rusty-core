@@ -15,8 +15,8 @@ const STREAM: usize = 1200;
 const GAP: usize = 32;
 /// What a gNB needs for another one that it knows.
 const NEIGHBOR: u64 = 80;
-/// What each octet of a scenario needs once it is read. It is most for many short steps.
-const TEXT: u64 = 160;
+/// What each octet of a scenario needs once it is read. It is most for many short steps and profiles.
+const TEXT: u64 = 185;
 /// What a message needs besides its octets, or what it has if nobody encodes it.
 const MESSAGE: usize = 64;
 /// What waits at a limit is not looked at one by one. Most of it are user packets.
