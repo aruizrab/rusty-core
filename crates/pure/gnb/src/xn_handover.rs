@@ -603,6 +603,21 @@ impl Gnb {
         }
     }
 
+    /// A phone that came over Xn is gone before the AMF has answered. Nobody needs what the old gNB
+    /// still has of it (TS 38.423 §8.2.7). If the AMF does not answer, it can still believe the phone
+    /// there, so the old gNB has to find out by itself.
+    pub(crate) fn tell_old_gnb(&self, id: RanUeNgapId, reason: ReleaseReason, ctx: &mut Ctx<'_>) {
+        let from = self.handovers.from_xn.get(&id);
+        let has_asked = from.filter(|from| from.switch.is_some());
+        if let Some(from) = has_asked.filter(|_| reason != ReleaseReason::PathNotSwitched) {
+            let release = UeContextRelease {
+                source_id: from.source_id,
+                target_id: target_id(id),
+            };
+            send_xn(from.gnb, release, ctx);
+        }
+    }
+
     /// The core sends the packets for the phone here now (TS 38.413 §8.4.4.2).
     pub(crate) fn path_switched(
         &mut self,
@@ -610,12 +625,12 @@ impl Gnb {
         ctx: &mut Ctx<'_>,
     ) {
         let connection = self.identify(answer.amf_ue_id, answer.ran_ue_id, ctx);
-        let Some(Connection {
-            ran_id,
-            phone: Some(phone),
-            ..
-        }) = connection
-        else {
+        let Some(Connection { ran_id, phone, .. }) = connection else {
+            return;
+        };
+        // The phone is gone since, or not here yet.
+        let Some(phone) = phone else {
+            self.unexpected(ctx);
             return;
         };
         let Some(from) = self.handovers.end_switch(ran_id, ctx) else {
@@ -700,7 +715,8 @@ impl Gnb {
         let Some(Connection { ran_id, .. }) = connection else {
             return;
         };
-        if self.handovers.is_from_xn(ran_id) {
+        let from = self.handovers.from_xn.get(&ran_id);
+        if from.is_some_and(|from| from.switch.is_some()) {
             self.release(ran_id, ReleaseReason::PathNotSwitched, ctx);
         } else {
             self.unexpected(ctx);

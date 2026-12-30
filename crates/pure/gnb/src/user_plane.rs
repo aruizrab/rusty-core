@@ -12,7 +12,10 @@ use rusty_core_node::NodeId;
 use rusty_core_types::{PduSessionId, Qfi, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::{Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message, sessions::NO_WAY};
+use crate::{
+    Ctx, DataSession, Downlink, DropReason, Event, Gnb, Message, connections::Connection,
+    sessions::NO_WAY,
+};
 
 impl DataSession {
     fn has_flow(&self, flow: Qfi) -> bool {
@@ -276,11 +279,26 @@ impl Gnb {
         self.use_connection(ran_id, ctx);
     }
 
+    /// Passes a message of the AMF on, or gives it back if the phone is not here any more. The AMF may
+    /// not know that yet.
+    pub(crate) fn send_nas(&self, connection: Connection, nas: NasPdu, ctx: &mut Ctx<'_>) {
+        let is_here = !self.handovers.has_left(connection.ran_id);
+        if let Some(phone) = connection.phone.filter(|_| is_here) {
+            ctx.send(phone, Message::Downlink(Downlink::Nas(nas)));
+        } else {
+            self.report_not_delivered(connection, nas, ctx);
+        }
+    }
+
     /// The AMF decides what to do with a message that did not reach the phone (TS 38.413 §8.6.4).
-    fn report_not_delivered(&self, phone: NodeId, nas: NasPdu, ctx: &mut Ctx<'_>) {
-        let connection = self.connections.of_phone(phone);
-        let Some((ran_ue_id, amf_ue_id)) = connection.and_then(|it| Some((it.ran_id, it.amf_id?)))
-        else {
+    pub(crate) fn report_not_delivered(
+        &self,
+        connection: Connection,
+        nas: NasPdu,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let ran_ue_id = connection.ran_id;
+        let Some(amf_ue_id) = connection.amf_id else {
             return;
         };
         let cause = if self.handovers.has_left(ran_ue_id) {
@@ -306,7 +324,12 @@ impl Gnb {
                 flow,
                 packet,
             } => (session, flow, packet),
-            Downlink::Nas(nas) => return self.report_not_delivered(phone, nas, ctx),
+            Downlink::Nas(nas) => {
+                if let Some(connection) = self.connections.of_phone(phone) {
+                    self.report_not_delivered(connection, nas, ctx);
+                }
+                return;
+            }
             // For anything else it is too late.
             _ => return,
         };

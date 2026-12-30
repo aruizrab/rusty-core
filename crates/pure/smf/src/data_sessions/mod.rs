@@ -180,6 +180,15 @@ enum Way {
     Switched(Switched),
 }
 
+impl Way {
+    const fn switch(self) -> Option<Switched> {
+        match self {
+            Self::Switched(switch) => Some(switch),
+            Self::SetUp | Self::HandedOver => None,
+        }
+    }
+}
+
 /// What a gNB is told to which a phone moved without the AMF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Switched {
@@ -189,23 +198,31 @@ struct Switched {
 }
 
 impl Stage {
-    /// The updates of the AMF that wait for the UPF.
-    fn updates(&self) -> impl Iterator<Item = Asker> + use<> {
+    /// The updates of the AMF that wait for the UPF, and which of them are about a phone that
+    /// moved without the AMF.
+    fn updates(&self) -> impl Iterator<Item = (Asker, Option<Switched>)> + use<> {
+        let other = |update: Asker| (update, None);
         let updates = match *self {
             Self::Connecting {
                 update,
-                switch: _,
+                switch,
                 then_suspend,
                 then_activate,
                 ref then_connect,
             } => {
-                let then_connect = then_connect.as_ref().map(|next| next.0);
-                [Some(update), then_suspend, then_activate, then_connect]
+                let next = then_connect.as_ref();
+                let next = next.map(|next| (next.0, next.2.switch()));
+                [
+                    Some((update, switch)),
+                    then_suspend.map(other),
+                    then_activate.map(other),
+                    next,
+                ]
             }
             Self::Suspending {
                 update,
                 then_activate,
-            } => [update, then_activate, None, None],
+            } => [update.map(other), then_activate.map(other), None, None],
             _ => [None; 4],
         };
         updates.into_iter().flatten()
@@ -656,7 +673,7 @@ impl Smf {
                     Stage::Suspended
                 };
                 let error = nsmf::Error::UpfNotResponding;
-                for update in session.stage.updates() {
+                for (update, _) in session.stage.updates() {
                     self.answer_update(update, Err(update_error(error)), ctx);
                 }
                 self.enter(id, stage, None, ctx);
@@ -742,7 +759,7 @@ impl Smf {
             }
             stage => {
                 let error = nsmf::Error::ContextNotFound;
-                for update in stage.updates() {
+                for (update, _) in stage.updates() {
                     self.answer_update(update, Err(update_error(error)), ctx);
                 }
             }

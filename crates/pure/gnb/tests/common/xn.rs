@@ -30,7 +30,7 @@ use rusty_core_codec::{
 };
 use rusty_core_crypto::key;
 use rusty_core_gnb::{Cell, Config, Downlink, Event, Gnb, Message, Neighbor, Uplink};
-use rusty_core_node::{NodeId, Time};
+use rusty_core_node::{Node as _, NodeId, Time};
 use rusty_core_sim::Sim;
 use rusty_core_types::{GnbId, Qfi, Tai, Teid};
 
@@ -83,7 +83,7 @@ pub(crate) fn connected_with(inactivity_timer: Option<Duration>) -> Bench {
 }
 
 pub(crate) fn connected_as(config: Config) -> Bench {
-    let mut bench = not_connected_as(config);
+    let mut bench = start(gnb(config));
     for node in [OTHER_GNB, THIRD_GNB] {
         connect_over_xn(&mut bench, node);
     }
@@ -92,23 +92,38 @@ pub(crate) fn connected_as(config: Config) -> Bench {
 
 /// The other gNBs have not answered yet.
 pub(crate) fn not_connected(inactivity_timer: Option<Duration>) -> Bench {
-    not_connected_as(Config {
+    start(gnb(Config {
         inactivity_timer,
         ..config()
-    })
+    }))
 }
 
-fn not_connected_as(config: Config) -> Bench {
+fn gnb(config: Config) -> Gnb {
     let config = Config {
         neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, other(3))].into(),
         ..config
     };
-    let gnb = Gnb::new(config).unwrap();
+    Gnb::new(config).unwrap()
+}
+
+fn start(gnb: Gnb) -> Bench {
     let mut sim = Sim::new(1);
     sim.insert(GNB, gnb, Time::ZERO).unwrap();
     let mut bench = Bench(sim);
     bench.run_until(Time::ZERO);
     bench.amf(setup_response());
+    bench
+}
+
+/// The gNB has crashed and started again, and everybody is connected to it again.
+pub(crate) fn restarted(before: &Bench) -> Bench {
+    let mut gnb = gnb(config());
+    gnb.restart_after(before.gnb());
+    let mut bench = start(gnb);
+    for node in [OTHER_GNB, THIRD_GNB] {
+        connect_over_xn(&mut bench, node);
+    }
+    bench.save_and_load();
     bench
 }
 
@@ -152,12 +167,17 @@ pub(crate) fn xn(bench: &mut Bench, from: NodeId, message: impl Into<xnap::Messa
 }
 
 /// The gNB has a phone with a key, without a session.
-pub(crate) fn with_key(mut bench: Bench) -> Bench {
+pub(crate) fn with_key(bench: Bench) -> Bench {
+    with_key_at(bench, HERE)
+}
+
+/// The gNB gives the phone this number.
+pub(crate) fn with_key_at(mut bench: Bench, ran_ue_id: RanUeNgapId) -> Bench {
     bench.phone(PHONE, connect());
-    bench.amf(downlink_nas(7, 0));
+    bench.amf(downlink_nas(7, ran_ue_id.0));
     bench.amf(InitialContextSetupRequest {
         amf_ue_id: amf_id(7),
-        ran_ue_id: HERE,
+        ran_ue_id,
         guami: "999-70-010041".parse().unwrap(),
         allowed_slices: config().slices,
         security_capabilities: CAPABILITIES,

@@ -42,6 +42,7 @@ impl Gnb {
             };
             on_xn.cancel(cause, ctx);
         }
+        self.tell_old_gnb(ran_ue_id, reason, ctx);
         self.end_second(ran_ue_id, OnXnCause::RadioConnectionWithUeLost, ctx);
         self.handovers.forget(ran_ue_id, ctx);
         let sessions = self.remove_sessions(ran_ue_id, false, ctx);
@@ -182,6 +183,7 @@ impl Gnb {
             || (self.handovers.has_left(id) && reason == ReleaseReason::Command(Some(success)));
         self.end_second(id, OnXnCause::NormalRelease, ctx);
         let is_expected = self.handovers.stop_expecting(id);
+        self.tell_old_gnb(id, reason, ctx);
         self.handovers.forget(id, ctx);
         let mut sessions = self.remove_sessions(id, has_moved, ctx);
         let Some((Connection { phone, .. }, lost)) = self.connections.remove(id) else {

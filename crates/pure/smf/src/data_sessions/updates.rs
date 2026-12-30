@@ -5,7 +5,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, ReleaseReject, SmCause, Status, Transaction},
     },
-    ngap::SetupResponseTransfer,
+    ngap::{SetupFailureTransfer, SetupResponseTransfer},
     sbi::{
         Request, RequestId,
         nsmf::{
@@ -73,7 +73,8 @@ impl Smf {
                 self.set_up(context, update, response.as_ref(), ctx);
             }
             (None, Some(FromGnb::NotSetUp(transfer))) => {
-                self.not_set_up(context, update, &transfer, ctx);
+                let failure = SetupFailureTransfer::decode(&transfer.0).ok();
+                self.not_set_up(context, update, failure.map(|failure| failure.cause), ctx);
             }
             (None, Some(FromGnb::Modified(transfer))) => {
                 self.gnb_modified(context, update, &transfer, ctx);
