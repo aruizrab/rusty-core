@@ -9,7 +9,7 @@ import { Sign } from "../canvas/sign.tsx";
 import { Tools, useSheet, useView } from "../canvas/view.tsx";
 import { browserCore } from "../core/browser.ts";
 import { Checker } from "../core/check.ts";
-import { changeDraft, runScenario } from "../state.ts";
+import { changeDraft, refused, runDraft, savedDraft } from "../state.ts";
 import { type Board, boardOf, gnbAt, keyOf, type Problem, placeAt, positionAt, problemsIn, scaleOf } from "./board.ts";
 import type { Draft } from "./drafts.ts";
 import { ElementCard } from "./element-card.tsx";
@@ -200,6 +200,8 @@ export function Builder({ name, history }: Draft) {
       removeEventListener("pointercancel", lift);
     };
   }, []);
+  // On a narrow page, the start page was scrolled to the button that opens this.
+  useLayoutEffect(() => scrollTo(0, 0), []);
   const latest = useRef(put);
   latest.current = put;
 
@@ -262,7 +264,6 @@ export function Builder({ name, history }: Draft) {
   const chosen = elementOf(selected.value);
   const words = wordsAt(view.zoom);
   const isTooMuch = isLarge || elements.length + core.servers.length > MOST;
-  const run = () => void runScenario(name, () => text);
   return (
     <main
       class="build"
@@ -317,10 +318,16 @@ export function Builder({ name, history }: Draft) {
             onDone={(typed) => apply((now) => endAt(now, typed))}
           />
         )}
-        <button type="button" onClick={() => saveFile(new Blob([text], { type: "application/yaml" }), fileName(name))}>
+        <button
+          type="button"
+          onClick={() => {
+            saveFile(new Blob([text], { type: "application/yaml" }), fileName(name));
+            savedDraft();
+          }}
+        >
           Save the file
         </button>
-        <button type="button" class="main" onClick={run}>
+        <button type="button" class="main" onClick={() => void runDraft()}>
           <Sign d="M4 2.5 13 8 4 13.5Z" isFull /> Run it
         </button>
       </div>
@@ -527,7 +534,8 @@ function useProblems(text: string, isChecked: boolean): Problem[] | undefined {
       clearTimeout(timer);
     };
   }, [text, isChecked, checker, found]);
-  return found.value?.text === text ? found.value.problems : undefined;
+  if (found.value?.text === text) return found.value.problems;
+  return refused.value?.text === text ? problemsIn(refused.value.message) : undefined;
 }
 
 function Problems(props: {

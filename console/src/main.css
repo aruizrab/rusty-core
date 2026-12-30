@@ -1231,6 +1231,10 @@ dialog::backdrop {
     flex-basis: 100%;
     height: 0;
   }
+  .parts fieldset {
+    flex-wrap: wrap;
+  }
+
   .parts,
   .parts fieldset {
     column-gap: 4px;

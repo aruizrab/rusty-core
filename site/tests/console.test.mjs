@@ -494,6 +494,8 @@ stop: {at: 200s}
   const build = async (size) => {
     const page = await browser.open("/console/", size);
     await page.until("the start page", () => document.querySelector(".runs button"));
+    // As people do on a narrow page, to get to the button.
+    await page.do(() => scrollTo(0, document.body.scrollHeight));
     await press(page, "Start with nothing");
     await canRun(page);
     return page;
@@ -650,6 +652,10 @@ stop: {at: 200s}
     await page.until("a name in quotes", () => /"123":/.test(document.querySelector("textarea").value));
     await canRun(page);
     const work = await file(page);
+    const canLeave = () => page.do(() => dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    assert.equal(await canLeave(), false, "the browser asks before the page is closed");
+    await press(page, "Save the file");
+    assert.equal(await canLeave(), true, "but not if all is saved");
     await press(page, "Close");
     await press(page, "Start with nothing");
     assert.doesNotMatch(await file(page), /123/);
@@ -657,6 +663,26 @@ stop: {at: 200s}
     await press(page, "Close");
     await press(page, "Go on with My network");
     assert.equal(await file(page), work);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("stays with a network that the core refuses, and says why at the part", async () => {
+    // So many phones that nothing is checked before somebody runs it.
+    const page = await build({ ...PHONE, height: 640 });
+    assert.equal(await page.do(() => scrollY), 0, "it opens at its top");
+    await press(page, "gNB");
+    await press(page, "Group");
+    const write = (from, to) => page.do((from, to) => {
+      const area = document.querySelector("textarea");
+      area.value = area.value.replace(from, to);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }, from, to);
+    await write("count: 20", "count: 600");
+    await write("at: 30s", "at: 500ms");
+    await page.until("it is not checked", () => /only checks it when you run it/.test(document.querySelector(".says").innerText));
+    await press(page, "Run it");
+    await page.until("the group says it", () => /Not right yet/.test(document.querySelector("[data-mark='groups group-1']")?.textContent));
+    assert.match(await page.do(() => document.querySelector(".says").innerText), /group-1: this step never happens/);
     assert.deepEqual(page.problems, []);
   });
 

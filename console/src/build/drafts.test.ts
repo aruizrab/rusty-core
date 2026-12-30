@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Draft, opened } from "./drafts.ts";
+import { type Draft, isUnsaved, opened } from "./drafts.ts";
 import { changed, textOf } from "./scenario.ts";
 
 const names = (drafts: readonly Draft[]) => drafts.map(({ name }) => name);
@@ -23,9 +23,22 @@ test("a second file with the same name can be told apart, also when it is saved"
   assert.deepEqual(names(opened(first, "bus.yaml", "c")), ["bus 2.yaml", "bus.yaml"]);
 });
 
-test("only the last five stay", () => {
+test("only the last five that somebody changed stay, whatever else is opened", () => {
   let drafts: readonly Draft[] = [];
   for (let number = 1; number <= 7; number++) drafts = edited(opened(drafts, `${number}`, "empty"), `work ${number}`);
-  assert.deepEqual(names(drafts), ["7", "6", "5", "4", "3"]);
-  assert.equal(textOf((drafts[4] as Draft).history), "work 3");
+  drafts = opened(drafts, "8", "empty");
+  drafts = opened(drafts, "9", "another");
+  assert.deepEqual(names(drafts), ["9", "7", "6", "5", "4", "3"]);
+  assert.equal(textOf((drafts[5] as Draft).history), "work 3");
+});
+
+test("it knows what is not saved", () => {
+  const [fresh] = opened([], "a", "empty") as [Draft];
+  const [work] = edited([fresh], "work") as [Draft];
+  assert.deepEqual([fresh, work, { ...work, saved: "work" }, { ...work, saved: "old" }].map(isUnsaved), [
+    false,
+    true,
+    false,
+    true,
+  ]);
 });

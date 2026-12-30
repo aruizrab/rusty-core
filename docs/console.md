@@ -40,7 +40,7 @@ says at the line and on the drawing what is wrong. Above 500 phones it does that
 Where phones and most gNBs stand is only for your eyes and is not saved. If the file has the section [`radio`](scenarios.md#movement), the
 places of the gNBs and groups are real ones in meters. A dotted line shows where the phones of a group are, and they use the gNB of the
 group that they hear best. A single phone has no place in the file and always hears its gNB, and so does a group without `area` or `points`.
-The start page keeps the last five networks that you changed. They are gone when you close the page, so save the file.
+The start page keeps the last five networks that you changed. They are gone when you close the page, so save the file. The browser asks you before that.
 
 ## Play a run
 
