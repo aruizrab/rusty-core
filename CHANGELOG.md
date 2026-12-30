@@ -8,6 +8,35 @@ says how a new section is made.
 
 ## [Unreleased]
 
+Rusty Core can be installed with one command, and everything that happens in a scenario is now a step with a name. Phones can
+have profiles and several apps at once, a network can have several UPFs, a run can have limits, and each dataset
+says itself whether it is valid.
+
+**If you used 0.3.0:** scenario files need changes, and scripts that start runs or read recordings may need some too.
+
+- **Scenario files** have `format: 2`, and files in `format: 1` are refused. `rusty-core validate` says for each place what
+  to write instead, and [Files in format 1](docs/scenarios.md#files-in-format-1) shows how in short. Some of it:
+  - A step has a name, and `who` says whom it is for. Faults and the arrival of groups are steps too.
+  - `traffic` holds streams with names. `every` is exact, `timing` is gone, and packets have at least 40 octets.
+  - The configuration of `run` and `serve` stays in format 1.
+- **Snapshots** that 0.3.0 saved cannot be restored.
+- **Exit codes:** a run that failed gives 3 and no longer 1. Wrong input, or a directory that exists, gives 2.
+- **Events:** the same table with the same columns, but some of the contents have other names or places:
+  - Each step is an event of the new kind `step`. The node `timeline` has no `started` row and no timers any more.
+  - In `CreateSmContextResponse`, `result.Ok` is now `result.Ok.context`.
+  - In `HandOver`, `identity` is now `command.identity`. `Arrive` was a number and has `identity` and `code` now.
+  - `StartTraffic` is gone, and traffic names its `stream`.
+  - The timer `PowerOff` of a phone that leaves is now `Release`.
+  - A phone that asks for nothing for a minute, after five requests without an answer, now gives the reason `Pausing`. For
+    pings and traffic it was `NoUserPlane`, and for data sessions `NoAnswer`. Both reasons remain for other cases.
+- **Control API:** steps are events of their own, and `NODE_KIND_TIMELINE` is gone. A run of `serve` that
+  plays for 24 hours, or gets very large, now fails at [a limit](docs/control-api.md#calls), which the configuration can raise.
+- **`run`:** the core asks gNBs to protect packets of phones on the radio. A gNB that cannot do that refuses the data
+  session, unless `user_traffic` in the [configuration](docs/run.md#configuration) allows less.
+- **The core in your own page:** serve `recorder.js` and its wasm file too, or the page cannot record.
+
+Everything that is new or different:
+
 - A network can keep [devices that are not allowed](docs/scenarios.md#devices-that-are-not-allowed) out, such as stolen
   ones: `eir` in the section `network` of a scenario adds an equipment identity register (5G-EIR), and the core asks
   each phone that registers which device it is.
@@ -110,8 +139,8 @@ says how a new section is made.
   So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
   minutes. A scenario with such faults gives another run.
 - `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
-  for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
-  not `NoAnswer`, or `NoUserPlane` for pings and traffic.
+  for a minute after five requests without an answer now says so. In the events, the reason is then
+  `Pausing`. It was `NoUserPlane` for pings and traffic, and `NoAnswer` for data sessions.
 
 ## [0.3.0] - 2026-12-28
 

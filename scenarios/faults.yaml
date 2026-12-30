@@ -30,9 +30,10 @@ groups:
     gnbs: [gnb-1, gnb-2]
     open_session_after: 1s
     traffic:
-      every: 5s
-      uplink: {packets: 2, octets: 200}
-      downlink: {packets: 1, octets: 60}
+      readings:
+        every: {each_time: {average: 5s}}
+        uplink: {packets: 2, octets: 200}
+        downlink: {packets: 1, octets: 60}
 
 timeline:
   meters-start: {at: 1s, who: meters, do: register, over: 20s}

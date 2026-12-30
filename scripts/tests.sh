@@ -37,6 +37,34 @@ rest='18.5 KiB | 19.5 KiB | 46 | 4000000 | A |'
 expect "the newest measurement comes first" "| 2222222 | $times | 6300000 | $rest
 | 1111111 | $times |  | $rest" "$({ scale 11111111; scale 22222222 6300000; } | scripts/scale-table.sh | tail -n +3)"
 
+# shellcheck disable=SC2317,SC2329 # The script under test calls them.
+history() { # each file: its time, a branch, a repository, and its lines (date and commit, "broken" if it cannot be read)
+  local files
+  files=$(printf '%s\n' "$@")
+  export files
+  gh() {
+    if [[ $2 == */zip ]]; then
+      local id=${2%/zip}
+      sed -n "${id##*/}p" <<<"$files" | cut -d ' ' -f 4-
+    else
+      jq -rR -n "{artifacts: [inputs | split(\" \") | {id: input_line_number, created_at: .[0], expired: false,
+        workflow_run: {head_branch: .[1], repository_id: 1, head_repository_id: (.[2] | tonumber)}}]} | $4" <<<"$files"
+    fi
+  }
+  unzip() {
+    ! grep -q broken "$2" && tr ' ' '\n' <"$2" | jq -cR 'split("/") | {date: .[0], commit: .[1]}'
+  }
+  export -f gh unzip
+  { REPOSITORY=a/b scripts/scale-history.sh 2>/dev/null || echo refused; } | { jq -r .commit 2>/dev/null || echo refused; } | paste -sd ,
+  unset -f gh unzip
+  unset files
+}
+expect "a line that the newest history lacks is not lost" "a,b,c" "$(history "1 main 1 1/a" "2 main 1 1/a 2/b" "3 main 1 1/a 3/c")"
+expect "a branch or a fork cannot change the history" "a" "$(history "1 main 1 1/a" "2 other 1 2/b" "3 main 2 3/c")"
+expect "a history that cannot be read is left out" "a" "$(history "1 main 1 1/a" "2 main 1 broken")"
+expect "but not all of them" "refused" "$(history "1 main 1 broken" "2 main 1 broken")"
+expect "the newest twenty are enough" "$(seq -s , 2 21)" "$(mapfile -t many < <(for i in {10..30}; do echo "$i main 1 $i/$((i - 9))"; done); history "${many[@]}")"
+
 goals=$(mktemp)
 milestones() { # text below the heading
   printf '# Goals\n\n## Milestones\n%b\n## Rules\n\n### No milestone\n' "$1" >"$goals"
@@ -142,12 +170,32 @@ expect "a check that fails does not fail tracking" "wrote;checked" "$(broken=1 t
 # scripts/prepare-release.sh changes it in all of them.
 named() { grep --only-matching --with-filename --extended-regexp '(tag=|rusty-core:|rusty-core/blob/)v[0-9.]+' "$@" | sed -E 's/:.*v/ v/' | sort -u; }
 version=$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' docs/quick-start.md)
-expect "the pages that say how to get a release name the same one" "docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
-  "$(named docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
+expect "the pages that say how to get a release name the same one" "deploy/batch/job.yaml $version,docs/README.md $version,docs/container.md $version,docs/quick-start.md $version,site/index.html $version" \
+  "$(named deploy/batch/job.yaml docs/README.md docs/quick-start.md docs/container.md site/index.html | paste -sd ,)"
 # prepare-release.sh changes the address of such a link, but not its text.
 expect "no link to the documentation of a release has the version in its text" "" \
   "$(grep -nE '(\[[^]]*v[0-9][^]]*\]\([^)]*|href="[^"]*)/blob/v[^)"]*/docs/[^)"]*(\)|"[^>]*>[^<]*v[0-9])' README.md docs/README.md docs/quick-start.md docs/container.md site/index.html || true)"
 expect "so does the readme" "$version" "$(sed -nE 's/^tag=(v[0-9.]+).*/\1/p' README.md | sort -u)"
+# People who only use Rusty Core get a release. Whoever adds a section here says in it why it needs a clone.
+builds() { # page...: the sections with a command that clones or builds, in a block of any kind
+  awk 'FNR == 1 {inside = 0; heading = "the beginning"} /^ *(```|~~~)/ {inside = !inside} /^## / && !inside {heading = substr($0, 4)}
+    inside && /git clone|gh repo clone|cargo |target\/(release|debug)|npm |scripts\/build-|docker build .*rusty-core |compose .*--build/ &&
+      !seen[FILENAME, heading]++ {print FILENAME ": " heading}' "$@" | paste -sd ,
+}
+page=$(mktemp)
+for command in 'git clone https://example.org/a' 'cargo build --release' 'target/release/rusty-core sim a.yaml' 'npm run dev' \
+  'scripts/build-site.sh' 'docker build --tag rusty-core .' 'docker compose --profile core up --build'; do
+  printf '%s\n' '```sh' rusty-core '```' '## Two' '```bash' "$command" '```' >"$page"
+  expect "a guide with '$command' is noticed" "$page: Two" "$(builds "$page")"
+done
+# shellcheck disable=SC2016 # It is Markdown.
+printf '%s\n' 'To build it, run `cargo build`.' '```sh' 'rusty-core sim a.yaml' 'docker build --tag my-batch .' '```' >"$page"
+expect "one that only uses a release is not" "" "$(builds "$page")"
+rm "$page"
+mapfile -t pages < <(sed -n '/^## Use it$/,/^## Understand it$/ s,^- \[[^]]*\](\([a-z-]*\.md\)).*,docs/\1,p' docs/README.md)
+expect "the guides for users build nothing, except in these sections" \
+  "docs/ai-agents.md: Build it from a clone,docs/browser.md: Build it,docs/performance.md: Repeat it,docs/performance.md: Phones that move,docs/performance.md: Packets of phones in real networks,docs/container.md: Build it yourself" \
+  "$(builds README.md "${pages[@]}")"
 
 guide=$(mktemp)
 follow() { # guide, with ~~~ around its blocks

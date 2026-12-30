@@ -81,6 +81,16 @@ impl Bench {
 
     /// The SMF sends a message about a session.
     pub(crate) fn smf(&mut self, session: u8, transaction: u8, body: impl Into<Body>) {
+        self.smf_says(session, transaction, body);
+    }
+
+    /// The same, to see what the phone does then.
+    pub(crate) fn smf_says(
+        &mut self,
+        session: u8,
+        transaction: u8,
+        body: impl Into<Body>,
+    ) -> Vec<Did> {
         let message = sm::Message {
             session: Some(id(session)),
             transaction: Transaction::new(transaction),
@@ -91,7 +101,7 @@ impl Bench {
             payload: NasContainer(message.encode().unwrap()),
             cause: None,
             back_off: None,
-        });
+        })
     }
 
     /// A phone with session 1.

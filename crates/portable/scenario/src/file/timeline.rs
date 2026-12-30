@@ -956,7 +956,7 @@ impl File {
                 waits.push(Wait {
                     first,
                     of_any: wait.value.0,
-                    of_senders: portion.keys.sends().then_some(wait.value.0),
+                    of_senders: portion.keys.sends_at_once().then_some(wait.value.0),
                 });
             }
         }

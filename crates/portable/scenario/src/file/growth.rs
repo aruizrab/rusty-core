@@ -42,10 +42,12 @@ struct GroupSize {
 struct PartSize {
     name: Option<Name>,
     count: u32,
-    /// How many things each of them does by itself after it registers, at most 2.
+    /// How many things each of them does by itself after it registers, at most 1.
     habits: usize,
     /// How often each of them turns until the end of the run, at most.
     turns: u64,
+    /// How many streams each of them has.
+    streams: usize,
 }
 
 /// Those whom a step may concern.
@@ -61,8 +63,9 @@ struct Whom {
 #[derive(Clone, Copy, Default)]
 struct Crowd {
     names: u64,
-    /// How many of these do nothing by themselves after they register, one thing, or two.
-    by_habits: [u64; 3],
+    /// How many of these do nothing by themselves after they register, and how many open a data
+    /// session.
+    by_habits: [u64; 2],
 }
 
 impl Crowd {
@@ -95,7 +98,7 @@ impl Crowd {
     fn things(&self, mut limit: u64, own: u64, with_habits: bool) -> u64 {
         let mut things = 0_u64;
         // Those who do most come first, because they may be the ones who are chosen.
-        for (habits, count) in (0_u32..3).zip(self.by_habits).rev() {
+        for (habits, count) in (0_u32..2).zip(self.by_habits).rev() {
             let count = count.min(limit);
             limit -= count;
             let each = own + if with_habits { u64::from(habits) } else { 0 };
@@ -135,6 +138,7 @@ impl GroupSize {
             count,
             habits: part.habits,
             turns: part.turns,
+            streams: part.streams,
         });
         Self::new(parts.collect(), self.mix.clone(), self.listed_gnbs)
     }
@@ -158,8 +162,7 @@ impl GroupSize {
 
 /// How many things a phone with these keys does by itself after it registers.
 fn habits(keys: &ProfileFile) -> usize {
-    let opens = keys.open_session_after.is_some();
-    usize::from(opens) + usize::from(opens && keys.sends())
+    usize::from(keys.open_session_after.is_some())
 }
 
 impl Growth {
@@ -249,6 +252,7 @@ impl Growth {
                     count: group.count.value,
                     habits: habits(&group.own),
                     turns: group.turns(&group.own, self.end),
+                    streams: group.own.count_streams(),
                 }]
             } else {
                 let parts = group.parts.iter().map(|part| {
@@ -259,6 +263,7 @@ impl Growth {
                         count: part.count,
                         habits: keys.map_or(0, |keys| habits(&keys.value)),
                         turns: keys.map_or(0, |keys| group.turns(&keys.value, self.end)),
+                        streams: keys.map_or(0, |keys| keys.value.count_streams()),
                     }
                 });
                 parts.collect()
@@ -272,6 +277,10 @@ impl Growth {
         let size = &mut self.size;
         size.phones = size.phones.saturating_add(group.all.members());
         size.listed_gnbs = size.listed_gnbs.saturating_add(group.listed_gnbs);
+        for part in &*group.parts {
+            let streams = u64::from(part.count).saturating_mul(part.streams as u64);
+            size.streams = size.streams.saturating_add(streams);
+        }
         // A copy can be the first in which somebody has a profile.
         let present = group.parts.iter().filter(|part| part.count > 0);
         let turns = present.map(|part| part.turns).max();

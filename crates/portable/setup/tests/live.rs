@@ -7,21 +7,25 @@
 )]
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use rusty_core_amf as amf;
 use rusty_core_codec::icmp::Echo;
+use rusty_core_codec::load::port_of;
 use rusty_core_codec::ngap::{self, RanUeNgapId};
 use rusty_core_codec::session::{Ambr, BitRate, Protected};
+use rusty_core_codec::stream::{First, Key, ORDER_PORT, Order, Schedule, Size, Stream};
 use rusty_core_codec::traffic::IpPacket;
-use rusty_core_node::{EventKind, Observer, RunEvent};
+use rusty_core_data_network as data_network;
+use rusty_core_node::{EventKind, Observer, RunEvent, Time};
 use rusty_core_scenario::{Configuration, KeyFile};
 use rusty_core_setup::{
     AMF, AnyNode, Between, Event, INTERNET, LiveCore, Measurement, Message, Timer, UPF,
     outside_address,
 };
 use rusty_core_sim::{Outbound, Seed, Sim};
+use rusty_core_types::Random;
 use rusty_core_ue::{Command, Phone};
 use rusty_core_upf as upf;
 
@@ -225,6 +229,47 @@ fn a_phone_outside_registers_and_its_ping_is_answered() {
     assert_eq!(measured(Measurement::SessionCreations), 1);
     assert_eq!(measured(Measurement::PacketsIn), 3);
     assert_eq!(measured(Measurement::PacketsOut), 3);
+}
+
+/// Counts what the simulated host drops.
+struct DroppedByHost(usize);
+
+impl Observer<AnyNode> for DroppedByHost {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        if let EventKind::Reported(Event::DataNetwork(data_network::Event::Dropped)) = event.kind {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Phones outside could make it remember and send more than there is room and time for.
+#[test]
+fn the_host_begins_no_traffic_for_phones_outside() {
+    let mut lab = Lab::new("imsi-999700000000001");
+    let order = Order {
+        source: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), port_of(0)),
+        destination: SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 1), ORDER_PORT),
+        schedule: Schedule {
+            stream: Stream {
+                every: Random::Fixed(1_000_000_000),
+                first: First::Every,
+                uplink: None,
+                downlink: Some(Size::Octets(Random::Fixed(100))),
+            },
+            key: Key::new(1, 1),
+            start: Duration::ZERO,
+            until: Duration::from_secs(60),
+            real: true,
+            number: 0,
+        },
+    };
+    let packet = order.encode();
+    assert_eq!(Order::decode(&packet.octets), Some(order));
+    let mut dropped = DroppedByHost(0);
+    let sim = &mut lab.core.sim;
+    sim.send(UPF, INTERNET, Message::N6(packet), &mut dropped);
+    sim.run_until(Time::ZERO.after(Duration::from_secs(1)), &mut dropped);
+    assert_eq!(dropped.0, 1);
 }
 
 /// Each connection is a new gNB for the AMF, and the phone goes on where it was.
