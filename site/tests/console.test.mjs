@@ -239,6 +239,30 @@ stop: {at: 200s}
     }
   });
 
+  test("gives a long scenario room, without a corner that only the mouse can drag", async () => {
+    const page = await browser.open("/console/", LAPTOP);
+    await page.until("a button to write a scenario", () => {
+      const button = [...document.querySelectorAll("button")].find((one) => one.innerText === "Write your own");
+      button?.click();
+      return button !== undefined;
+    });
+    const height = () => page.do(() => document.querySelector("textarea").offsetHeight);
+    await page.until("a place for the scenario", () => document.querySelector("textarea"));
+    await page.do(() => {
+      const text = document.querySelector("textarea");
+      text.focus();
+      text.select();
+    });
+    await page.type("a: 1");
+    const low = await height();
+    await page.type("\nb: 2".repeat(200));
+    const high = await height();
+    assert.ok(high > low * 1.2 && high < LAPTOP.height, `the field grows from ${low} to ${high}`);
+    const corners = await page.do(() => [...document.body.querySelectorAll("*")].filter((one) => getComputedStyle(one).resize !== "none").map((one) => one.outerHTML.slice(0, 80)));
+    assert.deepEqual(corners, []);
+    assert.deepEqual(page.problems, []);
+  });
+
   test("goes from message to message with the keys", async () => {
     const page = await openExample(LAPTOP);
     await page.click(await middle(page, ".messages .line", 2));
@@ -354,6 +378,13 @@ stop: {at: 200s}
       const { left, right } = document.querySelector(".window").getBoundingClientRect();
       return left === 0 && right === innerWidth;
     });
+    // Larger than its half of the page, as a window on a large page can be.
+    await page.do(() => Object.assign(document.querySelector(".window").style, { width: "700px", height: "700px" }));
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 400, deviceScaleFactor: 1, mobile: false });
+    await page.until("the window has the left half of a low page", () => {
+      const { left, right, top, bottom } = document.querySelector(".window").getBoundingClientRect();
+      return left === 0 && right === innerWidth / 2 && top === 0 && bottom <= innerHeight;
+    });
     assert.deepEqual(page.problems, []);
   });
 
@@ -460,9 +491,10 @@ stop: {at: 200s}
     });
     await page.tap(line);
     await page.until("the messages of the line", () => document.querySelector(".window"));
+    // Also the size that it would have on a wide page.
     const sizeOf = () => page.do(() => {
-      const { width, height } = document.querySelector(".window").getBoundingClientRect();
-      return [width, height];
+      const { offsetWidth, offsetHeight, style } = document.querySelector(".window");
+      return [offsetWidth, offsetHeight, style.width, style.height];
     });
     const size = await sizeOf();
     await page.do(() => document.querySelector(".window .title").focus());
