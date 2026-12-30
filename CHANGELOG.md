@@ -8,6 +8,9 @@ says how a new section is made.
 
 ## [Unreleased]
 
+- A network can keep [devices that are not allowed](docs/scenarios.md#devices-that-are-not-allowed) out, such as stolen
+  ones: `eir` in the section `network` of a scenario adds an equipment identity register (5G-EIR), and the core asks
+  each phone that registers which device it is.
 - Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
   the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
   datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
@@ -29,6 +32,9 @@ says how a new section is made.
   moment, so a scenario can give another run than before.
 - A step of a scenario can begin at a random time in a range, after or with another step, or when something happens in
   the run, such as the first handover. See [When a step begins](docs/scenarios.md#when-a-step-begins).
+- Phones and groups can [vanish](docs/scenarios.md#phones-that-vanish) without a word, as with an empty battery, and join
+  again, with the new step `vanish`. The gNB and the core notice it by themselves, and the event tables tell such a phone from
+  one that left. `scenarios/dead-battery.yaml` shows it.
 - Several steps can change the policy of a slice or of all phones, or take a slice away, at the same time. The newest one counts.
 - A [skill](docs/ai-agents.md) teaches AI agents, such as Claude Code, Codex, Gemini CLI and Kiro, to use Rusty Core from the
   command line. It is in `skills/rusty-core`, and in the archive of each release.

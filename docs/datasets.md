@@ -260,9 +260,21 @@ node, and `reason` is what left only this one after all the steps above it:
 | `NotWorking` | Some do, but the SMF cannot use any of them, for example because they do not answer |
 | `NoAddresses` | Those that it can use have no address left for a phone |
 
+A phone that leaves and one that vanishes differ:
+
+| In the tables | A phone that left | One that [vanished](scenarios.md#phones-that-vanish) |
+|---|---|---|
+| The phone reports | `Deregistered` | `Vanished`, and `CameBack` when it registers again |
+| The gNB reports | `PhoneReleased` with the reason `Command`, because the AMF asked for it | `PhoneReleased` with the reason `PhoneSilent`, after five seconds |
+| The AMF reports | `Deregistered` with `Wanted` or `SwitchedOff` | `Deregistered` with `Silent` when it gives the phone up, or `StillRegistered` if the phone is back before |
+
+Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
+it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
+
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
+For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
 [newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the

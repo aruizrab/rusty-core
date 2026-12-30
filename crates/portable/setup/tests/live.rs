@@ -13,7 +13,7 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_codec::icmp::Echo;
 use rusty_core_codec::ngap::{self, RanUeNgapId};
-use rusty_core_codec::session::{Ambr, BitRate};
+use rusty_core_codec::session::{Ambr, BitRate, Protected};
 use rusty_core_codec::traffic::IpPacket;
 use rusty_core_node::{EventKind, Observer, RunEvent};
 use rusty_core_scenario::{Configuration, KeyFile};
@@ -98,7 +98,11 @@ impl Lab {
 
     /// With something more in the configuration.
     fn with(supi: &str, more: &str) -> Self {
-        let configuration = Configuration::parse(&format!("{CONFIGURATION}{more}")).unwrap();
+        Self::configured(supi, &format!("{CONFIGURATION}{more}"))
+    }
+
+    fn configured(supi: &str, configuration: &str) -> Self {
+        let configuration = Configuration::parse(configuration).unwrap();
         let keys = KeyFile::parse(KEYS, &configuration).unwrap();
         let core = Core::new(&configuration, &keys, Seed(1), 1_800_000_000).unwrap();
 
@@ -386,5 +390,31 @@ fn the_configured_limits_apply() {
         }
         sim.run_until(sim.now(), &mut refused);
         assert_eq!(refused.0, expected, "{limit}");
+    }
+}
+
+/// TS 38.413 §8.2.1.2: a gNB has to say what it does if the core only prefers something.
+#[test]
+fn a_gnb_outside_is_told_how_to_protect_packets() {
+    let weak = "slices: [1, 2], user_traffic: {integrity: preferred, ciphering: not_needed}";
+    let only_integrity = Protected {
+        integrity: true,
+        ciphering: false,
+    };
+    for (more, expected) in [("slices: [1, 2]", None), (weak, Some(only_integrity))] {
+        let configuration = CONFIGURATION.replace("slices: [1, 2]", more);
+        let mut lab = Lab::configured("imsi-999700000000001", &configuration);
+        lab.run(Duration::from_millis(100));
+        lab.tell(Command::Register);
+        lab.run(Duration::from_secs(1));
+        lab.tell(open_session());
+        lab.run(Duration::from_secs(1));
+        assert_eq!(lab.sessions(), 1);
+        let answer = lab.on_n2.iter().find_map(|message| match message {
+            ngap::Message::PduSessionResourceSetupResponse(answer) => answer.set_up.clone(),
+            _ => None,
+        });
+        let answer = ngap::SetupResponseTransfer::decode(&answer.unwrap()[0].transfer.0);
+        assert_eq!(answer.unwrap().protected, expected);
     }
 }

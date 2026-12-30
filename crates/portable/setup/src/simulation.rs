@@ -144,6 +144,7 @@ impl Simulation {
             checks_senders: false,
             upfs,
             upf_choice: user_plane::upf_choice(network),
+            user_traffic: network.security.user_traffic,
             servers,
             smf_address: N4_ADDRESS_OF_SMF,
             epoch: EPOCH,
@@ -167,6 +168,7 @@ impl Simulation {
                 upfs: reached.remove(&gnb_node(gnb.id)).unwrap_or_default(),
                 inactivity_timer: gnb.inactivity_timer,
                 most_phones: None,
+                protects: user_plane::protects(gnb),
                 neighbors: neighbors(scenario, &cells, name).collect(),
             })?;
             let id = gnb_node(gnb.id);
@@ -360,15 +362,8 @@ fn refused(scenario: &Scenario, directory: &Directory) -> Result<ByPhone<()>, Se
         }
     }
     // Nor does the core let in who is in a device that its register does not allow.
-    let eir = scenario.network.eir.iter();
-    for node in eir
-        .flat_map(|eir| &eir.prohibited)
-        .map(|supi| phone_node(*supi))
-    {
-        // One that is refused already may be in the middle of a group, which stays as it is.
-        if refused.get(node).is_none() {
-            refused.insert(Row::one(node), ());
-        }
+    for name in scenario.network.eir.iter().flat_map(|eir| &eir.prohibited) {
+        refused.insert(directory.find(name)?, ());
     }
     Ok(refused)
 }
@@ -419,13 +414,11 @@ fn concealment_key((id, key): &(NonZeroU8, HomeNetworkKey)) -> ConcealmentKey {
 
 /// The devices that the register of the scenario knows as not allowed, if it has one.
 fn prohibited_devices(scenario: &Scenario) -> Result<Option<BTreeSet<Imei>>, InvalidIdentifier> {
-    let Some(eir) = &scenario.network.eir else {
+    if scenario.network.eir.is_none() {
         return Ok(None);
-    };
-    let devices = eir
-        .prohibited
-        .iter()
-        .map(|supi| device(*supi).map(Imeisv::imei));
+    }
+    let devices = scenario.with_prohibited_devices();
+    let devices = devices.map(|supi| device(supi).map(Imeisv::imei));
     devices.collect::<Result<_, _>>().map(Some)
 }
 

@@ -99,6 +99,13 @@ impl RadioSessions {
         }
     }
 
+    /// The gNB has this session, although it was not told to set it up.
+    pub(crate) fn is_at_gnb(&mut self, session: PduSessionId) {
+        let mut radio = self.sessions.remove(&session).unwrap_or_default();
+        radio.is_there = true;
+        self.sessions.insert(session, radio);
+    }
+
     /// Records what an SMF sent the phone about a session that the gNB has.
     pub(crate) fn told_phone(&mut self, session: PduSessionId, by: (NodeId, RequestId)) {
         if let Some(radio) = self.sessions.get_mut(&session) {
