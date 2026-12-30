@@ -469,6 +469,17 @@ describe("a scenario that people build", () => {
     const { text, name } = addGroup(EMPTY.replace("gnbs: {}", "gnbs: {east: {}}"), ["east"], 3);
     assert.match(addStep(text, name, "ping"), /group-1-pings: {at: 7s, who: group-1, do: ping}/);
     assert.throws(() => addStep(SMALL, "west", "ping"), Refusal);
+  });
+
+  it("lets a gNB or UPF crash in the middle of the run", () => {
+    const long = endAt(SMALL, "41s");
+    const crashed = addStep(long, "upf", "restart");
+    assert.deepEqual(changes(long, crashed), ["+  upf-restarts: {at: 20s, who: upf, do: restart}"]);
+    assert.match(addStep(crashed, "upf", "restart"), /upf-restarts-2: {at: 21s, /);
+    const { text, name } = addUpf(long);
+    assert.match(addStep(text, name, "restart"), /upf-1-restarts: {at: 20s, who: upf-1, do: restart}/);
+    assert.match(addStep(long, "west", "restart"), /who: west, do: restart/);
+    assert.throws(() => addStep(long, "anna", "restart"), Refusal);
 
     const at = (typed: string) => read(retime(SMALL, "start", typed)).steps.find((one) => one.name === "start")?.at;
     assert.deepEqual(["7", "1500ms", "2 min"].map(at), ["7s", "1500ms", "2min"]);

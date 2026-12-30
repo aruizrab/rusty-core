@@ -52,7 +52,7 @@ export interface Step {
   readonly does: string;
 }
 
-/** What the canvas offers phones and groups, with the end of the name that such a step gets. */
+/** What the canvas offers, the last for gNBs and UPFs and the others for phones and groups, with the end of the name that such a step gets. */
 const ACTIONS = {
   register: "registers",
   open_session: "connects",
@@ -61,6 +61,7 @@ const ACTIONS = {
   deregister: "leaves",
   switch_off: "switches-off",
   vanish: "vanishes",
+  restart: "restarts",
 } as const;
 export type Action = keyof typeof ACTIONS;
 
@@ -389,15 +390,22 @@ export function remove(text: string, name: string): string {
   });
 }
 
-/** Lets a phone or all phones of a group do something, a second after the last thing that they do. */
+/**
+ * Lets something happen to a gNB or UPF in the middle of the run, or a phone or all phones of a group do something. If
+ * there is something already, this comes a second after the last.
+ */
 export function addStep(text: string, who: string, does: Action): string {
   return edit(text, (file) => {
-    const { kind } = find(file, who);
-    if (kind === "gnbs" || kind === "upfs") throw new Refusal("Only phones and groups do this.");
+    // That one needs no place in the file.
+    const isOnly = who === ONLY_UPF && entries(file, "upfs").length === 0;
+    const kind = isOnly ? "upfs" : find(file, who).kind;
+    const canRestart = kind === "gnbs" || kind === "upfs";
+    if (canRestart !== (does === "restart")) throw new Refusal(`${who} can't do this.`);
     const ends = entries(file, "timeline")
       .filter(([, node]) => wordOf(node, "who") === who)
       .map(([, node]) => secondsOf(wordOf(node, "at")) + secondsOf(wordOf(node, "over")));
-    const last = Math.max(-1, ...ends);
+    const first = canRestart ? Math.floor(secondsOf(wordOf(file.get("stop", true), "at")) / 2) : 0;
+    const last = ends.length > 0 ? Math.max(...ends) : first - 1;
     putStep(file, who, does, { at: `${Math.floor(last) + 1}s` });
   });
 }

@@ -30,9 +30,9 @@ a note above the run says so.
 
 Start with nothing or with a [scenario file](scenarios.md), or press *Change it* while a scenario is open. Drag gNBs, phones, groups and UPFs to
 their places, or press their buttons. A phone uses the gNB that is next to it. Drop it onto another one to connect it there, unless there is a map. Choose something to change
-its name, its gNBs or the number of phones, to say what it does and when, or to remove it. Each UPF reaches all gNBs until you say in its card which ones. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
+its name, its gNBs or the number of phones, to say what it does and when, to let a gNB or UPF crash, or to remove it. Each UPF reaches all gNBs until you say in its card which ones. With the keys, Enter chooses what has the focus, and Shift with the arrow keys moves it.
 
-The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as faults, stays as it is, with your
+The file is next to the drawing and changes with it. You can also write there, and what the drawing has no buttons for, such as lost messages, stays as it is, with your
 comments. Only the lines that a change is about become different. After each change, the core checks the file and
 says at the line and on the drawing what is wrong. Above 500 phones it does that only when you run it. More than 100 parts, or more than
 100,000 characters, are not drawn, and you can only change them in the file.

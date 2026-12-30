@@ -705,6 +705,70 @@ stop: {at: 200s}
     assert.deepEqual(page.problems, []);
   });
 
+  test("goes back step by step with the keys, wherever the focus is", async () => {
+    const page = await build(LAPTOP);
+    const key = (key) => page.press(key, { control: true });
+    const start = await file(page);
+    const focus = (what) => page.do((what) => (what ? document.querySelector(what).focus() : document.activeElement.blur()), what);
+    // What is typed in the text is also in the history of the browser, which knows nothing of the rest.
+    await focus("textarea");
+    await key("a");
+    await page.type(start);
+    await page.type("# mine");
+    const typed = await file(page);
+    assert.equal(typed, `${start}# mine`);
+    await press(page, "gNB");
+    const gnb = await file(page);
+    await press(page, "Phone");
+    const all = await file(page);
+    await press(page, "Remove it");
+    const removed = await file(page);
+    const goes = async (way, to) => {
+      await key(way);
+      assert.equal(await file(page), to);
+    };
+    await focus();
+    await goes("z", all);
+    await goes("y", removed);
+    await focus("textarea");
+    await goes("z", all);
+    assert.ok((await page.do(() => document.querySelector("textarea").selectionStart)) < all.length, "the caret is at the change");
+    // In a field where nothing was typed, the browser would undo that of the text too.
+    await focus(".parts input");
+    await goes("z", gnb);
+    while ((await file(page)) !== typed) await press(page, "Undo");
+    await focus("textarea");
+    await goes("z", start);
+    await goes("y", typed);
+    assert.deepEqual(await page.do(() => [document.activeElement.tagName, document.activeElement.selectionStart]), ["TEXTAREA", typed.length]);
+    // After a pause, what is typed is another step.
+    await page.type("1");
+    await wait(1200);
+    await page.type("2");
+    await page.press("Backspace");
+    await page.type("3");
+    assert.equal(await file(page), `${typed}13`);
+    await goes("z", `${typed}1`);
+    await goes("z", typed);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("keeps a mark in sight and lets a UPF crash", async () => {
+    const page = await build(LAPTOP);
+    await press(page, "gNB");
+    await page.drag(await middle(page, "[data-mark='gnbs gnb-1'] .body"), [900, 0]);
+    const [x] = await middle(page, "[data-mark='gnbs gnb-1'] .body");
+    const edge = await page.do(() => document.querySelector(".sheet").getBoundingClientRect().right);
+    assert.ok(x < edge, `${x} is in sight`);
+    assert.equal(await page.do(() => { const { selectionStart, selectionEnd } = document.querySelector("textarea"); return selectionEnd - selectionStart; }), 0);
+    await press(page, "UPF");
+    await page.until("its card", () => document.activeElement.ariaLabel === "UPF upf-1");
+    await press(page, "Add: Crash and start again");
+    assert.match(await file(page), /upf-1-restarts: {at: 15s, who: upf-1, do: restart}/);
+    await canRun(page);
+    assert.deepEqual(page.problems, []);
+  });
+
   test("stays with a network that the core refuses, and says why at the part", async () => {
     // So many phones that nothing is checked before somebody runs it.
     const page = await build({ ...PHONE, height: 640 });

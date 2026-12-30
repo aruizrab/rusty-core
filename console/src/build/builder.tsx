@@ -35,6 +35,7 @@ import {
   changed,
   connect,
   endAt,
+  type History,
   type Kind,
   move,
   type Piece,
@@ -55,6 +56,10 @@ const HOME = [
 ];
 /** Characters. Reading more than these with each key takes noticeably long. */
 const LARGEST = 100_000;
+/** So far from the edge, a mark stays in sight. */
+const EDGE = 30;
+/** Milliseconds. What is typed after such a pause is another step back. */
+const PAUSE = 1000;
 /** How many phones a new group has. */
 const SOME = 20;
 
@@ -81,7 +86,10 @@ export function Builder({ name, history }: Draft) {
   const refusal = useSignal<string | undefined>(undefined);
   const selected = useSignal<string | undefined>(undefined);
   const moved = useSignal<ReadonlyMap<string, Place>>(new Map());
-  const isTyping = useRef(false);
+  /** While somebody writes without a pause: what the file was before, and when they last typed. */
+  const typing = useRef<{ before: History; last: number }>(undefined);
+  /** Where the caret goes in the text after a step back. */
+  const caret = useRef<number>(undefined);
   const area = useRef<HTMLTextAreaElement>(null);
 
   // While somebody writes, the text can make no sense for a while. The drawing then stays as it was.
@@ -100,7 +108,7 @@ export function Builder({ name, history }: Draft) {
   const set = changeDraft;
   /** Does something to the text. Returns false if that is not possible, and says why. */
   const apply = (work: (text: string) => string): boolean => {
-    isTyping.current = false;
+    typing.current = undefined;
     try {
       set(changed(history, work(text)));
       refusal.value = undefined;
@@ -111,10 +119,38 @@ export function Builder({ name, history }: Draft) {
     }
   };
   const go = (way: typeof undone) => {
-    isTyping.current = false;
+    typing.current = undefined;
     refusal.value = undefined;
-    set(way(history));
+    const next = way(history);
+    caret.current = endOfChange(text, textOf(next));
+    set(next);
   };
+  // The browser would put it behind the last line.
+  useLayoutEffect(() => {
+    const at = caret.current;
+    caret.current = undefined;
+    if (at === undefined || document.activeElement !== area.current) return;
+    area.current?.setSelectionRange(at, at);
+    // Only this scrolls to it.
+    area.current?.blur();
+    area.current?.focus();
+  }, [text]);
+  // Nothing has the focus after a click next to everything, and then the browser would undo what was typed in the text,
+  // where other things have changed since.
+  const back = useRef(go);
+  back.current = go;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // In a field, the browser undoes what was typed there.
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || (event.target as Element).closest?.("input")) return;
+      const key = event.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      event.preventDefault();
+      back.current(key === "y" || event.shiftKey ? redone : undone);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, []);
 
   const phones = elements.filter(usesGnb).reduce((sum, { count }) => sum + count, 0);
   const isChecked = !isLarge && phones <= QUICK;
@@ -147,6 +183,13 @@ export function Builder({ name, history }: Draft) {
     const edge = box.current?.getBoundingClientRect();
     if (!edge || x < edge.left || x > edge.right || y < edge.top || y > edge.bottom) return undefined;
     return [(x - edge.left - view.x) / view.zoom, (y - edge.top - view.y) / view.zoom];
+  };
+  /** The nearest place that people can see. Whatever is dropped elsewhere would be lost for them. */
+  const inSight = ([x, y]: Place): Place => {
+    const [left, top] = [-view.x / view.zoom, -view.y / view.zoom];
+    const near = (at: number, from: number, long: number) =>
+      Math.min(Math.max(at, from + EDGE), Math.max(from + long / view.zoom - EDGE, from + EDGE));
+    return [near(x, left, size.value.width), near(y, top, size.value.height)];
   };
   const elementOf = (key: string | undefined) => elements.find((element) => keyOf(element) === key);
 
@@ -229,7 +272,7 @@ export function Builder({ name, history }: Draft) {
     else {
       const mark = marks.find(({ key }) => key === gesture.key);
       hold();
-      if (mark) drag.value = { key: mark.key, at: [mark.x + x / view.zoom, mark.y + y / view.zoom] };
+      if (mark) drag.value = { key: mark.key, at: inSight([mark.x + x / view.zoom, mark.y + y / view.zoom]) };
     }
   };
   const select = (key: string | undefined) => {
@@ -275,17 +318,7 @@ export function Builder({ name, history }: Draft) {
   const words = wordsAt(view.zoom);
   const isTooMuch = isLarge || elements.length + core.servers.length > MOST;
   return (
-    <main
-      class="build"
-      onKeyDown={(event) => {
-        // In a field, the browser undoes what was typed there.
-        if (!(event.ctrlKey || event.metaKey) || (event.target as Element).closest("input, textarea")) return;
-        const key = event.key.toLowerCase();
-        if (key !== "z" && key !== "y") return;
-        event.preventDefault();
-        go(key === "y" || event.shiftKey ? redone : undone);
-      }}
-    >
+    <main class="build">
       <div class="parts">
         <fieldset>
           <legend class="unseen">Add something. Drag it to its place, or press it</legend>
@@ -489,12 +522,19 @@ export function Builder({ name, history }: Draft) {
             onInput={({ currentTarget }) => {
               refusal.value = undefined;
               // All that is typed in one go is one step back.
-              const before = isTyping.current ? undone(history) : history;
-              isTyping.current = true;
-              set(changed(before, currentTarget.value));
+              const now = performance.now();
+              const { before, last } = typing.current ?? { before: history, last: now };
+              typing.current = { before: now - last < PAUSE ? before : history, last: now };
+              set(changed(typing.current.before, currentTarget.value));
+            }}
+            onBeforeInput={(event) => {
+              // The browser also has a menu for this, and it comes here from an empty field.
+              if (!event.inputType.startsWith("history")) return;
+              event.preventDefault();
+              go(event.inputType === "historyRedo" ? redone : undone);
             }}
             onBlur={() => {
-              isTyping.current = false;
+              typing.current = undefined;
             }}
           />
         </label>
@@ -508,6 +548,14 @@ const isGnb = (element: Piece | undefined) => element?.kind === "gnbs";
 /** Phones and groups are dropped on the gNB that they use. */
 const usesGnb = ({ kind }: Pick<Piece, "kind">) => kind === "phones" || kind === "groups";
 const fileName = (name: string) => (/\.ya?ml$/.test(name) ? name : `${name}.yaml`);
+
+/** Where a text that was changed goes on as before. */
+function endOfChange(before: string, after: string): number {
+  let same = 0;
+  const most = Math.min(before.length, after.length);
+  while (same < most && before.at(-1 - same) === after.at(-1 - same)) same++;
+  return after.length - same;
+}
 
 /** What can have a place on a map. */
 const isPlaced = ({ kind }: Piece) => kind === "gnbs" || kind === "groups";
