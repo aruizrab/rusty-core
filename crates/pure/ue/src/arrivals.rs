@@ -44,6 +44,11 @@ impl Arrivals {
         }
     }
 
+    /// Whether all of so many arrived, or are not expected any more.
+    pub(crate) const fn are_all(&self, count: u64) -> bool {
+        self.next >= count
+    }
+
     /// How many ranges it remembers.
     pub(crate) const fn len(&self) -> usize {
         self.later.len()

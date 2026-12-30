@@ -577,6 +577,20 @@ impl StepFile {
         }
     }
 
+    /// Reports streams in data sessions that nobody ever opens.
+    fn check_new_sessions(&self, opened: &BTreeSet<PduSessionId>, problems: &mut Problems) {
+        let streams = self
+            .new_streams()
+            .filter(|_| self.word() == ActionWord::ChangeTraffic);
+        let sessions = streams
+            .into_iter()
+            .flat_map(|(_, it)| traffic::sessions(it));
+        for (at, session) in sessions.filter(|(_, session)| !opened.contains(session)) {
+            let message = format!("nobody opens data session {session}, so this sends nothing");
+            problems.add(at, message);
+        }
+    }
+
     /// The streams that phones have after it, if there are any.
     pub(super) fn new_streams(&self) -> Option<(Location, &TrafficFile)> {
         let traffic = self.traffic.as_ref()?;
@@ -808,6 +822,7 @@ impl File {
         let mut known = Ways::default();
         let mut nowhere = Nowhere::default();
         let mut waits = BTreeMap::new();
+        let opened = self.opened_sessions();
         for (name, step) in &self.timeline {
             let window = windows.get(name).copied();
             if let Some(message) = window.and_then(|window| window.misses(self.stop.at.0)) {
@@ -824,42 +839,27 @@ impl File {
             if let Some(window) = window {
                 self.check_spread(step, &window, problems);
                 self.check_ping(step, &mut known, problems);
-                self.check_new_sessions(step, problems);
+                step.check_new_sessions(&opened, problems);
                 self.check_waits(step, &window, &first_registrations, &mut waits, problems);
             }
         }
     }
 
-    /// Reports streams in data sessions that nobody ever opens.
-    fn check_new_sessions(&self, step: &StepFile, problems: &mut Problems) {
-        let streams = step
-            .new_streams()
-            .filter(|_| step.word() == ActionWord::ChangeTraffic);
-        for (at, session) in streams
-            .into_iter()
-            .flat_map(|(_, it)| traffic::sessions(it))
-        {
-            let by_itself = || {
-                let of_profiles = self.profiles.values().map(|profile| &profile.value);
-                let mut all = self
-                    .groups
-                    .values()
-                    .map(|group| &group.own)
-                    .chain(of_profiles);
-                session == DEFAULT_SESSION && all.any(|keys| keys.open_session_after.is_some())
-            };
-            let mut steps = self.timeline.values();
-            let is_opened = steps
-                .any(|step| step.word() == ActionWord::OpenSession && step.session() == session);
-            if !is_opened && !by_itself() {
-                let message = format!("nobody opens data session {session}, so this sends nothing");
-                problems.add(at, message);
-            }
+    /// The data sessions that some step opens, or that some phones open by themselves.
+    fn opened_sessions(&self) -> BTreeSet<PduSessionId> {
+        let steps = self.timeline.values();
+        let by_steps = steps.filter(|step| step.word() == ActionWord::OpenSession);
+        let mut opened: BTreeSet<_> = by_steps.map(StepFile::session).collect();
+        let profiles = self.profiles.values().map(|profile| &profile.value);
+        let mut all = self.groups.values().map(|group| &group.own).chain(profiles);
+        if all.any(|keys| keys.open_session_after.is_some()) {
+            opened.insert(DEFAULT_SESSION);
         }
+        opened
     }
 
-    /// Reports a ping or traffic to a server to which there is no way. If the step is for some of many, that
-    /// is so only if none of them has one.
+    /// Reports a ping or traffic to a server to which there is no way. If the step is for some of many,
+    /// that is so only if none of them has one.
     ///
     /// Many steps can name the same large group, or be for the same phones, so `known` keeps what
     /// was found for the steps before.

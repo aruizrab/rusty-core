@@ -394,5 +394,5 @@ fn a_phone_can_change_its_traffic_again_and_again() {
         );
     }
     let [streams, _] = bench.phone().size_of_traffic();
-    assert_eq!(streams, 96);
+    assert_eq!(streams, 256);
 }

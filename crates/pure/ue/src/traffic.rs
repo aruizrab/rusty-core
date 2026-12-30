@@ -99,6 +99,8 @@ struct Line {
     /// nobody knows how many these are until they come.
     late: Range<u64>,
     arrivals: Arrivals,
+    /// When its stream was hidden. It says nothing as long as that is shown.
+    hidden_at: Time,
 }
 
 /// A stream that a host begins.
@@ -120,13 +122,20 @@ struct Ending {
     line: u8,
     /// Without anything to send.
     schedule: Schedule,
-    /// Whether the phone is about to send it.
+    /// Whether the phone tried to send it in this session, or is about to.
     is_due: bool,
+    /// Whether it could not. It tries again if the host still sends, but never at once, or it would ask for
+    /// a connection again and again while there is none.
+    has_failed: bool,
 }
 
 /// How many numbers a phone leaves out if it orders a stream anew before it has counted all of the old
 /// one, which the host goes on with until it knows. This is our choice, more than can come until then.
 const LEFT_OUT: u64 = 1 << 32;
+
+/// How long a phone keeps a port for what still comes after a stream was hidden, if it does not know that all
+/// of it came. This is our choice.
+const LATEST: Duration = Duration::from_secs(10);
 
 /// A burst of the phone, or an order for a stream that the host begins.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -182,15 +191,7 @@ impl Layer {
 
 impl OwnTraffic {
     pub(crate) fn new(traffic: Traffic) -> Self {
-        let line = |app: &App| Line {
-            name: Arc::clone(&app.name),
-            session: app.session,
-            host: traffic.host,
-            first: 0,
-            wanted: 0,
-            late: 0..0,
-            arrivals: Arrivals::default(),
-        };
+        let line = |app: &App| Line::new(app, traffic.host);
         Self {
             lines: traffic.apps.iter().map(line).collect(),
             own: Layer::new(traffic, 0),
@@ -264,35 +265,68 @@ impl OwnTraffic {
         }
     }
 
-    /// Gives each stream that is shown from now on a line that neither these nor the ones before use,
-    /// so that what still comes for those counts for them.
-    fn give_lines(&mut self, before: &[u8]) {
+    /// Gives each stream that is shown from now on a line that neither these nor the ones before use, and
+    /// for which nothing is still on its way, or that would count for the new one.
+    fn give_lines(&mut self, before: &[u8], now: Time) {
+        for line in before {
+            if let Some(line) = self.lines.get_mut(usize::from(*line)) {
+                line.hidden_at = now;
+            }
+        }
         let layer = self.changes.last().map_or(&self.own, |(_, layer)| layer);
-        let mut free = (0..=u8::MAX).filter(|line| !before.contains(line));
+        let others = (0..=u8::MAX).zip(&self.lines);
+        let mut others: Vec<_> = others
+            .filter(|(number, _)| !before.contains(number))
+            .map(|(number, line)| (!line.is_free(now), line.hidden_at, number))
+            .collect();
+        // If there are too few, those which were hidden the longest ago are at the end of all.
+        others.sort_unstable();
+        let is_free = |(is_busy, ..): &&(bool, Time, u8)| !is_busy;
+        let free = others.iter().filter(is_free);
+        let busy = others.iter().filter(|other| !is_free(other));
+        let number = |(.., number): &(bool, Time, u8)| *number;
+        let new = (0..=u8::MAX).skip(self.lines.len());
+        let mut numbers = free.map(number).chain(new).chain(busy.map(number));
         let mut given = Vec::with_capacity(layer.traffic.apps.len());
         for app in &*layer.traffic.apps {
-            let Some(number) = free.next() else { break };
+            let Some(number) = numbers.next() else { break };
             given.push(number);
             let old = self.lines.get(usize::from(number));
             let first = old.map_or(0, |old| old.wanted.saturating_add(LEFT_OUT));
             let line = Line {
-                name: Arc::clone(&app.name),
-                session: app.session,
-                host: layer.traffic.host,
                 first,
                 wanted: first,
-                late: 0..0,
-                arrivals: Arrivals::default(),
+                ..Line::new(app, layer.traffic.host)
             };
             match self.lines.get_mut(usize::from(number)) {
                 Some(old) => *old = line,
-                // They are taken in order, but the ones before may leave a gap at the end.
                 None => self.lines.push(line),
             }
         }
         for (progress, line) in self.layer_mut().progress.iter_mut().zip(given) {
             progress.line = line;
         }
+    }
+}
+
+impl Line {
+    fn new(app: &App, host: Ipv4Addr) -> Self {
+        Self {
+            name: Arc::clone(&app.name),
+            session: app.session,
+            host,
+            first: 0,
+            wanted: 0,
+            late: 0..0,
+            arrivals: Arrivals::default(),
+            hidden_at: Time::ZERO,
+        }
+    }
+
+    /// Whether nothing comes for it any more, if it is hidden.
+    fn is_free(&self, now: Time) -> bool {
+        let wanted = self.wanted.saturating_sub(self.first);
+        self.arrivals.are_all(wanted) || now.since(self.hidden_at) >= LATEST
     }
 }
 
@@ -375,6 +409,7 @@ impl OwnTraffic {
                     ..ordered.schedule
                 },
                 is_due: false,
+                has_failed: false,
             });
         }
         before
@@ -418,6 +453,7 @@ impl Phone {
         for ending in &mut own.ending {
             if !is_open(ending.session) {
                 ending.is_due = false;
+                ending.has_failed = false;
             } else if !ending.is_due {
                 ending.is_due = true;
                 ends.push((ending.session, Due::End(ending.schedule.key.stream)));
@@ -508,7 +544,7 @@ impl Phone {
         let before = own.hide(ctx);
         change(&mut own.changes);
         own.shown = own.shown.saturating_add(1);
-        own.give_lines(&before);
+        own.give_lines(&before, ctx.now());
         let layer = own.layer();
         ctx.emit(|| Event::TrafficChanged {
             streams: layer
@@ -589,10 +625,9 @@ impl Phone {
         let (shown, stream) = match due {
             Due::Burst { shown, stream, .. } => (shown, stream),
             Due::End(stream) => {
-                // It tries again when the session opens the next time.
                 let ending = own.ending.iter_mut();
                 for ending in ending.filter(|ending| ending.schedule.key.stream == stream) {
-                    ending.is_due = false;
+                    ending.has_failed = true;
                 }
                 return;
             }
@@ -749,10 +784,10 @@ impl Phone {
         if self.count_sent(ending.line, sent, None) {
             return;
         }
-        // It is more than the session may send, so it has to wait for the next one.
+        // It is more than the session may send.
         if let Some(own) = &mut self.traffic {
             own.ending.push(Ending {
-                is_due: false,
+                has_failed: true,
                 ..ending
             });
         }
@@ -833,6 +868,14 @@ impl Phone {
             });
         } else {
             return false;
+        }
+        // The host does not know yet that the stream has ended.
+        let mut ending = own.ending.iter_mut();
+        let ending = ending.find(|ending| ending.has_failed && usize::from(ending.line) == index);
+        if let Some(ending) = ending {
+            ending.has_failed = false;
+            let due = Due::End(ending.schedule.key.stream);
+            self.send_in(session, What::Traffic(due), ctx);
         }
         true
     }

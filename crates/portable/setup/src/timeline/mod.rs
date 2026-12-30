@@ -1154,6 +1154,7 @@ impl Timeline {
                 {
                     let does = self.step(step).map(|step| &step.does);
                     if let Some(Does::Tell(Order::ChangeTraffic { .. })) = does {
+                        // Rounds never overlap, so this is the end of this one.
                         let returns = Happens::TrafficReturns(node, step);
                         self.enqueue(end, Turn::Undone, self.rank(step), returns);
                         return;
