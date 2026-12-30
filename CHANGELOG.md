@@ -26,9 +26,13 @@ says itself whether it is valid.
   - In `CreateSmContextResponse`, `result.Ok` is now `result.Ok.context`.
   - In `HandOver`, `identity` is now `command.identity`. `Arrive` was a number and has `identity` and `code` now.
   - `StartTraffic` is gone, and traffic names its `stream`.
-  - The timer `PowerOff` of a phone is now `Release`, or `ReleaseForUpdate`.
-  - The reason `NoAnswer` is now `Pausing`, or `NoUserPlane` for pings and traffic.
+  - The timer `PowerOff` of a phone that leaves is now `Release`.
+  - A phone that asks for nothing for a minute, after five requests without an answer, now gives the reason `Pausing`. For
+    pings and traffic it was `NoUserPlane`, and for data sessions `NoAnswer`. Both reasons remain for other cases.
 - **Control API:** steps are events of their own, and `NODE_KIND_TIMELINE` is gone.
+- **`run`:** the core asks gNBs to protect packets of phones on the radio. A gNB that cannot do that refuses the data
+  session, unless `user_traffic` in the [configuration](docs/run.md#configuration) allows less.
+- **The core in your own page:** serve `recorder.js` and its wasm file too, or the page cannot record.
 
 Everything that is new or different:
 
@@ -134,8 +138,8 @@ Everything that is new or different:
   So one lost message between them delays a phone by 1 or 2 seconds, where it kept it away for 12
   minutes. A scenario with such faults gives another run.
 - `sim` tells everything in words, also what it showed as the inside of the program before. A phone that asks for nothing
-  for a minute after five requests without an answer now says so. In the events, the reason is `Pausing` and
-  not `NoAnswer`, or `NoUserPlane` for pings and traffic.
+  for a minute after five requests without an answer now says so. In the events, the reason is then
+  `Pausing`. It was `NoUserPlane` for pings and traffic, and `NoAnswer` for data sessions.
 
 ## [0.3.0] - 2026-12-28
 
