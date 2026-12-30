@@ -27,8 +27,8 @@ pub(crate) struct Retries(Vec<Retry>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Retry {
     wanted: Wanted,
-    /// Absent until the phone has dealt with what made it lose the session. Only then it knows
-    /// whether it still wants the session.
+    /// Absent until the phone has dealt with what made it lose the session, because only then it knows
+    /// whether it still wants the session. And absent as long as it may not ask for anything.
     due: Option<TimerId>,
 }
 
@@ -46,6 +46,27 @@ impl Retries {
     pub(crate) fn released(&mut self, wanted: Wanted, cause: SmCause) {
         if passes(cause) {
             self.lost(wanted);
+        }
+    }
+
+    /// The phone does not want this session any more, or none if absent. `waiting` are those that wait
+    /// for a registration.
+    pub(crate) fn stop(
+        &mut self,
+        session: Option<PduSessionId>,
+        waiting: &mut Vec<Wanted>,
+        ctx: &mut Ctx<'_>,
+    ) {
+        let is_meant = |it: &Wanted| session.is_none_or(|session| session == it.session);
+        // Not those for which the phone has not asked yet.
+        let again = waiting.extract_if(.., |it| it.tries > 0 && is_meant(it));
+        let again = again.map(|it| it.session).collect::<Vec<_>>();
+        let planned = self.0.iter().map(|retry| &retry.wanted);
+        let planned = planned.filter(|it| is_meant(it)).map(|it| it.session);
+        for session in again.into_iter().chain(planned.collect::<Vec<_>>()) {
+            self.withdraw(session, ctx);
+            let reason = SessionFailure::Withdrawn;
+            ctx.emit(|| Event::SessionNotOpened { session, reason });
         }
     }
 
@@ -137,6 +158,9 @@ impl Phone {
             self.retries.forget(ctx);
             return;
         }
+        if !self.may_ask_again() {
+            return;
+        }
         let (waits, now) = (&self.waits, ctx.now());
         self.retries.0.retain_mut(|retry| {
             if retry.due.is_some() {
@@ -147,7 +171,7 @@ impl Phone {
                 dnn,
                 tries,
                 ..
-            } = &mut retry.wanted;
+            } = &retry.wanted;
             // As long as the network said, and then some time more. Else all phones that it told
             // the same would ask at the same moment.
             let Some(allowed) = waits.end(dnn.as_ref(), now) else {
@@ -158,7 +182,6 @@ impl Phone {
             let spread = u64::try_from(half.as_nanos()).expect("minutes fit");
             let own = half + Duration::from_nanos(ctx.random_below(spread));
             let after = allowed.since(now) + own;
-            *tries = tries.saturating_add(1);
             retry.due = Some(ctx.set_timer(after, Timer::OpenAgain(*session)));
             let session = *session;
             ctx.emit(|| Event::WillOpenAgain { session, after });
@@ -166,17 +189,27 @@ impl Phone {
         });
     }
 
+    /// Whether the phone could ask for a session now, or as soon as it is registered. After the network
+    /// refused to update its registration, it could only lose that by asking for something else.
+    fn may_ask_again(&self) -> bool {
+        match &self.state {
+            State::Registered(registered) => registered.may_ask() && !registered.is_pausing(),
+            state => self.will_register(state),
+        }
+    }
+
     /// Time to ask for a session again.
     pub(crate) fn open_again(&mut self, session: PduSessionId, ctx: &mut Ctx<'_>) {
-        let Some(Retry { wanted, .. }) = self.retries.take(session) else {
+        let Some(Retry { mut wanted, .. }) = self.retries.take(session) else {
             return;
         };
+        if !self.may_ask_again() {
+            self.retries.lost(wanted);
+            return;
+        }
+        wanted.tries = wanted.tries.saturating_add(1);
         self.advance(ctx, |phone, state, ctx| match state {
             State::Registered(mut registered) => {
-                if !registered.may_ask() {
-                    phone.retries.lost(wanted);
-                    return State::Registered(registered);
-                }
                 phone.open_session(&mut registered, wanted, ctx);
                 phone.stay(registered, ctx)
             }

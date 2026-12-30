@@ -162,6 +162,7 @@ impl Network {
                     (company, addresses_in([10, 46, 0, 2], [10, 46, 0, 9])),
                 ]),
             )]),
+            inactivity_timer: None,
             epoch: EPOCH,
         })
         .unwrap();

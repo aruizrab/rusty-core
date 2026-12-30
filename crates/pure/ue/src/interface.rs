@@ -50,6 +50,7 @@ impl HideKeys for Message {
                     dnn: _,
                 }
                 | Command::CloseSession(_)
+                | Command::StopWanting(_)
                 | Command::Ping { session: _, to: _ }
                 | Command::Move {
                     mobility: _,
@@ -147,6 +148,10 @@ pub enum Command {
     },
     /// Ask to release a data session (TS 24.501 §6.4.3).
     CloseSession(PduSessionId),
+    /// Do not ask by itself again for this data session, or for any if absent, once it is lost. Nothing
+    /// happens to one that is open. That is for a session that the network ends on purpose, because a
+    /// phone without a connection could not tell this from a failure.
+    StopWanting(Option<PduSessionId>),
     /// Send one ping, and wait for the answer.
     Ping {
         /// The data session to send it in.
@@ -426,6 +431,8 @@ pub enum Timer {
     ReleaseForUpdate,
     /// T302: the gNB may have room for the phone now.
     NoRoom,
+    /// T3346: the core may have time for the phone now.
+    CoreIsBusy,
 }
 
 /// Why a phone refuses a challenge that comes with EAP (TS 24.501 §5.4.1.2.2.4).
@@ -592,6 +599,11 @@ pub enum Event {
     },
     /// The gNB has no room for the phone, which waits before it asks for a connection again.
     NoRoom {
+        /// How long at most.
+        after: Duration,
+    },
+    /// The core has too much to do, so the phone waits before it asks for anything again.
+    CoreIsBusy {
         /// How long at most.
         after: Duration,
     },

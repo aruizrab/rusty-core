@@ -73,8 +73,6 @@
 //!   register again, and in the last case not while a data session has a user plane (TS 24.501
 //!   §5.3.1.3 e). After a registration or service it would have to run too (cases b and f).
 //! - If the network wants it to register again, it does not open its data sessions again.
-//! - It ignores a time that the network sets when it makes the phone leave or does not serve
-//!   it (T3346, issue #376).
 //! - What arrives over the radio does not say to which connection it belongs. If a phone
 //!   connects again, it takes a late message for the old connection as one for the new, also the end
 //!   of the old one. A real phone has another identity on the radio (C-RNTI) in each connection. Here
@@ -269,6 +267,8 @@ pub struct Phone {
     no_room: Option<TimerId>,
     /// A connection that it does not use any more.
     remainder: Option<Remainder>,
+    /// T3346. While it runs, the core has too much to do.
+    core_is_busy: Option<TimerId>,
     state: State,
 }
 
@@ -303,8 +303,8 @@ struct Deregistered {
 enum Occasion {
     /// The network has ended the connection.
     Release,
-    /// Its gNB may have room for it.
-    Room,
+    /// Its gNB may have room for it, and the core time.
+    MayConnect,
 }
 
 impl Deregistered {
@@ -351,9 +351,9 @@ struct Registered {
     update: Option<Box<Update>>,
     /// Whether T3512 is the only reason for the update.
     only_periodic: bool,
-    /// Whether the phone came to another area and the network has accepted no update since, also if
-    /// the phone is back. Then its registration does not count (5U2 NOT UPDATED, TS 24.501
-    /// §5.1.3.2.2).
+    /// Whether the phone came to another area, or the core had no time for its update (TS 24.501 §5.5.1.3.5), and
+    /// the network has accepted no update since, also if the phone is back. Then its registration does not count
+    /// (5U2 NOT UPDATED, TS 24.501 §5.1.3.2.2).
     is_outdated: bool,
     /// T3512. It runs while the phone has no connection.
     periodic: Option<TimerId>,
@@ -403,6 +403,7 @@ impl Phone {
             listening: None,
             no_room: None,
             remainder: None,
+            core_is_busy: None,
             state: State::Deregistered(Deregistered::default()),
         })
     }
@@ -462,7 +463,8 @@ impl Phone {
             State::Registering(_) => true,
             State::Deregistered(deregistered) => {
                 deregistered.will_register()
-                    || deregistered.register_elsewhere && self.will_go_elsewhere()
+                    || deregistered.register_elsewhere
+                        && (self.is_elsewhere() || self.will_go_elsewhere())
                     || self.is_coming_back()
             }
             State::Registered(_) | State::Leaving(_) => false,
@@ -542,6 +544,12 @@ impl Phone {
                 phone.close_session(&mut registered, session, ctx);
                 phone.stay(registered, ctx)
             }),
+            Command::StopWanting(session) => {
+                self.retries.stop(session, &mut self.wanted, ctx);
+                if let State::Registered(registered) = &mut self.state {
+                    registered.sessions.stop_wanting(session);
+                }
+            }
             Command::Ping { session, to } => self.send_in(session, What::Ping(to), ctx),
             Command::Move { mobility, key } => self.move_on(mobility, key, ctx),
             Command::Misbehave { how, count, every } => {
@@ -733,6 +741,7 @@ impl Phone {
             Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),
             Timer::OpenAgain(session) => return self.open_again(session, ctx),
+            Timer::CoreIsBusy => return self.try_core_again(ctx),
             _ => {}
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {

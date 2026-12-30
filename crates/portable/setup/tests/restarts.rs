@@ -392,6 +392,65 @@ fn late_messages_to_the_upf_bring_no_session_back() {
     }
 }
 
+/// A step ended the session, but the phone sleeps and learns only later that it is gone, or it knows
+/// that already and waits before it asks again.
+#[test]
+fn a_session_that_a_step_closed_stays_closed() {
+    let restart = |name, at| format!("  crash: {{at: {at}s, who: {name}, do: restart}}\n");
+    let all = |second| STATEFUL.map(|name| (restart(name, 50), "close_session", second));
+    let mut cases = [all(52), all(100)].concat();
+    // The phone has just learned it from its ping.
+    cases.extend(all(63));
+    for step in ["network_close_session", "network_deregister"] {
+        cases.push((String::new(), step, 60));
+        cases.push((restart("upf", 50), step, 63));
+    }
+    for (fault, step, second) in cases {
+        let mut timeline = vec![(1000, "register"), (2000, "open_session")];
+        if second == 63 {
+            timeline.push((62_000, "ping"));
+        }
+        timeline.push((second * 1000, step));
+        // Now it learns the rest.
+        timeline.push((150_000, "ping"));
+        let mut run = Run::new(&["one"], &in_order(steps("one", &timeline)), &fault, 300);
+        run.until(300_000);
+        let context = format!("{fault}{step} at {second} s");
+        let left = run.phone("one").data_sessions().count();
+        assert_eq!(left, 0, "{context}");
+    }
+}
+
+/// The network refused to update the registration of a phone that waits to ask for its session. To
+/// ask nevertheless would cost it its registration.
+#[test]
+fn a_phone_that_waits_for_its_slice_does_not_ask_for_a_session() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\", \"2\"], nssf: {}}
+gnbs: {a: {id: 000001/24, tracking_area: \"000001\", inactivity_timer: 10s}}
+phones: {one: {supi: imsi-999700000000001, gnb: a, requested_slices: [\"1\"]}}
+timeline:
+  join: {at: 1s, who: one, do: register}
+  open: {at: 2s, who: one, do: open_session}
+  crash: {at: 4s, who: upf, do: restart}
+  learn: {at: 5s, who: one, do: ping}
+  away: {at: 6s, for: 60s, who: nssf, do: withdraw_slice, slice: \"1\"}
+capture: {interfaces: []}
+stop: {at: 20min}
+";
+    let scenario = Scenario::parse(yaml).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut run = Run {
+        simulation: Simulation::new(&scenario).unwrap(),
+        phones: Vec::new(),
+    };
+    run.until(700_000);
+    assert_eq!(run.phone("one").data_sessions().count(), 0);
+    run.until(1_200_000);
+    assert!(run.phone("one").is_registered());
+    assert_eq!(run.phone("one").data_sessions().count(), 1);
+}
+
 /// A core that is too slow for all phones serves them as soon as it is fast enough again, and not
 /// all at the same moment.
 #[test]

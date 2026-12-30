@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
-use rusty_core_scenario::{Name, Scenario};
+use rusty_core_scenario::{Name, ProfileName, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
 use rusty_core_types::Supi;
 use rusty_core_udm::Subscriber;
@@ -159,7 +159,7 @@ pub(crate) struct Addition {
     /// After how long phones open a data session by themselves once they register.
     habits: ByPhone<Duration>,
     /// The profile of each phone with one.
-    profiles: ByPhone<Name>,
+    profiles: ByPhone<ProfileName>,
     /// How the nodes start that one of the steps can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
 }
@@ -230,7 +230,7 @@ pub(crate) struct Timeline {
     /// After how long phones open a data session by themselves once they register.
     habits: ByPhone<Duration>,
     /// The profile of each phone with one.
-    profiles: ByPhone<Name>,
+    profiles: ByPhone<ProfileName>,
     gnbs: Vec<NodeId>,
     /// How the nodes start that a step can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
@@ -1228,6 +1228,13 @@ impl Timeline {
         }
         let is_reaction = self.reacted == Some(self.now);
         expected.told(self.now, is_reaction, phone, order);
+        if let Some(command) = order.for_phone() {
+            self.due.push_back(Due::Told {
+                cause,
+                to: phone,
+                message: command.into(),
+            });
+        }
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
     }

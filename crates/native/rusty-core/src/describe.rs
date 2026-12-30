@@ -559,6 +559,12 @@ fn command_name(command: &ue::Command) -> String {
             format!("command to open data session {session}")
         }
         ue::Command::CloseSession(session) => format!("command to close data session {session}"),
+        ue::Command::StopWanting(Some(session)) => {
+            format!("command not to ask for data session {session} again")
+        }
+        ue::Command::StopWanting(None) => {
+            "command not to ask for its data sessions again".to_owned()
+        }
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
@@ -1047,6 +1053,9 @@ fn smf_event(event: &smf::Event, names: &BTreeMap<NodeId, String>) -> String {
             let five_qi = five_qi.get();
             format!("changed session {session} of a phone to {up} up, {down} down, 5QI {five_qi}")
         }
+        smf::Event::DataSessionQuiet { session, .. } => {
+            format!("gives the radio of session {session} of a phone back, because nothing comes")
+        }
         smf::Event::DataSessionNotChanged {
             session, reason, ..
         } => {
@@ -1157,6 +1166,9 @@ fn upf_event(event: &upf::Event, names: &BTreeMap<NodeId, String>) -> String {
         upf::Event::SessionEstablished(session) => format!("created session {:#x}", session.0),
         upf::Event::SessionModified(session) => format!("changed session {:#x}", session.0),
         upf::Event::SessionDeleted(session) => format!("deleted session {:#x}", session.0),
+        upf::Event::SessionInactive(session) => {
+            format!("noticed that nothing comes in session {:#x}", session.0)
+        }
         upf::Event::Dropped {
             session, reason, ..
         } => {
@@ -1238,6 +1250,7 @@ const fn dropped_by_upf(reason: upf::DropReason) -> &'static str {
         upf::DropReason::NoMatch => "no rule is about it",
         upf::DropReason::Rule => "a rule says so",
         upf::DropReason::GateClosed => "nothing may pass in this direction",
+        upf::DropReason::QuotaUsedUp => "the session has used up what it may",
         upf::DropReason::AboveRate => "they are more than the highest rate",
         upf::DropReason::NotIpv4 => "it is not an IPv4 packet",
         upf::DropReason::NoRoute => "the UPF does not know where it should go",
@@ -1698,6 +1711,9 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
             format!("will ask for data session {session} again in {after:?}")
         }
         ue::Event::NoRoom { after } => format!("will ask for a connection again in {after:?}"),
+        ue::Event::CoreIsBusy { after } => {
+            format!("will ask the core again in {after:?}, because it has too much to do")
+        }
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
@@ -1733,6 +1749,10 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::SessionNotChanged { session, cause } => {
             format!("did not let the core change data session {session}: {cause:?}")
         }
+        ue::Event::SessionNotOpened {
+            session,
+            reason: ue::SessionFailure::Withdrawn,
+        } => format!("does not want data session {session} any more, and will not ask for it"),
         ue::Event::SessionNotOpened { session, reason } => {
             format!("could not open data session {session}: {reason}")
         }
@@ -2209,6 +2229,10 @@ timeline:
             (
                 smf::Event::DataSessionReleased { supi, session },
                 "ended session 1 of a phone",
+            ),
+            (
+                smf::Event::DataSessionQuiet { supi, session },
+                "gives the radio of session 1 of a phone back, because nothing comes",
             ),
             (
                 smf::Event::NothingToRelease { supi, session },

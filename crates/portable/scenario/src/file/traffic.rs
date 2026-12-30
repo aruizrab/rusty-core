@@ -15,10 +15,12 @@ use serde_saphyr::Location;
 use super::drawn::{
     self, Drawn, FirstFile, PacketCount, PacketLength, SizeText, Unit, drawn, problem_of,
 };
-use super::yaml::{Wrong, Yaml};
 use super::{DEFAULT_SESSION, Problems, Time, values::Rate, without_default};
 use crate::{
-    BurstSize, FirstBurst, GroupStream, Name, Value, spanned::Spanned, traffic::octets_until_next,
+    BurstSize, FirstBurst, GroupStream, Name, Value,
+    spanned::Spanned,
+    traffic::octets_until_next,
+    yaml::{Node, WrongAt, Yaml},
 };
 
 /// What a phone exchanges at the same time, by name, such as one stream for each app.
@@ -28,7 +30,8 @@ pub(super) struct TrafficFile {
     streams: BTreeMap<Name, (Location, GroupStream)>,
     /// How many there are in the file.
     count: usize,
-    wrong: Vec<Wrong>,
+    /// What has no meaning in them.
+    pub(super) wrong: Vec<WrongAt>,
 }
 
 impl TrafficFile {
@@ -46,9 +49,9 @@ impl TrafficFile {
 pub(super) struct StreamFile {
     /// Time from one burst to the next. `{each_time: {average: 5s}}` makes it random.
     every: Drawn<Time>,
-    /// Time from the start of the stream to its first burst. `random` is a time within one `every`,
-    /// which each phone draws once. If absent, one `every`.
-    #[schemars(default, with = "FirstFile", transform = without_default)]
+    /// Time from the start of the stream to its first burst. `every` is as long as from one burst to
+    /// the next. `random` is a time within that, which each phone draws once.
+    #[schemars(default, with = "FirstFile", extend("default" = "every"))]
     first: Option<FirstFile>,
     /// What the phone sends in each burst. If absent, the host begins by itself.
     #[schemars(default, with = "BurstFile", transform = without_default)]
@@ -92,8 +95,8 @@ impl<'de> Deserialize<'de> for TrafficFile {
             return Err(D::Error::custom("`traffic` holds streams by their names"));
         };
         // Older files have the keys of a single stream here. What to write instead is said if this fails.
-        let mut all = written.values();
-        if !all.all(|stream| matches!(stream.value, Yaml::Map(_))) {
+        let mut all = written.iter();
+        if !all.all(|(_, stream)| matches!(stream.value, Yaml::Map(_))) {
             return Err(D::Error::custom(
                 "each stream in `traffic` is a map with keys such as `every` and `uplink`",
             ));
@@ -104,7 +107,7 @@ impl<'de> Deserialize<'de> for TrafficFile {
             wrong: Vec::new(),
         };
         for (name, stream) in written {
-            let read = match Name::try_from(name) {
+            let read = match Name::try_from(name.name().to_owned()) {
                 Ok(name) => found.read(&stream).map(|read| (name, read)),
                 Err(error) => stream.wrong(error),
             };
@@ -120,13 +123,13 @@ impl<'de> Deserialize<'de> for TrafficFile {
 }
 
 impl TrafficFile {
-    fn report(&mut self, at: &Spanned<Yaml>, message: Option<String>) {
+    fn report(&mut self, at: &Node, message: Option<String>) {
         let wrong = message.map(|message| (at.referenced, message));
         self.wrong.extend(wrong);
     }
 
     /// Reads a [`StreamFile`]. The first thing that has no meaning ends it.
-    fn read(&mut self, from: &Spanned<Yaml>) -> Result<GroupStream, Wrong> {
+    fn read(&mut self, from: &Node) -> Result<GroupStream, WrongAt> {
         let names = ["every", "first", "uplink", "downlink", "session"];
         let [time, first, uplink, downlink, session] = from.keys(names)?;
         let Some(time) = time else {
@@ -164,7 +167,7 @@ impl TrafficFile {
             let message = "a stream needs `uplink` or `downlink`".to_owned();
             self.report(from, Some(message));
         }
-        let mut burst = |from: Option<&Spanned<Yaml>>| {
+        let mut burst = |from: Option<&Node>| {
             let burst = from.map(|from| self.burst(from, &every));
             burst.transpose()
         };
@@ -179,7 +182,7 @@ impl TrafficFile {
     }
 
     /// Reads a [`BurstFile`] of a stream with this time between two bursts.
-    fn burst(&mut self, from: &Spanned<Yaml>, every: &Value) -> Result<BurstSize, Wrong> {
+    fn burst(&mut self, from: &Node, every: &Value) -> Result<BurstSize, WrongAt> {
         let count = [1, u64::from(Burst::MAX_PACKETS)];
         let length = [Burst::MIN_OCTETS, Burst::MAX_OCTETS].map(u64::from);
         let [least, most] = SIZES;
@@ -210,11 +213,11 @@ impl TrafficFile {
     /// Reads a value, and reports one that cannot be or that is not within the limits.
     fn within(
         &mut self,
-        from: &Spanned<Yaml>,
+        from: &Node,
         unit: Unit,
         [lowest, highest]: [u64; 2],
         message: impl Fn() -> String,
-    ) -> Result<Value, Wrong> {
+    ) -> Result<Value, WrongAt> {
         let value = drawn(from, unit)?;
         let (least, most) = value.extremes();
         let most = value.limit().unwrap_or(most);
@@ -225,7 +228,7 @@ impl TrafficFile {
     }
 }
 
-fn read_session(from: &Spanned<Yaml>) -> Result<PduSessionId, Wrong> {
+fn read_session(from: &Node) -> Result<PduSessionId, WrongAt> {
     let number = match &from.value {
         Yaml::Plain(Json::Number(number)) => number.as_u64(),
         _ => None,

@@ -59,7 +59,7 @@ pub(crate) struct Wanted {
     pub(crate) session: PduSessionId,
     pub(crate) session_type: SessionType,
     pub(crate) dnn: Option<Dnn>,
-    /// How often the phone has planned to ask for it again since it last had it.
+    /// How often the phone has asked for it again since it last had it.
     pub(crate) tries: u8,
 }
 
@@ -81,6 +81,8 @@ struct Entry {
     session_type: SessionType,
     /// As in [`Wanted`].
     tries: u8,
+    /// Whether the phone asks for it again if it does not get it or loses it.
+    is_wanted: bool,
     state: State,
     /// Whether an open session can carry packets. It cannot after the connection ended,
     /// until the network brings the user plane back.
@@ -237,6 +239,18 @@ impl DataSessions {
         }
     }
 
+    /// The phone does not ask by itself again for this session, or for any if absent.
+    pub(crate) fn stop_wanting(&mut self, session: Option<PduSessionId>) {
+        let entries = self.all.iter();
+        let same = entries.filter(|(id, _)| session.is_none_or(|session| session == **id));
+        let ids: Vec<_> = same.map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(entry) = self.all.get_mut(&id) {
+                entry.is_wanted = false;
+            }
+        }
+    }
+
     /// Whether the phone has this session, in whatever state.
     pub(crate) fn has(&self, id: PduSessionId) -> bool {
         self.all.contains_key(&id)
@@ -307,7 +321,7 @@ impl DataSessions {
         let Some(entry) = self.take(id, ctx) else {
             return;
         };
-        if !matches!(entry.state, State::Closing(..)) {
+        if entry.is_wanted && !matches!(entry.state, State::Closing(..)) {
             retries.failed(entry.wanted(id), reason);
         }
         match entry.state {
@@ -482,6 +496,8 @@ impl Phone {
             });
             if reason == SessionFailure::MustWait {
                 self.retries.failed(wanted, reason);
+            } else if let Some(entry) = registered.sessions.all.get_mut(&id) {
+                entry.is_wanted = true;
             }
             return;
         }
@@ -505,6 +521,7 @@ impl Phone {
             dnn,
             session_type,
             tries,
+            is_wanted: true,
             state,
             has_user_plane: false,
             sent: Passed::default(),
@@ -529,6 +546,8 @@ impl Phone {
             });
             return;
         }
+        // Also if the phone cannot close it now, or finds out that it is gone.
+        registered.sessions.stop_wanting(Some(id));
         let entry = registered.sessions.all.remove(&id);
         let reason = match entry {
             Some(entry) => {
@@ -958,6 +977,7 @@ impl Phone {
             dnn,
             session_type,
             tries: 0,
+            is_wanted: true,
             state,
             has_user_plane: true,
             sent: Passed::default(),
@@ -1088,7 +1108,7 @@ impl Phone {
         if let Some(transaction) = transaction {
             sessions.closed.insert(id, transaction);
         }
-        if let State::Open(_) = entry.state {
+        if entry.is_wanted && matches!(entry.state, State::Open(_)) {
             let cause = command.as_ref().map(|command| command.cause);
             // Without a readable cause, nothing speaks against it.
             let cause = cause.unwrap_or(SmCause::NetworkFailure);
