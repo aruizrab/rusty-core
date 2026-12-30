@@ -357,6 +357,7 @@ pub(crate) fn setup_request(terms: &Terms, uplink: ngap::Tunnel) -> SetupRequest
         ambr: Some(terms.ambr),
         uplink,
         session_type: SessionType::Ipv4,
+        security: Some(terms.security),
         flows: vec![flow(terms)],
     }
 }

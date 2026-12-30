@@ -43,6 +43,7 @@ impl HideKeys for Message {
                 Command::Register
                 | Command::Deregister
                 | Command::SwitchOff
+                | Command::Vanish { keeps_keys: _ }
                 | Command::OpenSession {
                     session: _,
                     session_type: _,
@@ -75,6 +76,7 @@ impl HideKeys for Message {
                 | Uplink::LostSecond { .. }
                 | Uplink::Listen(_)
                 | Uplink::StopListening(_)
+                | Uplink::Silence
                 | Uplink::Release,
             )
             | Self::Downlink(
@@ -127,6 +129,13 @@ pub enum Command {
     /// Leave the network without waiting for an answer, because the phone is switched off. It
     /// comes back when it is told to register.
     SwitchOff,
+    /// Stop everything at once without a word, as with an empty battery. The phone hears nothing
+    /// until it is told to register or to misbehave. Whatever else it is told does not change that.
+    Vanish {
+        /// Whether it still has its keys then. One whose battery is empty has lost them, because a
+        /// phone stores them for later only when it leaves (TS 24.501 §4.4.2.1).
+        keeps_keys: bool,
+    },
     /// Ask for a data session (TS 24.501 §6.4.1). A phone that is registering, or tries again
     /// by itself later, asks once it is registered.
     OpenSession {
@@ -278,6 +287,9 @@ pub enum Uplink {
     Listen(STmsi),
     /// The phone does not listen there any more with this identity.
     StopListening(STmsi),
+    /// The gNB does not hear the phone any more, which has vanished. The phone sends no such
+    /// message. It stands for the end of its signal, which a gNB notices after a while.
+    Silence,
     /// The phone drops the connection. There is no such message in RRC. It stands for
     /// what a gNB does to find out that a phone is gone.
     Release,
@@ -614,6 +626,13 @@ pub enum Event {
         /// That gNB.
         at: NodeId,
     },
+    /// The phone is gone from one moment to the next, for example because its battery is empty. It
+    /// tells nobody.
+    Vanished,
+    /// The phone is there again after it vanished.
+    CameBack,
+    /// Something was sent to the phone, which does not hear it because it vanished.
+    NotHeard,
     /// The phone uses a second gNB, which has answered.
     UsesSecondGnb {
         /// The second gNB.

@@ -17,7 +17,11 @@ use rusty_core_codec::nas::{
     AccessType, ConfigurationUpdateCommand, GmmCause, InitialMessage, Message as Nas,
     NetworkDeregistrationRequest, RegistrationKind, RegistrationReject, ServiceReject,
 };
-use rusty_core_codec::{ngap::NasPdu, session::SessionType};
+use rusty_core_codec::{
+    ngap::{ChainingCount, NasPdu},
+    rrc::HandoverCommand,
+    session::SessionType,
+};
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::NodeId;
 use rusty_core_types::Snssai;
@@ -457,6 +461,28 @@ fn a_phone_ends_the_connection_after_a_refused_update() {
             assert_eq!(did.contains(&Did::Left), !hears_the_end, "{cause:?}");
         }
     }
+}
+
+/// A handover takes it to an area where it may try, but its old connection is still there.
+#[test]
+fn a_refused_phone_that_is_handed_over_waits_for_the_end_of_its_connection() {
+    let mut bench = Bench::registering_with(two_area_config(70)).secure();
+    bench.protected(RegistrationReject::new(GmmCause::NoSuitableCells));
+    bench.radio(Downlink::HandOver {
+        to: EAST,
+        command: HandoverCommand {
+            identity: 7,
+            chaining_count: ChainingCount::default(),
+            has_new_key: false,
+        },
+        without: vec![],
+    });
+    assert_eq!(gnb(&bench), EAST);
+    let arrived = Message::Downlink(Downlink::Arrived);
+    assert_eq!(bench.send(EAST, arrived), []);
+    release_in_the_east(&mut bench);
+    let (_, did) = until_it_connects(&mut bench);
+    assert_eq!(kind(&mut bench, &did), Some(RegistrationKind::Initial));
 }
 
 /// The gNB in the west would not hear of the new connection.

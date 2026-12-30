@@ -375,6 +375,7 @@ impl Phone {
             register_after_refusal,
             register_on: None,
             register_elsewhere: matches!(failure, Failure::Rejected(cause) if is_about_area(cause)),
+            vanished: None,
         })
     }
 }

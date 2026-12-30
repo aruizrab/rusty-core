@@ -43,10 +43,12 @@ impl Phone {
 
     /// Whether this message says that the gNB has no connection for the phone any more.
     pub(crate) fn ends_remainder(&self, from: NodeId, downlink: &Downlink) -> bool {
-        let is_end = matches!(
-            downlink,
-            Downlink::Release | Downlink::NoConnection | Downlink::Reject { .. }
-        );
+        let is_end = match downlink {
+            Downlink::Release | Downlink::Reject { .. } => true,
+            // The answer to a packet that overtook the phone, see `handle_downlink`.
+            Downlink::NoConnection => !self.is_arriving(),
+            _ => false,
+        };
         is_end && self.remainder.is_some_and(|it| it.gnb == from)
     }
 
@@ -83,10 +85,11 @@ impl Phone {
         });
     }
 
-    fn forget_remainder(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(Remainder { timer, .. }) = self.remainder.take() {
-            ctx.cancel_timer(timer);
-        }
+    /// Returns the gNB at the other end, if there was a connection left.
+    pub(crate) fn forget_remainder(&mut self, ctx: &mut Ctx<'_>) -> Option<NodeId> {
+        let Remainder { gnb, timer } = self.remainder.take()?;
+        ctx.cancel_timer(timer);
+        Some(gnb)
     }
 
     /// The phone starts a new connection, which replaces an old one with the same gNB. It ends one
@@ -100,8 +103,7 @@ impl Phone {
     }
 
     fn end_remainder(&mut self, ctx: &mut Ctx<'_>) {
-        if let Some(Remainder { gnb, .. }) = self.remainder {
-            self.forget_remainder(ctx);
+        if let Some(gnb) = self.forget_remainder(ctx) {
             ctx.send(gnb, Message::Uplink(Uplink::Release));
         }
     }

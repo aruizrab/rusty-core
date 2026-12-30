@@ -554,7 +554,7 @@ fn tells_its_gnb_when_another_one_is_better_and_goes_when_told() {
 fn a_phone_that_left_ends_its_connection_with_the_new_gnb() {
     let release = || Message::Downlink(Downlink::Release);
     // With the new gNB, or if that one says nothing, or if it ends the connection first.
-    for (arrives, is_released) in [(true, false), (false, false), (true, true)] {
+    for (arrives, is_released) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut bench = Bench::registered_with(moving_config());
         let sim = &mut bench.sim;
         tell(sim, Command::SwitchOff);
@@ -565,8 +565,11 @@ fn a_phone_that_left_ends_its_connection_with_the_new_gnb() {
         };
         sim.send(WEST, PHONE, Message::Downlink(command), &mut ());
         assert_eq!(run(sim, 0).sent, [(EAST, arrive(7))]);
-        // The old one has nothing to say about it any more.
+        // The old one has nothing to say about it any more. The new one answers a packet that came
+        // before the phone.
         sim.send(WEST, PHONE, release(), &mut ());
+        let too_early = Message::Downlink(Downlink::NoConnection);
+        sim.send(EAST, PHONE, too_early, &mut ());
         if arrives {
             sim.send(EAST, PHONE, Message::Downlink(Downlink::Arrived), &mut ());
         }
