@@ -135,6 +135,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let manifest = Manifest::new(scenario);
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
+        recorder.seen = Seen::new(scenario);
         recorder.write(SCENARIO, yaml.as_bytes())?;
         if scenario.capture.export_keys {
             let file = Hashing::new((recorder.create)(KEYS)?);

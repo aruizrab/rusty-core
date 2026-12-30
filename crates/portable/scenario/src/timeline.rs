@@ -237,17 +237,26 @@ impl Scenario {
     /// can say what comes out of the run.
     #[must_use]
     pub fn has_interference(&self) -> bool {
-        self.has_limits() || self.timeline.values().any(Step::interferes)
+        let mut steps = self.timeline.values();
+        self.has_limits()
+            || steps.any(|step| step.interferes() && !matches!(step.what, What::ChangeLimits(_)))
     }
 
     /// Whether something in the network has a limit or takes time, from the start or because of a step.
     #[must_use]
     pub fn has_limits(&self) -> bool {
+        let mut steps = self.timeline.values();
+        self.starts_with_limits()
+            || steps
+                .any(|step| matches!(&step.what, What::ChangeLimits(change) if change.sets_limit()))
+    }
+
+    /// The same, but only from the start.
+    #[must_use]
+    pub fn starts_with_limits(&self) -> bool {
         let own = self.gnbs.values().filter_map(|gnb| gnb.limits.as_ref());
         let mut limits = own.chain([&self.limits.all]);
-        let mut steps = self.timeline.values();
         limits.any(|limits| !limits.is_empty())
-            || steps.any(|step| matches!(step.what, What::ChangeLimits(_)))
     }
 
     /// How the recording calls each step, at the place of its number.

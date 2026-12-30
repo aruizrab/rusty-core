@@ -178,6 +178,19 @@ impl Limited {
     }
 }
 
+impl LimitChange {
+    /// Whether it limits something that had no limit. A share only is of a limit that there is.
+    #[must_use]
+    pub fn sets_limit(&self) -> bool {
+        match self {
+            Self::Cell { change, .. } => !CellLimits::default().changed(change).is_empty(),
+            Self::Links { change, .. } => {
+                LinkLimits::default().changed(change) != LinkLimits::default()
+            }
+        }
+    }
+}
+
 impl CellLimits {
     fn is_empty(&self) -> bool {
         *self == Self::default()

@@ -1056,7 +1056,9 @@ keys are the same as above, and a number that the step does not name stays as it
 - **a share** from `"1%"` to `"1000%"` of what holds without any step, if there is a limit;
 - **`none`** for no limit.
 
-What waits already is not lost, but goes on at the new rate. If `phones` falls, nobody has to leave. If
+What waits already is not lost, but goes on at the new rate. If `phones` falls, nobody has to leave. Nothing overtakes
+what was sent before it, so after a longer `delay` is over, messages still arrive late until those sent with that delay
+have arrived. After `delay: 5s`, that takes up to 5 s, and no row says that they waited. If
 several steps change the same number at the same time, the one that began last counts, and when it is over, what the
 others say. The step is a fault only with `fault: true`. Then what gets full or lost at this limit has its [label](datasets.md#labels).
 

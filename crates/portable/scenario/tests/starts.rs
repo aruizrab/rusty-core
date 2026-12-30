@@ -119,12 +119,19 @@ fn accepts_events_that_can_happen() {
         "kind: sent, interface: n6",
         "kind: sent, node: smf, name: CreateSmContextResponse",
         "kind: received, node: upf, peer: internet",
-        "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
-        "kind: received, node: bus-1, name: NotSent",
         "kind: reported, node: bus-1, name: HandedOver",
         "kind: reported, node: internet, name: TrafficReceived",
     ] {
         parse(&[&format!("a: {{when: {{{event}}}, who: amf, do: restart}}")]);
+    }
+    // Only a cell with limits gives something back.
+    for event in ["node: west, peer: bus, interface: radio", "node: bus-1"] {
+        parse(&[
+            "a: {at: 2s, who: west, do: change_limits, downlink: 1Mbps}",
+            &format!(
+                "b: {{when: {{kind: received, name: NotSent, {event}}}, who: amf, do: restart}}"
+            ),
+        ]);
     }
     // Such a phone sends anything without protection.
     parse(&[
@@ -186,6 +193,13 @@ fn rejects_events_that_cannot_happen() {
         (
             // A cell gives it back, so nobody sends it.
             "kind: sent, node: bus-1, interface: radio, name: NotSent",
+            "NotSent",
+            "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
+             Release, StopListening",
+        ),
+        (
+            // No cell has limits here.
+            "kind: received, node: west, peer: bus, interface: radio, name: NotSent",
             "NotSent",
             "nothing here is called NotSent, expected one of Arrive, Data, HearsBetter, Listen, \
              Release, StopListening",
