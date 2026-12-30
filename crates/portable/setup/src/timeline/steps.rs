@@ -551,10 +551,9 @@ impl Order {
                 seed,
             } => {
                 let supi = supi(phone);
-                let apps = traffic.as_ref().map(|(_, streams)| {
-                    let step = Some(name.as_str());
-                    apps(streams, step, *seed, supi)
-                });
+                let apps = traffic
+                    .as_ref()
+                    .map(|(_, streams)| apps(streams, Some(name.as_str()), *seed, supi));
                 let traffic = ue::Traffic {
                     host: traffic
                         .as_ref()

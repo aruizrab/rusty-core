@@ -23,8 +23,8 @@ use super::{
 };
 use crate::{
     Action, FaultInterface, GroupTraffic, MessageEffect, MessageFault, Misbehavior,
-    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, SessionType, Spread, Step,
-    What, Who, Withdrawal,
+    MisbehaviorKind, Name, OpenSession, PhoneRate, Ping, PolicyChange, ProfileName, SessionType,
+    Spread, Step, What, Who, Withdrawal,
     events::Kind,
     faults::{DATA_NETWORK, EIR, FUNCTIONS, NSSF, PCF, UPF},
     spanned::Spanned,
@@ -778,7 +778,7 @@ impl StepFile {
 type WaysOfOne<'a> = BTreeMap<(&'a Name, Option<Snssai>, &'a str, bool), Option<String>>;
 
 /// When the phones of this name with this profile first register. Phones without one have `None`.
-type FirstRegistrations<'a> = BTreeMap<(&'a Name, Option<&'a Name>), Duration>;
+type FirstRegistrations<'a> = BTreeMap<(&'a Name, Option<&'a ProfileName>), Duration>;
 
 /// How long some of those who do a step wait before they open their data sessions.
 struct Wait {
@@ -939,7 +939,7 @@ impl File {
 
     /// The slices in which phones of this name with one of these profiles, or any if there are none,
     /// have their data sessions. `None` stands for a slice that is not known.
-    fn slices_of(&self, who: &Name, profiles: &[Name]) -> BTreeSet<Option<Snssai>> {
+    fn slices_of(&self, who: &Name, profiles: &[ProfileName]) -> BTreeSet<Option<Snssai>> {
         let portions = self.portions_of(who, profiles).into_iter();
         let portions = portions.filter(|portion| portion.count > 0);
         let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();

@@ -194,6 +194,7 @@ fn a_phone_without_any_slice_registers_again() {
     let reject = RegistrationReject {
         cause: GmmCause::NoNetworkSlicesAvailable,
         refused_slices: vec![refused("3", SliceRefusal::NotInArea)],
+        wait: None,
     };
     assert_eq!(phone.open(log.nas()), Ok(reject.into()));
     network.assert_released();

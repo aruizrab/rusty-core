@@ -236,6 +236,198 @@
       ],
       "type": "object"
     },
+    "ChangedPreset": {
+      "additionalProperties": false,
+      "description": "A preset with changes. Each key replaces the value of the preset, except that streams are changed one by one. `none` takes something out.",
+      "properties": {
+        "authentication": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Authentication"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How these phones and the core authenticate each other."
+        },
+        "mobility": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MobilityFile"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How the phones move from when they first register on, if their group says where they are. If\nabsent, each one stays at a random place in the `area` of the group."
+        },
+        "open_session_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "How long after it starts to register each phone opens an IPv4 data session, such as\n\"1s\", each time that it registers. More than zero. If it is not registered by then, it\nopens the session as soon as it is. If absent, it does not open one."
+        },
+        "preset": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ProfileName"
+            }
+          ],
+          "description": "The preset and its version, such as `simple_phone/1`. The command `rusty-core presets` lists them."
+        },
+        "requested_slices": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SliceText"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The slices that the phones ask for, 1 to 8. They need not be in the subscription or\nin the network, to see how the core refuses them. If absent, the core chooses."
+        },
+        "server": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The server that the phones exchange this traffic with, by its name in `servers`. If absent,\n`internet`."
+        },
+        "slice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SliceText"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "The only slice in the subscription of these phones. If absent, they may use every\nslice of the network."
+        },
+        "subscription": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Subscription"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "What the core knows about these phones."
+        },
+        "traffic": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "maxProperties": 32,
+              "minProperties": 1,
+              "patternProperties": {
+                "^[a-z0-9-]{1,63}$": {
+                  "$ref": "#/$defs/ChangedStream"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "const": "none"
+            }
+          ],
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing."
+        }
+      },
+      "required": [
+        "preset"
+      ],
+      "type": "object"
+    },
+    "ChangedStream": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "downlink": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Burst"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "What the host sends for each burst: an answer to `uplink`, or by itself without it. If\nabsent, nothing."
+            },
+            "every": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeDrawn"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "Time from one burst to the next. `{each_time: {average: 5s}}` makes it random."
+            },
+            "first": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FirstFile"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "Time from the start of the stream to its first burst. `every` is as long as from one burst to\nthe next. `random` is a time within that, which each phone draws once."
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "format": "uint8",
+                  "maximum": 15,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "Number of the data session that the stream uses. It runs while the phone has this one, and\nstarts over with the next."
+            },
+            "uplink": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Burst"
+                },
+                {
+                  "const": "none"
+                }
+              ],
+              "description": "What the phone sends in each burst. If absent, the host begins by itself."
+            }
+          },
+          "type": "object"
+        },
+        {
+          "const": "none"
+        }
+      ],
+      "description": "What is different in this stream of the preset. A stream that the preset does not have needs all of its keys. `none` takes it out."
+    },
     "Choice": {
       "additionalProperties": false,
       "description": "Some of many. They are chosen when the step begins, and stay the same if it repeats.",
@@ -259,7 +451,7 @@
           "description": "Only these: phones, groups of phones, gNBs or core functions by their names."
         },
         "profile": {
-          "$ref": "#/$defs/Names",
+          "$ref": "#/$defs/ProfileNames",
           "description": "Only phones with one of these profiles. That is decided before `share` and `count`."
         },
         "share": {
@@ -304,26 +496,6 @@
         {
           "const": "none",
           "description": "The null scheme: the identity is sent in the clear.",
-          "type": "string"
-        }
-      ]
-    },
-    "Device": {
-      "description": "A kind of device. Each has traffic of its own.",
-      "oneOf": [
-        {
-          "const": "smartphone",
-          "description": "Mostly receives: about every 20 seconds, at random times, it sends 20 packets of 100\noctets and gets 100 of 1358.",
-          "type": "string"
-        },
-        {
-          "const": "sensor",
-          "description": "Rarely sends, and little: about once a minute, at random times, one packet of 100\noctets, and gets one of 60.",
-          "type": "string"
-        },
-        {
-          "const": "camera",
-          "description": "Sends video all the time: every second, it sends 100 packets of 1358 octets and gets 5\nof 60.",
           "type": "string"
         }
       ]
@@ -529,6 +701,11 @@
     "FirstFile": {
       "anyOf": [
         {
+          "const": "every",
+          "description": "One `every`.",
+          "type": "string"
+        },
+        {
           "const": "random",
           "description": "A time within one `every`, drawn once by each phone.",
           "type": "string"
@@ -538,7 +715,7 @@
           "description": "So long after the start."
         }
       ],
-      "description": "A time from the start of a stream, or the word `random`."
+      "description": "A time from the start of a stream, or one of the words `every` and `random`."
     },
     "FiveQiNumber": {
       "description": "One of the numbers without a guaranteed rate in TS 23.501 table 5.7.4-1.",
@@ -630,10 +807,6 @@
           "minimum": 1,
           "type": "integer"
         },
-        "device": {
-          "$ref": "#/$defs/Device",
-          "description": "What kind of device the phones are, which decides their traffic unless `traffic` does."
-        },
         "first_supi": {
           "description": "Permanent identity of the first phone: \"imsi-\" and up to 15 digits that start with\nthe PLMN of the network. Each other phone is one higher than the one before.",
           "pattern": "^imsi-[0-9]{5,15}$",
@@ -699,7 +872,7 @@
         },
         "traffic": {
           "additionalProperties": false,
-          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If this and\n`device` are absent, nothing.",
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing.",
           "maxProperties": 32,
           "minProperties": 1,
           "patternProperties": {
@@ -800,13 +973,13 @@
     "Mix": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Name",
+          "$ref": "#/$defs/ProfileName",
           "description": "All phones have this one."
         },
         {
           "description": "Each of these has the same number of phones, or one more than others.",
           "items": {
-            "$ref": "#/$defs/Name"
+            "$ref": "#/$defs/ProfileName"
           },
           "maxItems": 100,
           "minItems": 1,
@@ -818,7 +991,7 @@
           "description": "Each of these has its share of the phones.",
           "minProperties": 1,
           "patternProperties": {
-            "^[a-z0-9-]{1,63}$": {
+            "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
               "$ref": "#/$defs/Percent"
             }
           },
@@ -935,6 +1108,10 @@
             }
           },
           "type": "object"
+        },
+        "session_inactivity_timer": {
+          "$ref": "#/$defs/Time",
+          "description": "After how long without a packet a data session gives its radio back, although the phone is\nconnected: whole seconds. If absent, never."
         },
         "slices": {
           "description": "Slices that every gNB supports and every phone may use.",
@@ -1327,9 +1504,9 @@
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
         },
-        "device": {
-          "$ref": "#/$defs/Device",
-          "description": "What kind of device the phones are, which decides their traffic unless `traffic` does."
+        "based_on": {
+          "$ref": "#/$defs/ProfileName",
+          "description": "The preset whose values are written out in this profile. This only informs."
         },
         "mobility": {
           "$ref": "#/$defs/MobilityFile",
@@ -1365,7 +1542,7 @@
         },
         "traffic": {
           "additionalProperties": false,
-          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If this and\n`device` are absent, nothing.",
+          "description": "What each phone sends and gets while it has its data sessions, until one second before\nthe end of the run: up to 32 streams by name, such as one for each app. If\nabsent, nothing.",
           "maxProperties": 32,
           "minProperties": 1,
           "patternProperties": {
@@ -1377,6 +1554,29 @@
         }
       },
       "type": "object"
+    },
+    "ProfileName": {
+      "description": "The name of a profile. That of a preset has its version, such as `simple_phone/1`. Any other is\nlike a [`Name`].",
+      "pattern": "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$",
+      "type": "string"
+    },
+    "ProfileNames": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileName",
+          "description": "One phone, group of phones, gNB or core function."
+        },
+        {
+          "description": "All of these. With `gap`, they queue in this order.",
+          "items": {
+            "$ref": "#/$defs/ProfileName"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "A name, or several."
     },
     "Protection": {
       "description": "Whether the radio has to do something for the packets of a data session (TS 23.501 §5.10.3).",
@@ -2012,7 +2212,8 @@
         },
         "first": {
           "$ref": "#/$defs/FirstFile",
-          "description": "Time from the start of the stream to its first burst. `random` is a time within one `every`,\nwhich each phone draws once. If absent, one `every`."
+          "default": "every",
+          "description": "Time from the start of the stream to its first burst. `every` is as long as from one burst to\nthe next. `random` is a time within that, which each phone draws once."
         },
         "session": {
           "default": 1,
@@ -2330,6 +2531,17 @@
         }
       ],
       "description": "Who does a step."
+    },
+    "WrittenProfile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileFile"
+        },
+        {
+          "$ref": "#/$defs/ChangedPreset"
+        }
+      ],
+      "description": "What phones are and do by themselves, or how that differs from a preset."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2385,8 +2597,8 @@
       "additionalProperties": false,
       "description": "What phones of groups are and do by themselves, by the name of the profile.",
       "patternProperties": {
-        "^[a-z0-9-]{1,63}$": {
-          "$ref": "#/$defs/ProfileFile"
+        "^([a-z0-9-]{1,63}|[a-z0-9_]{1,63}/[1-9][0-9]{0,3})$": {
+          "$ref": "#/$defs/WrittenProfile"
         }
       },
       "type": "object"

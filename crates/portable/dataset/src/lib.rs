@@ -30,7 +30,7 @@ use std::net::Ipv4Addr;
 use rusty_core_crypto::Direction;
 use rusty_core_gnb::{Downlink, Uplink};
 use rusty_core_node::{EventKind, NodeId, Observed, Observer, RunEvent};
-use rusty_core_scenario::{Configuration, Interface, Scenario, TableFormat};
+use rusty_core_scenario::{Configuration, Interface, Preset, Scenario, TableFormat};
 use rusty_core_setup::{
     AnyNode, Event, Message, Simulation, Timer, antennas, nas_ciphering, outside_name,
 };
@@ -54,6 +54,7 @@ use validation::{Captured, Lost, Seen};
 pub use version::VERSION;
 
 const SCENARIO: &str = "scenario.yaml";
+const SCENARIO_FULL: &str = "scenario-full.yaml";
 const CONFIGURATION: &str = "configuration.yaml";
 const N1: &str = "n1.pcapng";
 const N1_DECRYPTED: &str = "n1-decrypted.pcapng";
@@ -144,6 +145,9 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let tables = &scenario.capture.tables;
         let mut recorder = Self::start(rows, tables, manifest, names, addresses, create)?;
         recorder.write(SCENARIO, yaml.as_bytes())?;
+        if let Some(full) = Preset::write_out(yaml) {
+            recorder.write(SCENARIO_FULL, full.as_bytes())?;
+        }
         for format in tables {
             let name = match format {
                 TableFormat::Jsonl => PHONES_JSONL,

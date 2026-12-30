@@ -7,8 +7,8 @@ use std::time::Duration;
 use super::open::PieceFile;
 use super::profiles::{MixFile, ProfileFile, Profiles};
 use super::timeline::{ActionWord, For, StepFile};
-use super::{File, GroupFile, read, read_scenario};
-use crate::{Name, Problem, Size, spanned::Spanned, start::in_order};
+use super::{File, GroupFile, read_scenario};
+use crate::{Name, Problem, ProfileName, Size, spanned::Spanned, start::in_order};
 
 /// How much there is in a scenario and in what is added to it, known before anybody adds it. That
 /// could take long for a piece that is beyond all bounds.
@@ -38,7 +38,7 @@ struct GroupSize {
 
 /// The phones of a group that have the same profile.
 struct PartSize {
-    name: Option<Name>,
+    name: Option<ProfileName>,
     count: u32,
     /// How many things each of them does by itself after it registers, at most 1.
     habits: usize,
@@ -53,7 +53,7 @@ struct PartSize {
 struct Whom {
     names: Arc<[Name]>,
     /// Only phones with one of these profiles. Any if this is `None`.
-    profiles: Option<Vec<Name>>,
+    profiles: Option<Vec<ProfileName>>,
     crowd: Crowd,
 }
 
@@ -142,7 +142,7 @@ impl GroupSize {
     }
 
     /// Those with one of these profiles, or all if there are none.
-    fn with(&self, profiles: Option<&[Name]>) -> Crowd {
+    fn with(&self, profiles: Option<&[ProfileName]>) -> Crowd {
         let Some(profiles) = profiles else {
             return self.all;
         };
@@ -198,9 +198,9 @@ impl Growth {
     ///
     /// # Errors
     ///
-    /// Returns the first syntax or type error.
-    pub fn with(&self, yaml: &str) -> Result<Self, Problem> {
-        let piece: PieceFile = read(yaml)?;
+    /// Returns the first syntax or type error, or all of these in the profiles.
+    pub fn with(&self, yaml: &str) -> Result<Self, Vec<Problem>> {
+        let piece = PieceFile::read(yaml, &self.profiles)?;
         let mut all = self.clone();
         for (name, copy) in &piece.copies.named {
             // Without an original, adding it fails.
@@ -208,8 +208,12 @@ impl Growth {
                 all.add_group(name, original.copy(copy.count.value));
             }
         }
-        if !piece.profiles.named.is_empty() {
-            Arc::make_mut(&mut all.profiles).extend(piece.profiles.named);
+        if !piece.profiles.named.is_empty() || !piece.presets.is_empty() {
+            let profiles = Arc::make_mut(&mut all.profiles);
+            profiles.extend(piece.profiles.named);
+            for (name, preset) in piece.presets {
+                profiles.entry(name).or_insert(preset);
+            }
         }
         all.add_phones(piece.phones.named.len(), &piece.groups.named);
         all.add_steps(&piece.timeline.named);
@@ -331,7 +335,7 @@ impl Growth {
     }
 
     /// Those of these with one of these profiles, or all if there are none.
-    fn crowd(&self, names: &[Name], profiles: Option<&[Name]>) -> Crowd {
+    fn crowd(&self, names: &[Name], profiles: Option<&[ProfileName]>) -> Crowd {
         let mut crowd = Crowd {
             names: names.len() as u64,
             ..Crowd::default()

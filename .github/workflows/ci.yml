@@ -48,6 +48,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: scripts/version-tests.sh
       - run: cargo test --workspace --all-features --locked
+      - run: scripts/check-presets.sh
       - run: cargo run --locked -- sim scenarios/one-gnb.yaml
       - run: cargo run --locked -- sim scenarios/one-registration.yaml
       - run: cargo run --locked -- sim scenarios/one-ping.yaml
@@ -61,6 +62,7 @@ jobs:
       - run: cargo run --locked -- sim scenarios/policy-changes.yaml
       - run: cargo run --locked -- sim scenarios/traffic.yaml
       - run: cargo run --locked -- sim scenarios/apps.yaml
+      - run: cargo run --locked -- sim scenarios/show.yaml
       - run: cargo run --locked -- sim scenarios/several-upfs.yaml
       - run: cargo run --locked -- sim scenarios/moving-phones.yaml
       - run: cargo run --locked -- sim scenarios/crash-at-handover.yaml

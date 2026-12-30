@@ -34,6 +34,17 @@
 //! buffering action rule (BAR) can only be empty, because the UPF announces none of the
 //! features that its parameters need.
 //!
+//! # What it measures
+//!
+//! Usage reporting rules count the traffic that passes, or the time from the first packet on (TS 29.244
+//! §5.2.2). The UPF reports that regularly, at a threshold, when a quota is used up, when the SMF asks,
+//! and at the end. After a quota, nothing passes until the SMF gives more. A threshold of 0 counts as
+//! none, because it would be reached all the time. A message that goes beyond a limit still passes as a
+//! whole and is counted in full.
+//!
+//! If the SMF says how long a session may be without packets, the UPF reports once when that time is
+//! over (TS 29.244 §5.11.2), and again only after another packet or when the SMF sets a new time.
+//!
 //! # When a phone moved
 //!
 //! If the SMF asks for it with the new tunnel, the UPF tells the old gNB with an end marker that
@@ -47,8 +58,9 @@
 //!
 //! A request with a rule that the UPF could not apply is refused as a whole and changes
 //! nothing (TS 29.244 §5.2.9). That includes a rule of which it does not understand a
-//! part, because without that part the rule would mean something else. It has no usage
-//! reports, predefined rules, detection of applications or of inactivity, no
+//! part, because without that part the rule would mean something else. It has no
+//! predefined rules, no detection of applications, no usage reports about events, with monitoring
+//! times, for linked rules, or that stop when nothing comes, no
 //! addresses for phones to choose from, no tunnels to other UPFs (N9), no rules that buffer
 //! packets from phones, no marking of packets to data networks, no rules for packets that
 //! belong to no session, and only IPv4 sessions.
@@ -74,6 +86,7 @@ mod interface;
 mod rates;
 mod rules;
 mod sessions;
+mod usage;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::{net::Ipv4Addr, time::Duration};
@@ -181,8 +194,10 @@ impl Gnbs {
 enum Purpose {
     /// Whether it still works.
     Heartbeat,
-    /// To know that packets wait for the phone of a session.
-    Report(Seid, DownlinkData),
+    /// To know that packets wait for the phone of a session. With the number of the report.
+    Report(Seid, DownlinkData, u64),
+    /// To know how much a session used, or that nothing happens there.
+    Usage(Seid),
 }
 
 /// The state of a UPF.
@@ -208,6 +223,8 @@ pub struct Upf {
     next_session: u64,
     /// How many octets of memory the packets take that wait for phones.
     waiting: u64,
+    /// The number of the last report about them.
+    last_report: u64,
     /// What came from gNBs that the SMF has not named yet.
     early: BTreeMap<Seid, Early>,
 }
@@ -229,6 +246,7 @@ impl Upf {
             served: BTreeSet::new(),
             next_session: 0,
             waiting: 0,
+            last_report: 0,
             early: BTreeMap::new(),
         }
     }
@@ -292,7 +310,15 @@ impl Upf {
     ) {
         match purpose {
             Purpose::Heartbeat => self.heartbeat_answered(smf, result, ctx),
-            Purpose::Report(session, data) => self.report_answered(session, data, result, ctx),
+            Purpose::Report(session, data, number) => {
+                self.report_answered(session, (data, number), result, ctx);
+            }
+            Purpose::Usage(session) => {
+                let is_accepted = matches!(result, Ok(Body::SessionReportResponse(response)) if response.cause.is_accepted());
+                if !is_accepted {
+                    ctx.emit(|| Event::NotReported(session));
+                }
+            }
         }
     }
 
@@ -367,6 +393,9 @@ impl Node for Upf {
                 }
                 Timer::Heartbeat(smf) => self.send_heartbeat(smf, ctx),
                 Timer::Early(session) => self.give_up_early(session, ctx),
+                Timer::Period(session, urr) => self.period_is_over(session, urr, ctx),
+                Timer::UsageTime(session, urr) => self.usage_time_is_up(session, urr, ctx),
+                Timer::Silence(session) => self.may_be_silent(session, ctx),
             },
         }
     }

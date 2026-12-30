@@ -1,7 +1,8 @@
 //! Tests of the traffic of groups against `scenarios/traffic.yaml`.
 
 use rusty_core_scenario::{
-    BurstSize, Device, FirstBurst, GroupStream, GroupTraffic, Name, Scenario, Value, json_schema,
+    Action, BurstSize, FirstBurst, GroupStream, GroupTraffic, Name, Scenario, Value, What,
+    json_schema,
 };
 use rusty_core_types::{PduSessionId, Random, Supi};
 use serde_json::Value as Json;
@@ -54,7 +55,7 @@ fn with_stream(stream: &str) -> String {
 const SECOND: u64 = 1_000_000_000;
 
 #[test]
-fn phones_send_what_their_group_or_device_says() {
+fn phones_send_what_their_group_or_preset_says() {
     let scenario = parse(EXAMPLE);
     let burst = |packets, octets| {
         Some(BurstSize::Packets {
@@ -66,7 +67,7 @@ fn phones_send_what_their_group_or_device_says() {
         let to = 2 * seconds * SECOND;
         Value::EachTime(Random::Uniform { from: 0, to })
     };
-    let sensors = parse(&edited("device: camera", "device: sensor"));
+    let sensors = parse(&edited("simple_camera/1", "simple_sensor/1"));
     let steady = Value::Fixed(SECOND);
     for (scenario, group, name, every, uplink, downlink) in [
         (
@@ -113,21 +114,6 @@ fn phones_send_what_their_group_or_device_says() {
     let shares = ["people", "cameras", "meters"]
         .map(|group| traffic(&scenario, group).unwrap().real_percent);
     assert_eq!(shares, [10, 0, 100]);
-    let device = |group: &str| scenario.groups[group].portions[0].profile.device;
-    assert_eq!(device("cameras"), Some(Device::Camera));
-    assert_eq!(device("meters"), None);
-}
-
-#[test]
-fn a_group_can_replace_the_traffic_of_its_device() {
-    let yaml = edited("    traffic:\n", "    device: sensor\n    traffic:\n");
-    let changed = parse(&yaml);
-    assert_eq!(
-        changed.groups["meters"].portions[0].profile.device,
-        Some(Device::Sensor)
-    );
-    let original = parse(EXAMPLE);
-    assert_eq!(traffic(&changed, "meters"), traffic(&original, "meters"));
 }
 
 /// Three streams with every way to write a number.
@@ -241,7 +227,10 @@ fn each_phone_keeps_what_it_drew() {
 
 #[test]
 fn a_group_without_traffic_sends_none() {
-    let quiet = edited("    device: camera\n    real_packets: \"0%\"\n", "");
+    let quiet = edited(
+        "    profile: simple_camera/1\n    real_packets: \"0%\"\n",
+        "",
+    );
     let quiet = parse(&quiet);
     assert_eq!(quiet.every_phone().len(), 54);
     assert_eq!(traffic(&quiet, "cameras"), None);
@@ -253,8 +242,7 @@ fn hash_covers_traffic() {
     let original = parse(EXAMPLE).hash();
     let with_downlink = format!("{UPLINK}\n        downlink: {{packets: 1, octets: 60}}");
     for (from, to) in [
-        ("device: camera", "device: smartphone"),
-        ("    traffic:", "    device: sensor\n    traffic:"),
+        ("simple_camera/1", "simple_phone/1"),
         ("\"0%\"", "\"1%\""),
         ("every: 5s", "every: 6s"),
         ("every: 5s", "every: {from: 5s, to: 6s}"),
@@ -268,6 +256,7 @@ fn hash_covers_traffic() {
     for spelled_out in [
         edited("    traffic:", "    real_packets: \"100%\"\n    traffic:"),
         edited("every: 5s", "every: 5s\n        session: 1"),
+        edited("every: 5s", "every: 5s\n        first: every"),
         edited("every: 5s", "every: 5000ms"),
     ] {
         assert_eq!(parse(&spelled_out).hash(), original);
@@ -283,22 +272,15 @@ fn the_defaults_in_the_schema_are_real() {
     assert_eq!(share, Some(&"100%".into()));
     let session = default("Stream/properties/session");
     assert_eq!(session, Some(&1.into()));
-    for key in ["device", "traffic"] {
-        assert_eq!(default(&format!("GroupFile/properties/{key}")), None);
-    }
+    let first = default("Stream/properties/first");
+    assert_eq!(first, Some(&"every".into()));
+    assert_eq!(default("GroupFile/properties/traffic"), None);
 }
 
 #[test]
 fn rejects_traffic_that_cannot_be() {
     const LIMITS: &str = "a burst has 1 to 10000 packets of 40 to 1358 octets";
     for (from, to, line, message) in [
-        (
-            "device: camera",
-            "device: car",
-            "device:",
-            "unknown variant",
-        ),
-        ("device: camera", "device:", "device:", ""),
         ("\"0%\"", "\"101%\"", "real_packets:", "invalid share"),
         ("\"0%\"", "\"010%\"", "real_packets:", "invalid share"),
         ("\"0%\"", "\"%\"", "real_packets:", "invalid share"),
@@ -306,10 +288,10 @@ fn rejects_traffic_that_cannot_be() {
         ("\"0%\"", "\"0.5%\"", "real_packets:", "invalid share"),
         ("\"0%\"", "50", "real_packets:", "invalid share"),
         (
-            "    device: camera\n",
+            "    profile: simple_camera/1\n",
             "",
             "real_packets:",
-            "needs the key `device` or `traffic`",
+            "needs the key `traffic`",
         ),
         ("every: 5s", "every: 0s", "every: 0s", "more than zero"),
         ("packets: 2", "packets: 0", "uplink:", LIMITS),
@@ -534,17 +516,17 @@ fn says_how_to_write_what_changed() {
     for (old, new) in [
         (
             "every: 5s\n      uplink: {packets: 2, octets: 200}",
-            "{data: {every: {each_time: {from: 0s, to: 10s}}, uplink: {octets: 200, packets: 2}}}",
+            "{data: {every: {each_time: {from: 0s, to: 10s}}, uplink: {packets: 2, octets: 200}}}",
         ),
         (
             "every: 45s\n      timing: steady\n      uplink: {packets: 2, octets: 200}\n      \
              downlink: {packets: 1, octets: 60}",
-            "{data: {every: 45s, uplink: {octets: 200, packets: 2}, downlink: {octets: 60, packets: 1}}}",
+            "{data: {every: 45s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}}",
         ),
         (
             "every: 45s\n      timing: steady\n      uplink: {packets: 2, octets: 40}\n      \
              downlink: {packets: 1, octets: 39}",
-            "{data: {every: 45s, uplink: {octets: 40, packets: 2}, downlink: {octets: 40, packets: 1}}}",
+            "{data: {every: 45s, uplink: {packets: 2, octets: 40}, downlink: {packets: 1, octets: 40}}}",
         ),
     ] {
         rejects(
@@ -566,13 +548,85 @@ fn says_how_to_write_what_changed() {
     }
 }
 
+/// Until version 0.4.0, a group could say what kind of device its phones are.
+#[test]
+fn says_which_preset_a_device_is_now() {
+    let phones = |keys: &str| {
+        let camera = "    profile: simple_camera/1\n    real_packets: \"0%\"\n";
+        edited(camera, &format!("    {}\n", keys.replace("; ", "\n    ")))
+    };
+    for (old, advice, new) in [
+        (
+            "open_session_after: 1s; device: camera",
+            "Write `profile: simple_camera/1` instead, and remove `open_session_after`",
+            "profile: simple_camera/1",
+        ),
+        (
+            "device: sensor; open_session_after: 2s; area: {from: {x: 0, y: 0}, to: {x: 9, y: 9}}; \
+             mobility: {model: still}",
+            "Write `profile: cameras` instead, remove `open_session_after` and `mobility` here, and \
+             in the section `profiles`, write `cameras: {preset: simple_sensor/1, \
+             open_session_after: 2s, mobility: {model: still}}`",
+            "profile: cameras",
+        ),
+        (
+            "device: smartphone",
+            "Write `profile: cameras` instead, and in the section `profiles`, write `cameras: \
+             {preset: simple_phone/1, open_session_after: none}`",
+            "profile: cameras",
+        ),
+        (
+            "open_session_after: 1s; device: camera; traffic: {a: {every: 1s, uplink: {size: 1kB}}}",
+            "Remove it, because `traffic` says it already",
+            "open_session_after: 1s; traffic: {a: {every: 1s, uplink: {size: 1kB}}}",
+        ),
+    ] {
+        rejects(&phones(old), "device:", advice);
+        let profile = advice.split_once("write `cameras").map(|(_, it)| {
+            let step = "timeline:\n  opens: {at: 9s, who: cameras, do: open_session}\n";
+            (
+                format!("profiles:\n  cameras{}\n", it.trim_end_matches('`')),
+                step,
+            )
+        });
+        let mut changed = phones(new);
+        if let Some((profile, step)) = profile {
+            changed = changed.replace("profiles:\n", &profile);
+            changed = changed.replace("timeline:\n", step);
+        }
+        assert!(Scenario::parse(&changed).is_ok(), "{changed}");
+    }
+    let profile = |keys: &str| edited("{preset: simple_phone/1, open_session_after: 500ms}", keys);
+    for (keys, advice) in [
+        (
+            "{device: smartphone, open_session_after: 500ms}",
+            "Write `preset: simple_phone/1` instead",
+        ),
+        (
+            "{device: smartphone}",
+            "Write `preset: simple_phone/1` and `open_session_after: none` instead",
+        ),
+    ] {
+        rejects(&profile(keys), "person:", advice);
+    }
+    rejects(
+        &edited(
+            "    profile: simple_camera/1\n",
+            "    profile: person\n    device: camera\n",
+        ),
+        "device:",
+        "Remove it here. The profile of these phones can have `preset: simple_camera/1`",
+    );
+    // No version knew this.
+    rejects(&phones("device: car"), "device:", "unknown field `device`");
+}
+
 #[test]
 fn traffic_needs_a_data_session() {
-    let without = |text: &str| edited("    open_session_after: 1s\n", text);
     rejects(
-        &without(""),
-        "device: camera",
-        "`device` needs the key `open_session_after`, or a step with `do: open_session`",
+        &edited("500ms}", "none}"),
+        "profile: person",
+        "`traffic` of the profile person needs the key `open_session_after`, or a step with `do: open_session`",
     );
     let meters = EXAMPLE.replace("slice: \"3\"\n    open_session_after: 1s", "slice: \"3\"");
     let message = "`traffic` needs the key `open_session_after`";
@@ -580,11 +634,11 @@ fn traffic_needs_a_data_session() {
     let step = "timeline:\n  zz: {at: 9s, who: meters, do: open_session}\n";
     assert!(Scenario::parse(&meters.replacen("timeline:\n", step, 1)).is_ok());
     rejects(
-        &without("    open_session_after: 0s\n"),
-        "open_session_after: 0s",
+        &edited("500ms}", "0s}"),
+        "person:",
         "at the moment that it starts to register",
     );
-    assert!(Scenario::parse(&without("    open_session_after: 1ns\n")).is_ok());
+    assert!(Scenario::parse(&edited("500ms}", "1ns}")).is_ok());
 }
 
 /// The cameras open their sessions after two seconds, and the last meter after 5.9.
@@ -685,4 +739,99 @@ fn a_rate_has_to_fit_the_average_time() {
     // Nobody can tell what a rate gives in such a time.
     let order = "`from` has to be less than `to`";
     rejects(&rate("{from: 5s, to: 2s}", "100Mbps"), "every:", order);
+}
+
+const VIDEO: &str = "traffic: {video: {every: 1s, uplink: {packets: 1, octets: 90}}}";
+
+/// The example with one more step at 10 s.
+fn with_step(step: &str) -> String {
+    let timeline = format!("timeline:\n  new: {{at: 10s, {step}}}\n");
+    edited("timeline:\n", &timeline)
+}
+
+/// What the new step does.
+fn action(yaml: &str) -> Action {
+    match &parse(yaml).timeline["new"].what {
+        What::Phones { action, .. } => action.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn steps_can_change_traffic() {
+    let changed = |step: &str| action(&with_step(&format!("who: meters, do: {step}")));
+    let Action::ChangeTraffic(Some(traffic)) = changed(&format!("change_traffic, {VIDEO}")) else {
+        panic!("no traffic");
+    };
+    let names: Vec<_> = traffic.streams.keys().map(Name::as_str).collect();
+    assert_eq!(names, ["video"]);
+    assert_eq!(traffic.streams["video"].every, Value::Fixed(SECOND));
+    assert_eq!(traffic.server, None);
+    let none = changed("change_traffic, traffic: none, for: 5s");
+    assert_eq!(none, Action::ChangeTraffic(None));
+    assert_eq!(changed("resume_habits"), Action::ResumeHabits);
+}
+
+#[test]
+fn a_step_draws_other_numbers_than_the_group() {
+    let every = "every: {from: 1s, to: 9s}, uplink: {packets: 1, octets: 90}";
+    let step = with_step(&format!(
+        "who: meters, do: change_traffic, traffic: {{readings: {{{every}}}}}"
+    ));
+    let Action::ChangeTraffic(Some(traffic)) = action(&step) else {
+        panic!("no traffic");
+    };
+    let phone: Supi = "imsi-999700000002001".parse().unwrap();
+    let every = |step| {
+        let (.., stream) = traffic.of_phone(step, 1, phone).next().unwrap();
+        stream.every
+    };
+    let drawn = [every(None), every(Some("new")), every(Some("newer"))];
+    assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2]);
+    assert_eq!(every(Some("new")), drawn[1]);
+}
+
+#[test]
+fn wrong_changes_of_traffic_are_refused() {
+    let stream = "{every: 1s, uplink: {packets: 1, octets: 90}}";
+    let many: Vec<_> = (0..33).map(|n| format!("s{n}: {stream}")).collect();
+    let many = many.join(", ");
+    let many = format!("who: meters, do: change_traffic, traffic: {{{many}}}");
+    for (step, message) in [
+        ("who: meters, do: change_traffic", "needs the key `traffic`"),
+        (
+            "who: meters, do: change_traffic, traffic: {}",
+            "1 to 32 streams",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: some",
+            "`traffic` is `none`, or holds streams by their names",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: none, server: internet",
+            "leave this out",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: {a: {every: 1s}}",
+            "`uplink` or `downlink`",
+        ),
+        (
+            "who: meters, do: change_traffic, traffic: {a: {every: 1s, session: 3, uplink: {packets: 1, octets: 90}}}",
+            "nobody opens data session 3",
+        ),
+        ("who: gnb-1, do: change_traffic, traffic: none", "gnb-1"),
+        (
+            "who: meters, do: ping, traffic: none",
+            "`change_traffic` and groups",
+        ),
+        (
+            "who: meters, do: resume_habits, for: 5s",
+            "`change_traffic`",
+        ),
+        (&many, "32"),
+    ] {
+        rejects(&with_step(step), "new:", message);
+    }
+    let elsewhere = format!("who: meters, do: change_traffic, server: tv, {VIDEO}");
+    rejects(&with_step(&elsewhere), "new:", "tv");
 }

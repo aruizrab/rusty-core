@@ -21,6 +21,7 @@ breaks messages.
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
+| `scenario-full.yaml` | The same scenario with the values of its [presets](presets.md) written out | By `sim`, if the scenario uses presets |
 | `snapshot.json` | [What somebody added](#runs-that-somebody-changed) to the run, and where the run was at the end of the recording | If anything was added |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
@@ -52,6 +53,11 @@ Run `scenario.yaml` with the version of Rusty Core that the manifest names, buil
 command prints the checksum of the manifest at the end. If it is the same as
 before, so is every file but `host.json`, which the manifest leaves out for this
 reason.
+
+A scenario that uses [presets](presets.md) is there a second time, as `scenario-full.yaml`: each profile has all of its values
+and says with `based_on` which preset they come from. Presets that a group names directly are profiles there too. This
+file has the same hash and gives the same events, so you can see what each phone was without looking up a preset. The
+manifest is another one, because the files of the two recordings differ.
 
 CI runs a ping through the core twice as a native program and once as wasm, as a browser would,
 and compares every event and every file but `host.json`. If this check fails, it
@@ -104,7 +110,8 @@ So this gives the same dataset again, with the same version of Rusty Core:
 rusty-core restore runs/changed/snapshot.json runs/again </dev/null
 ```
 
-`scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes.
+`scenario.yaml` is still the scenario from the start, and `sim` with it gives a run without the changes. The same goes for
+`scenario-full.yaml`: what was added is only in the snapshot, with [presets](presets.md) by their names, whose values never change.
 
 ## Is the dataset valid
 
@@ -275,7 +282,7 @@ it while it is away. On the radio, the message `Silence` is not a real one: it s
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
 the scenario as `step`, and whether it is a `fault`. `node` is `timeline`, or the NSSF or PCF if something of theirs is undone.
-For phones that [vanish](scenarios.md#phones-that-vanish), each one that comes back has an `Undone` of its own.
+For phones that [vanish](scenarios.md#phones-that-vanish) or have [other traffic](scenarios.md#other-traffic-during-a-run), each one has an `Undone` of its own, when it comes back or goes on with what it had before.
 What the step makes nodes do has the row of its part as its cause, so the rows with this cause also say who did it. A step that
 is over at once, or only at the end of the run, has no row with `Undone`. Nor has one that ends while a
 [newer change of the same slice](scenarios.md#slices-that-go-away) counts, or another one that takes the slice away in the
@@ -336,6 +343,20 @@ people](run.md#what-a-recording-says-about-people) lists what it still reveals.
 change when a column does, or what it means. The values of `name` and the fields in `data`
 follow the program and can change with every version until 1.0.
 
+### Traffic that changes
+
+If a step gives phones [other traffic](scenarios.md#other-traffic-during-a-run), each one reports `TrafficChanged` at that
+moment, and again when it goes on with what it had before. `streams` in `data` has the names of what it has from then on,
+and nothing if it has none. Its cause is the command, whose cause is the row of the step. This lists who had what
+from when on:
+
+```sql
+SELECT time_ns / 1e9 AS second, node, data->>'streams' AS streams
+FROM 'events.parquet' WHERE kind = 'reported' AND name = 'TrafficChanged' ORDER BY id;
+```
+
+What the phone draws once for the traffic of a step is not in the table [`phones`](#phones).
+
 ### Phones
 
 A recording of a simulation has a second table, with one row for each phone, in the same formats as the events. First come
@@ -347,7 +368,7 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `supi` | Text | Its permanent identity |
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
-| `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
+| `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
 | `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:

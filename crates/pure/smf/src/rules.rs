@@ -195,6 +195,8 @@ pub(crate) enum PlaneChange {
     GiveUpWaiting,
     /// Keep to these limits (TS 23.502 §4.3.3.2, step 12a).
     Limits(Ambr),
+    /// Go on as before, but report again after a while without packets (TS 29.244 §5.11.2).
+    WatchAgain,
 }
 
 impl From<PlaneChange> for SessionModificationRequest {
@@ -249,6 +251,8 @@ impl From<PlaneChange> for SessionModificationRequest {
                 }],
                 ..Self::default()
             },
+            // The time comes with every change that needs it.
+            PlaneChange::WatchAgain => Self::default(),
         }
     }
 }
