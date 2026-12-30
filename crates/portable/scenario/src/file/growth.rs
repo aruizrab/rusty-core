@@ -40,7 +40,7 @@ struct GroupSize {
 struct PartSize {
     name: Option<Name>,
     count: u32,
-    /// How many things each of them does by itself after it registers, at most 2.
+    /// How many things each of them does by itself after it registers, at most 1.
     habits: usize,
     /// How often each of them turns until the end of the run, at most.
     turns: u64,
@@ -59,8 +59,9 @@ struct Whom {
 #[derive(Clone, Copy, Default)]
 struct Crowd {
     names: u64,
-    /// How many of these do nothing by themselves after they register, one thing, or two.
-    by_habits: [u64; 3],
+    /// How many of these do nothing by themselves after they register, and how many open a data
+    /// session.
+    by_habits: [u64; 2],
 }
 
 impl Crowd {
@@ -93,7 +94,7 @@ impl Crowd {
     fn things(&self, mut limit: u64, own: u64, with_habits: bool) -> u64 {
         let mut things = 0_u64;
         // Those who do most come first, because they may be the ones who are chosen.
-        for (habits, count) in (0_u32..3).zip(self.by_habits).rev() {
+        for (habits, count) in (0_u32..2).zip(self.by_habits).rev() {
             let count = count.min(limit);
             limit -= count;
             let each = own + if with_habits { u64::from(habits) } else { 0 };
@@ -156,8 +157,7 @@ impl GroupSize {
 
 /// How many things a phone with these keys does by itself after it registers.
 fn habits(keys: &ProfileFile) -> usize {
-    let opens = keys.open_session_after.is_some();
-    usize::from(opens) + usize::from(opens && keys.sends())
+    usize::from(keys.open_session_after.is_some())
 }
 
 impl Growth {

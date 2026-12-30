@@ -3,21 +3,23 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use rusty_core_types::Snssai;
+use rusty_core_codec::stream::MAX_STREAMS;
+use rusty_core_types::{PduSessionId, Snssai};
 use schemars::JsonSchema;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
-use super::groups::{GroupFile, TrafficFile};
+use super::groups::GroupFile;
 use super::radio::{MobilityFile, Place, belongs_into_group};
+use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
 use super::{
-    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
-    present, requested_slices, without_default,
+    DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word,
+    check_requested_slices, present, requested_slices, without_default,
 };
 use crate::{
-    Authentication, Device, GroupTraffic, Mix, Name, Portion, Profile, Subscription,
+    Authentication, Device, GroupStream, GroupTraffic, Mix, Name, Portion, Profile, Subscription,
     faults::DATA_NETWORK, profile::rounded, spanned::Spanned,
 };
 
@@ -69,10 +71,15 @@ macro_rules! with_profile_keys {
             #[serde(default, deserialize_with = "present")]
             #[schemars(with = "Device", transform = without_default)]
             pub(super) device: Option<Spanned<Word<Device>>>,
-            /// What each phone sends from when it opens its data session until one second before the
-            /// end of the run. If this and `device` are absent, nothing.
+            /// What each phone sends and gets while it has its data sessions, until one second before
+            /// the end of the run: up to 32 streams by name, such as one for each app. If this and
+            /// `device` are absent, nothing.
             #[serde(default, deserialize_with = "present")]
-            #[schemars(with = "TrafficFile", transform = without_default)]
+            #[schemars(
+                with = "BTreeMap<Name, StreamFile>",
+                extend("minProperties" = 1, "maxProperties" = MAX_STREAMS),
+                transform = without_default
+            )]
             pub(super) traffic: Option<Spanned<TrafficFile>>,
             /// The server that the phones exchange this traffic with, by its name in `servers`. If absent,
             /// `internet`.
@@ -247,7 +254,7 @@ impl<'a> PortionFile<'a> {
     fn profile(&self, group: &GroupFile) -> Profile {
         let subscription = self.either(|keys| &keys.subscription);
         let authentication = self.either(|keys| &keys.authentication);
-        let traffic = self.keys.traffic();
+        let streams = self.keys.streams();
         let real_packets = group.real_packets.as_ref();
         Profile {
             subscription: subscription.map_or_default(|word| word.value.0),
@@ -256,10 +263,10 @@ impl<'a> PortionFile<'a> {
             requested_slices: requested_slices(self.either(|keys| &keys.requested_slices).cloned()),
             open_session_after: (self.keys.open_session_after.as_ref()).map(|wait| wait.value.0),
             device: self.keys.device.as_ref().map(|device| device.value.0),
-            traffic: traffic.map(|traffic| GroupTraffic {
+            traffic: streams.map(|streams| GroupTraffic {
+                streams,
                 real_percent: real_packets.map_or(100, |share| share.value.0),
                 server: chosen_server(self.server().cloned()),
-                ..traffic
             }),
             mobility: group.place().and_then(|place| self.keys.mobility(place)),
         }
@@ -308,12 +315,55 @@ impl ProfileFile {
         all.into_iter().filter_map(|(key, at)| Some((key, at?)))
     }
 
+    /// Whether such phones send or get traffic.
+    pub(super) const fn sends(&self) -> bool {
+        self.device.is_some() || self.traffic.is_some()
+    }
+
+    /// Whether they do so as soon as they have the session of `open_session_after`.
+    pub(super) fn sends_at_once(&self) -> bool {
+        let mut used = self.used_sessions().into_iter();
+        used.any(|(_, session)| session == DEFAULT_SESSION)
+    }
+
+    /// The data sessions that the traffic uses, each with a place.
+    pub(super) fn used_sessions(&self) -> Vec<(Location, PduSessionId)> {
+        match (&self.traffic, &self.device) {
+            (Some(traffic), _) => traffic::sessions(&traffic.value).collect(),
+            (None, Some(device)) => vec![(device.referenced, DEFAULT_SESSION)],
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The key that says what they send.
+    pub(super) fn traffic_place(&self) -> Option<Location> {
+        let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
+        traffic.or(self.device.as_ref().map(|device| device.referenced))
+    }
+
+    /// What they send and get.
+    fn streams(&self) -> Option<BTreeMap<Name, GroupStream>> {
+        match (&self.traffic, &self.device) {
+            (Some(traffic), _) => Some(traffic::streams(&traffic.value)),
+            (None, device) => device.as_ref().map(|device| device.value.0.streams()),
+        }
+    }
+
     /// Reports what is wrong in what the phones do.
     pub(super) fn check_behavior(&self, problems: &mut Problems) {
         if let Some(mobility) = &self.mobility {
             mobility.value.check(belongs_into_group, problems);
         }
-        self.check_traffic(problems);
+        if let Some(wait) = &self.open_session_after
+            && wait.value.0.is_zero()
+        {
+            let message = "a phone is not registered yet at the moment that it starts to register, \
+                           so this has to be more than zero";
+            problems.add(wait.referenced, message.to_owned());
+        }
+        if let Some(traffic) = &self.traffic {
+            traffic::check(traffic, problems);
+        }
     }
 
     /// How they move if they are there.

@@ -98,6 +98,7 @@ pub(crate) fn config() -> Config {
         slices: Vec::new(),
         movement: None,
         enforces_rates: false,
+        traffic: None,
     }
 }
 
