@@ -74,10 +74,13 @@ const WAYS: &[Way] = &[
     Way {
         name: "a core in the browser",
         files: &[
-            "crates/portable/browser/src/archive.rs",
             "crates/portable/browser/src/lib.rs",
             // This runs a scenario or snapshot to its end for its dataset, and changes no live run.
-            "crates/portable/browser/src/recording.rs",
+            "crates/portable/browser-recorder/src/archive.rs",
+            "crates/portable/browser-recorder/src/lib.rs",
+            "crates/portable/browser-recorder/src/recording.rs",
+            "crates/portable/browser/web/recorder.js",
+            "crates/portable/browser/web/answers.js",
             "crates/portable/browser/web/core.js",
             "crates/portable/browser/web/worker.js",
         ],

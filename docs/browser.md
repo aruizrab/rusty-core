@@ -11,9 +11,10 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked # The version of wasm-
 scripts/build-browser.sh target/browser
 ```
 
-The directory then has all that a page needs: `core.js`, which the page imports, `worker.js`, and the core with
-the code that loads it. Keep them together and serve them from the origin of the page, with the type
-`application/wasm` for the file that ends in `.wasm`.
+The directory then has all that a page needs: `core.js`, which the page imports, and two workers with their
+WebAssembly, `worker.js` for a live core and `recorder.js` for [recording](#record-a-dataset). A browser loads the second
+only when a page records. Keep all files together and serve them from the origin of the page, with the type
+`application/wasm` for those that end in `.wasm`.
 
 ## Browsers
 
@@ -62,6 +63,8 @@ for await (const answer of core.stream(streamEvents.name, encode(streamEvents, {
   One that is dropped without either stays in the core until `close()`.
 - **`core.close()`** ends the core with all its runs.
 
+### Record a dataset
+
 A dataset is recorded separately, by running the scenario again in another worker. It has the same bytes, because runs
 are [reproducible](architecture.md), so a live core does not have to record anything in advance:
 
@@ -73,6 +76,8 @@ link.download = "dataset.tar";
 
 `file` is a tar archive with the files that [Datasets](datasets.md) describes, except `host.json`. `checksum` is the one
 that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
+The first recording loads the recorder, which is [as large as the core](#how-large-a-run-can-be) again, because it
+runs the scenario itself. Later ones take it from the cache of the browser, if the server allows that.
 The snapshot of a run that somebody changed while it was running cannot be recorded yet, because a dataset has one
 scenario from its start to its end.
 

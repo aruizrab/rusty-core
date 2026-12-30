@@ -34,8 +34,8 @@ async function failingWorker() {
 
 /** The files of the core. Below some paths, one of them is missing or damaged, or has a bug. */
 function fileOfCore(path) {
-  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|failing)-(wasm|worker)\/)?(.*)$/);
-  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js" }[kind])) {
+  const [, state, kind, name] = path.match(/^\/(?:(without|damaged|failing)-(wasm|worker|recorder)\/)?(.*)$/);
+  if (state && name.endsWith({ wasm: ".wasm", worker: "worker.js", recorder: "recorder.js" }[kind])) {
     if (state === "without") throw new Error("left out");
     if (state === "failing") return failingWorker();
     return "not what it should be";

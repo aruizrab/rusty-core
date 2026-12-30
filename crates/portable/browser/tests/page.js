@@ -160,6 +160,20 @@ const tests = {
     }
   },
 
+  // They are not loaded until then, so the live core does not need them.
+  async "a missing or damaged file of the recorder is an error of the recording"() {
+    const scenario = await load("/scenario.yaml");
+    for (const path of ["without-wasm", "damaged-wasm", "without-recorder"]) {
+      const { Core } = await import(`/${path}/core.js`);
+      const error = await Core.record({ scenario }).catch((error) => error);
+      check(error.code === 14 && error.message.startsWith("the core cannot start: "), `${path}: ${error}`);
+    }
+    const { Core: WithoutRecorder } = await import("/without-recorder/core.js");
+    const core = new WithoutRecorder();
+    await core.call("Hello");
+    core.close();
+  },
+
   async "an error in the worker after the start stops the core"() {
     const { Core } = await import("/failing-worker/core.js");
     const core = new Core();

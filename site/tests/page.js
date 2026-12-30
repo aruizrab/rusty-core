@@ -375,7 +375,7 @@ await open("/stopped/", 800, async (find) => {
 });
 
 // Who breaks something while a recording waits can record again.
-await open("/held-worker/", 800, async (find) => {
+await open("/held-recorder/", 800, async (find) => {
   await play(find);
   hold(find);
   choose(find, "amf");
@@ -393,7 +393,7 @@ await open("/held-worker/", 800, async (find) => {
   await until("a change does not stop a recording that waits", () => isStopped() && isFree());
   await changed(find, false);
 
-  await fetch("/held-worker/", { method: "POST" });
+  await fetch("/held-recorder/", { method: "POST" });
   press(find, "record");
   await until("no dataset was recorded after a change", () => find("dataset").querySelector("a"));
   await pause(9000);
