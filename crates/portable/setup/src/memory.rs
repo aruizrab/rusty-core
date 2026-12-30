@@ -11,8 +11,9 @@ use crate::{AnyNode, Message, Network, Timer};
 const PHONE: usize = 11 << 10;
 /// What each stream of its traffic needs, in the phone, in the scenario and in the host.
 const STREAM: usize = 1200;
-/// What a phone needs for each gap in a stream.
-const GAP: usize = 32;
+/// What a phone needs for each part of a stream that it remembers because something is missing. Each has
+/// 64 packets or more.
+const MISSING: usize = 32;
 /// What a gNB needs for another one that it knows.
 const NEIGHBOR: u64 = 80;
 /// What each octet of a scenario needs once it is read. It is most for many short steps.
@@ -37,8 +38,8 @@ pub fn memory(run: &Network) -> u64 {
     let at_limits = run.hook().keeps().saturating_mul(AT_A_LIMIT);
     let phones = run.nodes().filter_map(|(_, node)| match node {
         AnyNode::Phone(phone) => {
-            let [streams, gaps] = phone.size_of_traffic();
-            Some(PHONE + streams * STREAM + gaps * GAP)
+            let [streams, missing] = phone.size_of_traffic();
+            Some(PHONE + streams * STREAM + missing * MISSING)
         }
         _ => None,
     });

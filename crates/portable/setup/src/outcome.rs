@@ -230,6 +230,8 @@ pub struct Totals {
     received: u64,
     /// Packets that came once more.
     repeated: u64,
+    /// Packets that came so late that nobody knows whether they came before.
+    too_late: u64,
     /// Packets for phones that had just left for another gNB.
     lost: u64,
     /// Packets for phones that slept, when too many waited already.
@@ -242,6 +244,7 @@ impl Totals {
         self.sent = self.sent.saturating_add(traffic.sent.packets);
         self.received = self.received.saturating_add(traffic.received.packets);
         self.repeated = self.repeated.saturating_add(traffic.repeated.packets);
+        self.too_late = self.too_late.saturating_add(traffic.too_late.packets);
         self.bursts_not_sent = self.bursts_not_sent.saturating_add(traffic.bursts_not_sent);
     }
 }
@@ -258,6 +261,7 @@ impl fmt::Display for Totals {
             sent,
             received,
             repeated,
+            too_late,
             lost,
             no_room,
             bursts_not_sent,
@@ -280,6 +284,12 @@ impl fmt::Display for Totals {
         }
         if *repeated > 0 {
             write!(f, ", {repeated} packets received again")?;
+        }
+        if *too_late > 0 {
+            write!(
+                f,
+                ", {too_late} packets too late to know whether they came again"
+            )?;
         }
         if *lost > 0 {
             write!(f, ", {lost} packets lost in handovers")?;

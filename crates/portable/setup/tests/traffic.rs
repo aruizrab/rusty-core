@@ -396,6 +396,79 @@ fn copies_are_told_apart() {
     assert!(run.totals.contains(&told), "{}", run.totals);
 }
 
+/// A phone that gets its packets in one stream, with these steps on their way.
+fn downloads(app: &str, faults: &str) -> (TrafficCounts, String) {
+    let yaml = format!(
+        "
+format: 2
+seed: 1
+network: {{plmn: 999-70, slices: ['1']}}
+gnbs: {{gnb: {{id: 000001/24, tracking_area: '000001'}}}}
+phones: {{}}
+groups:
+  g:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [gnb]
+    open_session_after: 1s
+    real_packets: '100%'
+    traffic: {{app: {app}}}
+timeline:
+  start: {{at: 1s, who: g, do: register}}
+{faults}
+capture: {{interfaces: []}}
+stop: {{at: 45s}}"
+    );
+    let run = Run::new(&yaml);
+    (run.phones["g-1"], run.totals)
+}
+
+/// What comes late is no copy, however much of a burst it is.
+#[test]
+fn late_packets_of_a_large_burst_are_no_copies() {
+    for (app, chance) in [
+        ("{every: 5s, downlink: {size: 5MB}}", "10%"),
+        (
+            "{every: 20s, downlink: {packets: 10000, octets: 1000}}",
+            "50%",
+        ),
+    ] {
+        let late = format!(
+            "  late: {{at: 0s, do: delay, by: 300ms, chance: '{chance}', who: {{interface: n3}}}}"
+        );
+        let (counts, totals) = downloads(app, &late);
+        assert!(counts.wanted.packets >= 20_000, "{counts:?}");
+        assert_eq!(counts.received, counts.wanted);
+        let zero = Amount::default();
+        assert_eq!([counts.repeated, counts.too_late], [zero; 2], "{totals}");
+
+        let copies = format!(
+            "{late}\n  copies: {{at: 21500ms, for: 2s, do: duplicate, who: {{interface: n3}}}}"
+        );
+        let (counts, _) = downloads(app, &copies);
+        assert_eq!(counts.received, counts.wanted);
+        assert!(counts.repeated.packets > 1000, "{counts:?}");
+        assert_eq!(counts.too_late, zero);
+    }
+}
+
+/// Nobody can remember everything, but then nobody claims to know.
+#[test]
+fn packets_that_are_much_too_late_are_not_called_copies() {
+    let app = "{every: 100ms, downlink: {packets: 200, octets: 100}}";
+    let late =
+        "  late: {at: 0s, for: 25s, do: delay, by: 15s, chance: '10%', who: {interface: n3}}";
+    let (counts, totals) = downloads(app, late);
+    assert_eq!(counts.repeated, Amount::default());
+    assert!(counts.too_late.packets > 1000, "{counts:?}");
+    assert_eq!(counts.received.plus(counts.too_late), counts.wanted);
+    let told = format!(
+        ", {} packets too late to know whether they came again",
+        counts.too_late.packets
+    );
+    assert!(totals.contains(&told), "{totals}");
+}
+
 /// The UPF keeps only so many packets for a phone that sleeps. The run says how many it dropped, and
 /// still finds out if others are missing.
 #[test]

@@ -428,8 +428,8 @@ impl Phone {
         self.pings.answered()
     }
 
-    /// How many streams of traffic it has, and how many gaps it remembers in what arrived. They take
-    /// memory.
+    /// How many streams of traffic it has, and how many parts of them it remembers because something is
+    /// missing. They take memory.
     #[must_use]
     pub fn size_of_traffic(&self) -> [usize; 2] {
         self.traffic
