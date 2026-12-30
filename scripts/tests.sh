@@ -520,6 +520,7 @@ expect "a failed run that runs again does not hide the failure" "CI fails since 
 expect "Cluster counts too" "Cluster fails since a t,refused" "$(state "CI b success" "Cluster a failure")"
 expect "and a run that somebody started can repair it" "passes. Checks still run for 0 of its commits." \
   "$(state "Cluster b success workflow_dispatch" "CI b success" "Cluster a failure")"
+expect "a weekly run counts too" "CI fails since b t,refused" "$(state "CI b failure schedule" "CI a success")"
 expect "a pull request from a branch called main says nothing about main" "passes. Checks still run for 0 of its commits." \
   "$(state "CI f failure pull_request" "CI a success")"
 expect "without a finished run nothing is known" "no run of CI,refused" "$(state "CI a first" "Security a success")"

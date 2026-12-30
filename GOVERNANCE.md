@@ -86,8 +86,9 @@ together, and these rules hold:
 - **If `main` changed since the checks ran**, merge it on your own machine without pushing. A conflict needs a push and
   [another review](docs/review.md#after-the-review), as always. If either side changed code, compile the result with its
   tests: `cargo check --workspace --all-targets --all-features --locked`, and `npm run check` in `console/` for its code.
-- **What grows the core for browsers** counts what others landed since its checks: two changes that fit
-  [the limit](crates/portable/browser/tests/limits.json) alone may not fit together.
+- **What comes close to a limit** counts what others landed since its checks: two changes that fit alone may not fit
+  together. These are the size of the [core for browsers](crates/portable/browser/tests/limits.json) and the instructions
+  for each phone in [`measure-scale.sh`](scripts/measure-scale.sh).
 - **After a merge**, whoever merged watches the checks of that commit on `main`. If one fails, they write it at the top of
   [#938](https://github.com/aruizrab/rusty-core/issues/938) and repair it. If a fix is not in review within an hour, they
   take the change back with a pull request that reverts it. A check that failed by chance runs again, and gets an issue.
