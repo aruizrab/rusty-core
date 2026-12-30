@@ -9,21 +9,24 @@ use rusty_core_control::{Control, Limits};
 use rusty_core_scenario::ServerConfiguration;
 use rusty_core_server::{Server, Settings, Tls, Token};
 
+use crate::failure::Failure;
 use crate::record::Shelf;
-use crate::{explain, print, read, warn_if_others_can_read};
+use crate::{explain, print, read_input, warn_if_others_can_read};
 
 /// Serves with this configuration, or else with one for this machine only.
-pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
+pub(crate) fn serve(path: Option<&Path>) -> Result<(), Failure> {
     let parsed = match path {
-        Some(path) => ServerConfiguration::parse(&read(path)?).map_err(|it| explain(path, &it))?,
+        Some(path) => ServerConfiguration::parse(&read_input(path)?)
+            .map_err(|it| Failure::wrong(explain(path, &it)))?,
         None => ServerConfiguration::default(),
     };
     // Other files are where the configuration is, wherever the program was started.
     let directory = path.and_then(Path::parent).unwrap_or(Path::new(""));
     let token_file = parsed.token_file.map(|file| directory.join(file));
     let (token, shown) = if let Some(file) = &token_file {
-        let token = Token::new(read(file)?.trim_ascii().to_owned());
-        let token = token.map_err(|error| format!("{}: {error}", file.display()))?;
+        let token = Token::new(read_input(file)?.trim_ascii().to_owned());
+        let token =
+            token.map_err(|error| Failure::wrong(format!("{}: {error}", file.display())))?;
         warn_if_others_can_read(file, "the token");
         (token, format!("token is in {}", file.display()))
     } else {
@@ -36,9 +39,10 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
         Some(files) => {
             let chain = directory.join(files.chain);
             let key = directory.join(files.key);
-            let tls = Tls::new(read(&chain)?.as_bytes(), read(&key)?.as_bytes());
-            let tls =
-                tls.map_err(|error| format!("{}, {}: {error}", chain.display(), key.display()));
+            let tls = Tls::new(read_input(&chain)?.as_bytes(), read_input(&key)?.as_bytes());
+            let tls = tls.map_err(|error| {
+                Failure::wrong(format!("{}, {}: {error}", chain.display(), key.display()))
+            });
             warn_if_others_can_read(&key, "a key");
             Some(tls?)
         }
@@ -68,7 +72,10 @@ pub(crate) fn serve(path: Option<&Path>) -> Result<(), String> {
         let directory = directory.join(&recordings.directory);
         let shown = directory.display().to_string();
         let shelf = Shelf::new(directory, recordings);
-        let shelf = shelf.map_err(|error| format!("cannot record in {shown}: {error}"))?;
+        let shelf = shelf.map_err(|error| {
+            let message = format!("cannot record in {shown}: {error}");
+            Failure::of(error.kind(), message)
+        })?;
         writeln!(lines, "recordings go to {shown}").map_err(|error| error.to_string())?;
         control = control.with_recordings(Box::new(shelf));
     }

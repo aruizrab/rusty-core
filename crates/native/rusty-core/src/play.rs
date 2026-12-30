@@ -4,7 +4,7 @@
 //! they do not mix.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufWriter, StdoutLock, Write};
 use std::path::Path;
 use std::sync::{
@@ -23,10 +23,11 @@ use rusty_core_node::{Observer, Time};
 use rusty_core_playback::{Playback, Rest, Snapshot};
 use rusty_core_setup::AnyNode;
 
+use crate::failure::Failure;
 use crate::{
     cannot_write_output, identity, judge,
     limits::{RunLimits, Stopped},
-    load_within, note_nothing_is_recorded, print, print_recorded,
+    load_within, note_nothing_is_recorded, print, print_recorded, read_input,
     record::{Options, Recording, complete, join},
     sim::{Printer, conclude},
 };
@@ -56,14 +57,18 @@ const WAIT: Duration = Duration::from_millis(50);
 const FRAME: Duration = Duration::from_millis(20);
 
 /// Plays a scenario from its start, and records it if there is a directory.
-pub(crate) fn play(path: &Path, directory: Option<&Path>, limits: RunLimits) -> Result<(), String> {
+pub(crate) fn play(
+    path: &Path,
+    directory: Option<&Path>,
+    limits: RunLimits,
+) -> Result<(), Failure> {
     let (scenario, ..) = load_within(path, &limits)?;
     let create = api::CreateRunRequest {
         scenario,
         ..api::CreateRunRequest::default()
     };
     let core = Core::new("CreateRun", &create, limits);
-    let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
+    let core = core.map_err(|error| Failure::wrong(format!("{}: {error}", path.display())))?;
     session(path, core, false, directory)
 }
 
@@ -73,9 +78,9 @@ pub(crate) fn restore(
     directory: Option<&Path>,
     is_fork: bool,
     limits: RunLimits,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let explain = |error: &dyn fmt::Display| format!("{}: {error}", path.display());
-    let snapshot = fs::read_to_string(path).map_err(|error| explain(&error))?;
+    let snapshot = read_input(path)?;
     let restore = api::RestoreRunRequest {
         snapshot,
         ..api::RestoreRunRequest::default()
@@ -83,7 +88,7 @@ pub(crate) fn restore(
     let core = Core::new("RestoreRun", &restore, limits);
     session(
         path,
-        core.map_err(|error| explain(&error))?,
+        core.map_err(|error| Failure::wrong(explain(&error)))?,
         is_fork,
         directory,
     )
@@ -155,7 +160,7 @@ impl Core {
         is_fork: bool,
         mut recording: Option<&mut Recording>,
         interrupted: &AtomicBool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         let mut known = Known::new(self.playback().simulation());
         loop {
             let next = match &mut recording {
@@ -164,7 +169,7 @@ impl Core {
             };
             let recorded = recording.as_mut();
             if let Some(limit) = recorded.and_then(|it| self.limits.too_large(it)) {
-                return Err(Stopped(limit).to_string());
+                return Err(Failure::wrong(Stopped(limit).to_string()));
             }
             if next.is_none() {
                 break;
@@ -176,13 +181,19 @@ impl Core {
                 recording.learn(news);
             }
             if interrupted.load(Ordering::Relaxed) {
-                return Err("interrupted before the run was where it was saved".to_owned());
+                return Err("interrupted before the run was where it was saved"
+                    .to_owned()
+                    .into());
             }
         }
         let run = self.run.clone();
         let now: api::Run = self.call("GetRun", &api::GetRunRequest { run }, &mut ())?;
         if !now.problem.is_empty() {
-            return Err(now.problem);
+            // A machine that has less to do can be fast enough the next time.
+            return Err(match self.stopped() {
+                Some(Stopped(ReachedLimit::Seconds(_))) => now.problem.into(),
+                _ => Failure::wrong(now.problem),
+            });
         }
         if is_fork {
             let run = self.run.clone();
@@ -201,11 +212,13 @@ fn session(
     mut core: Core,
     is_fork: bool,
     directory: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let playback = core.playback();
     let scenario = playback.scenario().clone();
-    let start =
-        |directory| (core.record(directory)).map_err(|error| cannot_record(directory, &error));
+    let start = |directory| {
+        (core.record(directory))
+            .map_err(|error| Failure::of(error.kind(), cannot_record(directory, &error)))
+    };
     // Before there is a directory, which has to go if somebody interrupts.
     let interrupted = interrupts()?;
     let mut recording = directory.map(start).transpose()?;
@@ -213,14 +226,15 @@ fn session(
         note_nothing_is_recorded(&scenario);
     }
 
-    if let Err(error) = core.arrive(is_fork, recording.as_mut(), &interrupted) {
+    if let Err(failure) = core.arrive(is_fork, recording.as_mut(), &interrupted) {
         // There is no run that anybody could want to keep.
         if let Some(recording) = recording {
             let directory = recording.directory().to_owned();
             let abandoned = recording.abandon();
             abandoned.map_err(|error| cannot_record(&directory, &error))?;
         }
-        return Err(format!("{}: {error}", path.display()));
+        let message = format!("{}: {}", path.display(), failure.message);
+        return Err(Failure { message, ..failure });
     }
     // With what was added before the run was saved. Nothing more can be added here.
     let simulation = core.playback().simulation();
@@ -242,6 +256,11 @@ fn session(
     };
     let ended = print(format_args!("{}\n{changes}", identity(&scenario)));
     let ended = ended.and_then(|()| session.serve());
+    // This is a run that failed, like one of `sim` that reaches a limit.
+    let mut result = ended.map_err(|message| match session.core.stopped() {
+        Some(_) => Failure::ran(message),
+        None => message.into(),
+    });
     let Session {
         core,
         printer,
@@ -251,15 +270,14 @@ fn session(
     } = session;
     drop(printer);
     let playback = core.playback();
-    let mut result = ended;
     if playback.has_ended() && result.is_ok() {
         let out = BufWriter::new(io::stdout().lock());
         result = conclude(playback.simulation(), out)
-            .map_err(cannot_write_output)
+            .map_err(|error| cannot_write_output(error).into())
             .and_then(|wrong| judge(path, playback.simulation(), wrong));
     }
     // The run went on, but whoever wanted a recording has to know.
-    result = result.and(failed);
+    result = result.and(failed.map_err(Failure::from));
     let Some(recording) = recording else {
         return result;
     };
@@ -271,7 +289,7 @@ fn session(
     let completed = complete(recording, core.playback(), rest);
     let completed = completed.map_err(|error| cannot_record(&directory, &error))?;
     let printed = print_recorded(&directory, &completed);
-    result.and(printed)
+    result.and(printed.map_err(Failure::from))
 }
 
 fn cannot_record(directory: &Path, error: &impl fmt::Display) -> String {
