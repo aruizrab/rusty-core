@@ -62,7 +62,7 @@ pub(crate) fn play(path: &Path, directory: Option<&Path>, limits: RunLimits) -> 
         scenario,
         ..api::CreateRunRequest::default()
     };
-    let core = Core::new(limits, "CreateRun", &create);
+    let core = Core::new("CreateRun", &create, limits);
     let core = core.map_err(|error| format!("{}: {error}", path.display()))?;
     session(path, core, false, directory)
 }
@@ -80,7 +80,7 @@ pub(crate) fn restore(
         snapshot,
         ..api::RestoreRunRequest::default()
     };
-    let core = Core::new(limits, "RestoreRun", &restore);
+    let core = Core::new("RestoreRun", &restore, limits);
     session(
         path,
         core.map_err(|error| explain(&error))?,
@@ -101,7 +101,7 @@ struct Core {
 
 impl Core {
     /// With the run that this call makes.
-    fn new(limits: RunLimits, method: &str, request: &impl Message) -> Result<Self, String> {
+    fn new(method: &str, request: &impl Message, limits: RunLimits) -> Result<Self, String> {
         let mut core = Self {
             control: Control::new(limits.of_core()),
             run: String::new(),

@@ -100,6 +100,28 @@ jq -Rs '{change: .}' change.yaml | call --json @- "$api/runs/run-1:change" | jq 
 - If anything is wrong in it, nothing changes, and the error says in which line of the change, counted from 1.
 - Changes are recorded. Saving and restoring the run repeats them at the same place, with the same events.
 
+**Limits.** Each run has limits, which `limits` in its answers shows. `CreateRun` and `RestoreRun` can ask for stricter ones, for
+example for a scenario from somebody else:
+
+```sh
+jq -Rs '{scenario: ., limits: {phones: 100, events: 1000000, seconds: 60}}' scenario.yaml |
+  call --json @- "$api/runs" | jq .limits
+```
+
+| Field | Limits | Usual |
+|---|---|---|
+| `phones` | The phones, with those that are added later | 10,000 |
+| `events` | The events | 1,000,000,000 |
+| `seconds` | How long it plays or is being restored, in real time. While it is paused, no time counts, and neither for `Step` as long as its answer has the run where it should be | 86,400, a day |
+| `memory_octets` | The memory for its phones, for what is on its way and for its newest events. This is an estimate, which follows from the run alone | 536,870,912, which is 512 MiB |
+| `recording_octets` | The size of each recording. Only if the core can record | That of the [configuration](#configuration) |
+
+- A run that goes beyond a limit fails: its state is `RUN_STATE_FAILED`, and `problem` says which limit it was, such as
+  `the run has reached the limit of 1000000 events`. Others go on. Its events can still be read, and its recording is completed and
+  [says so too](datasets.md#runs-with-limits). A run whose recording is full goes on.
+- Except for the time, the same run always ends at the same place.
+- Nobody can ask for more than the core allows, or for 0. A fork has the limits of its run, and time of its own.
+
 **Saving.** The file holds the scenario, what was added and a place in its run ([ADR 17](adr/0017-snapshots.md)). To restore it, the core
 plays the scenario again up to there, so the new run has all its events from the start. Until it is there, its state is
 `RUN_STATE_RESTORING`, and it can only be shown and deleted. Only the same version of the program can restore a file.
@@ -269,6 +291,10 @@ recordings:                # Without this, nobody can record.
   size_limit_mib: 1024     # A recording ends when its files have this size. This is the default.
   total_limit_mib: 10240   # How much all that is in the directory may take. This is the default.
   keep_free_mib: 1024      # How much of the disk stays free. This is the default. On Windows, nobody checks it.
+limits:                    # What one run may use at most. These are the defaults. See "Limits" above.
+  events: 1000000000
+  time: 24h                # In real time, in whole seconds.
+  memory_mib: 512          # Up to eight runs can need this at the same time.
 ```
 
 A recording can get larger than its limit by what waits to be written, usually a few MiB. One that goes on
@@ -297,11 +323,11 @@ Files are found from the directory of the configuration. Both kinds of files wit
 The core refuses more than 8 runs, 256 streams or 512 connections at the same time, scenarios with more than 10,000
 phones, 200 gNBs, 50 steps that interfere with messages or nodes, or 200,000 things for phones to do, and more than 1000
 changes of a run. What changes add counts too. Each round of a step that [repeats](scenarios.md#steps-that-repeat)
-counts, also if it is not for phones. A run in which more than 200,000 messages and timers wait fails, and `problem` says
-so. `Hello` lists all limits of runs. What one phone does again and again by itself, such as a `flood` with many `times`,
-counts once: it takes time, but the run can be paused and deleted meanwhile.
-All runs together can need about 4 GB: up to 128 MiB each for the newest events, and most of the rest for what waits in
-them. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
+counts, also if it is not for phones. A run in which more than 200,000 messages and timers wait fails, as one that goes
+beyond its [own limits](#calls) does. `Hello` lists all limits of runs. What one phone does again and again by itself, such as a
+`flood` with many `times`, counts once: it takes time, but the run ends at its limits.
+All runs together can need about 4.5 GB: 512 MiB each, unless `limits` in the configuration says less, and what the program needs
+itself. A run that failed keeps its memory until it is deleted. After that, the program does not give all of it back to the
 system, but uses it for the next runs.
 Besides that, calls together can hold about 64 MiB: their requests until they are answered, and the answers until the
 clients have them. Beyond it, calls fail with `RESOURCE_EXHAUSTED` until others are done. A connection with only one such

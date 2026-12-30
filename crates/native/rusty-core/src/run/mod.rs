@@ -811,20 +811,23 @@ mod tests {
             assert!(observers.recording.is_some());
             let result = observers.finish();
             assert_eq!(result.is_ok(), can_complete, "{result:?}");
-            assert_eq!(directory.join("manifest.json").exists(), can_complete);
+            let manifest = fs::read_to_string(directory.join("manifest.json"));
+            assert_eq!(manifest.is_ok(), can_complete);
             if can_complete {
+                assert!(manifest.unwrap().contains("reached_limit"));
                 fs::remove_dir_all(&directory).unwrap();
             }
             return;
         }
         if can_complete {
-            let size = |name| fs::metadata(directory.join(name)).unwrap().len();
             let content = fs::read_dir(&directory).unwrap();
             let total: u64 = content
                 .map(|file| file.unwrap().metadata().unwrap().len())
                 .sum();
             assert!((1 << 20..9 << 17).contains(&total), "{total}");
-            assert!(size("manifest.json") > 0);
+            let manifest = fs::read_to_string(directory.join("manifest.json")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+            assert_eq!(manifest["reached_limit"]["recording_octets"], 1 << 20);
             if capture == FLOOD {
                 let events = fs::read_to_string(directory.join("events.jsonl")).unwrap();
                 assert!(events.ends_with("}\n"));

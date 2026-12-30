@@ -74,6 +74,15 @@ fn files(directory: &str) -> BTreeMap<String, Vec<u8>> {
     entries.map(read).collect()
 }
 
+fn assert_same(one: &str, other: &str) {
+    let (one, other) = (files(one), files(other));
+    assert!(one.keys().eq(other.keys()), "{:?}", one.keys());
+    for (name, content) in &one {
+        let is_same = other[name] == *content;
+        assert!(is_same, "{name} differs");
+    }
+}
+
 #[test]
 fn a_run_ends_at_its_limit_and_its_dataset_says_so() {
     let place = directory("sim");
@@ -105,7 +114,7 @@ fn a_run_ends_at_its_limit_and_its_dataset_says_so() {
         let start = "the run was stopped at the limit of 100 events at ";
         assert!(problem.starts_with(start), "{problem}");
     }
-    assert!(files(&place("first")) == files(&place("second")));
+    assert_same(&place("first"), &place("second"));
 
     // Limits that a run stays within leave no trace.
     let within = "--max-phones 1 --max-events 100000 --max-time 1h --max-memory-mib 100 \
@@ -113,7 +122,7 @@ fn a_run_ends_at_its_limit_and_its_dataset_says_so() {
     let within: Vec<_> = within.split_whitespace().collect();
     let output = run(&[&["sim", PING, &place("within")][..], &within].concat());
     assert!(output.status.success());
-    assert!(files(&place("within")) == files(&place("whole")));
+    assert_same(&place("within"), &place("whole"));
     assert_eq!(
         read(&place("whole"), "manifest.json").get("reached_limit"),
         None

@@ -87,6 +87,26 @@ rusty-core validate scenarios/one-phone.yaml
 
 This prints the hash, or each problem with its line and column.
 
+### Limits
+
+A small file can describe a run that takes days or all of the memory. So give a run limits if its scenario comes from somebody else:
+
+```sh
+rusty-core sim scenario.yaml runs/limited --max-phones 1000 --max-events 10000000 --max-time 10min \
+  --max-memory-mib 1024 --max-recording-mib 1024
+```
+
+They work with `sim`, `batch`, `play`, `restore` and `fork`, in any order, and without them nothing is limited. With `batch`, each
+run has all of them for itself, so with `--jobs 8` the memory can be eight times as much.
+
+- `--max-phones` refuses the file before it takes any memory, and `--max-memory-mib` does if the phones alone need more.
+- `--max-time` is real time, such as `90s` or `2h`. The other limits always end the same run at the same place, except for that of the
+  recording, whose size depends on when it is written.
+- `--max-memory-mib` limits an estimate of what the phones and everything on its way need. The program itself needs 20 to 40 MiB more,
+  and a recording up to about 60 MiB.
+- A run that reaches a limit ends there, says which limit it was, and fails. Its recording is complete up to there, and
+  [says so too](datasets.md#runs-with-limits). In `play`, a full recording ends and the run goes on.
+
 ### Many at once
 
 `batch` runs a list of scenarios side by side in one process, each file with each of the seeds:
@@ -138,10 +158,12 @@ Next to each directory, `batch` writes a file such as `runs/many/one-ping-seed-7
 | `sha256` | The checksum of the recording |
 | `handed_over` | Which [programs of yours](#a-program-of-your-own) had the recording |
 | `deleted` | Whether `--then-delete` applied to it |
+| `cut_by` | Only if it reached one of its [limits](#limits): the options with all of them |
 
 A run that has this file is finished, and `batch` does not make it again. So once the file is there, you can move the
 directory away or delete it, also while the batch goes on. To make a run again, delete both. A run that ended wrong counts as finished too, because it
-would end the same way. One that could not be recorded, for example because the disk was full, has no file and is tried again.
+would end the same way. If it reached one of its [limits](#limits), it is only finished for a batch with the same limits, which are in
+`cut_by`, and others say what to delete. One that could not be recorded, for example because the disk was full, has no file and is tried again.
 
 All these files together are the table of the batch: `cat runs/many/*.json` puts them into one, and
 [DuckDB](https://duckdb.org) reads them, and also the events of all runs, as they are:

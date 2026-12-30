@@ -348,4 +348,32 @@ mod tests {
         assert!(found[0].contains("`size_limit_mib` has to be at least 1"));
         assert!(found[1].contains("`total_limit_mib` has to be at least 1"));
     }
+
+    #[test]
+    fn a_run_can_be_limited() {
+        let parse = |limits: &str| {
+            let yaml = format!("format: 1\nlimits: {limits}");
+            ServerConfiguration::parse(&yaml)
+                .expect("it is valid")
+                .limits
+        };
+        let expected = RunLimitsConfiguration {
+            events: Some(5),
+            time: Some(Duration::from_secs(120)),
+            memory: Some(3 << 20),
+        };
+        assert_eq!(parse("{events: 5, time: 2min, memory_mib: 3}"), expected);
+        assert_eq!(parse("{}"), RunLimitsConfiguration::default());
+        for time in ["0s", "1500ms"] {
+            let found = problems(&format!(
+                "format: 1\nlimits: {{events: 0, time: {time}, memory_mib: 0}}"
+            ));
+            assert_eq!(found.len(), 3, "{found:?}");
+            assert!(found[0].contains("`events` has to be at least 1"));
+            assert!(found[1].contains("a number of whole seconds"));
+            assert!(found[2].contains("`memory_mib` has to be at least 1"));
+        }
+        let unknown = problems("format: 1\nlimits: {phones: 1}");
+        assert!(unknown[0].contains("unknown field `phones`"), "{unknown:?}");
+    }
 }

@@ -6,6 +6,7 @@
 rusty-core play scenarios/one-ping.yaml runs/played
 ```
 
+[Limits](scenarios.md#limits), such as `--max-events 1000000`, end a run that goes beyond them.
 Without a directory, nothing is recorded until you [say so](#record-a-part). Enter commands, one on each line:
 
 | Command | Does |

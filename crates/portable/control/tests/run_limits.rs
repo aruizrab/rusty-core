@@ -81,6 +81,9 @@ fn a_core_says_what_it_allows() {
     assert_eq!(run.limits, Some(expected));
 }
 
+/// The limits of a run whose creator only wants this number.
+type Wants = fn(u64) -> RunLimits;
+
 #[test]
 fn a_run_can_have_stricter_limits_but_no_looser_ones() {
     let mut control = Control::default();
@@ -94,7 +97,7 @@ fn a_run_can_have_stricter_limits_but_no_looser_ones() {
     assert_eq!(create(&mut control, strict).unwrap().limits, Some(strict));
 
     let usual = Limits::default();
-    let wants: [(&str, u64, fn(u64) -> RunLimits); 4] = [
+    let wants: [(&str, u64, Wants); 4] = [
         ("phones", usual.phones.into(), |it| RunLimits {
             phones: Some(it.try_into().unwrap()),
             ..RunLimits::default()

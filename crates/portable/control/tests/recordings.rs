@@ -13,7 +13,7 @@ use rusty_core_control::v1alpha1::*;
 use rusty_core_control::{
     Code, Control, Error, Limits, Recorded, RecordingLimits, Recordings, State,
 };
-use rusty_core_dataset::{History, News};
+use rusty_core_dataset::{History, News, ReachedLimit};
 use rusty_core_node::RunEvent;
 use rusty_core_playback::{Playback, Rest};
 use rusty_core_setup::{Event as NodeEvent, Message as NodeMessage, Timer};
@@ -464,6 +464,49 @@ fn a_run_that_should_be_recorded_but_cannot_is_not_made() {
     assert_eq!(refused.message, "no room");
     let run = ask(&mut control, "GetRun", "run-1").unwrap();
     assert_eq!(run.recording, None);
+}
+
+#[test]
+fn a_recording_learns_the_limits_of_its_run() {
+    let (mut control, owner) = core();
+    let create = |control: &mut Control, limits: RunLimits| {
+        let request = CreateRunRequest {
+            scenario: PING.to_owned(),
+            record: true,
+            limits: Some(limits),
+        };
+        call::<Run>(control, "CreateRun", &request)
+    };
+    let usual = create(&mut control, RunLimits::default()).unwrap();
+    assert_eq!(usual.limits.unwrap().recording_octets, Some(5));
+    let small = RunLimits {
+        recording_octets: Some(3),
+        events: Some(100),
+        ..RunLimits::default()
+    };
+    let run = create(&mut control, small).unwrap();
+    assert_eq!(run.limits.unwrap().recording_octets, Some(3));
+    let most = [0, 1].map(|number| owner.recording(number).lock().unwrap().most);
+    assert_eq!(most, [Some(5), Some(3)]);
+    for octets in [0, 6] {
+        let wrong = RunLimits {
+            recording_octets: Some(octets),
+            ..RunLimits::default()
+        };
+        let refused = create(&mut control, wrong).unwrap_err();
+        assert_eq!(refused.code, Code::InvalidArgument);
+    }
+    assert_eq!(owner.count(), 2);
+
+    // It ends together with a run that has reached a limit, and learns which one.
+    ask(&mut control, "Play", "run-2").unwrap();
+    advance(&mut control);
+    let run = ask(&mut control, "GetRun", "run-2").unwrap();
+    assert_eq!(run.state(), RunState::Failed);
+    let recording = run.recording.unwrap();
+    assert_eq!(recording.state(), RecordingState::Complete);
+    let (rest, _) = owner.recording(1).lock().unwrap().ended.unwrap();
+    assert_eq!(rest, Rest::Beyond(ReachedLimit::Events(100)));
 }
 
 #[test]

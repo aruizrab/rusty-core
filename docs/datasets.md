@@ -73,10 +73,28 @@ Parquet files also depend on the program that writes them, so its version is fix
 | `started` | Only if [something had happened before](#a-part-of-a-run) the recording: the time (`time_ns`) and the number of the first event that can be in it (`next_event`) |
 | `ended` | Only if the recording [ended while the run could go on](#a-part-of-a-run): the time, and the number that the next event would have had, as in `started` |
 | `stopped` | Only if somebody [stopped the run](playing.md) before its scenario ended: the time (`time_ns`), and the number that the next event would have had (`next_event`). `sim` runs further, so it gives another dataset |
+| `reached_limit` | Only if the recording ended because of a [limit](#runs-with-limits): which one, and how much it allowed, such as `{"events": 1000}` |
 | `changes` | Only if somebody [added something](#runs-that-somebody-changed) to the run: how often. The `scenario` is then the one from the start, and alone gives another dataset |
 | `missing` | Only if a [core in real time](run.md) with `allow_gaps` did not wait for its recording. A list of gaps, each with the numbers of its first and last event (`first_event`, `last_event`), how many `events` are missing, and the times of these two (`from_ns`, `until_ns`). These events are neither in the tables nor in the captures, and `cause` of others can name them. Measurements in a gap are there, so their totals are right |
 | `tables` | Version of the columns of the [event tables](#events) (`schema`), and what wrote the Parquet file (`parquet_writer`), if there is one |
 | `files` | Length in octets and SHA-256 of each file |
+
+### Runs with limits
+
+Whoever starts a run can [limit it](scenarios.md#limits), and so does a [live core](control-api.md#calls). If a run or its recording ends
+because of that, `reached_limit` in the manifest has one of these keys. The number is the limit, not what there was:
+
+| Key | Limit of |
+|---|---|
+| `events` | The events of the run |
+| `seconds` | Real time. This one strikes at another place each time, so the dataset cannot be repeated |
+| `memory_octets` | The estimated memory of the run |
+| `waiting` | Messages and timers that wait. Only a live core has this limit |
+| `recording_octets` | The size of the recording. `sim`, `batch`, a live core and [`run`](run.md) look at it from time to time, so files can be larger |
+| `free_disk_octets` | What has to stay free on the disk. Only a live core has this limit |
+
+If the run itself could not go on, the manifest has `stopped` too, and the dataset is [not valid](#is-the-dataset-valid), because the
+scenario did not end. If only its recording ended, it has `ended` or, from `run`, neither, and what it has is complete.
 
 ### Runs that somebody changed
 
@@ -145,7 +163,7 @@ many there are.
 
 | Check | Fails if |
 |---|---|
-| `recording` | Somebody [stopped the run](playing.md) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
+| `recording` | Somebody [stopped the run](playing.md) or it reached a [limit](#runs-with-limits) before its scenario ended, or a [capture](#capture) has not as many messages as the event table has `sent` rows on its interface, apart from `N2Lost`, which [is no real message](#events) |
 | `steps` | A [step](scenarios.md#steps) of the timeline, or one of its rounds or stages, never began or did not reach everyone whom it was for, except in a later round of a step that repeats [without `times`](scenarios.md#steps-that-repeat), or it had [nobody](scenarios.md#who-does-a-step) to do it, or a phone said that it could not do what it was told, such as sending a ping without a data session |
 | `faults` | A step that goes [wrong](scenarios.md#faults) struck nothing, also with `fault: false`. One that is `optional` may do that. A `disconnect` of a gNB that has not set up its association again strikes nothing |
 | `outcome` | At the end, something is not as it [should be](scenarios.md#run). A stopped run has no such end, so this is `not_checked` |
@@ -185,7 +203,7 @@ What the report does not say:
 - **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
   such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
 - **That a recording of `run` reached the end of the run.** One that ended at its
-  [size limit](run.md) passes, because what it has is complete. Only `run` says that it ended there.
+  [size limit](run.md) passes, because what it has is complete. `reached_limit` in the manifest says that it ended there.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
   look for.
 

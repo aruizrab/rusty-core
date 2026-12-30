@@ -415,14 +415,32 @@ mod tests {
             let state = recording.state();
             let recorded = recording.finish(&run, Rest::Unrecorded).unwrap();
             assert_eq!(recorded.invalid, [""; 0]);
+            let manifest = shelf.directory.join("recording-1/manifest.json");
+            let manifest = fs::read_to_string(manifest).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+            let reached = manifest.get("reached_limit").cloned();
             let written = size_of_all(&shelf);
             remove(&shelf);
             // Two small files do not go through the recorder.
             assert!(recorded.octets <= written && written < recorded.octets + 1000);
-            state
+            (state, reached)
         };
-        assert_eq!(state(100 * MEBIBYTE, 0), State::Open);
-        assert_eq!(state(SMALL, 0), State::Full);
+        assert_eq!(state(100 * MEBIBYTE, 0), (State::Open, None));
+        let reached = serde_json::json!({"recording_octets": SMALL});
+        assert_eq!(state(SMALL, 0), (State::Full, Some(reached)));
+    }
+
+    /// The stricter one of the two counts, and the total has room for what is left then.
+    #[test]
+    fn a_run_can_want_a_smaller_recording() {
+        let mut shelf = shelf("smaller", 10 * MEBIBYTE, 12 * MEBIBYTE);
+        let (run, history) = run(PING);
+        let first = shelf.start(&run, &history, Some(MEBIBYTE)).unwrap();
+        let second = shelf.start(&run, &history, Some(100 * MEBIBYTE)).unwrap();
+        let limits: Vec<_> = shelf.open.get().values().copied().collect();
+        assert_eq!(limits, [MEBIBYTE, 10 * MEBIBYTE]);
+        drop((first, second));
+        remove(&shelf);
     }
 
     fn size_of_all(shelf: &Shelf) -> u64 {

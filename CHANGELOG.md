@@ -11,6 +11,11 @@ says how a new section is made.
 - Every recording has a report, [`validation.json`](docs/datasets.md#is-the-dataset-valid), that says whether
   the dataset is valid, and why not. `sim` and `play` also print what is wrong, and `batch` names the invalid
   datasets. Because of the new file, the checksum of a dataset differs from that of earlier versions.
+- Each run of the [control API](docs/control-api.md#calls) has limits of its events, its real time and its memory, besides that of its
+  phones. `limits` in `CreateRun` and `RestoreRun` asks for stricter ones, and in the configuration of `serve` it sets the highest.
+  `sim`, `batch`, `play`, `restore` and `fork` have [options](docs/scenarios.md#limits) for the same, such as `--max-events`.
+- The manifest of a recording that ended because of a limit [says which one](docs/datasets.md#runs-with-limits), also one of `run`
+  that got too large.
 - `play`, `restore` and `fork` have the new commands `record` and `stop`, which [start and end a recording](docs/playing.md#record-a-part)
   at any moment. [Such a dataset](docs/datasets.md#a-part-of-a-run) lists what there was when it started.
 - Runs of the [control API](docs/control-api.md#calls) can be recorded, from their start or from any moment on, with the new calls
