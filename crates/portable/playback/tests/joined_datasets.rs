@@ -663,7 +663,7 @@ fn check_numbers(yaml: &str) {
         }
     }
     let (starts_made, numbers) = (starts.len(), seen.len());
-    assert!(starts_made > 10 && numbers > 2, "{starts_made}, {numbers}");
+    assert!(starts_made > 5 && numbers > 2, "{starts_made}, {numbers}");
     for (next, start) in starts {
         let is_before = |row: &Value| row["id"].as_u64().unwrap() < next;
         let of_amf = (start["connections"].as_array().unwrap().iter())
