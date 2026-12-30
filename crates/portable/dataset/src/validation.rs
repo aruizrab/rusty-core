@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventKind, FaultEffect, NodeId, RunEvent, Time};
+use rusty_core_scenario::{LimitChange, NamedStep, Scenario};
 use rusty_core_setup::{Event, Message, Simulation, StepEvent, Timer, phone_supi};
 use rusty_core_types::Snssai;
 use rusty_core_ue as ue;
@@ -80,7 +81,7 @@ impl Undone {
 /// What could be why a phone could not do something, as it was when the phone said so.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Excuses {
-    /// A fault had struck.
+    /// A fault had struck, or the network had limits.
     struck: bool,
     /// The phone had misbehaved since it was last told to register.
     misbehaved: bool,
@@ -95,6 +96,10 @@ pub(crate) struct Seen {
     struck: BTreeSet<u32>,
     /// The numbers of the steps that were over when the recording started.
     over: BTreeSet<u32>,
+    /// Whether the network has limits, or had some because of a step.
+    limited: bool,
+    /// The names of the steps that set a limit.
+    limiting: BTreeSet<String>,
     /// The names of the steps that began, and had nobody to do them.
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
@@ -117,6 +122,24 @@ impl Seen {
         self.nobody.clear();
         self.undone.clear();
         self.sent.clear();
+    }
+
+    /// Before a run of this scenario.
+    pub(crate) fn new(scenario: &Scenario) -> Self {
+        let mut seen = Self {
+            limited: scenario.starts_with_limits(),
+            ..Self::default()
+        };
+        seen.learn(&scenario.named_steps());
+        seen
+    }
+
+    /// Learns steps before anything happens because of them.
+    pub(crate) fn learn(&mut self, steps: &[NamedStep]) {
+        let sets_limit =
+            |step: &&NamedStep| step.limits.as_ref().is_some_and(LimitChange::sets_limit);
+        let limiting = steps.iter().filter(sets_limit);
+        self.limiting.extend(limiting.map(|step| step.name.clone()));
     }
 
     pub(crate) fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
@@ -146,12 +169,11 @@ impl Seen {
                 }
             }
             EventKind::Reported(Event::Step(said)) => match said {
-                StepEvent::Began {
-                    step,
-                    members: Some(0),
-                    ..
-                } => {
-                    self.nobody.insert(step.step.clone());
+                StepEvent::Began { step, members, .. } => {
+                    self.limited |= self.limiting.contains(&step.step);
+                    if *members == Some(0) {
+                        self.nobody.insert(step.step.clone());
+                    }
                 }
                 // A later part of the step has somebody after all.
                 StepEvent::NextStage { step, members, .. } if *members > 0 => {
@@ -167,7 +189,7 @@ impl Seen {
     fn phone(&mut self, phone: NodeId, time: Time, report: &ue::Event) {
         if let Some(undone) = Undone::of(report) {
             let excuses = Excuses {
-                struck: !self.struck.is_empty(),
+                struck: self.limited || !self.struck.is_empty(),
                 misbehaved: self.misbehaved.contains(&phone),
                 gone: self.gone.len(),
             };

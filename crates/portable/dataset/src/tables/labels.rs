@@ -41,11 +41,13 @@ impl Labels {
             .extend(shown.map(|step| step.name.clone()));
     }
 
-    /// The label of the next event. Has to see every event of a run, in their order.
+    /// The label of the next event. Has to see every event of a run, in their order. `from_limit` is that of the step
+    /// that holds for the limit of the event, if there is one (ADR 22).
     pub(super) fn next(
         &mut self,
         event: &RunEvent<'_, Message, Timer, Event>,
         steps: &[NamedStep],
+        from_limit: Option<u64>,
     ) -> Option<u64> {
         let id = event.id.as_u64();
         // Without a cause, an event has no label. But what it causes can have one.
@@ -57,6 +59,7 @@ impl Labels {
                 of_step.or_else(|| self.pending.get(cause))
             }),
         };
+        let label = from_limit.or(label);
         match &event.kind {
             // It is about a whole interval, and not only about its cause.
             EventKind::Reported(Event::Measured(_)) => return None,
@@ -155,7 +158,7 @@ mod tests {
 
     impl Observer<AnyNode> for Open {
         fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
-            self.labels.next(event, &self.steps);
+            self.labels.next(event, &self.steps, None);
             let id = event.id.as_u64();
             match self.apparent.next(event) {
                 Appearance::Hidden => _ = self.hidden.insert(id),

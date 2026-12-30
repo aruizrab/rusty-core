@@ -85,7 +85,7 @@ impl Events {
     /// Learns the names of what was added to the run, and tells what is new.
     pub(crate) fn learn(&mut self, simulation: &Simulation) -> Option<News> {
         let news = self.known.learn(simulation)?;
-        self.history.add_steps(news.steps.clone());
+        self.history.learn(news.clone());
         self.names.extend(news.names.clone());
         Some(news)
     }

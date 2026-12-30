@@ -166,6 +166,17 @@ fn a_run_starts_paused_and_plays_to_its_end() {
     }
 }
 
+/// The phone still takes itself for registered.
+#[test]
+fn a_phone_that_the_core_forgot_does_not_count() {
+    let restart = "timeline:\n  crash: {at: 4500ms, who: amf, do: restart}";
+    let yaml = PING.replacen("timeline:", restart, 1);
+    let mut control = ended(&yaml, Limits::default());
+    let run = get(&mut control, "run-1").unwrap();
+    assert_eq!(run.state(), RunState::Ended);
+    assert_eq!((run.registered_phones, run.data_sessions), (0, 0));
+}
+
 /// The file `name` of the dataset of the same run.
 fn recorded_file(yaml: &str, name: &str) -> Vec<u8> {
     let scenario = Scenario::parse(yaml).unwrap();

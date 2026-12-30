@@ -246,7 +246,11 @@ fn says_what_it_could_not_send() {
     ] {
         let mut bench = asking();
         let sessions = None;
-        let did = bench.protected(ServiceReject { cause, sessions });
+        let did = bench.protected(ServiceReject {
+            cause,
+            sessions,
+            wait: None,
+        });
         assert_eq!(did.last(), Some(&no_user_plane()));
         let did = bench.ping(1);
         assert_eq!(matches!(did[..], [Did::Connected(..)]), asks_again);
@@ -257,6 +261,7 @@ fn says_what_it_could_not_send() {
     let did = bench.protected(ServiceReject {
         cause: GmmCause::ImplicitlyDeregistered,
         sessions: None,
+        wait: None,
     });
     let not_registered = not_sent(1, SendFailure::NotRegistered);
     assert_eq!(did.last(), Some(&not_registered));
@@ -445,6 +450,17 @@ fn answers_during_a_pause() {
     assert_eq!(bench.request(&did[0]).kind, ServiceType::Data);
 }
 
+/// The gNB did not even hear the last attempt, but it hears the phone again now.
+#[test]
+fn answers_after_nobody_heard_it() {
+    let mut bench = Bench::cut_off();
+    bench.ping(1);
+    // Nobody says that the gNB heard these attempts.
+    let end = bench.sim.now().after(T3517 * 5);
+    bench.sim.run_until(end, &mut ());
+    answer_to_page(&mut bench);
+}
+
 #[test]
 fn does_not_answer_where_it_may_not_be_served() {
     let mut bench = Bench::cut_off();
@@ -453,6 +469,7 @@ fn does_not_answer_where_it_may_not_be_served() {
     bench.protected(ServiceReject {
         cause: GmmCause::NoSuitableCells,
         sessions: None,
+        wait: None,
     });
     assert_eq!(bench.radio(Downlink::Page(guti().s_tmsi())), [PAGED]);
 }
@@ -466,6 +483,7 @@ fn answers_in_a_restricted_area() {
     bench.protected(ServiceReject {
         cause: GmmCause::RestrictedServiceArea,
         sessions: None,
+        wait: None,
     });
     // It cannot update its registration either.
     bench.radio(Downlink::Release);
@@ -508,4 +526,21 @@ fn a_session_without_a_radio_part_is_asked_for_again() {
     assert_eq!(did.last(), Some(&not_sent(1, SendFailure::NotOpen)));
     assert_eq!(bench.ping(1), [not_sent(1, SendFailure::NotOpen)]);
     assert_eq!(pings(&bench.ping(2)), [id(2)]);
+}
+
+/// TS 23.502 §4.3.7. The connection stays, and so does the other session.
+#[test]
+fn a_session_without_radio_can_come_back() {
+    let mut bench = Bench::online();
+    bench.open(2, 2, accept());
+    let released = |session| Downlink::SessionReleased {
+        session: id(session),
+    };
+    assert_eq!(bench.radio(released(1)), NOTHING);
+    // One that it does not have changes nothing.
+    assert_eq!(bench.radio(released(9)), NOTHING);
+    assert_eq!(pings(&bench.ping(2)), [id(2)]);
+    assert_eq!(bench.ping(1), [later_request(&[1])]);
+    assert_eq!(pings(&bench.ready(1)), [id(1)]);
+    assert_eq!(bench.accept(None, &[]), [SERVED]);
 }

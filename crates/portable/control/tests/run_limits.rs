@@ -180,7 +180,7 @@ fn a_run_can_have_as_many_events_as_its_limit() {
 #[test]
 fn a_run_ends_at_its_limit_of_memory_and_others_go_on() {
     let mut control = Control::default();
-    let most = 160 * PING.len() as u64 + (12 << 10);
+    let most = 185 * PING.len() as u64 + (12 << 10);
     let small = RunLimits {
         memory_octets: Some(most),
         ..RunLimits::default()
@@ -206,7 +206,7 @@ fn kept_events_count_as_memory() {
     const MORE: &str =
         "timeline: {more: {at: 0s, who: phone-1, do: ping, every: 1ms, times: 2000}}";
     let limits = |event_octets| Limits {
-        memory_octets: (60 << 10) + 160 * (PING.len() + MORE.len()) as u64,
+        memory_octets: (60 << 10) + 185 * (PING.len() + MORE.len()) as u64,
         event_octets,
         ..Limits::default()
     };
@@ -339,16 +339,16 @@ fn phones_that_cannot_fit_are_refused() {
     let text = PING.len();
     let start = format!(
         "the scenario has {text} octets of text, which need about {}",
-        160 * text
+        185 * text
     );
     assert!(error.message.starts_with(&start), "{error}");
-    let needs = 11264 + 160 * text as u64;
+    let needs = 11264 + 185 * text as u64;
     let error = create(&mut control, of(needs - 1)).unwrap_err();
     let start = format!(
         "the scenario has 1 phone, 1 gNB and {text} octets of text, which need about {needs}"
     );
     assert!(error.message.starts_with(&start), "{error}");
-    create(&mut control, of(needs + 10_000 + 160 * LATE.len() as u64)).unwrap();
+    create(&mut control, of(needs + 10_000 + 185 * LATE.len() as u64)).unwrap();
     let request = ChangeRunRequest {
         run: "run-1".to_owned(),
         change: LATE.to_owned(),

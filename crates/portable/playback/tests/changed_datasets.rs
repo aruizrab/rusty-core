@@ -209,6 +209,23 @@ fn a_fault_that_was_added_and_struck_nothing_makes_it_invalid() {
     assert_eq!(dataset.apparent_problems, [hint]);
 }
 
+/// Nobody can say what comes out of a run once its network has limits, whoever set them. The phone cannot leave twice.
+#[test]
+fn a_limit_that_was_added_counts_as_one_from_the_start() {
+    let leave = "one: {at: 100ms, who: phone-1, do: deregister}, two: {at: 900ms, who: phone-1, do: deregister}";
+    let slow = "slow: {at: 0s, who: gnb-1, do: change_limits, delay: 1ms}";
+    let finish = |steps: &str| {
+        let mut run = Recorded::new(Playback::new(&scenario()).unwrap());
+        run.play_to(3000);
+        run.change(&format!("timeline: {{{steps}}}"));
+        run.play_to(5000);
+        run.finish()
+    };
+    let is_valid = |dataset| file(&dataset, "validation.json")["valid"].clone();
+    assert_eq!(is_valid(finish(leave)), false);
+    assert_eq!(is_valid(finish(&format!("{leave}, {slow}"))), true);
+}
+
 #[test]
 fn it_has_the_keys_of_phones_that_were_added() {
     let dataset = changed(5000);
