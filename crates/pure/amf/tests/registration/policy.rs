@@ -34,7 +34,7 @@ use crate::{
     network::*,
     path_switch::{done, moved},
     recovery::protected,
-    service,
+    service, update,
 };
 
 const REFERENCE: u64 = 40;
@@ -450,6 +450,26 @@ fn an_answer_to_the_first_of_two_changes_says_nothing_about_the_second() {
     let again = network.n2_from(GNB, moved(&network, &[5], &[]));
     let log = answer_all(&mut network, &again, [done(1)]);
     assert_eq!(log.n2.len(), 1);
+}
+
+/// The phone does something else instead of moving. Its gNB keeps it, and learns the limit.
+#[test]
+fn a_limit_follows_a_request_that_ends_a_handover() {
+    for updates in [false, true] {
+        let (mut network, mut phone) = with_first_session();
+        prepare(&mut network);
+        assert_eq!(change(&mut network, 20), []);
+        let log = if updates {
+            network.uplink(protected(&mut phone, update::changed(&network, None)))
+        } else {
+            let wish = service::wish(&network, Some(&[5]));
+            network.uplink(protected(&mut phone, wish))
+        };
+        let [expected] = told(&network, 20);
+        let limits = (log.n2.iter())
+            .filter(|message| matches!(message, ngap::Message::UeContextModificationRequest(_)));
+        assert_eq!(limits.collect::<Vec<_>>(), [&expected]);
+    }
 }
 
 /// A session waits for the end of a handover, and its set-up brings a limit that changed meanwhile.
