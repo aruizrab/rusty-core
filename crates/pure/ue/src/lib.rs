@@ -129,6 +129,7 @@ mod radio_keys;
 mod refusals;
 mod registration;
 mod release;
+mod retries;
 mod second_gnb;
 mod service;
 mod session;
@@ -172,6 +173,7 @@ use ping::Pings;
 use refusals::Refusals;
 use registration::Registration;
 use release::Remainder;
+use retries::Retries;
 use service::Service;
 use session::{Outcome, Security, Session};
 use sim_card::SimCard;
@@ -250,6 +252,8 @@ pub struct Phone {
     waits: Waits,
     /// The data sessions that it asks for once it is registered.
     wanted: Vec<Wanted>,
+    /// The data sessions that it asks for again after some time.
+    retries: Retries,
     pings: Pings,
     /// Only for a phone that has some.
     traffic: Option<Box<OwnTraffic>>,
@@ -390,6 +394,7 @@ impl Phone {
             update_every: UpdateEvery::default(),
             waits: Waits::default(),
             wanted: Vec::new(),
+            retries: Retries::default(),
             pings: Pings::default(),
             traffic: traffic.map(|traffic| Box::new(OwnTraffic::new(traffic))),
             unsent: Vec::new(),
@@ -488,6 +493,7 @@ impl Phone {
             Command::Register => {
                 self.forget_wanted(ctx);
                 self.register_and_behave(ctx);
+                self.retries.forget(ctx);
             }
             Command::Deregister => {
                 self.behave(ctx);
@@ -508,24 +514,27 @@ impl Phone {
                 session_type,
                 dnn,
             } => self.advance(ctx, |phone, state, ctx| {
-                let State::Registered(mut registered) = state else {
-                    let wanted = Wanted {
-                        session,
-                        session_type,
-                        dnn,
-                    };
-                    phone.open_later(wanted, phone.will_register(&state), ctx);
-                    return state;
-                };
+                // The phone does at once what it would have done later.
+                phone.retries.withdraw(session, ctx);
                 let wanted = Wanted {
                     session,
                     session_type,
                     dnn,
+                    tries: 0,
+                };
+                let State::Registered(mut registered) = state else {
+                    phone.open_later(wanted, phone.will_register(&state), ctx);
+                    return state;
                 };
                 phone.open_session(&mut registered, wanted, ctx);
                 phone.stay(registered, ctx)
             }),
             Command::CloseSession(session) => self.advance(ctx, |phone, state, ctx| {
+                if phone.retries.withdraw(session, ctx).is_some() {
+                    let reason = SessionFailure::Withdrawn;
+                    ctx.emit(|| Event::SessionNotOpened { session, reason });
+                    return state;
+                }
                 let State::Registered(mut registered) = state else {
                     phone.close_unregistered(session, ctx);
                     return state;
@@ -552,7 +561,7 @@ impl Phone {
 
     /// Ends whatever goes on, without a word to the network. Returns what the phone can use
     /// for the next registration.
-    fn stop_everything(&self, state: State, ctx: &mut Ctx<'_>) -> Known {
+    fn stop_everything(&mut self, state: State, ctx: &mut Ctx<'_>) -> Known {
         match state {
             State::Deregistered(mut deregistered) => {
                 deregistered.stop_waiting(ctx);
@@ -566,7 +575,7 @@ impl Phone {
                 if registered.has_radio() {
                     self.drop_connection(ctx);
                 }
-                registered.end(ctx)
+                registered.end(&mut self.retries, ctx)
             }
             State::Leaving(leaving) => {
                 self.drop_connection(ctx);
@@ -621,7 +630,8 @@ impl Phone {
             (State::Registered(mut registered), Downlink::Reject { .. })
                 if registered.is_asking() || registered.is_updating() =>
             {
-                registered.stop_asking(SessionFailure::NotConnected, ctx);
+                let reason = SessionFailure::NotConnected;
+                registered.stop_asking(reason, &mut phone.retries, ctx);
                 phone.update_failed(&mut registered, Failure::NoConnection, ctx);
                 let registered = phone.disconnected(registered, ctx);
                 phone.stay(registered, ctx)
@@ -722,6 +732,7 @@ impl Phone {
             Timer::Burst(stream) => return self.burst_is_due(stream, ctx),
             Timer::Count(stream) => return self.count_on(stream, ctx),
             Timer::Release => return self.not_released(ctx),
+            Timer::OpenAgain(session) => return self.open_again(session, ctx),
             _ => {}
         }
         self.advance(ctx, |phone, state, ctx| match (state, timer) {
@@ -825,7 +836,7 @@ impl Phone {
             // TS 24.501 §5.4.1.3.5.
             Outcome::Other(nas::Message::AuthenticationReject(_)) => {
                 self.refusals.believe(Failure::AuthenticationRejected);
-                registered.end(ctx);
+                registered.end(&mut self.retries, ctx);
                 self.identity.forget_suci(ctx);
                 ctx.emit(|| Event::Deregistered(Departure::AuthenticationRejected));
                 self.expect_release(ctx);
@@ -901,7 +912,7 @@ impl Phone {
     /// Ends all that belongs to the connection. The keys stay.
     fn disconnected(&mut self, mut registered: Registered, ctx: &mut Ctx<'_>) -> Registered {
         let was_connected = core::mem::take(&mut registered.connected);
-        registered.stop_asking(SessionFailure::ConnectionLost, ctx);
+        registered.stop_asking(SessionFailure::ConnectionLost, &mut self.retries, ctx);
         self.update_failed(&mut registered, Failure::ConnectionLost, ctx);
         registered.sessions.disconnect();
         if was_connected {
@@ -1040,6 +1051,7 @@ impl Node for Phone {
         }
         self.forget_second_if_idle(ctx);
         self.open_wanted(ctx);
+        self.plan_retries(ctx);
         self.send_waiting(ctx);
         self.follow_sessions(ctx);
         self.listen_if_idle(ctx);

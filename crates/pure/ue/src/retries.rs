@@ -1,0 +1,200 @@
+//! The data sessions that a phone still wants after it gave up or lost them, and when it asks for
+//! them again.
+//!
+//! TS 24.501 §6.4.1.6 a only says when the phone gives up, not what it does later. So the waits and
+//! the failures after which it asks again are our choice, as §6.2.7 allows for some of them.
+
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use rusty_core_codec::nas::{GmmCause, sm::SmCause};
+use rusty_core_node::TimerId;
+use rusty_core_types::PduSessionId;
+use serde::{Deserialize, Serialize};
+
+use crate::{Ctx, Event, Phone, SessionFailure, State, Timer, data_session::Wanted};
+
+/// The phone waits for up to this time the first time, and at least for half of it. Each further
+/// wait is twice as long.
+const FIRST_WAIT: Duration = Duration::from_secs(10);
+/// The waits do not get longer than this.
+const LONGEST_WAIT: Duration = Duration::from_mins(10);
+
+/// The sessions that the phone asks for again.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Retries(Vec<Retry>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Retry {
+    wanted: Wanted,
+    /// Absent until the phone has dealt with what made it lose the session. Only then it knows
+    /// whether it still wants the session.
+    due: Option<TimerId>,
+}
+
+impl Retries {
+    /// The phone does not have this session, for this reason. It asks again if that may pass.
+    pub(crate) fn failed(&mut self, wanted: Wanted, reason: SessionFailure) {
+        // Whoever told the phone to open the session learns that it has to wait.
+        let is_told_to_wait = reason == SessionFailure::MustWait && wanted.tries == 0;
+        if may_pass(reason) && !is_told_to_wait {
+            self.lost(wanted);
+        }
+    }
+
+    /// The network released this open session.
+    pub(crate) fn released(&mut self, wanted: Wanted, cause: SmCause) {
+        if passes(cause) {
+            self.lost(wanted);
+        }
+    }
+
+    fn lost(&mut self, wanted: Wanted) {
+        self.0.push(Retry { wanted, due: None });
+    }
+
+    /// Takes a session out, for which the phone does not ask again then.
+    pub(crate) fn withdraw(&mut self, session: PduSessionId, ctx: &mut Ctx<'_>) -> Option<Wanted> {
+        let Retry { wanted, due } = self.take(session)?;
+        if let Some(timer) = due {
+            ctx.cancel_timer(timer);
+        }
+        Some(wanted)
+    }
+
+    fn take(&mut self, session: PduSessionId) -> Option<Retry> {
+        let index = (self.0.iter()).position(|retry| retry.wanted.session == session)?;
+        Some(self.0.remove(index))
+    }
+
+    /// The phone wants none of them any more.
+    pub(crate) fn forget(&mut self, ctx: &mut Ctx<'_>) {
+        for timer in core::mem::take(&mut self.0)
+            .into_iter()
+            .filter_map(|it| it.due)
+        {
+            ctx.cancel_timer(timer);
+        }
+    }
+}
+
+/// Whether the same request may succeed later, although it failed for this reason.
+const fn may_pass(reason: SessionFailure) -> bool {
+    match reason {
+        SessionFailure::Rejected(cause) => passes(cause),
+        // The others are about the area, the kind of phone, or a data network that is not there.
+        SessionFailure::NotForwarded(cause) => matches!(
+            cause,
+            GmmCause::Congestion
+                | GmmCause::InsufficientSliceAndDnnResources
+                | GmmCause::InsufficientSliceResources
+                | GmmCause::PayloadWasNotForwarded
+        ),
+        SessionFailure::NoAnswer
+        | SessionFailure::Pausing
+        | SessionFailure::ConnectionLost
+        | SessionFailure::RegistrationEnded
+        | SessionFailure::NotConnected
+        | SessionFailure::ServiceRejected(_)
+        | SessionFailure::UnknownToNetwork
+        | SessionFailure::MustWait => true,
+        SessionFailure::Unusable(_)
+        | SessionFailure::Aborted(_)
+        | SessionFailure::Withdrawn
+        | SessionFailure::InUse
+        | SessionFailure::NotOpen => false,
+    }
+}
+
+/// Whether this cause says nothing against the phone or its request. With "regular deactivation", the
+/// network closes the session on purpose.
+const fn passes(cause: SmCause) -> bool {
+    matches!(
+        cause,
+        SmCause::InsufficientResources
+            | SmCause::InsufficientSliceAndDnnResources
+            | SmCause::InsufficientSliceResources
+            | SmCause::NetworkFailure
+            | SmCause::RequestRejectedUnspecified
+            | SmCause::ReactivationRequested
+    )
+}
+
+/// The longest wait after so many earlier ones.
+fn longest_wait(tries: u8) -> Duration {
+    let factor = 1u32.checked_shl(u32::from(tries)).unwrap_or(u32::MAX);
+    FIRST_WAIT.saturating_mul(factor).min(LONGEST_WAIT)
+}
+
+impl Phone {
+    /// Decides when to ask again for the sessions that the phone has just lost. It wants them only
+    /// as long as it is registered, or registers by itself.
+    pub(crate) fn plan_retries(&mut self, ctx: &mut Ctx<'_>) {
+        if self.retries.0.is_empty() {
+            return;
+        }
+        if !self.is_registered() && !self.will_register(&self.state) {
+            self.retries.forget(ctx);
+            return;
+        }
+        let (waits, now) = (&self.waits, ctx.now());
+        self.retries.0.retain_mut(|retry| {
+            if retry.due.is_some() {
+                return true;
+            }
+            let Wanted {
+                session,
+                dnn,
+                tries,
+                ..
+            } = &mut retry.wanted;
+            // As long as the network said, and then some time more. Else all phones that it told
+            // the same would ask at the same moment.
+            let Some(allowed) = waits.end(dnn.as_ref(), now) else {
+                return false;
+            };
+            let longest = longest_wait(*tries);
+            let half = longest / 2;
+            let spread = u64::try_from(half.as_nanos()).expect("minutes fit");
+            let own = half + Duration::from_nanos(ctx.random_below(spread));
+            let after = allowed.since(now) + own;
+            *tries = tries.saturating_add(1);
+            retry.due = Some(ctx.set_timer(after, Timer::OpenAgain(*session)));
+            let session = *session;
+            ctx.emit(|| Event::WillOpenAgain { session, after });
+            true
+        });
+    }
+
+    /// Time to ask for a session again.
+    pub(crate) fn open_again(&mut self, session: PduSessionId, ctx: &mut Ctx<'_>) {
+        let Some(Retry { wanted, .. }) = self.retries.take(session) else {
+            return;
+        };
+        self.advance(ctx, |phone, state, ctx| match state {
+            State::Registered(mut registered) => {
+                if !registered.may_ask() {
+                    phone.retries.lost(wanted);
+                    return State::Registered(registered);
+                }
+                phone.open_session(&mut registered, wanted, ctx);
+                phone.stay(registered, ctx)
+            }
+            state => {
+                phone.open_later(wanted, phone.will_register(&state), ctx);
+                state
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_wait_is_twice_as_long_up_to_ten_minutes() {
+        let seconds = [0, 1, 2, 5, 6, 31, 32, 255].map(|tries| longest_wait(tries).as_secs());
+        assert_eq!(seconds, [10, 20, 40, 320, 600, 600, 600, 600]);
+    }
+}

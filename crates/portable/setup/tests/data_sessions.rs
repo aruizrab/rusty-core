@@ -570,8 +570,14 @@ fn a_session_can_end_at_any_moment() {
         vec![(network.phone, command.into())]
     };
     let none: Excuse = |_| false;
-    let too_early: Excuse =
-        |event| matches!(event, Event::Smf(smf::Event::NothingToRelease { .. }));
+    // Before the session is there, the SMF can only refuse it, and then the phone asks again.
+    let too_early: Excuse = |event| match event {
+        Event::Smf(smf::Event::NothingToRelease { .. }) => true,
+        Event::Phone(ue::Event::SessionNotOpened { reason, .. }) => {
+            *reason == ue::SessionFailure::Rejected(SmCause::RequestRejectedUnspecified)
+        }
+        _ => false,
+    };
     let not_open_yet: Excuse =
         |event| matches!(event, Event::Phone(ue::Event::SessionNotClosed { .. }));
     let opened_again: Excuse =

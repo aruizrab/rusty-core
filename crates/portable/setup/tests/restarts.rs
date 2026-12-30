@@ -215,29 +215,28 @@ fn phones_from_before_during_and_long_after_a_restart_are_served() {
             (202_000, "ping"),
         ],
     ));
-    // The silent phone sends something at last, only to learn what became of its session.
+    // The silent phone sends something at last, only to learn what became of its session. It opens
+    // it again some seconds later.
     timeline.extend(steps("silent", &[(210_000, "ping")]));
     let timeline = in_order(timeline);
     for function in FUNCTIONS {
         for at in [5000, 10_000, 10_500] {
             let fault = format!("  crash: {{at: {at}ms, who: {function}, do: restart}}\n");
             let context = format!("{function} at {at} ms");
-            let mut run = Run::new(&phones, &timeline, &fault, 220);
-            run.until(220_000);
+            let mut run = Run::new(&phones, &timeline, &fault, 230);
+            run.until(230_000);
             let pings = run.pings();
             assert_eq!(pings["during"], 2, "{context}");
             assert_eq!(pings["late"], 1, "{context}");
             assert!(pings["old"] >= 2, "{context}: {pings:?}");
             let left = run.all_agree(&context);
             let loses_sessions = ["amf", "smf", "upf"].contains(&function);
-            let expected: Vec<_> = if loses_sessions {
+            if loses_sessions {
                 assert_eq!(pings["silent"], 0, "{context}");
-                ["old", "during", "late"].map(|name| run.supi(name)).into()
             } else {
                 assert_eq!((pings["old"], pings["silent"]), (3, 1), "{context}");
-                phones.map(|name| run.supi(name)).into()
-            };
-            assert_eq!(left, expected, "{context}");
+            }
+            assert_eq!(left, phones.map(|name| run.supi(name)), "{context}");
         }
     }
 }
@@ -343,8 +342,8 @@ fn a_restart_while_phones_move_and_send_leaves_nothing_behind() {
             let at = 20_000 + seed * 137;
             let fault = format!("  crash: {{at: {at}ms, who: {function}, do: restart}}\n");
             let left = stays_consistent(seed, xn, &fault);
-            // Phones of a group do not open their sessions again.
-            assert_eq!(left, 1, "{function}");
+            // All phones open their sessions again.
+            assert_eq!(left, 11, "{function}");
         }
     }
 }
@@ -393,6 +392,32 @@ fn late_messages_to_the_upf_bring_no_session_back() {
     }
 }
 
+/// A core that is too slow for all phones serves them as soon as it is fast enough again, and not
+/// all at the same moment.
+#[test]
+fn phones_get_their_sessions_after_a_slow_core_recovered() {
+    let phones = ["one", "two", "three", "four", "five"];
+    let start = [(1000, "register"), (3000, "open_session")];
+    let timeline = in_order(phones.iter().flat_map(|name| steps(name, &start)).collect());
+    // The phones give up after 80 seconds.
+    let slow = "  slow: {at: 2s, for: 150s, who: {interface: n4}, do: delay, by: 1min}\n";
+    let mut run = Run::new(&phones, &timeline, slow, 500);
+    let has_session = |run: &Run, name| run.phone(name).data_sessions().next().is_some();
+    run.until(152_000);
+    assert!(!phones.iter().any(|name| has_session(&run, name)));
+    let mut opened = BTreeSet::new();
+    for second in 153..=500_u64 {
+        run.until(second * 1000);
+        let with = phones.iter().filter(|name| has_session(&run, name)).count();
+        opened.insert(with);
+    }
+    assert_eq!(
+        run.all_agree("in the end"),
+        phones.map(|name| run.supi(name))
+    );
+    assert!(opened.len() > 3, "{opened:?}");
+}
+
 /// The gNB learns from the UPF that it lost a session, so nobody waits until the SMF asks the UPF
 /// whether it still works, which can take a minute.
 #[test]
@@ -422,7 +447,11 @@ fn a_packet_is_enough_to_find_out_that_the_upf_restarted() {
     assert_eq!(run.all_agree("after the packet"), []);
     run.until(30_000);
     assert_eq!(run.pings()["sends"], 1);
-    assert_eq!(run.all_agree("in the end"), [run.supi("sends")]);
+    // It has opened its session again too.
+    assert_eq!(
+        run.all_agree("in the end"),
+        phones.map(|name| run.supi(name))
+    );
 }
 
 /// What a former SMF had for a phone comes when the phone has a new session with the same number.

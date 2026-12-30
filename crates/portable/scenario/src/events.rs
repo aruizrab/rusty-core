@@ -938,6 +938,7 @@ pub const REPORTS: &[Reports] = &[
             "Untrusted",
             "UsesSecondGnb",
             "Vanished",
+            "WillOpenAgain",
             "WillRetry",
         ],
     },

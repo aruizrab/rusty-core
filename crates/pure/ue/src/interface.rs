@@ -402,6 +402,8 @@ pub enum Timer {
     ServicePause,
     /// T3580 or T3582: the network did not answer a request about this data session.
     SessionAnswer(PduSessionId),
+    /// Time to ask again for a data session that the phone gave up or lost.
+    OpenAgain(PduSessionId),
     /// Nobody answered the ping with this number.
     PingAnswer(u16),
     /// Time for the next burst of the stream with this number.
@@ -469,6 +471,13 @@ pub enum Event {
     RegistrationFailed(Failure),
     /// The phone will register again by itself.
     WillRetry {
+        /// How long it waits before that.
+        after: Duration,
+    },
+    /// The phone will ask by itself again for a data session that it gave up or lost.
+    WillOpenAgain {
+        /// The session.
+        session: PduSessionId,
         /// How long it waits before that.
         after: Duration,
     },
