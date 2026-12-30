@@ -1,0 +1,18 @@
+# Drops what belongs to N2 (SCTP, port 38412) or N3 (UDP, port 2152) and is not in IPsec, in both directions. So nothing
+# goes unencrypted, also while strongSwan does not run. The same on the machine of the core and on that of the radio.
+table inet radio_links # These two lines let the file be loaded again.
+delete table inet radio_links
+table inet radio_links {
+  chain in {
+    type filter hook input priority filter
+    sctp dport 38412 meta secpath missing counter drop
+    sctp sport 38412 meta secpath missing counter drop
+    udp dport 2152 meta secpath missing counter drop
+  }
+  chain out {
+    type filter hook output priority filter
+    sctp dport 38412 rt ipsec missing counter drop
+    sctp sport 38412 rt ipsec missing counter drop
+    udp dport 2152 rt ipsec missing counter drop
+  }
+}

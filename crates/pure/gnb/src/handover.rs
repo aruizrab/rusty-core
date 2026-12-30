@@ -21,7 +21,7 @@ use rusty_core_codec::{
         SessionToMove, SourceContainer, TargetContainer, VisitedCell,
     },
     rrc,
-    xnap::{self, UeXnapId},
+    xnap::{self, CauseRadioNetwork as SecondCause, UeXnapId},
 };
 use rusty_core_crypto::key::{KGnb, MacI, exposed};
 use rusty_core_node::{NodeId, Time, TimerId};
@@ -150,6 +150,15 @@ impl Handovers {
                 return self.last_identity;
             }
         }
+    }
+
+    /// Lets a phone come that has this key, and returns the identity that it has to show. The gNB
+    /// must not expect it already: to look for that here would take long if many are on their way.
+    pub(crate) fn expect_key(&mut self, id: RanUeNgapId, key: &KGnb) -> u16 {
+        let identity = self.new_identity();
+        let code = rrc::arrival_code(key);
+        self.coming.insert(identity, Coming { id, code });
+        identity
     }
 
     /// Whether the phone was sent to another gNB.
@@ -329,6 +338,9 @@ impl Gnb {
         if is_busy || !has_sessions {
             return;
         }
+        if self.stop_asking(ran_ue_id, SecondCause::MnMobility, ctx) {
+            self.go_on(ran_ue_id, ctx);
+        }
         if self.ask_over_xn(connection, to, ctx) {
             let path = HandoverPath::Xn;
             ctx.emit(|| Event::HandoverRequested { phone, to, path });
@@ -454,6 +466,7 @@ impl Gnb {
         self.forward_through_upf(phone, ran_ue_id, moving);
         self.deliver_before_leaving(ran_ue_id, ctx);
         self.handovers.enter(ran_ue_id, Stage::Left, ctx);
+        self.end_second(ran_ue_id, SecondCause::MnMobility, ctx);
         let without = self.stay_behind(ran_ue_id, |id| moving.iter().any(|it| it.session == id));
         let downlink = Downlink::HandOver {
             to,
@@ -670,19 +683,13 @@ impl Gnb {
         key: &KGnb,
         ctx: &mut Ctx<'_>,
     ) -> u16 {
-        let identity = self.handovers.new_identity();
         let lost = Lost {
             timer: ctx.set_timer(ARRIVAL_TIMEOUT, Timer::Release(ran_ue_id)),
             expired: 0,
             sessions: Vec::new(),
         };
         self.connections.wait_for(ran_ue_id, lost);
-        let coming = Coming {
-            id: ran_ue_id,
-            code: rrc::arrival_code(key),
-        };
-        self.handovers.coming.insert(identity, coming);
-        identity
+        self.handovers.expect_key(ran_ue_id, key)
     }
 
     /// Keeps what the next gNB of a phone has to know, if there can be one on Xn.
@@ -782,7 +789,7 @@ impl Gnb {
         code: [u8; 4],
         ctx: &mut Ctx<'_>,
     ) {
-        let is_here = self.connections.of_phone(phone).is_some();
+        let is_here = self.connections.of_phone(phone).is_some() || self.guests.is_here(phone);
         let is_expected = self.handovers.is_expected(identity, code);
         let refused = if self.handovers.coming.contains_key(&identity) {
             Event::ArrivalRefused { phone }
@@ -796,6 +803,14 @@ impl Gnb {
         self.lose(phone, ReleaseReason::Reconnected, ctx);
         let coming = &mut self.handovers.coming;
         let coming = is_expected.then(|| coming.remove(&identity)).flatten();
+        if let Some(Coming { id, .. }) = coming
+            && self.guests.has(id)
+        {
+            self.guest_arrives(id, phone, ctx);
+            return;
+        }
+        // It cannot use this gNB twice.
+        self.leave_phone(phone, SecondCause::MnMobility, ctx);
         let arrived = coming.and_then(|it| self.connections.arrive(it.id, phone, ctx.now()));
         let Some((amf_ue_id, ran_ue_id, lost)) = arrived else {
             ctx.send(phone, Message::Downlink(Downlink::Release));

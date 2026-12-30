@@ -259,6 +259,12 @@ export function stepBefore(steps: Int32Array, row: number): number {
   return low - 1;
 }
 
+/** If one of these lines after a row is what somebody looks for. */
+export function comesAfter(run: Run, lines: Int32Array, row: number, until: Until): boolean {
+  const fits = matcher(run, until);
+  return lines.some((line) => line !== NONE && line > row && fits(line));
+}
+
 /** If something goes wrong in this row that somebody looks for: a fault, or a message that does not arrive. */
 export function isTrouble(run: Run, row: number): boolean {
   return run.kind[row] === kinds.fault || run.kind[row] === kinds.lost || neverArrived(run, row);
