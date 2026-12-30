@@ -129,6 +129,7 @@ fn a_handover_goes_first() {
             user_plane: None,
             handover: Some(to),
             release: None,
+            after: None,
         };
         core.send_update(AMF, operation);
         let (_, sent) = core.updated();
