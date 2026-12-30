@@ -518,6 +518,9 @@ impl File {
         if self.groups.contains_key(name) {
             return Some(Kind::Phone);
         }
+        if self.gnb_groups.contains_key(name) {
+            return Some(Kind::Gnb);
+        }
         if name.as_str() == TIMELINE {
             return Some(Kind::Other(TIMELINE));
         }
@@ -591,7 +594,9 @@ impl File {
         };
         let is_alone = match (&when.node, &when.peer) {
             (Some(node), Some(peer)) => {
-                node.value == peer.value && !self.groups.contains_key(&node.value)
+                node.value == peer.value
+                    && !self.groups.contains_key(&node.value)
+                    && !self.gnb_groups.contains_key(&node.value)
             }
             _ => false,
         };

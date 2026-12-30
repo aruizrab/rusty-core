@@ -1,0 +1,363 @@
+//! Tests of groups of gNBs.
+
+use rusty_core_radio::Position;
+use rusty_core_scenario::{Growth, Name, OpenScenario, Scenario};
+
+/// One gNB in a town, and five in two rows at a stadium.
+const NETWORK: &str = r#"format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+radio: {environment: urban_macro}
+gnbs:
+  town: {id: 000001/24, tracking_area: "000001", position: {x: 0, y: 0}}
+gnb_groups:
+  masts: {count: 5, first_id: 0000ff/24, tracking_area: "000002", grid: {from: {x: -100, y: 50}, spacing: 200, columns: 3}}
+phones: {}
+groups:
+  fans: {count: 7, first_supi: imsi-999700000000001, gnbs: [masts, town], area: {from: {x: 0, y: 0}, to: {x: 100, y: 100}}}
+timeline:
+  arrive: {at: 0s, who: fans, do: register}
+capture: {interfaces: []}
+stop: {at: 10s}
+"#;
+
+fn edited(edits: &[(&str, &str)]) -> String {
+    edits.iter().fold(NETWORK.to_owned(), |yaml, (from, to)| {
+        assert!(yaml.contains(from), "{from}");
+        yaml.replacen(from, to, 1)
+    })
+}
+
+fn problems(edits: &[(&str, &str)]) -> Vec<(u64, String)> {
+    let found = Scenario::parse(&edited(edits)).expect_err("this is wrong");
+    let found = found.into_iter();
+    found
+        .map(|problem| (problem.line, problem.message))
+        .collect()
+}
+
+fn with_step(step: &str) -> String {
+    let steps = format!("timeline:\n  extra: {step}\n");
+    edited(&[("timeline:\n", &steps)])
+}
+
+#[test]
+fn a_group_is_as_many_gnbs_in_rows() {
+    let scenario = Scenario::parse(NETWORK).expect("valid");
+    let names: Vec<_> = scenario.gnbs.keys().map(Name::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "masts-1", "masts-2", "masts-3", "masts-4", "masts-5", "town"
+        ]
+    );
+    let gnbs = scenario.gnbs.values().map(|gnb| {
+        let Position { x, y } = gnb.site.expect("a place").position;
+        (gnb.id.to_string(), x / 100, y / 100)
+    });
+    let places = [
+        (-100, 50),
+        (100, 50),
+        (300, 50),
+        (-100, 250),
+        (100, 250),
+        (0, 0),
+    ];
+    let ids = [
+        "0000FF/24",
+        "000100/24",
+        "000101/24",
+        "000102/24",
+        "000103/24",
+        "000001/24",
+    ];
+    let expected = ids
+        .iter()
+        .zip(places)
+        .map(|(id, (x, y))| ((*id).to_owned(), x, y));
+    assert_eq!(gnbs.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+    let listed: Vec<_> = scenario.groups[&"fans".parse::<Name>().unwrap()]
+        .gnbs
+        .iter()
+        .map(Name::as_str)
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "masts-1", "masts-2", "masts-3", "masts-4", "masts-5", "town"
+        ]
+    );
+    // Without `gnb_groups`, the hash of a scenario stays as it was.
+    let json = serde_json::to_string(&scenario).unwrap();
+    assert!(json.contains("gnb_groups"));
+    let none = edited(&[
+        ("gnb_groups:\n  masts:", "gnb_groups: {}\nprofiles: {}\n#"),
+        ("[masts, town]", "[town]"),
+    ]);
+    let json = serde_json::to_string(&Scenario::parse(&none).expect("valid")).unwrap();
+    assert!(!json.contains("gnb_groups"));
+}
+
+fn step_with_sessions(step: &str) -> String {
+    with_step(step).replace("fans: {", "fans: {open_session_after: 1s, ")
+}
+
+/// Also those for whose gNB a step looks.
+#[test]
+fn steps_name_a_group_or_its_members() {
+    for step in [
+        "{at: 1s, who: masts, do: restart, gap: 1s}",
+        "{at: 1s, who: [masts, town], do: disconnect}",
+        "{at: 1s, who: masts-5, do: restart}",
+        "{at: 1s, who: {of: masts, count: 2}, do: restart}",
+        "{at: 1s, who: {of: masts, share: \"40%\"}, do: restart}",
+        "{at: 1s, who: {at_gnb: masts}, do: ping}",
+        "{at: 1s, who: fans, do: hand_over, to: masts-2}",
+        "{when: {kind: sent, node: masts, peer: masts, interface: xn}, who: amf, do: restart, optional: true}",
+    ] {
+        let found = Scenario::parse(&step_with_sessions(step));
+        assert!(found.is_ok(), "{step}: {found:?}");
+    }
+    for (step, message) in [
+        (
+            "{at: 1s, who: masts-6, do: restart}",
+            "masts-6 is no gNB or core function, so it cannot restart",
+        ),
+        (
+            "{at: 1s, who: {of: masts, count: 6}, do: restart}",
+            "there are only 5 to choose from",
+        ),
+        (
+            "{at: 1s, who: [masts-2, masts], do: restart}",
+            "masts-2 is in one of these groups already",
+        ),
+        (
+            "{at: 1s, for: 1s, who: {interface: n2, to: masts}, do: drop}",
+            "masts is a group of gNBs, so write one of them, such as masts-1",
+        ),
+        (
+            "{at: 1s, who: masts, do: register}",
+            "masts is no phone or group of phones",
+        ),
+        (
+            "{at: 1s, who: fans, do: hand_over, to: masts}",
+            "masts is a group of gNBs, so write one of them, such as masts-1",
+        ),
+    ] {
+        let found = Scenario::parse(&step_with_sessions(step)).expect_err(step);
+        let found: Vec<_> = found
+            .iter()
+            .map(|problem| problem.message.as_str())
+            .collect();
+        assert_eq!(found, [message], "{step}");
+    }
+}
+
+/// What to put for what in [`NETWORK`], and on which line which message says that it is wrong.
+const WRONG: &[(&str, &str, u64, &str)] = &[
+    ("count: 5", "count: 0", 8, "a group needs at least one gNB"),
+    (
+        "count: 5",
+        "count: 1001",
+        8,
+        "all groups together have at most 1000 gNBs",
+    ),
+    (
+        "0000ff/24",
+        "fffffd/24",
+        8,
+        "there are too few gNB IDs of 24 bits after this one for all gNBs",
+    ),
+    (
+        "0000ff/24",
+        "000000/24",
+        8,
+        "gNB ID 000001/24 of masts-2 is already used on line 6",
+    ),
+    (
+        "000002",
+        "000000",
+        8,
+        "000000 is reserved and cannot be the code of a tracking area",
+    ),
+    (
+        ", grid: {from: {x: -100, y: 50}, spacing: 200, columns: 3}",
+        "",
+        8,
+        "with the section `radio`, every group of gNBs needs the key `grid`",
+    ),
+    (
+        "spacing: 200",
+        "spacing: 0",
+        8,
+        "`spacing` has to be more than zero",
+    ),
+    (
+        "columns: 3",
+        "columns: 0",
+        8,
+        "`columns` has to be more than zero",
+    ),
+    (
+        "spacing: 200",
+        "spacing: 99999",
+        8,
+        "some of these gNBs are more than 100000 meters from the origin",
+    ),
+    (
+        "columns: 3}",
+        "columns: 3}, inactivity_timer: 1ms",
+        8,
+        "`inactivity_timer` has to be at least `1s`",
+    ),
+    (
+        "  town:",
+        "  masts-3:",
+        8,
+        "this group has a gNB called masts-3, like the one on line 6",
+    ),
+    (
+        "[masts, town]",
+        "[town, masts, masts-3]",
+        11,
+        "masts-3 is already on line 11",
+    ),
+    (
+        "[masts, town]",
+        "[masts, town, masts]",
+        11,
+        "masts-1 is already on line 11",
+    ),
+    (
+        "[masts, town]",
+        "[mast, town]",
+        11,
+        "there is no gNB named mast",
+    ),
+    (
+        "phones: {}",
+        "phones: {a: {supi: imsi-999700000000100, gnb: masts}}",
+        9,
+        "masts is a group of gNBs, so write one of them, such as masts-1",
+    ),
+    (
+        "phones: {}",
+        "phones: {masts: {supi: imsi-999700000000100, gnb: town}}",
+        8,
+        "this group of gNBs and something else are both called masts",
+    ),
+    (
+        "phones: {}",
+        "phones: {masts-4: {supi: imsi-999700000000100, gnb: town}}",
+        8,
+        "this gNB and something else are both called masts-4",
+    ),
+    (
+        "slices: [\"1\"]",
+        "slices: [\"1\"], upfs: {upf: {gnbs: [town]}}",
+        8,
+        "no UPF reaches masts-1, so add it to `gnbs` of one",
+    ),
+    (
+        "slices: [\"1\"]",
+        "slices: [\"1\"], upfs: {upf: {gnbs: [town], upfs: [e]}, e: {gnbs: [masts], servers: []}}",
+        8,
+        "masts-1 gets to a server only through a second UPF, and the core cannot send packets from \
+         one UPF to another yet",
+    ),
+    (
+        "  masts:",
+        "  fans:",
+        8,
+        "this gNB is called fans-1, like a phone in the group fans",
+    ),
+    (
+        "  masts: {",
+        "  masts: {xn: [masts, town, masts-2], ",
+        8,
+        "masts-2 is already on line 8",
+    ),
+    (
+        "  town: {",
+        "  town: {xn: [], id: 000009/24, tracking_area: \"000001\", position: {x: 9, y: 0}}\n  other: {xn: [masts, town], ",
+        7,
+        "no group with `area` or `points` has both other and masts-1, so they need no connection",
+    ),
+    (
+        "  masts: {",
+        "  masts: {xn: [nowhere], ",
+        8,
+        "there is no gNB named nowhere",
+    ),
+];
+
+/// Each is reported once, not for each gNB.
+#[test]
+fn rejects_groups_that_cannot_be() {
+    for &(from, to, line, message) in WRONG {
+        let found = problems(&[(from, to)]);
+        let first = found
+            .first()
+            .map(|(line, message)| (*line, message.as_str()));
+        assert_eq!(first, Some((line, message)), "{to}");
+        let same = found.iter().filter(|(_, other)| other == message);
+        assert_eq!(same.count(), 1, "{to}: {found:?}");
+    }
+    let found = problems(&[("radio: {environment: urban_macro}\n", "")]);
+    assert!(
+        found.contains(&(7, "`grid` needs the section `radio`".to_owned())),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn groups_count_with_all_their_gnbs() {
+    let size = Scenario::size(NETWORK).unwrap();
+    assert_eq!((size.gnbs, size.listed_gnbs), (6, 6));
+    assert_eq!(size.neighbors, 6 * 6);
+    let upfs = edited(&[(
+        "slices: [\"1\"]",
+        "slices: [\"1\"], upfs: {a: {gnbs: [masts], servers: []}, b: {servers: []}}",
+    )]);
+    assert_eq!(Scenario::size(&upfs).unwrap().listed_gnbs, 6 + 5 + 6);
+    let piece = "groups: {more: {count: 1, first_supi: imsi-999700000000100, gnbs: [masts], area: {from: {x: 0, y: 0}, to: {x: 1, y: 1}}}}\ncopies: {copy: {of: fans, count: 2}}";
+    let grown = Growth::start(NETWORK).unwrap().with(piece).unwrap();
+    assert_eq!(grown.size().listed_gnbs, 6 + 5 + 6);
+    let steps = with_step("{at: 1s, who: masts, do: restart, every: 1s, times: 4}");
+    let phone_steps = |yaml: &str| Scenario::size(yaml).unwrap().phone_steps;
+    assert_eq!(phone_steps(&steps), phone_steps(NETWORK) + 5 * 4);
+
+    let open = OpenScenario::parse(NETWORK).unwrap_or_else(|_| panic!());
+    let added = open.add(piece, std::time::Duration::from_secs(1));
+    let grown = added
+        .unwrap_or_else(|problems| panic!("{problems:?}"))
+        .grown
+        .scenario();
+    let listed = |group: &str| grown.groups[&group.parse::<Name>().unwrap()].gnbs.len();
+    assert_eq!((listed("more"), listed("copy")), (5, 6));
+}
+
+/// Also with the most gNBs there can be. Looking through a list for each pair of them would take minutes.
+#[test]
+fn a_group_says_to_whom_it_is_connected() {
+    let xn = |list: &str| {
+        let with = format!("  masts: {{xn: {list}, ");
+        let scenario = Scenario::parse(&edited(&[("  masts: {", &with)])).expect("valid");
+        let xn = scenario.gnbs["masts-2"].xn.clone();
+        xn.map(|others| others.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    assert_eq!(xn("[]"), Some(vec![]));
+    assert_eq!(xn("[town]"), Some(vec!["town".to_owned()]));
+    let others = ["masts-1", "masts-3", "masts-4", "masts-5"].map(str::to_owned);
+    assert_eq!(xn("[masts]"), Some(others.to_vec()));
+    // As without the key.
+    assert_eq!(xn("[town, masts]"), None);
+
+    let many = [("  masts: {count: 5", "  masts: {xn: [masts], count: 1000")];
+    let many = edited(&many);
+    assert_eq!(
+        Scenario::size(&many).unwrap().listed_gnbs,
+        1001 + 1000 * 1000
+    );
+    Scenario::parse(&many).expect("valid");
+}

@@ -167,7 +167,7 @@ impl Scenario {
                     requested_slices: profile.requested_slices.clone(),
                     movement: group.movement(profile, self.seed, index, &all),
                 };
-                Some((group_name.of_phone(index), phone))
+                Some((group_name.of_member(index), phone))
             }));
         }
         phones
@@ -194,7 +194,7 @@ impl Scenario {
                 let portion = group.portions.get(mix.portion(index))?;
                 let supi = group.supi(index);
                 Some(Member {
-                    name: name.of_phone(index),
+                    name: name.of_member(index),
                     supi,
                     group: Some(name),
                     profile: portion.name.as_ref(),
@@ -281,8 +281,8 @@ impl Scenario {
 }
 
 impl Name {
-    /// What the phone with this position, from 0, in the group with this name is called.
-    pub(crate) fn of_phone(&self, index: u32) -> Self {
+    /// What the phone or gNB with this position, from 0, in the group with this name is called.
+    pub(crate) fn of_member(&self, index: u32) -> Self {
         Self(format!("{}-{}", self.0, index + 1))
     }
 

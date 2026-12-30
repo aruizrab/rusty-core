@@ -23,6 +23,7 @@ use crate::{
     spanned::Spanned,
 };
 
+mod gnb_groups;
 mod groups;
 mod growth;
 mod moves;
@@ -38,6 +39,7 @@ mod user_plane;
 mod values;
 mod who;
 
+use gnb_groups::GnbGroups;
 use groups::GroupFile;
 pub use growth::Growth;
 pub use open::{Added, OpenScenario};
@@ -86,6 +88,9 @@ pub(crate) struct File {
     radio: Option<RadioFile>,
     /// Simulated base stations by name.
     gnbs: BTreeMap<Name, GnbFile>,
+    /// Groups of simulated base stations by name.
+    #[serde(default)]
+    gnb_groups: GnbGroups,
     /// Simulated phones by name.
     phones: BTreeMap<Name, PhoneFile>,
     /// What phones of groups are and do by themselves, by the name of the profile.
@@ -467,6 +472,13 @@ pub(crate) fn table_formats(tables: Option<TablesFile>) -> Vec<TableFormat> {
 /// Reads a scenario, or says what has to change in one of an older format, also if only its
 /// `format` is new.
 fn read_scenario(yaml: &str) -> Result<File, Vec<Problem>> {
+    let mut file = read_folded(yaml)?;
+    file.unfold_gnbs()?;
+    Ok(file)
+}
+
+/// Does not list the gNBs of groups one by one, which can take a lot of memory.
+fn read_folded(yaml: &str) -> Result<File, Vec<Problem>> {
     let file = read::<File>(yaml);
     match file {
         Ok(mut file) if file.format.value == FORMAT => {
@@ -579,6 +591,8 @@ impl Problems {
     /// Returns them in the order of the file, if there are any.
     pub(crate) fn into_result(mut self) -> Result<(), Vec<Problem>> {
         (self.found).sort_by_key(|problem| (problem.line, problem.column));
+        // The gNBs of a group are at the same place, and often wrong for the same reason.
+        self.found.dedup();
         if self.found.is_empty() {
             Ok(())
         } else {
@@ -716,23 +730,44 @@ fn check_repeated_slices(slices: &Spanned<Vec<Spanned<Snssai>>>, problems: &mut 
     );
 }
 
+/// Whether one of these has both.
+fn have_both(all: &[BTreeSet<&Name>], one: &Name, other: &Name) -> bool {
+    (all.iter()).any(|gnbs| gnbs.contains(one) && gnbs.contains(other))
+}
+
 impl File {
     /// What each gNB says about its connections, where that is not the default, which can also be
     /// spelled out.
     fn chosen_xn(&self) -> BTreeMap<Name, BTreeSet<Name>> {
+        let moving = self.gnbs_of_moving_phones();
         let chosen = self.gnbs.iter().filter_map(|(name, gnb)| {
             let others = gnb.xn.as_ref()?.value.iter();
             let others: BTreeSet<_> = others.map(|other| other.value.clone()).collect();
             let mut all = self.gnbs.keys().filter(|other| *other != name);
             let is_default =
-                all.all(|other| others.contains(other) || !self.share_moving_phones(name, other));
+                all.all(|other| others.contains(other) || !have_both(&moving, name, other));
             (!is_default).then(|| (name.clone(), others))
         });
         chosen.collect()
     }
 
+    /// For each group of phones that can go from one gNB to another, those that they can use.
+    fn gnbs_of_moving_phones(&self) -> Vec<BTreeSet<&Name>> {
+        let moving = self.groups.values().filter(|group| group.place().is_some());
+        let gnbs = moving.map(|group| group.gnbs.value.iter().map(|gnb| &gnb.value).collect());
+        gnbs.collect()
+    }
+
     /// Reports gNBs that cannot be connected as they say.
     fn check_xn(&self, problems: &mut Problems) {
+        let moving = self.gnbs_of_moving_phones();
+        let wanted = self.gnbs.iter().filter_map(|(name, gnb)| {
+            let others = gnb.xn.as_ref()?.value.iter();
+            Some((name, others.map(|other| &other.value).collect()))
+        });
+        let wanted: BTreeMap<&Name, BTreeSet<&Name>> = wanted.collect();
+        // One name in the file can stand for a whole group of gNBs.
+        let mut reported = BTreeSet::new();
         for (name, gnb) in &self.gnbs {
             let Some(others) = &gnb.xn else { continue };
             if self.radio.is_none() {
@@ -750,14 +785,14 @@ impl File {
             for other in others {
                 let message = if other.value == *name {
                     "a gNB has no connection to itself".to_owned()
-                } else if let Some(peer) = self.gnbs.get(&other.value) {
-                    let wanted = peer.xn.as_ref().map(|xn| &xn.value);
-                    if wanted.is_some_and(|xn| xn.iter().all(|it| it.value != *name)) {
+                } else if self.gnbs.contains_key(&other.value) {
+                    let wanted = wanted.get(&other.value);
+                    if wanted.is_some_and(|wanted| !wanted.contains(name)) {
                         format!(
                             "both gNBs have to want the connection, but {} does not name {name}",
                             other.value
                         )
-                    } else if self.radio.is_none() || self.share_moving_phones(name, &other.value) {
+                    } else if self.radio.is_none() || have_both(&moving, name, &other.value) {
                         continue;
                     } else {
                         format!(
@@ -766,9 +801,11 @@ impl File {
                         )
                     }
                 } else {
-                    no_gnb(&other.value)
+                    self.no_gnb(&other.value)
                 };
-                problems.add(other.referenced, message);
+                if reported.insert((other.referenced.line(), other.referenced.column())) {
+                    problems.add(other.referenced, message);
+                }
             }
         }
     }
@@ -827,7 +864,7 @@ impl File {
                 problems.add(phone.supi.referenced, foreign_supi(plmn));
             }
             if !self.gnbs.contains_key(&phone.gnb.value) {
-                problems.add(phone.gnb.referenced, no_gnb(&phone.gnb.value));
+                problems.add(phone.gnb.referenced, self.no_gnb(&phone.gnb.value));
             }
             if let Some(requested) = &phone.requested_slices {
                 check_requested_slices(requested, problems);
@@ -874,8 +911,11 @@ impl File {
 
     /// Reports things that have the same name, because a step names only one of them.
     fn check_names(&self, problems: &mut Problems) {
+        const GNBS: &str = "group of gNBs";
         let gnbs = self.gnbs.iter();
         let gnbs = gnbs.map(|(name, gnb)| ("gNB", name, gnb.id.referenced));
+        let gnb_groups = self.gnb_groups.iter();
+        let gnb_groups = gnb_groups.map(|(name, it)| (GNBS, name, it.count.referenced));
         let phones = self.phones.iter();
         let phones = phones.map(|(name, phone)| ("phone", name, phone.supi.referenced));
         let groups = self.groups.iter();
@@ -884,7 +924,14 @@ impl File {
         let upfs = upfs.map(|(name, upf)| ("UPF", name, upf.referenced));
         let servers = self.network.servers.iter();
         let servers = servers.map(|(name, server)| ("server", name, server.referenced));
-        let kinds = gnbs.chain(phones).chain(groups).chain(upfs).chain(servers);
+        let kinds = gnbs
+            .chain(gnb_groups)
+            .chain(phones)
+            .chain(groups)
+            .chain(upfs)
+            .chain(servers);
+        // The gNBs of a group are all at one place.
+        let mut reported = BTreeSet::new();
         for (kind, name, at) in kinds {
             let taken = |name: &str| {
                 self.functions()
@@ -898,6 +945,7 @@ impl File {
                     "`{name}` is the name of a part of every run, so give this {kind} another one"
                 )
             } else if kind != "phone" && self.phones.contains_key(name)
+                || !matches!(kind, "phone" | GNBS) && self.gnb_groups.contains_key(name)
                 || (kind == "group" || in_core) && self.gnbs.contains_key(name)
                 || in_core && self.groups.contains_key(name)
                 || kind == "server" && self.is_upf(name.as_str())
@@ -908,7 +956,9 @@ impl File {
             } else {
                 continue;
             };
-            problems.add(at, other);
+            if reported.insert((at.line(), at.column())) {
+                problems.add(at, other);
+            }
         }
     }
 
@@ -951,6 +1001,8 @@ impl File {
             };
             (name, gnb)
         });
+        let gnb_groups = self.gnb_groups.into_iter();
+        let gnb_groups = gnb_groups.map(|(name, group)| (name, group.into_group()));
         let phones = self.phones.into_iter().map(|(name, phone)| {
             let phone = Phone {
                 supi: phone.supi.value,
@@ -985,6 +1037,7 @@ impl File {
                 security: self.network.security,
             },
             gnbs: gnbs.collect(),
+            gnb_groups: gnb_groups.collect(),
             radio,
             phones: phones.collect(),
             groups: groups.collect(),

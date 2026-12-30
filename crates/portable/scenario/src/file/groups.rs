@@ -251,11 +251,6 @@ impl GroupFile {
         (area.is_some() || points.is_some()).then_some(Place { area, points })
     }
 
-    /// How many gNBs its phones can use, with those that are there twice by mistake.
-    pub(super) const fn listed_gnbs(&self) -> usize {
-        self.gnbs.value.len()
-    }
-
     /// Whether its phones may use this gNB.
     pub(super) fn uses(&self, name: &Name) -> bool {
         self.gnbs.value.iter().any(|gnb| gnb.value == *name)
@@ -294,13 +289,6 @@ impl GroupFile {
 }
 
 impl File {
-    /// Whether phones can go from one gNB to the other.
-    pub(super) fn share_moving_phones(&self, one: &Name, other: &Name) -> bool {
-        self.groups
-            .values()
-            .any(|group| group.place().is_some() && group.uses(one) && group.uses(other))
-    }
-
     pub(super) fn check_groups(&self, problems: &mut Problems) {
         for (name, group) in &self.groups {
             self.check_group(name, group, problems);
@@ -370,7 +358,7 @@ impl File {
         }
         for gnb in &group.gnbs.value {
             if !self.gnbs.contains_key(&gnb.value) {
-                problems.add(gnb.referenced, super::no_gnb(&gnb.value));
+                problems.add(gnb.referenced, self.no_gnb(&gnb.value));
             }
         }
         let gnbs = group.gnbs.value.iter();

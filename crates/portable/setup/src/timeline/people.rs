@@ -33,7 +33,7 @@ pub(crate) struct Row {
 
 /// Finds what a scenario names.
 pub(crate) struct Directory {
-    /// Everybody with a name of their own in the scenario, and all groups.
+    /// Everybody with a name of their own in the scenario, and all groups of phones and gNBs.
     pub(crate) names: BTreeMap<Name, Row>,
     /// All phones, first the listed ones and then the groups, each in the order of their names.
     pub(crate) phones: Vec<Row>,
@@ -176,7 +176,8 @@ impl Choice {
             let of = who.of.iter().map(|name| directory.find(name));
             of.collect::<Result<_, _>>()?
         };
-        let at_gnb = who.at_gnb.iter().map(|name| directory.node(name));
+        let at_gnb = who.at_gnb.iter().map(|name| directory.find(name));
+        let at_gnb: Vec<_> = at_gnb.collect::<Result<_, _>>()?;
         let step = |name: &Option<Name>| {
             let number = name.as_ref().map(&number);
             number.map(|number| number.ok_or(SetupError::UnknownName))
@@ -184,7 +185,7 @@ impl Choice {
         Ok(Self {
             of,
             profiles: who.profiles.iter().cloned().collect(),
-            at_gnb: at_gnb.collect::<Result<_, _>>()?,
+            at_gnb: at_gnb.into_iter().flat_map(Row::nodes).collect(),
             step: step(&who.step).transpose()?,
             except: step(&who.except).transpose()?,
             part: who.part,

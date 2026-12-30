@@ -245,7 +245,7 @@ impl File {
             && !self.gnbs.contains_key(gnb)
         {
             let at = place(step.to.as_ref()).unwrap_or(step.action.referenced);
-            problems.add(at, format!("there is no gNB named {gnb}"));
+            problems.add(at, self.no_gnb(gnb));
             return;
         }
         let who = &step.members;

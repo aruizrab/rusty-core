@@ -164,6 +164,8 @@ impl OpenScenario {
         let mut piece: PieceFile = read(&text).map_err(|problem| vec![shift(problem)])?;
         let mut problems = Problems::default();
         self.file.fill_copies(&mut piece, &mut problems);
+        let new_groups = piece.groups.named.values_mut();
+        self.file.unfold_lists(new_groups, &mut problems);
         piece.move_to(now);
 
         self.file.check_new_names(&piece, &mut problems);

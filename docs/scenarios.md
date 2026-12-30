@@ -252,6 +252,7 @@ that support JSON Schema use it for completion when the file starts with:
 | `network` | Identity of the network, its slices, its [UPFs and servers](#upfs-and-servers), how it protects signaling, and its [equipment register](#devices-that-are-not-allowed) |
 | `radio` | How well phones hear the gNBs, for groups that [move](#movement). Can be absent |
 | `gnbs` | Simulated base stations, by name |
+| `gnb_groups` | [Groups of base stations](#groups-of-gnbs) that are alike. Can be absent |
 | `phones` | Simulated phones, by name, and whether the core knows them |
 | `profiles` | What phones of groups are and do by themselves, by the name of the [profile](#profiles). Can be absent |
 | `groups` | [Groups](#groups) of phones that belong together. Can be absent |
@@ -263,12 +264,12 @@ Quote identifiers that consist only of digits, such as `"1"` or `"000001"`.
 `validate` also reads them without quotes, but an editor takes them for numbers
 and marks them as wrong.
 
-Every section but `radio`, `profiles` and `groups` is required, and unknown keys are errors, so a file never relies
+Every section but `radio`, `gnb_groups`, `profiles` and `groups` is required, and unknown keys are errors, so a file never relies
 on something that this version ignores.
 
 Everything needs a name of its own, because steps and the output only have that to tell things apart. So a gNB, a
-phone, a group, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
-`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone of a group, such as `sensors-1`. Only a UPF can
+phone, a group of either, a UPF and a server cannot share a name. Nor can one be called `amf`, `ausf`, `udm`, `smf`, `internet` or
+`timeline`, nor `nssf`, `pcf` or `eir` if the network has one, or like a phone or gNB of a group, such as `sensors-1`. Only a UPF can
 be called `upf`.
 
 Subscriber keys are not in the file. They are generated from the seed. Every
@@ -712,12 +713,12 @@ timeline:
 
 | `who` | Means |
 |---|---|
-| `fans-7`, `fans`, `gnb-2` | One phone, a whole group, one gNB |
+| `fans-7`, `fans`, `gnb-2`, `masts` | One phone, a whole group, one gNB, a whole [group of gNBs](#groups-of-gnbs) |
 | `[fans, meters-1]` | All of these, which can be phones and groups, or gNBs and core functions |
 | `{of: fans, share: "80%"}` | A share of them |
-| `{of: fans, count: 20}` | Exactly so many of them. More than the group has are refused |
+| `{of: fans, count: 20}`, `{of: masts, count: 2}` | Exactly so many of them. More than the group has are refused |
 | `{of: village, profile: resident}` | Those of them who have this [profile](#profiles). With a list, one of these |
-| `{at_gnb: north}` | The phones that are registered and use this gNB at the moment when the step begins. With a list, one of these |
+| `{at_gnb: north}` | The phones that are registered and use this gNB, or one of this group, at the moment when the step begins. With a list, one of these |
 | `{step: stream}` | Those who have begun the step `stream` by then |
 | `{of: fans, except: stream}` | Those who have not. Both keys take the name of one step |
 
@@ -925,6 +926,44 @@ What a phone is and when it does something depends only on the seed, its group a
 SUPI. So changing a group, or adding phones to it, leaves the other phones as they were.
 What the core gives a phone, such as its IP address, can still change, because all phones
 share the core.
+
+### Groups of gNBs
+
+`gnb_groups` stands for many gNBs that are alike, such as those of a stadium or a city:
+
+```yaml
+gnb_groups:
+  masts: # masts-1 to masts-12, in three rows of four.
+    count: 12
+    first_id: 000101/24
+    tracking_area: "000001"
+    grid: {from: {x: 800, y: 0}, spacing: 300, columns: 4}
+groups:
+  fans:
+    gnbs: [masts, town]
+    # and everything else that a group needs
+timeline:
+  crash: {at: 10min, who: {of: masts, count: 3}, do: restart}
+```
+
+| Key | Says | If absent |
+|---|---|---|
+| `count` | How many gNBs it has. All groups together have at most 1000 | Required |
+| `first_id` | gNB ID of the first one. Each other one is one higher than the one before | Required |
+| `tracking_area` | The tracking area of all of them | Required |
+| `grid` | Where they are: the place of the first one, the `spacing` between neighbors in whole meters, and how many `columns` are in a row. The first row goes to the east, and each further one is north of the one before | Required with the section `radio`, and only possible then |
+| `inactivity_timer`, `height`, `cannot_protect` | The same as in `gnbs`, for all of them | As in `gnbs` |
+| `xn` | To which gNBs each of them is connected over Xn, as in `gnbs`. The name of the group itself stands for all others in it, and `[]` for no connection | All gNBs that share a group of moving phones |
+
+- **They are called like the group**, with a hyphen and their number from 1, and behave like gNBs in `gnbs`.
+- **In a list of gNBs, the group stands for all of them.** That is so in `gnbs` of groups and UPFs, and in `xn`. Where only
+  one gNB can be, such as in `to` of `hand_over`, name one.
+- **Steps can name the group or one of its gNBs**, and so can `node` and `peer` of [`when`](#waiting-for-something-to-happen).
+- **More gNBs take more time.** Phones that move or stay at a place measure all gNBs that they can use, so list only those
+  that are near.
+- **Many gNBs that share moving phones make many connections over Xn**: with 1000, about half a million, which fill the
+  recording. `xn: []` leaves them out. Handovers then go through the AMF.
+- `gnbs` stays required. If all gNBs are in groups, write `gnbs: {}`.
 
 ### Profiles
 
