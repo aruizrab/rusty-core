@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ptr;
+use std::time::Duration;
 
 use rusty_core_codec::stream::MAX_STREAMS;
 use rusty_core_types::{PduSessionId, Snssai};
@@ -13,6 +15,7 @@ use serde_saphyr::Location;
 use super::groups::GroupFile;
 use super::open::Section;
 use super::radio::{MobilityFile, Place, belongs_into_group};
+use super::timeline::ActionWord;
 use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{chosen_server, no_server};
 use super::{
@@ -20,14 +23,22 @@ use super::{
     check_requested_slices, present, requested_slices, without_default,
 };
 use crate::{
-    Authentication, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile, ProfileName,
-    Subscription,
+    Authentication, FirstBurst, GroupStream, GroupTraffic, Mix, Name, Portion, Problem, Profile,
+    ProfileName, Subscription,
     faults::DATA_NETWORK,
     presets::{self, Presets},
     profile::rounded,
     spanned::Spanned,
     yaml::{Node, Yaml},
 };
+
+/// When something can happen first, for the phones of a group, or for those of them with a profile. That
+/// is a registration, or the opening of this data session by a step.
+type Beginnings<'a> = BTreeMap<(Name, Option<&'a ProfileName>, Option<PduSessionId>), Duration>;
+
+/// How many percent of the phones with these keys begin a stream in so many nanoseconds. Many groups
+/// can have the same profile, and working it out takes a while.
+type Shares = BTreeMap<(*const ProfileFile, Name, u64), u8>;
 
 /// The section `profiles`.
 pub(super) type Profiles = BTreeMap<ProfileName, Spanned<ProfileFile>>;
@@ -695,9 +706,97 @@ impl File {
         chosen.collect()
     }
 
+    /// The earliest moment at which phones of each group can register or open a data session by a
+    /// step.
+    fn beginnings(&self) -> Beginnings<'_> {
+        let windows = self.windows();
+        // Many steps can share those who do them, so each of these is looked at only once.
+        let mut earliest = BTreeMap::new();
+        for (name, step) in &self.timeline {
+            let session = match step.word() {
+                ActionWord::Register => None,
+                ActionWord::OpenSession => Some(step.session()),
+                _ => continue,
+            };
+            let Some(window) = windows.get(name) else {
+                continue;
+            };
+            let known = &*step.members.of;
+            let entry = earliest.entry((ptr::from_ref(known), session));
+            let (_, at) = entry.or_insert((known, window.first));
+            *at = window.first.min(*at);
+        }
+        let mut beginnings = Beginnings::new();
+        for ((_, session), (known, first)) in earliest {
+            for who in known.present() {
+                let group = self.groups.get_key_value(who).map(|(name, _)| name);
+                let Some(group) = group.cloned().or_else(|| self.group_of(who)) else {
+                    continue;
+                };
+                let profiles = known.profiles.iter().map(Some);
+                let of_all = known.profiles.is_empty().then_some(None);
+                for profile in profiles.chain(of_all) {
+                    let at = beginnings.entry((group.clone(), profile, session));
+                    let at = at.or_insert(first);
+                    *at = first.min(*at);
+                }
+            }
+        }
+        beginnings
+    }
+
+    /// Says which streams hardly any of these phones begin before the run ends, even if all have
+    /// their data session as early as the first of them can.
+    fn say_rare_streams(
+        &self,
+        group: &Name,
+        portion: &PortionFile<'_>,
+        beginnings: &Beginnings<'_>,
+        shares: &mut Shares,
+        hints: &mut Problems,
+    ) {
+        let earliest = |session: Option<PduSessionId>| {
+            let profiles = [None, portion.name].into_iter();
+            let found = profiles
+                .filter_map(|profile| beginnings.get(&(group.clone(), profile, session)).copied());
+            found.min()
+        };
+        for (name, stream) in portion.keys.streams().into_iter().flatten() {
+            let wait = portion.keys.open_session_after.as_ref();
+            let wait = wait.filter(|_| stream.session == DEFAULT_SESSION);
+            let by_itself =
+                wait.and_then(|wait| Some(earliest(None)?.saturating_add(wait.value.0)));
+            let by_step = earliest(Some(stream.session));
+            let Some(begins) = by_itself.into_iter().chain(by_step).min() else {
+                continue;
+            };
+            let left = self.traffic_end().saturating_sub(begins).as_nanos();
+            let left = u64::try_from(left).unwrap_or(u64::MAX);
+            let key = (ptr::from_ref(portion.keys), name.clone(), left);
+            let percent = *(shares.entry(key)).or_insert_with(|| stream.begins_within(left));
+            if percent < 10 {
+                let message = format!(
+                    "the run is too short for the stream {name}: only about {} of these phones begin \
+                     it before the end. A longer run, an earlier data session or a shorter `{}` helps",
+                    match percent {
+                        0 => "1% or less".to_owned(),
+                        _ => format!("{percent}%"),
+                    },
+                    match stream.first {
+                        FirstBurst::After(_) => "first",
+                        FirstBurst::Every | FirstBurst::Random => "every",
+                    }
+                );
+                hints.add(portion.at, message);
+            }
+        }
+    }
+
     /// What is not wrong, but probably not what somebody wants.
     pub(super) fn profile_hints(&self, hints: &mut Problems) {
-        for group in self.groups.values() {
+        let beginnings = self.beginnings();
+        let mut shares = Shares::new();
+        for (group_name, group) in &self.groups {
             let portions = group.portions(&self.profiles);
             for portion in &portions {
                 if let Some(name) = portion.name
@@ -709,6 +808,9 @@ impl File {
                     );
                     hints.add(portion.at, message);
                 }
+            }
+            for portion in portions.iter().filter(|portion| portion.count > 0) {
+                self.say_rare_streams(group_name, portion, &beginnings, &mut shares, hints);
             }
             let mut moving = portions.iter();
             if group.place().is_none()

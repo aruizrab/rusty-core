@@ -15,7 +15,15 @@ use crate::yaml::{Entry, Map, Node, Wrong, Yaml, write_map};
 pub(crate) const EXAMPLE: &str = "simple_phone/1";
 
 /// The file of each preset. All versions of one follow each other, the newest last.
-const FILES: [(&str, &str); 3] = [
+const FILES: [(&str, &str); 8] = [
+    (
+        "camera_drone/1",
+        include_str!("../presets/camera_drone-1.yaml"),
+    ),
+    (
+        "factory_sensor/1",
+        include_str!("../presets/factory_sensor-1.yaml"),
+    ),
     (
         "simple_camera/1",
         include_str!("../presets/simple_camera-1.yaml"),
@@ -27,6 +35,18 @@ const FILES: [(&str, &str); 3] = [
     (
         "simple_sensor/1",
         include_str!("../presets/simple_sensor-1.yaml"),
+    ),
+    (
+        "smart_meter/1",
+        include_str!("../presets/smart_meter-1.yaml"),
+    ),
+    (
+        "traffic_camera/1",
+        include_str!("../presets/traffic_camera-1.yaml"),
+    ),
+    (
+        "vehicle_tracker/1",
+        include_str!("../presets/vehicle_tracker-1.yaml"),
     ),
 ];
 
@@ -118,14 +138,19 @@ fn parse(file: &str) -> Option<Node> {
 
 /// A source in words.
 fn said(source: &Node) -> Option<String> {
-    let kind = match &*source.value.get("kind")?.text()? {
-        "assumption" => return Some("our own assumption".to_owned()),
-        "measured" => "measured",
-        "specification" => "from a specification",
-        "maker" => "from a maker",
+    let from = || source.value.get("from")?.text();
+    let mut said = match &*source.value.get("kind")?.text()? {
+        "assumption" => "our own assumption".to_owned(),
+        "measured" => format!("measured, {}", from()?),
+        "specification" => format!("from a specification, {}", from()?),
+        "maker" => format!("from a maker, {}", from()?),
         _ => return None,
     };
-    Some(format!("{kind}, {}", source.value.get("from")?.text()?))
+    if let Some(note) = source.value.get("note") {
+        said.push_str(". Note: ");
+        said.push_str(&note.text()?);
+    }
+    Some(said)
 }
 
 fn entries(map: &Node) -> &[Entry] {

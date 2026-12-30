@@ -435,20 +435,46 @@ fn too_little_real_time_to_restore_is_no_mistake() {
 }
 
 #[test]
-fn a_full_recording_ends_what_somebody_plays() {
+fn a_recording_does_not_start_if_what_there_is_is_too_large() {
+    let place = directory("large-start");
+    let yaml = fs::read_to_string(PING).unwrap();
+    let more = "groups:
+  many: {count: 5000, first_supi: imsi-999700000001001, gnbs: [gnb-1]}
+timeline:
+  all: {at: 1s, who: many, do: register}";
+    let file = place("many-phones.yaml");
+    fs::write(&file, yaml.replace("timeline:", more)).unwrap();
+    let part = place("part");
+    let output = enter(
+        &format!("to 2\nrecord {part}\nend\n"),
+        &["play", &file, "--max-recording-mib", "1"],
+    );
+    let printed = text(&output.stderr);
+    assert!(output.status.success(), "{printed}");
+    let note = format!(
+        "cannot record in {part}: its start alone goes beyond the limit of 1 MiB for a recording"
+    );
+    assert!(printed.contains(&note), "{printed}");
+    assert!(!Path::new(&part).exists());
+}
+
+/// The run itself has not reached anything, and whoever plays it may want to see more of it.
+#[test]
+fn a_run_goes_on_after_its_recording_is_full() {
     let place = directory("full");
     let dataset = place("dataset");
     let pings = many_pings(&place);
     let args = ["play", &pings, &dataset, "--max-recording-mib", "1"];
     let output = enter("play 1000\n", &args);
     let printed = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(3), "{printed}");
-    let note = "the run has reached the limit of 1 MiB for a recording";
+    assert!(output.status.success(), "{printed}");
+    let note = "the recording has reached the limit of 1 MiB for a recording";
     assert!(printed.contains(note), "{printed}");
     let manifest = read(&dataset, "manifest.json");
     assert_eq!(
         manifest["reached_limit"],
         json!({"recording_octets": 1 << 20})
     );
-    assert!(!manifest["stopped"].is_null());
+    assert!(!manifest["ended"].is_null());
+    assert_eq!(manifest.get("stopped"), None);
 }
