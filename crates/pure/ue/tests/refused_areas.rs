@@ -501,6 +501,8 @@ fn a_refused_phone_that_is_handed_over_waits_for_the_end_of_its_connection() {
     assert_eq!(gnb(&bench), EAST);
     let arrived = Message::Downlink(Downlink::Arrived);
     assert_eq!(bench.send(EAST, arrived), []);
+    // It is about to register there, so it opens the session after that.
+    assert_eq!(opens_a_session(&mut bench), []);
     release_in_the_east(&mut bench);
     let (_, did) = until_it_connects(&mut bench);
     assert_eq!(kind(&mut bench, &did), Some(RegistrationKind::Initial));
