@@ -232,6 +232,7 @@ expect "a release without a date is refused" refused "$(notes 1.0.0)"
 expect "a release without changes is refused" refused "$(notes 0.9.0)"
 expect "a release that the changelog does not have is refused" refused "$(notes 1.1)"
 
+root=$PWD
 repo=$(mktemp -d)
 trap 'rm -rf "$repo" "$specs"' EXIT
 cp -R scripts "$repo/"
@@ -411,3 +412,35 @@ expect "so does an update that fails and says so only when asked" "slow update,g
 expect "the last mirror gets the time it needs" "slow download,good download,last download" \
   "$(packages "*" download "sleep 2" download x)"
 expect "a package that no mirror has is an error" failed "$(packages "*" download "exit 100" download x | head -n 1)"
+
+# Cargo with two crates, of which the second has what $files says.
+crates=$(mktemp -d)
+export crates
+mkdir "$crates"/{a,b}
+echo "Text one" >"$crates/a/LICENSE"
+# shellcheck disable=SC2317,SC2329 # The script under test calls it.
+cargo() {
+  if [[ $1 == metadata ]]; then
+    jq -n --arg crates "$crates" '{packages: [("a", "b") | {name: ., version: "1.0.0", source: "registry", manifest_path: "\($crates)/\(.)/Cargo.toml"}]}'
+  else
+    printf '%s\n' "ours v1.0.0 (/here)" "a v1.0.0" "b v1.0.0 (proc-macro)" "a v1.0.0"
+  fi
+}
+export -f cargo
+licenses() { "$root/scripts/crate-licenses.sh" ours target 2>&1 | grep -E '^(  [ab] |Text|error)' | paste -sd , || true; }
+expect "a crate without a license is refused" "error: b v1.0.0 has no license text" "$(licenses)"
+echo "Notice" >"$crates/b/NOTICE"
+expect "a notice is no license" "error: b v1.0.0 has no license text" "$(licenses)"
+cp "$crates/a/LICENSE" "$crates/b/LICENSE-MIT"
+mkdir "$crates/b/c"
+echo "Text two" >"$crates/b/c/COPYING"
+echo "Text three" >"$crates/b/NOTICE"
+expect "each text is there once, below all that have it" \
+  "  a v1.0.0: LICENSE ,  b v1.0.0: LICENSE-MIT ,Text one,  b v1.0.0: NOTICE ,Text three,  b v1.0.0: c/COPYING ,Text two" "$(licenses)"
+printf '// Copyright (c) A\n// All of it.\n\n// What it does.\nfn f() {}\n' >"$crates/b/one.rs"
+printf '#![no_std]\n/* Portions\n * copyright B */\nint f;\n' >"$crates/b/two.c"
+cp "$crates/b/one.rs" "$crates/b/three.rs"
+expect "comments that name who has the copyright are there once" \
+  "  b v1.0.0:,// Copyright (c) A,// All of it.,,  b v1.0.0:,/* Portions, * copyright B */" \
+  "$("$root/scripts/crate-licenses.sh" ours target | sed '1,/^Comments in the code/d' | sed '1{/^$/d}' | paste -sd ,)"
+unset -f cargo

@@ -35,6 +35,8 @@ says how a new section is made.
   the control API, steps are events of their own and `NODE_KIND_TIMELINE` is gone. `serve` limits how often phones
   do a step in one run. The same scenario gives other bytes than before.
 - In the web console, a line of the network opens a window with its messages, which can be saved for Wireshark.
+- The archives and the container image have all license, notice and copyright texts of the crates in the program, in `THIRD-PARTY-CRATES.txt`.
+  A few were missing, and `MIMALLOC.txt` is part of it now. The [core for a browser](docs/browser.md) comes with such files too.
 - The web console says what is wrong with a recording that is damaged, or made to be too much for a browser, and does not freeze.
 - The web console opens a run in which something goes wrong on a phone that a fault strikes, and shows in the list where a lost
   message was going.
