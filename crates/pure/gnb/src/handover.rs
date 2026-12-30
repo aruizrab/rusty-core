@@ -758,6 +758,7 @@ impl Gnb {
                         downlink,
                         flows: flows.collect(),
                         forwarding: forwarding.and_then(|it| it.downlink),
+                        protected: admitted_session.protected,
                         failed_flows: admitted_session.failed_flows,
                         bearers: Vec::new(),
                     };
@@ -828,7 +829,7 @@ impl Gnb {
         ctx.emit(|| Event::PhoneArrived { phone, ran_ue_id });
         let sessions: Vec<PduSessionId> = self.sessions.of(ran_ue_id).map(|(id, _)| id).collect();
         for session in sessions {
-            ctx.emit(|| Event::SessionSetUp { phone, session });
+            self.tell_set_up(phone, ran_ue_id, session, ctx);
         }
         self.deliver_forwarded(phone, ran_ue_id, ctx);
     }

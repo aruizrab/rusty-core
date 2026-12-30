@@ -4,6 +4,7 @@
 mod handover;
 mod modification;
 mod open;
+mod protection;
 mod relay;
 mod release;
 mod suspend;
@@ -134,16 +135,15 @@ enum Stage {
     Connecting {
         /// The request of the AMF, which waits for an answer.
         update: Asker,
-        /// Whether that is because the phone moved there without the AMF, so that the gNB wants to
-        /// know the outcome.
-        is_switch: bool,
+        /// If that is because the phone moved there without the AMF, what the gNB wants to know.
+        switch: Option<Switched>,
         /// The AMF wants to take the tunnel down already.
         then_suspend: Option<Asker>,
         /// The phone is back already, so that the AMF wants a tunnel to another gNB after that.
         then_activate: Option<Asker>,
         /// The phone has moved on, so that packets have to go through this tunnel after that. Then
         /// nothing else waits.
-        then_switch: Option<Box<(Asker, Tunnel)>>,
+        then_switch: Option<Box<(Asker, Tunnel, Switched)>>,
     },
     /// Packets can go both ways.
     Active,
@@ -172,7 +172,15 @@ enum Way {
     /// The phone moved there through the AMF.
     HandedOver,
     /// The phone moved there without the AMF.
-    Switched,
+    Switched(Switched),
+}
+
+/// What a gNB is told to which a phone moved without the AMF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Switched {
+    /// Whether the old gNB told it something else about the protection of the packets than the SMF
+    /// wants.
+    corrects_security: bool,
 }
 
 impl Stage {
@@ -181,7 +189,7 @@ impl Stage {
         let updates = match *self {
             Self::Connecting {
                 update,
-                is_switch: _,
+                switch: _,
                 then_suspend,
                 then_activate,
                 ref then_switch,

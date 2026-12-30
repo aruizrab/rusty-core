@@ -290,11 +290,13 @@ impl Gnb {
         // The request has come twice. Both answers are the same, because the first gNB takes the one
         // that it gets first, and that can be this one.
         let known = known.into_iter().filter_map(|known| {
+            let data = self.sessions.get(id, known.session)?;
             Some(AddedSession {
                 session: known.session,
-                downlink: self.tunnel_to(self.sessions.get(id, known.session)?.downlink),
+                downlink: self.tunnel_to(data.downlink),
                 forwarding: None,
                 failed_flows: Vec::new(),
+                protected: data.report(),
             })
         });
         let known: Vec<_> = known.collect();
@@ -307,11 +309,13 @@ impl Gnb {
                 forwarding,
                 ..
             } = admitted;
+            let data = self.sessions.get(id, session)?;
             Some(AddedSession {
                 session,
-                downlink: self.tunnel_to(self.sessions.get(id, session)?.downlink),
+                downlink: self.tunnel_to(data.downlink),
                 forwarding,
                 failed_flows,
+                protected: data.report(),
             })
         });
         (added.chain(known).collect(), refused.collect())

@@ -678,6 +678,7 @@ fn request(sessions: Vec<SessionToTakeOver>) -> HandoverRequest {
 fn expecting(bench: &mut Bench) -> u16 {
     let done = bench.amf(request(vec![to_take_over(5, &wanted())]));
     let accepted = HandoverAcceptedTransfer {
+        protected: None,
         downlink: Tunnel {
             address: TunnelAddress::V4([192, 0, 2, 1].into()),
             teid: Teid(1),
@@ -732,7 +733,12 @@ fn a_phone_comes_from_another_gnb() {
             Did::ToPhone(PHONE, Downlink::Arrived),
             Did::ToAmf(notify.into()),
             Did::Reported(Event::PhoneArrived { phone, ran_ue_id }),
-            Did::Reported(Event::SessionSetUp { phone, session }),
+            Did::Reported(Event::SessionSetUp {
+                protected: None,
+                wanted: None,
+                phone,
+                session
+            }),
         ]
     );
     let downlink = |did: &Did| matches!(did, Did::ToPhone(PHONE, Downlink::Data { .. }));
@@ -1167,6 +1173,7 @@ fn a_new_gnb_wants_what_is_offered() {
         teid,
     };
     let expected = HandoverAcceptedTransfer {
+        protected: None,
         downlink: tunnel(NEW),
         forwarding: Some(tunnel(FORWARDED)),
         flows: flows(),

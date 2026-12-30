@@ -8,7 +8,7 @@ use rusty_core_codec::{
         NasContainer, Side,
         sm::{self, EstablishmentReject, SmCause, Status, Transaction},
     },
-    ngap::SetupResponseTransfer,
+    ngap::{SetupFailureTransfer, SetupResponseTransfer, Transfer},
     pfcp::{CreatedPdr, Seid, Tunnel},
     sbi::{
         Life, Request,
@@ -21,8 +21,8 @@ use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{Dnn, PduSessionId, Supi};
 
 use super::{
-    Asker, DataSession, End, Offer, Stage, UserPlane, Way, answer_other_session, answer_unreadable,
-    encode, update_error,
+    Asker, DataSession, End, Offer, Stage, Switched, UserPlane, Way, answer_other_session,
+    answer_unreadable, encode, protection::is_unprotected, update_error,
 };
 use crate::{
     DataNetwork, Event, NoUpf, NotSent, Smf, Timer,
@@ -553,7 +553,9 @@ impl Smf {
         let session = self.data_sessions.contexts.get(&id);
         match session.map(|session| (&session.stage, session.user_plane)) {
             Some((Stage::Offering(_) | Stage::Activating, Some(seid))) => {
-                let Some(tunnel) = response.and_then(rules::downlink_tunnel) else {
+                let accepted = response
+                    .filter(|response| self.accepts_protection(id, response.protected, ctx));
+                let Some(tunnel) = accepted.and_then(rules::downlink_tunnel) else {
                     let error = nsmf::Error::N2SmError;
                     self.answer_update(update, Err(update_error(error)), ctx);
                     return self.release_from_network(id, SmCause::NetworkFailure, ctx);
@@ -579,7 +581,10 @@ impl Smf {
     ) {
         let stage = Stage::Connecting {
             update,
-            is_switch: way == Way::Switched,
+            switch: match way {
+                Way::Switched(switch) => Some(switch),
+                Way::SetUp | Way::HandedOver => None,
+            },
             then_suspend: None,
             then_activate: None,
             then_switch: None,
@@ -594,8 +599,16 @@ impl Smf {
 
     /// Steps 14 and 18: the gNB has not set the session up. The phone did not get the message
     /// that accepts a new one (TS 24.501 §6.4.1.7 e).
-    pub(super) fn not_set_up(&mut self, id: SmContextRef, update: Asker, ctx: &mut Ctx<'_, Self>) {
+    pub(super) fn not_set_up(
+        &mut self,
+        id: SmContextRef,
+        update: Asker,
+        transfer: &Transfer,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         self.gnb_was_asked(id, ctx);
+        let failure = SetupFailureTransfer::decode(&transfer.0);
+        let is_unprotected = failure.is_ok_and(|failure| is_unprotected(failure.cause));
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
@@ -603,9 +616,13 @@ impl Smf {
             Stage::Offering(_) => {
                 let cause = SmCause::InsufficientResources;
                 let nas = session.reject(EstablishmentReject::new(cause));
+                if is_unprotected {
+                    self.tell_unprotected(id, ctx);
+                }
                 self.answer_update(update, Ok(Updated { nas, gnb: None }), ctx);
                 self.close(id, End::Refused(cause), ctx);
             }
+            Stage::Activating if is_unprotected => self.release_unprotected(id, update, ctx),
             // TS 29.502 §5.2.2.3.2.2, step 3.
             Stage::Activating => {
                 self.give_up_activating(id, Some(update), ctx);
@@ -630,17 +647,17 @@ impl Smf {
     }
 
     /// Steps 16b to 17: packets can go both ways, for the first time or again. If the phone moved
-    /// without the AMF (`is_switch`), its new gNB learns that.
+    /// without the AMF (`switch`), its new gNB learns that.
     pub(super) fn user_plane_connected(
         &mut self,
         id: SmContextRef,
-        (update, is_switch): (Asker, bool),
+        (update, switch): (Asker, Option<Switched>),
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        let gnb = session.path_switched().filter(|_| is_switch);
+        let gnb = switch.and_then(|switch| session.path_switched(switch));
         if session.is_registered {
             self.enter(id, Stage::Active, None, ctx);
             return self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);

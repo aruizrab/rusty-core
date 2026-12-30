@@ -121,11 +121,31 @@ impl Smf {
         cause: SmCause,
         ctx: &mut Ctx<'_, Self>,
     ) {
+        self.release_everywhere(id, cause, self.is_at_gnb(id), ctx);
+    }
+
+    /// The same, but the gNB of the phone did not take the session.
+    pub(super) fn release_without_gnb(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
+        self.release_everywhere(id, cause, false, ctx);
+    }
+
+    fn release_everywhere(
+        &mut self,
+        id: SmContextRef,
+        cause: SmCause,
+        gnb: bool,
+        ctx: &mut Ctx<'_, Self>,
+    ) {
         let release = Release {
             transaction: None,
             cause,
             phone: true,
-            gnb: self.is_at_gnb(id),
+            gnb,
             expiries: 0,
         };
         let messages = self.release_data_session(id, release, ctx);

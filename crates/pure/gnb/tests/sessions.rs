@@ -33,6 +33,7 @@ const INVALID_QOS: Cause = Cause::RadioNetwork(CauseRadioNetwork::InvalidQosComb
 fn answer(set_up: &[(u8, u32)], failed: &[(u8, Cause)]) -> Did {
     let set_up = set_up.iter().map(|(number, tunnel)| {
         let response = SetupResponseTransfer {
+            protected: None,
             downlink: Tunnel {
                 address: TunnelAddress::V4([192, 0, 2, 1].into()),
                 teid: Teid(*tunnel),
@@ -73,7 +74,12 @@ fn listed(
 
 fn is_up(phone: NodeId, number: u8) -> Did {
     let session = session(number);
-    Did::Reported(Event::SessionSetUp { phone, session })
+    Did::Reported(Event::SessionSetUp {
+        protected: None,
+        wanted: None,
+        phone,
+        session,
+    })
 }
 
 fn not_up(number: u8, cause: Cause) -> Did {
@@ -104,6 +110,7 @@ fn sets_up_a_session() {
         [is_up(PHONE, 5), to_phone(5), answer(&[(5, 1)], &[])]
     );
     let expected = DataSession {
+        security: None,
         slice: "1".parse().unwrap(),
         session_type: SessionType::Ipv4,
         downlink: Teid(1),

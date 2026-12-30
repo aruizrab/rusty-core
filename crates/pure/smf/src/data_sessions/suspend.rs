@@ -25,7 +25,7 @@ impl Smf {
             } => {
                 let (then_switch, then_activate) = (then_switch.take(), then_activate.take());
                 let earlier = then_suspend.replace(update);
-                if let Some((outdated, _)) = then_switch.map(|switch| *switch) {
+                if let Some((outdated, ..)) = then_switch.map(|switch| *switch) {
                     self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
                 }
                 if let Some(outdated) = then_activate {
@@ -118,7 +118,7 @@ impl Smf {
             ) => {
                 let then_switch = then_switch.take();
                 let earlier = then_activate.replace(update);
-                if let Some((outdated, _)) = then_switch.map(|switch| *switch) {
+                if let Some((outdated, ..)) = then_switch.map(|switch| *switch) {
                     self.answer_update(outdated, Err(not_switched(Error::SystemFailure)), ctx);
                 }
                 if let Some(earlier) = earlier {
@@ -142,7 +142,7 @@ impl Smf {
             Some((
                 &mut Stage::Connecting {
                     update,
-                    is_switch,
+                    switch,
                     then_suspend,
                     then_activate,
                     ref mut then_switch,
@@ -150,7 +150,7 @@ impl Smf {
                 seid,
             )) => {
                 let then_switch = then_switch.take();
-                self.user_plane_connected(id, (update, is_switch), ctx);
+                self.user_plane_connected(id, (update, switch), ctx);
                 if let Some(update) = then_suspend {
                     self.suspend(id, update, ctx);
                 }
@@ -158,8 +158,8 @@ impl Smf {
                     self.activate(id, update, ctx);
                 }
                 if let Some((seid, switch)) = seid.zip(then_switch) {
-                    let (update, tunnel) = *switch;
-                    self.connect(id, seid, tunnel, (update, Way::Switched), ctx);
+                    let (update, tunnel, switch) = *switch;
+                    self.connect(id, seid, tunnel, (update, Way::Switched(switch)), ctx);
                 }
                 // Unless one of these goes on.
                 self.apply_policy(id, ctx);
