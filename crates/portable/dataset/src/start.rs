@@ -78,6 +78,10 @@ struct Session {
     data_network: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     slice: Option<String>,
+    /// Whether only the network has it, because the phone does not know of it yet, or never learned
+    /// of it or of its end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    only_in_network: bool,
     /// What it is called on N4.
     #[serde(skip_serializing_if = "Option::is_none")]
     n4: Option<InN4>,
@@ -105,10 +109,12 @@ impl Start {
     /// `scenario` is the one that the simulation started with.
     pub(crate) fn new(scenario: &Scenario, simulation: &Simulation, moment: Moment) -> Self {
         let name = |id| node_name(&simulation.names, id).into_owned();
-        let mut in_upfs = BTreeMap::new();
+        let mut in_upfs = BTreeMap::<Supi, Vec<InUpf<'_>>>::new();
         for (_, node) in simulation.sim.nodes() {
             if let AnyNode::Smf(smf) = node {
-                in_upfs.extend(smf.sessions_in_upfs().map(|it| ((it.supi, it.session), it)));
+                for session in smf.sessions_in_upfs() {
+                    in_upfs.entry(session.supi).or_default().push(session);
+                }
             }
         }
         let mut antennas = antennas(scenario);
@@ -120,7 +126,8 @@ impl Start {
         };
         for (id, node) in simulation.sim.nodes() {
             if let AnyNode::Phone(phone) = node {
-                let phone = phone_now(id, phone, simulation, &in_upfs);
+                let in_upfs = in_upfs.remove(&phone.supi()).unwrap_or_default();
+                let phone = phone_now(id, phone, simulation, in_upfs);
                 start.phones.push(phone);
                 continue;
             }
@@ -143,7 +150,7 @@ fn phone_now(
     id: NodeId,
     phone: &Phone,
     simulation: &Simulation,
-    in_upfs: &BTreeMap<(Supi, PduSessionId), InUpf>,
+    mut in_upfs: Vec<InUpf<'_>>,
 ) -> PhoneNow {
     let name = |id| node_name(&simulation.names, id).into_owned();
     let gnb = match simulation.sim.node(phone.gnb()) {
@@ -152,7 +159,7 @@ fn phone_now(
     };
     let numbers = gnb.and_then(|gnb| gnb.numbers(id));
     let tunnels = gnb.into_iter().flat_map(|gnb| gnb.data_sessions(id));
-    let tunnels: BTreeMap<_, _> = tunnels
+    let mut tunnels: BTreeMap<_, _> = tunnels
         .map(|(number, session)| {
             let on_n3 = OnN3 {
                 gnb_teid: session.downlink.0,
@@ -161,7 +168,11 @@ fn phone_now(
             (number, on_n3)
         })
         .collect();
-    let mut tunnels = tunnels;
+    let in_n4 = |it: &InUpf<'_>| InN4 {
+        upf: name(it.upf),
+        smf_seid: it.local.0,
+        upf_seid: it.remote.map(|Seid(seid)| seid),
+    };
     let sessions = phone.data_sessions().map(|(number, session)| Session {
         number,
         address: match session.address {
@@ -170,20 +181,31 @@ fn phone_now(
         },
         data_network: session.dnn.as_ref().map(ToString::to_string),
         slice: session.slice.map(|slice| slice.to_string()),
-        n4: in_upfs.get(&(phone.supi(), number)).map(|it| InN4 {
-            upf: name(it.upf),
-            smf_seid: it.local.0,
-            upf_seid: it.remote.map(|Seid(seid)| seid),
-        }),
+        only_in_network: false,
+        // The newest, if an old one with this number has not ended everywhere.
+        n4: (in_upfs.iter().rposition(|it| it.session == number))
+            .map(|at| in_n4(&in_upfs.remove(at))),
         n3: tunnels.remove(&number),
     });
+    let mut sessions: Vec<_> = sessions.collect();
+    let others = in_upfs.iter().map(|it| Session {
+        number: it.session,
+        address: Some(it.address),
+        data_network: Some(it.data_network.to_string()),
+        slice: Some(it.slice.to_string()),
+        only_in_network: true,
+        n4: Some(in_n4(it)),
+        n3: tunnels.remove(&it.session),
+    });
+    sessions.extend(others);
+    sessions.sort_by_key(|session| session.number);
     PhoneNow {
         node: name(id),
         number: id,
         supi: phone.supi(),
         registered: phone.is_registered(),
         gnb: name(phone.gnb()),
-        data_sessions: sessions.collect(),
+        data_sessions: sessions,
         connection: numbers.map(|(ran, amf)| Connection {
             ran_ue_ngap_id: ran.0,
             amf_ue_ngap_id: amf.map(u64::from),

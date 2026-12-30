@@ -90,6 +90,8 @@ struct Excuses {
 pub(crate) struct Seen {
     /// The numbers of the steps that struck something.
     struck: BTreeSet<u32>,
+    /// The numbers of the steps that were over when the recording started.
+    over: BTreeSet<u32>,
     /// The names of the steps that began, and had nobody to do them.
     nobody: BTreeSet<String>,
     /// The ends of an N2 association that has carried something since it was last cut.
@@ -106,8 +108,9 @@ pub(crate) struct Seen {
 
 impl Seen {
     /// Forgets what a dataset that starts now is not about. What was before stays the reason for
-    /// what comes.
-    pub(crate) fn start(&mut self) {
+    /// what comes. `now` is the run at this moment.
+    pub(crate) fn start(&mut self, now: &Simulation) {
+        self.over = now.steps_over();
         self.nobody.clear();
         self.undone.clear();
         self.sent.clear();
@@ -256,7 +259,8 @@ impl Seen {
         let names = &end.names;
         let mut problems = Found::default();
         let mut notes = Found::default();
-        for wrong in end.wrong_steps().into_iter().filter(|_| is_whole) {
+        let wrong_steps = end.wrong_steps_after(&self.over);
+        for wrong in wrong_steps.into_iter().filter(|_| is_whole) {
             problems.add(|| wrong);
         }
         for (at, number, node) in end.steps_to_come().into_iter().filter(|_| is_whole) {
@@ -316,7 +320,8 @@ impl Seen {
     fn faults(&self, end: &Simulation) -> Check {
         let mut problems = Found::default();
         for (step, number) in end.steps.iter().zip(0..) {
-            let is_idle = step.interferes && !self.struck.contains(&number);
+            let is_idle =
+                step.interferes && !self.struck.contains(&number) && !self.over.contains(&number);
             if is_idle && !end.is_optional(number) {
                 let name = &step.name;
                 problems.add(|| format!("fault `{name}` struck nothing"));

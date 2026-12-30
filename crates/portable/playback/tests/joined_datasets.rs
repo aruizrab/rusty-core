@@ -187,10 +187,13 @@ fn check(yaml: &str, places: &[u64], changes: &[(u64, &str)]) {
             report["checks"]["recording"]["result"], "passed",
             "{report}"
         );
-        for check in ["faults", "outcome"] {
-            let expected = &json(&whole, "validation.json")["checks"][check];
-            assert_eq!(report["checks"][check], *expected, "{check}");
-        }
+        let judged = json(&whole, "validation.json");
+        let [outcome, faults] = ["outcome", "faults"].map(|check| &judged["checks"][check]);
+        assert_eq!(report["checks"]["outcome"], *outcome);
+        // A fault that was over before is not held against it.
+        let problems = report["checks"]["faults"]["problems"].as_array().unwrap();
+        let all = faults["problems"].as_array().unwrap();
+        assert!(problems.iter().all(|it| all.contains(it)), "{report}");
         assert!(part.files.contains_key("snapshot.json"));
     }
 }
@@ -266,6 +269,7 @@ fn it_lists_what_there_was() {
     assert_eq!(session["number"], 1);
     assert_eq!(session["address"], "10.0.0.1");
     assert_eq!(session["n4"]["upf"], "upf");
+    assert!(session.get("only_in_network").is_none());
     for (at, key) in [
         ("n3", "gnb_teid"),
         ("n3", "upf_teid"),
@@ -278,6 +282,8 @@ fn it_lists_what_there_was() {
     // The keys are those of a phone that was there before, too.
     let keys = json(&dataset, "keys.json");
     assert!(keys["added_phones"]["late"].is_object());
+    assert_eq!(keys["added_phones"].as_object().unwrap().len(), 1);
+    assert!(keys["phones"]["phone-1"].is_object());
     assert_eq!(keys["authentications"].as_array().unwrap().len(), 2);
 }
 
@@ -344,6 +350,58 @@ fn what_went_wrong_before_is_no_problem_of_it() {
     let [whole, part] = [Rest::Never; 2].map(|rest| json(&run.finish(rest), "validation.json"));
     assert_eq!(whole["checks"]["steps"]["result"], "failed", "{whole}");
     assert_eq!(part["checks"]["steps"]["result"], "passed", "{part}");
+}
+
+/// The scenario of a ping with more steps, and a recording from this time on.
+fn part_with(steps: &str, from: u64) -> Dataset<Vec<u8>> {
+    let yaml = everything(PING).replace("\ntimeline:", &format!("\ntimeline:\n{steps}"));
+    let mut run = Run::new(&yaml);
+    run.play_to(from);
+    run.record();
+    run.play_to(5000);
+    run.finish(Rest::Never)
+}
+
+#[test]
+fn steps_that_were_over_before_are_no_problem_of_it() {
+    // Nothing is on N3 so early.
+    let idle = "  idle: {at: 1ms, for: 100ms, who: {interface: n3}, do: drop}";
+    let gave_up = "  gave-up: {when: {kind: reported, name: SessionRefused}, within: 1s, who: phone-1, do: ping}";
+    let again = "  again: {at: 1ms, for: 1ms, every: 3s, times: 2, who: {interface: n3}, do: drop}";
+    let on = "  still-on: {at: 1ms, who: {interface: n3}, do: drop, skip: 1000}";
+    for (step, check, before, after) in [
+        (idle, "faults", 50, 200),
+        (gave_up, "steps", 900, 1200),
+        (again, "faults", 2000, 3500),
+        (on, "faults", 2000, u64::MAX),
+    ] {
+        let result = |from| {
+            let report = json(&part_with(step, from), "validation.json");
+            report["checks"][check]["result"].clone()
+        };
+        assert_eq!(result(before), "failed", "{step}");
+        if after < u64::MAX {
+            assert_eq!(result(after), "passed", "{step}");
+        }
+    }
+}
+
+#[test]
+fn it_lists_sessions_that_only_the_network_has() {
+    let lost =
+        "  lose: {at: 2s, who: {interface: radio, from: gnb-1, to: phone-1}, do: drop, count: 1}";
+    let start = json(&part_with(lost, 2500), "start.json");
+    let sessions = start["phones"][0]["data_sessions"].as_array().unwrap();
+    let [session] = &sessions[..] else {
+        panic!("{start}");
+    };
+    assert_eq!(session["only_in_network"], true);
+    assert_eq!(session["number"], 1);
+    assert_eq!(session["address"], "10.0.0.1");
+    assert_eq!(session["data_network"], "internet");
+    assert!(session["slice"].is_string());
+    assert!(session["n4"]["smf_seid"].is_u64());
+    assert!(session["n4"]["upf_seid"].is_u64());
 }
 
 /// The scenario alone would make a longer dataset, or none that starts in the middle.

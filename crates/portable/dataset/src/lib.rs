@@ -25,7 +25,7 @@ mod validation;
 mod version;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
 
@@ -187,7 +187,7 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         let start = Start::new(scenario, simulation, moment);
         recorder.write(START, &json(&start)?)?;
         recorder.seen = history.seen.clone();
-        recorder.seen.start();
+        recorder.seen.start(simulation);
         if let Some(tables) = &mut recorder.tables {
             tables.go_on_from(history.rows.clone());
         }
@@ -200,7 +200,10 @@ impl<W: Write + Send, F: FnMut(&str) -> io::Result<W>> Recorder<W, F> {
         };
         if let Some(keys) = &mut recorder.keys {
             let names = &simulation.names;
-            keys.learn(names.iter().map(|(id, name)| (*id, name.as_str())));
+            let phones = scenario.every_phone();
+            let first: BTreeSet<_> = phones.keys().map(ToString::to_string).collect();
+            let added = names.iter().filter(|(_, name)| !first.contains(*name));
+            keys.learn(added.map(|(id, name)| (*id, name.as_str())));
             for authentication in decrypter.authentications() {
                 keys.add(authentication)?;
             }

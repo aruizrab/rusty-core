@@ -492,6 +492,24 @@ impl Timeline {
         found
     }
 
+    /// The numbers of the steps that can still begin, or begin again.
+    pub(crate) fn can_begin(&self) -> impl Iterator<Item = u32> {
+        let coming = self.queue.values().filter_map(|happens| match happens {
+            Happens::Begins(step)
+            | Happens::BeginsForEach(step, _)
+            | Happens::NextRound(_, step, _)
+            | Happens::NextStage(_, step, _) => Some(*step),
+            Happens::Next(line) => self.lines.get(line).map(|line| line.step),
+            Happens::Watches(_)
+            | Happens::GivesUp(_)
+            | Happens::Joins(..)
+            | Happens::Ends(_)
+            | Happens::Opens(..)
+            | Happens::Stops => None,
+        });
+        coming.chain(self.waiting.to_begin())
+    }
+
     /// The steps that go on so long that the end of the run cuts them short, although they are not
     /// optional, and how many times somebody would still have done them. Once the run is over,
     /// [`Expected`] has them.
