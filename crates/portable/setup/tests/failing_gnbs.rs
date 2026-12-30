@@ -13,7 +13,9 @@ use std::time::Duration;
 use rusty_core_gnb as gnb;
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
 use rusty_core_scenario::Scenario;
-use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_setup::{
+    AnyNode, Between, Event, LimitEvent, Message, Simulation, StepEvent, Timer,
+};
 use rusty_core_sim::{RandomStream, Sim};
 use rusty_core_ue as ue;
 
@@ -68,6 +70,7 @@ impl Observer<AnyNode> for Log {
             },
             EventKind::Reported(Event::Gnb(gnb::Event::SetupComplete { .. })) => Some("ready"),
             EventKind::Reported(Event::Step(StepEvent::Undone(_))) => Some("undone"),
+            EventKind::Reported(Event::Limit(LimitEvent::SentAgain { .. })) => Some("sent again"),
             _ => None,
         };
         let what = what.map(str::to_owned);
@@ -119,8 +122,13 @@ fn ready(yaml: &str) -> Simulation {
 
 /// Runs until the end. What the steps expect has to be true then.
 fn run(steps: &[&str]) -> (Simulation, Log) {
+    run_in(TWO, steps)
+}
+
+/// Runs this scenario, which ends with its timeline, with more steps.
+fn run_in(scenario: &str, steps: &[&str]) -> (Simulation, Log) {
     let steps = steps.iter().map(|step| format!("  {step}\n"));
-    let yaml = format!("{TWO}{}", steps.collect::<String>());
+    let yaml = format!("{scenario}{}", steps.collect::<String>());
     let mut simulation = ready(&yaml);
     let mut log = Log {
         names: simulation.names.clone(),
@@ -316,6 +324,43 @@ fn the_amf_notices_a_failure_after_a_late_setup() {
         assert_eq!(last, Some(lost), "{first} {how}");
         assert_eq!(associations(&simulation), 1, "{first} {how}");
     }
+}
+
+/// Without the failure, the setup would find no room on the link and be sent again.
+#[test]
+fn a_late_setup_is_lost_with_the_gnb_if_the_link_is_limited() {
+    let full = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001", limits: {links: {n2: {rate: 8kbps, queue: 2130B}}}}
+phones: {}
+groups:
+  many: {count: 19, first_supi: imsi-999700000000101, gnbs: [gnb-1]}
+capture: {interfaces: []}
+stop: {at: 5min}
+timeline:
+  slow: {at: 7500ms, for: 20s, do: delay, by: 5s, who: {interface: n2, from: gnb-1}}
+  join: {at: 8s, who: many, do: register}
+  again: {at: 8001ms, who: gnb-1, do: restart}
+"#;
+    let (simulation, log) = run_in(full, &[]);
+    assert_eq!(associations(&simulation), 1);
+    assert!(
+        log.times("gnb-1", "sent again")
+            .iter()
+            .any(|at| *at > 10_000)
+    );
+
+    let (simulation, log) = run_in(full, &["gone: {at: 10s, who: gnb-1, do: fail}"]);
+    assert_eq!(log.times("gnb-1", "disconnected"), [30_000]);
+    assert_eq!(associations(&simulation), 0);
+    assert!(
+        log.times("gnb-1", "sent again")
+            .iter()
+            .all(|at| *at < 10_000)
+    );
 }
 
 /// All messages between the gNB and the AMF are lost for that time.

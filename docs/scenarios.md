@@ -1362,7 +1362,7 @@ The output shows the name of the step with everything that it does. This can go 
 | `do` | What happens |
 |---|---|
 | `drop` | Messages do not arrive |
-| `delay` | Messages arrive later. Those sent after them can overtake them |
+| `delay` | Messages arrive later. Those sent after them can overtake them. With a [rate](#limits-of-the-network) on `n2` or `xn`, they wait before the link, and are lost if their sender restarts or fails |
 | `change` | One random part of each message is different: a bit, an octet, a few octets more, or an earlier end |
 | `duplicate` | Messages arrive twice |
 | `restart` | A core function or gNB loses its state and starts again at once. Phones without a connection still hear a gNB that calls them |
@@ -1480,7 +1480,8 @@ reaches it.
 - **Other gNBs are not told.** One that wants to hand a phone over to it gets no answer. A phone measures only gNBs that are on,
   so this happens only at the moment of the failure.
 - **If another step says something else meanwhile**, the newest `fail` says when the gNB is back, also if that is sooner, and the
-  newest `disconnect` with `for` says when it has its link again. `restart` does nothing to a gNB that is off.
+  newest `disconnect` with `for` says when it has its link again. `restart` does nothing to a gNB that is off. If a
+  `disconnect` with `for` begins while the gNB is off, what the gNB sent before it failed still arrives.
 
 While a gNB has no link to the core, phones still hear it, but it turns away those that want to connect. It asks the AMF
 every five seconds to accept it, so it can take so long until it is ready after `for`. What phones want meanwhile can be lost for
