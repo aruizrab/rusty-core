@@ -61,6 +61,8 @@ says how a new section is made.
 - A phone keeps its connection and its data sessions if the message with which it connects comes twice, and if it asks for
   service during a handover. After a handover, the new gNB no longer keeps sessions that ended or stayed behind.
   A scenario with such faults gives another run.
+- If the network closes a data session while the phone updates its registration, the phone learns it 2 seconds later, and
+  no longer after 16.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.

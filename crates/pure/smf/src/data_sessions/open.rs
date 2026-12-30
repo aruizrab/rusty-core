@@ -41,7 +41,7 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// How long to wait before the AMF is asked again about a phone that was registering, and
 /// how often to ask. Our choice.
 pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
-const MAX_TRIES: u8 = 5;
+pub(super) const MAX_TRIES: u8 = 5;
 /// How long the AMF and the gNB may take to set a session up. Our choice: longer than the
 /// AMF holds messages back while a phone switches to new keys, which can take 30 seconds.
 pub(super) const GNB_TIMEOUT: Duration = Duration::from_secs(60);
@@ -523,12 +523,11 @@ impl Smf {
                 let offer = offer.clone();
                 self.enter(id, Stage::Postponed(offer), Some(RETRY_AFTER), ctx);
             }
-            // A release is tried again anyway when the timer expires.
-            (_, Ok(Transferred::Initiated))
-            | (
+            (_, Ok(Transferred::Initiated)) => {}
+            (
                 Stage::Releasing(_),
                 Err(namf::Error::RegistrationOngoing | namf::Error::InsufficientResources),
-            ) => {}
+            ) => self.release_was_refused(id, ctx),
             // Another SMF has a newer session with this number, so the AMF must not be told
             // (TS 29.518 §5.2.2.3.1.2).
             (Stage::Offering(_) | Stage::Releasing(_), Err(namf::Error::InvalidSmContext)) => {
