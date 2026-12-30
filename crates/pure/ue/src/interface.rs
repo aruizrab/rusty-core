@@ -649,6 +649,13 @@ pub enum Event {
     Misbehaves(Misbehavior),
     /// The phone was told to replay messages, but does not know any that it sent.
     NothingToReplay,
+    /// The phone dropped packets instead of sending them, because the session may not send more.
+    AboveRate {
+        /// The session.
+        session: PduSessionId,
+        /// How much was dropped.
+        amount: Amount,
+    },
     /// A packet was dropped, because it is not an answer that the phone waits for.
     PacketDropped {
         /// The session that it came in.

@@ -11,7 +11,7 @@ mod online;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use common::{Bench, Did};
+use common::{Bench, Did, config};
 use online::{HOST, PHONE_ADDRESS, accept, id};
 use rusty_core_codec::{
     load::{Burst, LoadPacket},
@@ -21,7 +21,9 @@ use rusty_core_codec::{
 use rusty_core_node::Time;
 use rusty_core_sim::Sim;
 use rusty_core_types::Qfi;
-use rusty_core_ue::{Command, Downlink, Event, Phone, SendFailure, Timing, Traffic, TrafficCounts};
+use rusty_core_ue::{
+    Command, Config, Downlink, Event, Phone, SendFailure, Timing, Traffic, TrafficCounts,
+};
 
 const NOTHING: [Did; 0] = [];
 const SECOND: Duration = Duration::from_secs(1);
@@ -357,4 +359,73 @@ fn a_saved_phone_goes_on_with_its_traffic() {
     assert!(did.len() > 10);
     assert_eq!(saved.wait(20 * SECOND), did);
     assert_eq!(saved.counts(), bench.counts());
+}
+
+/// The session may send 1 Mbit/s, so 250,000 octets in two seconds (TS 24.501 §6.2.5.1.2).
+#[test]
+fn sends_no_more_than_the_session_may() {
+    let above = |packets, octets| {
+        let (session, amount) = (id(1), amount(packets, octets));
+        Did::Reported(Event::AboveRate { session, amount })
+    };
+    let keeping_to_it = || {
+        Bench::online_with(Config {
+            enforces_rates: true,
+            ..config()
+        })
+    };
+    let traffic = |real| Traffic {
+        uplink: burst(300, 1000),
+        downlink: None,
+        real,
+        ..traffic()
+    };
+
+    // One message for all: those that fit go on.
+    let mut bench = keeping_to_it();
+    bench.start(traffic(false), Time::MAX);
+    let mut did = bench.wait(SECOND);
+    assert_eq!(did.remove(0), above(50, 50_000));
+    let (packets, all) = sent(&did);
+    assert_eq!(all, amount(300, 300_000));
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].amount(), amount(250, 250_000));
+    // Half of that is free again a second later.
+    let mut did = bench.wait(SECOND);
+    assert_eq!(did.remove(0), above(175, 175_000));
+    assert_eq!(sent(&did).0[0].amount(), amount(125, 125_000));
+
+    // Each packet by itself.
+    let mut bench = keeping_to_it();
+    bench.start(traffic(true), Time::MAX);
+    let mut did = bench.wait(SECOND);
+    did.retain(|did| *did != above(1, 1000));
+    assert_eq!(sent(&did).0.len(), 250);
+    // A ping is a packet like any other. It gets no answer.
+    let (session, to) = (id(1), HOST);
+    let ping = bench.tell(Command::Ping { session, to });
+    assert_eq!(ping, [above(1, 84)]);
+
+    // Another session has its own limit, and what was sent counts also after a change.
+    let mut bench = keeping_to_it();
+    bench.open(2, 2, accept());
+    bench.start(traffic(false), Time::ZERO.after(SECOND * 2));
+    bench.wait(SECOND);
+    let ping = bench.tell(Command::Ping { session: id(2), to });
+    assert!(matches!(ping[..], [Did::Packet(..)]), "{ping:?}");
+}
+
+#[test]
+fn sends_everything_if_it_does_not_enforce_rates() {
+    let mut bench = Bench::online();
+    let traffic = Traffic {
+        uplink: burst(1000, 1000),
+        downlink: None,
+        real: false,
+        ..traffic()
+    };
+    bench.start(traffic, Time::MAX);
+    let did = bench.wait(SECOND);
+    let (packets, all) = sent(&did);
+    assert_eq!(packets[0].amount(), all);
 }

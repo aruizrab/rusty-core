@@ -4,7 +4,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     pfcp::{CreatePdr, CreateQer, PdrId, QerId, Seid},
-    rate::{Passed, RateLimit, WINDOW},
+    rate::{BothWays, Passed, RateLimit, WINDOW, Way},
     traffic::{Amount, Example},
 };
 use rusty_core_node::{Ctx, Time};
@@ -13,28 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DropReason, Rules, Session, Upf,
-    filter::Way,
     forwarding::{Orders, UserPacket},
 };
 
 /// What passed the rates of a session so far, by rule.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Rates(SmallMap<QerId, BothWays>);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct BothWays {
-    uplink: Passed,
-    downlink: Passed,
-}
-
-impl BothWays {
-    const fn of(&mut self, way: Way) -> &mut Passed {
-        match way {
-            Way::Uplink => &mut self.uplink,
-            Way::Downlink => &mut self.downlink,
-        }
-    }
-}
 
 impl Rates {
     /// Forgets the rules that are gone.
@@ -129,11 +113,7 @@ impl Upf {
         }
         let all = packet.amount();
         if amount.packets < all.packets {
-            let rest = Amount {
-                packets: all.packets - amount.packets,
-                octets: all.octets.saturating_sub(amount.octets),
-            };
-            self.drop(Some(id), DropReason::AboveRate, rest, ctx);
+            self.drop(Some(id), DropReason::AboveRate, all.minus(amount), ctx);
         }
     }
 }

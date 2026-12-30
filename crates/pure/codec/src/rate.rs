@@ -83,10 +83,45 @@ impl Passed {
         self.0 = self.begin(now, traffic).after(time);
     }
 
+    /// Lets through as much as may pass now, and counts it.
+    pub fn pass(&mut self, limit: RateLimit, now: Time, traffic: Example) -> Amount {
+        let amount = self.allows(limit, now, traffic);
+        if amount.packets > 0 {
+            self.add(limit, now, traffic, amount);
+        }
+        amount
+    }
+
     /// From when on this traffic counts. Its packets came one after the other until now.
     fn begin(self, now: Time, traffic: Example) -> Time {
         let first = Time::from_nanos(now.as_nanos().saturating_sub(traffic.over_ns));
         self.0.max(first)
+    }
+}
+
+/// The way that a packet goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Way {
+    /// From the phone.
+    Uplink,
+    /// To the phone.
+    Downlink,
+}
+
+/// What passed a limit that both directions have, each for itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BothWays {
+    uplink: Passed,
+    downlink: Passed,
+}
+
+impl BothWays {
+    /// What passed in one direction.
+    pub const fn of(&mut self, way: Way) -> &mut Passed {
+        match way {
+            Way::Uplink => &mut self.uplink,
+            Way::Downlink => &mut self.downlink,
+        }
     }
 }
 
@@ -113,11 +148,7 @@ mod tests {
 
     /// Lets traffic through, and returns how many packets passed.
     fn send(passed: &mut Passed, limit: RateLimit, now: Time, traffic: Example) -> u64 {
-        let amount = passed.allows(limit, now, traffic);
-        if amount.packets > 0 {
-            passed.add(limit, now, traffic, amount);
-        }
-        amount.packets
+        passed.pass(limit, now, traffic).packets
     }
 
     #[test]

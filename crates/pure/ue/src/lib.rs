@@ -206,6 +206,9 @@ pub struct Config {
     pub slices: Vec<Snssai>,
     /// How it moves. Without this, it is nowhere, and always hears its gNB.
     pub movement: Option<Movement>,
+    /// Whether it drops what is more than a data session may send. A real one always does
+    /// (TS 23.501 §5.7.1.8).
+    pub enforces_rates: bool,
 }
 
 /// The permanent identity does not belong to the network of the phone.
@@ -237,6 +240,8 @@ pub struct Phone {
     /// The number of the last transaction about a data session, or 0 before the first.
     last_transaction: u8,
     slices: Slices,
+    #[serde(default)]
+    enforces_rates: bool,
     update_every: UpdateEvery,
     /// Which data sessions it may not ask for at the moment.
     waits: Waits,
@@ -363,6 +368,7 @@ impl Phone {
             concealment_key,
             slices,
             movement,
+            enforces_rates,
         } = config;
         Ok(Self {
             gnb,
@@ -375,6 +381,7 @@ impl Phone {
             refusals: Refusals::default(),
             last_transaction: 0,
             slices: Slices::new(slices),
+            enforces_rates,
             update_every: UpdateEvery::default(),
             waits: Waits::default(),
             wanted: Vec::new(),

@@ -135,6 +135,34 @@ impl Phone {
             ctx.cancel_timer(old.answer_due);
             old.report_silence(ctx);
         }
+        self.send_packet(session, flow, packet, ctx);
+    }
+
+    /// Sends a packet in a session that can carry packets, or as much of what it stands for as the session may
+    /// send now.
+    pub(crate) fn send_packet(
+        &mut self,
+        session: PduSessionId,
+        flow: Qfi,
+        mut packet: IpPacket,
+        ctx: &mut Ctx<'_>,
+    ) {
+        if self.enforces_rates
+            && let State::Registered(registered) = &mut self.state
+            && let Some((limit, sent)) = registered.sessions.rate(session)
+        {
+            let all = packet.traffic();
+            let amount = sent.pass(limit, ctx.now(), all);
+            let rest = all.amount.minus(amount);
+            if rest.packets > 0 {
+                let amount = rest;
+                ctx.emit(|| Event::AboveRate { session, amount });
+            }
+            if amount.packets == 0 {
+                return;
+            }
+            packet.stands_for = packet.stands_for.map(|all| all.first(amount));
+        }
         let uplink = Uplink::Data {
             session,
             flow,
