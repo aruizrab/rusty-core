@@ -980,3 +980,22 @@ fn guests_have_their_own_numbers() {
     assert_eq!(bench.gnb().known_phones(), 1);
     assert_eq!(bench.gnb().data_sessions(PHONE).count(), 1);
 }
+
+/// It can have been handed over to this gNB since then, and a release would end that (#1000). If not, it gives up
+/// by itself.
+#[test]
+fn what_a_second_gnb_does_not_expect_gets_no_answer() {
+    let Uplink::Arrive { identity, code, .. } = arrive(2, KEY) else {
+        panic!("not an arrival");
+    };
+    let mut bench = expecting();
+    let stays = |stays| Uplink::Arrive {
+        identity,
+        code,
+        stays,
+    };
+    assert_eq!(bench.phone(PHONE, stays(true)), [unexpected(PHONE)]);
+    let refusal = Did::ToPhone(PHONE, Downlink::Release);
+    let done = bench.phone(PHONE, stays(false));
+    assert_eq!(done, [refusal, unexpected(PHONE)]);
+}
