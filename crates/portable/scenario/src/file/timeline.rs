@@ -691,8 +691,6 @@ struct Ways<'a> {
     of_one: WaysOfOne<'a>,
     /// The same for all who do a step. Steps that name each other share them.
     of_all: BTreeMap<(*const Known, &'a str, bool), Option<String>>,
-    /// The slices of all who do a step, and whether the step names them.
-    slices: BTreeMap<(*const Known, bool), Vec<Option<Snssai>>>,
 }
 
 /// Why some of these cannot do something. If only some of them have to, that is so only if none of
@@ -751,14 +749,12 @@ impl File {
         let of = std::ptr::from_ref(&*members.of);
         // Whoever is there when the step begins uses one of these.
         let there = Gnbs::Any(step.chosen_gnbs());
-        let slices = known.slices.entry((of, members.is_named));
-        let slices = slices.or_insert_with(|| {
-            if members.is_named {
-                self.slices_of(members.of.present(), &members.of.profiles)
-            } else {
-                vec![None]
-            }
-        });
+        let slices = if members.is_named {
+            let slices = || self.slices_of(members.of.present(), &members.of.profiles);
+            members.of.slices.get_or_init(slices).as_slice()
+        } else {
+            &[None]
+        };
         let mut why_not = slices
             .iter()
             .map(|slice| self.why_no_server(server, &there, *slice));

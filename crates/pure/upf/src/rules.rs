@@ -16,7 +16,7 @@ use rusty_core_codec::pfcp::{
 use rusty_core_types::{SmallMap, Teid};
 use serde::{Deserialize, Serialize};
 
-use crate::filter::Filter;
+use crate::{Role, filter::Filter};
 
 /// The rules of a session, which decide what happens to its packets.
 ///
@@ -98,24 +98,30 @@ impl Rules {
         })
     }
 
-    /// The addresses of the UPFs that get packets from the phone.
-    pub(crate) fn next_upfs(&self) -> impl Iterator<Item = Ipv4Addr> {
-        let fars = self.fars.values();
-        let to_core = fars.filter(|far| {
+    /// The addresses to which it sends what comes from the phone in another tunnel, and what comes from
+    /// the data network here, with what the UPF is for them. The latter can also be gNBs.
+    pub(crate) fn next_hops(&self) -> Vec<(Role, Ipv4Addr)> {
+        let mut found = Vec::new();
+        for far in self.fars.values() {
             let forwarding = far.forwarding.as_ref();
-            forwarding.is_some_and(|it| it.destination == DestinationInterface::Core)
-        });
-        to_core.filter_map(|far| tunnel_in_use(far)?.addresses.v4())
-    }
-
-    /// The addresses of the gNBs or UPFs that get what comes from the data network here.
-    pub(crate) fn receivers_from_network(&self) -> impl Iterator<Item = Ipv4Addr> {
-        let pdrs = self.pdrs.values().map(|pdr| (&pdr.detection, pdr.far));
-        let pdrs = pdrs.filter(|(detection, _)| {
-            detection.source == SourceInterface::Core && detection.tunnel.is_none()
-        });
-        let fars = pdrs.filter_map(|(_, far)| self.fars.get(&far?));
-        fars.filter_map(|far| tunnel_in_use(far)?.addresses.v4())
+            if forwarding.is_some_and(|it| it.destination == DestinationInterface::Core) {
+                found.push((Role::Intermediate, far));
+            }
+        }
+        for pdr in self.pdrs.values() {
+            let detection = &pdr.detection;
+            if detection.source == SourceInterface::Core
+                && detection.tunnel.is_none()
+                && let Some(far) = pdr.far.and_then(|far| self.fars.get(&far))
+            {
+                found.push((Role::Anchor, far));
+            }
+        }
+        let address = |far| tunnel_in_use(far)?.addresses.v4();
+        let found = found.into_iter();
+        found
+            .filter_map(|(role, far)| Some((role, address(far)?)))
+            .collect()
     }
 
     /// The tunnels in which one gNB sends packets for another, each with the one to that one.

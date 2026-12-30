@@ -269,9 +269,12 @@ impl Measurements {
     ) -> Self {
         let nanos = |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
         // Slices that nobody asks for and UPFs that nobody uses have values too, all of them 0.
-        let mut upfs: BTreeMap<_, _> = upfs.map(|upf| (upf, Traffic::default())).collect();
+        let mut of_upfs = BTreeMap::<_, Traffic>::new();
+        for upf in upfs {
+            of_upfs.insert(upf, Traffic::default());
+        }
         for (upf, can_be_anchor) in connected {
-            if let Some(upf) = upfs.get_mut(&upf) {
+            if let Some(upf) = of_upfs.get_mut(&upf) {
                 upf.paths = Some(Paths::new(can_be_anchor));
             }
         }
@@ -285,7 +288,7 @@ impl Measurements {
                 slices: (slices.iter().map(|slice| (*slice, OfSlice::default()))).collect(),
                 ..Sessions::default()
             },
-            upfs,
+            upfs: of_upfs,
             ..Self::default()
         }
     }

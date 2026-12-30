@@ -41,12 +41,12 @@ impl Upf {
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
-        let rules = session.rules();
-        let peers = rules.next_upfs().chain(rules.receivers_from_network());
-        let upfs = peers.filter_map(|address| self.config.upfs.get(&address).copied());
-        let new = upfs.filter(|upf| self.paths.iter().all(|path| path.to != *upf));
-        for upf in new.collect::<Vec<_>>() {
-            self.measure_path(upf, ctx);
+        for (_, address) in session.rules().next_hops() {
+            if let Some(&upf) = self.config.upfs.get(&address)
+                && self.path_to(upf).is_none()
+            {
+                self.measure_path(upf, ctx);
+            }
         }
     }
 
@@ -107,12 +107,14 @@ impl Upf {
 
     /// What this UPF is for the sessions that use the path to another one.
     fn roles(&self, upf: NodeId) -> Vec<Role> {
-        let leads_there = |address| self.config.upfs.get(&address) == Some(&upf);
         let (mut is_anchor, mut is_between) = (false, false);
         for session in self.sessions_with(upf) {
-            let rules = session.rules();
-            is_anchor = is_anchor || rules.receivers_from_network().any(leads_there);
-            is_between = is_between || rules.next_upfs().any(leads_there);
+            for (role, address) in session.rules().next_hops() {
+                if self.config.upfs.get(&address) == Some(&upf) {
+                    is_anchor |= role == Role::Anchor;
+                    is_between |= role == Role::Intermediate;
+                }
+            }
             if is_anchor && is_between {
                 break;
             }

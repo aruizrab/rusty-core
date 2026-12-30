@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use rusty_core_types::Snssai;
 use schemars::JsonSchema;
 use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
@@ -215,6 +216,8 @@ pub(super) struct Known {
     pub(super) profiles: Vec<Name>,
     /// Whether only the seed knows if one of them has such a profile.
     varies: bool,
+    /// The slices of their data sessions, once a step needed them.
+    pub(super) slices: OnceLock<Vec<Option<Snssai>>>,
 }
 
 /// Those who have certain profiles, so that many steps for the same ones share them. The first part
@@ -439,6 +442,7 @@ impl File {
             counts,
             profiles,
             varies,
+            slices: OnceLock::new(),
         }
     }
 

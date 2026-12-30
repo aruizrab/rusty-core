@@ -124,35 +124,44 @@ pub(crate) fn upfs(
     gnbs: &BTreeMap<&Name, (NodeId, GnbId, Ipv4Addr)>,
 ) -> Vec<UpfPlace> {
     if network.upfs.is_empty() {
-        let gnbs = gnbs.values().map(|&(node, _, address)| (address, node));
-        let gnbs = Gnbs::Listed(gnbs.collect());
+        let mut at = BTreeMap::new();
+        for &(node, _, address) in gnbs.values() {
+            at.insert(address, node);
+        }
         return vec![UpfPlace {
             servers: servers.iter().map(|server| server.node).collect(),
-            ..UpfPlace::only(gnbs, UPF_ADDRESS)
+            ..UpfPlace::only(Gnbs::Listed(at), UPF_ADDRESS)
         }];
     }
-    let numbered = || network.upfs.keys().zip(0..);
     let node = |number| NodeId::new(UPF.group(), number);
-    let places = network.upfs.iter().zip(0..).map(|((name, upf), number)| {
-        let reached = || upf.gnbs.iter().filter_map(|gnb| gnbs.get(gnb));
+    let mut places = Vec::new();
+    for ((name, upf), number) in network.upfs.iter().zip(0..) {
+        let (mut at, mut ids) = (BTreeMap::new(), BTreeSet::new());
+        for &(node, id, address) in upf.gnbs.iter().filter_map(|gnb| gnbs.get(gnb)) {
+            at.insert(address, node);
+            ids.insert(id);
+        }
+        let mut connected = BTreeMap::new();
+        for (other, number) in network.upfs.keys().zip(0..) {
+            if upf.upfs.contains(other) {
+                connected.insert(after(UPF_ADDRESS, number), node(number));
+            }
+        }
         let servers = servers.iter();
         let servers = servers.filter(|it| upf.servers.iter().any(|name| name.as_str() == it.name));
-        let connected = numbered().filter(|&(name, _)| upf.upfs.contains(name));
-        UpfPlace {
+        places.push(UpfPlace {
             node: node(number),
             name: name.to_string(),
             address: after(UPF_ADDRESS, number),
-            gnbs: Gnbs::Listed(reached().map(|&(node, _, at)| (at, node)).collect()),
-            gnb_ids: Some(reached().map(|&(_, id, _)| id).collect()),
+            gnbs: Gnbs::Listed(at),
+            gnb_ids: Some(ids),
             servers: servers.map(|server| server.node).collect(),
-            upfs: connected
-                .map(|(_, number)| (after(UPF_ADDRESS, number), node(number)))
-                .collect(),
+            upfs: connected,
             slices: upf.slices.clone(),
             weight: upf.weight,
-        }
-    });
-    places.collect()
+        });
+    }
+    places
 }
 
 /// What decides which UPF a session gets.

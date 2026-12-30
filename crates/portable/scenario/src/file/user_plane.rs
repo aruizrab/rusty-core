@@ -177,7 +177,10 @@ pub(super) struct Reach {
 impl Reach {
     fn new(upfs: &BTreeMap<Name, Spanned<UpfFile>>, slices: impl Iterator<Item = Snssai>) -> Self {
         let files = || upfs.values().map(|upf| &upf.value);
-        let numbers: BTreeMap<_, _> = upfs.keys().cloned().zip(0..).collect();
+        let mut numbers = BTreeMap::new();
+        for (name, number) in upfs.keys().zip(0..) {
+            numbers.insert(name.clone(), number);
+        }
         let mut neighbors = vec![UpfSet::default(); upfs.len()];
         for (one, upf) in files().enumerate() {
             let names = upf.upfs.iter().flat_map(|names| &names.value);
@@ -500,25 +503,30 @@ impl File {
             None => all.clone(),
             Some(names) => names.value.iter().map(|name| name.value.clone()).collect(),
         };
-        let names = || self.upfs().into_iter().flat_map(BTreeMap::keys);
-        let upfs = self.upfs().into_iter().flatten().map(|(name, upf)| {
-            let connected =
-                names().filter(|&other| other != name && self.is_connected(name, other));
+        let mut upfs = BTreeMap::new();
+        let Some(written) = self.upfs() else {
+            return upfs;
+        };
+        for (name, upf) in written {
+            let mut connected = BTreeSet::new();
+            for other in written.keys() {
+                if other != name && self.is_connected(name, other) {
+                    connected.insert(other.clone());
+                }
+            }
+            let weight = upf.value.weight.as_ref();
             let upf = Upf {
                 gnbs: listed(&upf.value.gnbs, &gnbs),
                 servers: listed(&upf.value.servers, &servers),
-                upfs: connected.cloned().collect(),
+                upfs: connected,
                 slices: self.chosen_slices(&upf.value),
-                weight: upf.value.weight.as_ref().map_or(1, |weight| weight.value),
+                // One alone gets all data sessions.
+                weight: match weight {
+                    Some(weight) if written.len() > 1 => weight.value,
+                    _ => 1,
+                },
             };
-            (name.clone(), upf)
-        });
-        let mut upfs: BTreeMap<_, _> = upfs.collect();
-        // One alone gets all data sessions.
-        if upfs.len() == 1 {
-            for alone in upfs.values_mut() {
-                alone.weight = 1;
-            }
+            upfs.insert(name.clone(), upf);
         }
         // A file without problems has a UPF for each gNB, so a single one reaches all of them.
         let is_usual = |(name, upf): (&Name, &Upf)| name.as_str() == UPF && upf.servers == servers;
