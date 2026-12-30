@@ -269,6 +269,9 @@ impl Phone {
         }
         let at = self.gnb;
         ctx.emit(|| Event::NotArrived { at });
+        if self.waits_for_release() {
+            return self.not_released(ctx);
+        }
         self.drop_connection(ctx);
         self.handle_downlink(Downlink::NoConnection, ctx);
     }
@@ -359,6 +362,16 @@ impl Phone {
         })
     }
 
+    /// Whether the phone goes to a cell in another area as soon as it has no connection, because it
+    /// was refused where it is.
+    pub(crate) fn will_go_elsewhere(&self) -> bool {
+        self.moving.as_ref().is_some_and(|moving| {
+            let mut gnbs = moving.movement.cells.gnbs.iter().flatten();
+            moving.usable_area(self.gnb).is_none()
+                && gnbs.any(|gnb| moving.usable_area(*gnb).is_some())
+        })
+    }
+
     /// Tells the network if the phone has come to a cell in another area (TS 24.501 §5.5.1.3.2 a).
     /// If it was refused where it was, or its attempts failed there, it tries again at once
     /// (§5.2.2.3.2, §5.2.2.3.3 d and §5.2.3.2.3 d).
@@ -368,7 +381,7 @@ impl Phone {
                 self.has_left_area() || registered.is_put_off() && self.is_elsewhere()
             }
             State::Deregistered(deregistered) => {
-                deregistered.tries_elsewhere() && self.is_elsewhere()
+                deregistered.tries_elsewhere() && !self.waits_for_release() && self.is_elsewhere()
             }
             State::Registering(_) | State::Leaving(_) => false,
         };
@@ -425,7 +438,7 @@ impl Phone {
     pub(crate) fn has_radio(&self) -> bool {
         match &self.state {
             State::Registered(registered) => registered.has_radio(),
-            State::Deregistered(deregistered) => deregistered.waits_for_release(),
+            State::Deregistered(_) => self.waits_for_release(),
             State::Registering(_) | State::Leaving(_) => true,
         }
     }
@@ -465,6 +478,7 @@ impl Phone {
             code,
             stays: false,
         };
+        self.move_remainder(to);
         ctx.send(to, Message::Uplink(arrive));
         ctx.emit(|| Event::HandedOver { to });
     }
