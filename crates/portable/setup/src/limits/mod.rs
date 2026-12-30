@@ -13,6 +13,7 @@ use rusty_core_limits::{Cell, Direction, Passed, Removed, Signal};
 use rusty_core_node::{EventId, NodeId, Time};
 use rusty_core_radio::Level;
 use rusty_core_sim::{Carried, Released, Report, Reports};
+use rusty_core_types::Gather as _;
 use serde::{Deserialize, Serialize};
 
 use self::{
@@ -255,7 +256,7 @@ impl Limits {
         let cells = limits.cells.iter();
         let cells = cells.map(|(&gnb, &limits)| (gnb, CellState::new(limits)));
         Self {
-            cells: cells.collect(),
+            cells: cells.gather(),
             links: Links::new(limits),
             full_after,
             ..Self::default()

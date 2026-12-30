@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rusty_core_node::NodeId;
 use rusty_core_radio::{Level, Position};
 use rusty_core_scenario::Scenario;
+use rusty_core_types::Gather as _;
 use serde::Serialize;
 
 use crate::simulation::gnb_node;
@@ -53,5 +54,5 @@ pub fn antennas(scenario: &Scenario) -> BTreeMap<NodeId, Antenna> {
         };
         (gnb_node(gnb.id), antenna)
     });
-    antennas.collect()
+    antennas.gather()
 }

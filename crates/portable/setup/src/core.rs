@@ -17,7 +17,9 @@ use rusty_core_nssf::{self as nssf, Nssf};
 use rusty_core_pcf::Pcf;
 use rusty_core_scenario::UserTraffic;
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::{AmfId, GnbId, Guami, Imei, Plmn, Snssai, Supi};
+use rusty_core_types::{
+    AmfId, Gather as _, GnbId, Guami, Imei, Plmn, ServingNetworkName, Snssai, Supi,
+};
 use rusty_core_udm::{HomeNetworkKey, Subscriber, Udm};
 use rusty_core_upf::Upf;
 
@@ -132,7 +134,7 @@ impl Core<'_> {
         })?;
         let ausf = Ausf::new(ausf::Config {
             udm: UDM,
-            serving_networks: BTreeSet::from([plmn.into()]),
+            serving_networks: std::iter::once(ServingNetworkName::from(plmn)).gather(),
         });
         let udm = Udm::new(subscribers, home_network_keys);
         let smf = user_plane::smf(
@@ -147,7 +149,7 @@ impl Core<'_> {
         let hosts = servers.iter().map(|server| {
             let host = DataNetwork::new(data_network::Config {
                 // Each UPF knows itself which servers it reaches.
-                upfs: upfs.iter().map(|upf| upf.node).collect(),
+                upfs: upfs.iter().map(|upf| upf.node).gather(),
                 host: server.address,
             });
             let host = AnyNode::DataNetwork(Box::new(host));
@@ -170,7 +172,7 @@ impl Core<'_> {
         if has_nssf {
             let nssf = Nssf::new(nssf::Config {
                 plmn,
-                slices: slices.iter().copied().collect(),
+                slices: slices.iter().copied().gather(),
             });
             nodes.push((NSSF, NSSF_NAME.to_owned(), AnyNode::Nssf(Box::new(nssf))));
         }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rusty_core_radio::Mobility;
-use rusty_core_types::{Snssai, Supi};
+use rusty_core_types::{Gather as _, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -56,7 +56,7 @@ impl Profile {
             let is_real = chance::sends_real_packets(percent, seed, &supi);
             ("real_packets", is_real.into())
         });
-        real.collect()
+        real.gather()
     }
 }
 

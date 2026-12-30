@@ -17,7 +17,7 @@ use rusty_core_scenario::{
     Subscription, What,
 };
 use rusty_core_sim::{DuplicateNode, Report, Sim};
-use rusty_core_types::{GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
+use rusty_core_types::{Gather as _, GnbId, Imei, Imeisv, InvalidIdentifier, Plmn, Supi, Tai};
 use rusty_core_udm::{HomeNetworkKey, InvalidSlices};
 use rusty_core_ue::{self as ue, ConcealmentKey, Phone, WrongNetwork};
 
@@ -75,7 +75,7 @@ impl Simulation {
         let mut simulation = Self::without_phones(scenario)?;
         let directory = directory(scenario, &simulation.names);
         let steps = scenario.timeline.keys();
-        let numbers: BTreeMap<_, _> = steps.zip(0..).collect();
+        let numbers: BTreeMap<_, _> = steps.zip(0..).gather();
         let number = |name: &Name| numbers.get(name).copied();
         let steps = Addition::new(scenario, &directory, number, &simulation.sim)?;
         let timeline = Timeline::new(scenario, &simulation.sim, steps);
@@ -112,7 +112,7 @@ impl Simulation {
             sim: Sim::with_hook(scenario.seed, Between::default()),
             names: BTreeMap::new(),
             added: Vec::new(),
-            addresses: BTreeMap::from([(SMF, N4_ADDRESS_OF_SMF)]),
+            addresses: [(SMF, N4_ADDRESS_OF_SMF)].into_iter().gather(),
             steps: scenario.named_steps(),
         };
 
@@ -122,7 +122,7 @@ impl Simulation {
             (name, place)
         });
         let servers = user_plane::servers(network);
-        let upfs = user_plane::upfs(network, &servers, &gnbs.collect());
+        let upfs = user_plane::upfs(network, &servers, &gnbs.gather());
         let addresses = upfs.iter().map(|upf| (upf.node, upf.address));
         simulation.addresses.extend(addresses);
         let mut reached = user_plane::reached_by_gnbs(&upfs);
@@ -135,7 +135,7 @@ impl Simulation {
             ciphering: nas_ciphering(scenario),
             periodic_update: network.periodic_update,
             subscribers: subscribers(scenario)?,
-            home_network_keys: home_network_key.into_iter().collect(),
+            home_network_keys: home_network_key.into_iter().gather(),
             allowed_gnbs: None,
             limits: None,
             checks_senders: false,
@@ -334,12 +334,12 @@ fn directory(scenario: &Scenario, names: &BTreeMap<NodeId, String>) -> Directory
     let phones: Vec<_> = phones.chain(groups).collect();
     let others = names.iter();
     let others = others.filter_map(|(id, name)| Some((name.parse().ok()?, Row::one(*id))));
-    let mut names: BTreeMap<Name, Row> = others.collect();
+    let mut names: BTreeMap<Name, Row> = others.gather();
     names.extend(phones.iter().map(|(name, row)| ((*name).clone(), *row)));
     Directory {
         names,
         phones: phones.into_iter().map(|(_, row)| row).collect(),
-        hosts: servers.map(|it| (it.name, it.address)).collect(),
+        hosts: servers.map(|it| (it.name, it.address)).gather(),
     }
 }
 

@@ -5,7 +5,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
@@ -123,7 +123,7 @@ impl OpenScenario {
         file.check(&mut problems);
         order::check(&file, &mut problems);
         problems.into_result()?;
-        file.numbers = file.timeline.keys().cloned().zip(0..).collect();
+        file.numbers = file.timeline.keys().cloned().zip(0..).gather();
         let lines = lines(yaml);
         Ok(Self { file, lines })
     }
@@ -195,7 +195,7 @@ impl OpenScenario {
         new.timeline = (file.timeline.iter())
             .filter(|(name, _)| !self.file.timeline.contains_key(*name))
             .map(|(name, step)| (name.clone(), step.clone()))
-            .collect();
+            .gather();
         // Not the order of steps, because nobody knows what state a phone will be in.
         file.check(&mut problems);
         problems.into_result().map_err(shift_all)?;

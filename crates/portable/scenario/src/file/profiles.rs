@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use rusty_core_types::Snssai;
+use rusty_core_types::{Gather as _, Snssai};
 use schemars::JsonSchema;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -488,7 +488,7 @@ impl File {
     pub(super) fn chosen_profiles(&self) -> BTreeMap<Name, Location> {
         let steps = self.timeline.iter();
         let chosen = steps.filter_map(|(name, step)| Some((name.clone(), step.names_profile()?)));
-        chosen.collect()
+        chosen.gather()
     }
 
     /// What is not wrong, but probably not what somebody wants.
@@ -522,7 +522,7 @@ impl File {
         }
         let used = self.groups.values();
         let used = used.flat_map(|group| group.portions(&self.profiles));
-        let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).collect();
+        let used: std::collections::BTreeSet<_> = used.filter_map(|portion| portion.name).gather();
         for (name, profile) in &self.profiles {
             if !used.contains(name) {
                 let message = format!("no group has the profile {name}");

@@ -8,7 +8,7 @@ use rusty_core_codec::{
     sbi::{RequestId, nsmf::UserPlaneState},
 };
 use rusty_core_node::{Ctx, Time};
-use rusty_core_types::{PduSessionId, Snssai, Supi};
+use rusty_core_types::{Gather as _, PduSessionId, Snssai, Supi};
 use serde::{Deserialize, Serialize};
 
 use crate::{Amf, Event};
@@ -197,10 +197,10 @@ impl Amf {
         let sessions = says_sessions.then(|| self.sessions.of(supi));
         let not_reactivated = wish.uplink_data.as_ref().map(|wanted| {
             let wanted = wanted.iter().copied();
-            wanted.filter(|it| self.is_missing(id, *it)).collect()
+            wanted.filter(|it| self.is_missing(id, *it)).gather()
         });
         ServiceAccept {
-            sessions: sessions.map(|sessions| sessions.into_iter().collect()),
+            sessions: sessions.map(|sessions| sessions.into_iter().gather()),
             not_reactivated,
         }
     }

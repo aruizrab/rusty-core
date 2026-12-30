@@ -7,7 +7,7 @@ use rusty_core_node::{NodeId, Time};
 use rusty_core_scenario::{Access, Configuration, KeyFile};
 use rusty_core_sim::{Randomness, Sim};
 use rusty_core_smf::UpfChoice;
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use rusty_core_udm::{
     Authentication, HomeNetworkKey, InvalidSlices, SequenceNumber, SubscribedSlices, Subscriber,
 };
@@ -74,7 +74,7 @@ impl<R: Randomness> LiveCore<R> {
                 IpAddr::V4(address) => Some((*address, Self::n3_peer(*address))),
                 IpAddr::V6(_) => None,
             });
-            Gnbs::Listed(addresses.collect())
+            Gnbs::Listed(addresses.gather())
         });
         let core = Core {
             plmn: configuration.plmn,
@@ -85,8 +85,8 @@ impl<R: Randomness> LiveCore<R> {
             ciphering: nas_algorithm(configuration.ciphering),
             periodic_update: configuration.periodic_update,
             subscribers: subscribers(keys)?,
-            home_network_keys: home_network_keys.collect(),
-            allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().collect()),
+            home_network_keys: home_network_keys.gather(),
+            allowed_gnbs: allowed.map(|gnbs| gnbs.keys().copied().gather()),
             limits: Some(amf::Limits {
                 gnbs: limits.gnbs,
                 new_phones: limits.new_phones,

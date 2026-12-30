@@ -15,7 +15,7 @@ use std::time::Duration;
 use rusty_core_node::{EventId, EventKind, NodeId, RunEvent, Time};
 use rusty_core_scenario::{Name, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use rusty_core_udm::Subscriber;
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
@@ -209,7 +209,7 @@ impl Addition {
             !matches!(node, AnyNode::Phone(_))
                 && restarting.iter().any(|step| step.who.can_have(*id))
         });
-        let fresh = fresh.map(|(id, node)| (id, node.clone())).collect();
+        let fresh = fresh.map(|(id, node)| (id, node.clone())).gather();
         Ok(Self {
             waiters: Waiters::new(scenario, find, &number)?,
             ranks: scenario.ranks(),
@@ -459,7 +459,7 @@ impl Timeline {
         let steps = steps.filter(|step| matches!(step.does, Does::Tell(Order::Misbehave { .. })));
         steps
             .flat_map(|step| step.who.all_possible(step.dice(self.seed), &self.profiles))
-            .collect()
+            .gather()
     }
 
     /// When something happens next.

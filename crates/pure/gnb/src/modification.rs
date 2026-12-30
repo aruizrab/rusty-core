@@ -13,7 +13,7 @@ use rusty_core_codec::ngap::{
     UeContextModificationFailure, UeContextModificationRequest, UeContextModificationResponse,
 };
 use rusty_core_node::NodeId;
-use rusty_core_types::PduSessionId;
+use rusty_core_types::{Gather as _, PduSessionId};
 
 use crate::{
     Ctx, DataSession, Downlink, Event, Gnb, Message,
@@ -25,7 +25,7 @@ fn change(
     session: &mut DataSession,
     request: &ModifyRequestTransfer,
 ) -> Result<ModifyResponseTransfer, SetupFailureTransfer> {
-    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).collect();
+    let ids: BTreeSet<_> = request.flows.iter().map(|flow| flow.id).gather();
     if ids.len() < request.flows.len() {
         // Our choice, as for a new session.
         return Err(failure(CauseRadioNetwork::MultipleQosFlowIdInstances));

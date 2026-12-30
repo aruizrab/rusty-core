@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusty_core_node::Time;
 use rusty_core_radio::{Mobility, Position, Route};
-use rusty_core_types::Supi;
+use rusty_core_types::{Gather as _, Supi};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
@@ -211,10 +211,10 @@ impl Scenario {
         let of_groups = self.groups.iter().map(|(name, group)| {
             let there = group.counts().filter(|(_, count)| *count > 0);
             let there = there.filter_map(|(portion, _)| portion.name.as_ref());
-            (name, there.collect::<BTreeSet<_>>())
+            (name, there.gather::<BTreeSet<_>>())
         });
-        let of_groups: BTreeMap<_, _> = of_groups.collect();
-        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().collect();
+        let of_groups: BTreeMap<_, _> = of_groups.gather();
+        let of_all: BTreeSet<_> = of_groups.values().flatten().copied().gather();
         let steps = self.timeline.iter().filter(move |(_, step)| {
             let What::Phones { who, .. } = &step.what else {
                 return false;

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ptr;
 use std::time::Duration;
 
-use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac};
+use rusty_core_types::{Dnn, Gather as _, PduSessionId, Snssai, Tac};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
@@ -635,7 +635,7 @@ impl StepFile {
                 slice: slice?,
                 tracking_areas: self.tracking_areas.map(|areas| {
                     let areas = areas.value.into_iter().map(|area| area.value);
-                    areas.collect()
+                    areas.gather()
                 }),
             }),
             For::Function(_) => match self.phone_rate {
@@ -815,9 +815,9 @@ impl File {
     fn slices_of(&self, who: &Name, profiles: &[Name]) -> BTreeSet<Option<Snssai>> {
         let portions = self.portions_of(who, profiles).into_iter();
         let portions = portions.filter(|portion| portion.count > 0);
-        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).collect();
+        let slices: BTreeSet<_> = portions.map(|portion| portion.only_slice()).gather();
         if slices.is_empty() {
-            return BTreeSet::from([None]);
+            return [None].into_iter().gather();
         }
         slices
     }
