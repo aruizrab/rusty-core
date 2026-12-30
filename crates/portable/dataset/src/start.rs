@@ -10,7 +10,8 @@ use rusty_core_gnb::Tunnels;
 use rusty_core_node::NodeId;
 use rusty_core_scenario::Scenario;
 use rusty_core_setup::{Antenna, AnyNode, Simulation, antennas};
-use rusty_core_types::{PduSessionId, Supi};
+use rusty_core_smf::InUpf;
+use rusty_core_types::{PduSessionId, Supi, Teid};
 use rusty_core_ue::Phone;
 use serde::Serialize;
 
@@ -81,6 +82,11 @@ struct Connection {
     ran_ue_ngap_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     amf_ue_ngap_id: Option<u64>,
+    /// What the old and the new gNB call the phone on Xn, while it goes from one to the other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_ue_xnap_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_ue_xnap_id: Option<u32>,
     /// None if only the AMF has the connection.
     data_sessions: Vec<OnN3>,
 }
@@ -97,7 +103,7 @@ struct Session {
     slice: Option<String>,
 }
 
-/// What the SMF, a UPF or both have for a data session.
+/// What an SMF, a UPF or the AMF has for a data session.
 #[derive(Serialize)]
 struct NetworkSession {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,7 +117,7 @@ struct NetworkSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     slice: Option<String>,
     smf: String,
-    /// What the SMF calls it on N11, while the session goes on.
+    /// What the SMF calls it on N11, or has called it if only the AMF still has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,25 +132,26 @@ struct OnN4 {
     #[serde(skip_serializing_if = "Option::is_none")]
     upf_seid: Option<u64>,
     /// The tunnels in which the UPF gets packets for it.
-    upf_teids: BTreeSet<u32>,
+    upf_teids: BTreeSet<Teid>,
+    /// Those in which it can send packets to gNBs. A gNB can have forgotten its end.
+    to_gnbs: Vec<ToGnb>,
 }
 
-/// A session of a UPF: what the UPF calls it, the address of its phone and its tunnels.
-struct AtUpf {
-    seid: u64,
-    address: Option<Ipv4Addr>,
-    teids: BTreeSet<u32>,
+#[derive(Serialize)]
+struct ToGnb {
+    gnb: String,
+    gnb_teid: Teid,
 }
 
 /// The tunnel of a data session at a gNB, with the TEID of each end.
 #[derive(Serialize)]
 struct OnN3 {
     number: PduSessionId,
-    gnb_teid: u32,
-    upf_teid: u32,
+    gnb_teid: Teid,
+    upf_teid: Teid,
     /// Where the old gNB of the phone sends what it still gets.
     #[serde(skip_serializing_if = "Option::is_none")]
-    from_gnb_teid: Option<u32>,
+    from_gnb_teid: Option<Teid>,
 }
 
 /// An old gNB passes on what still comes for a phone that has left.
@@ -152,9 +159,9 @@ struct OnN3 {
 struct PassedOn {
     gnb: String,
     phone: String,
-    gnb_teid: u32,
+    gnb_teid: Teid,
     to: String,
-    to_teid: u32,
+    to_teid: Teid,
 }
 
 impl Start {
@@ -240,6 +247,8 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
                 phone: phone.map(name),
                 ran_ue_ngap_id: Some(it.ran_id.0),
                 amf_ue_ngap_id: amf_id.map(u64::from),
+                source_ue_xnap_id: it.on_xn.map(|(source, _)| source.0),
+                target_ue_xnap_id: it.on_xn.and_then(|(_, target)| Some(target?.0)),
                 data_sessions: gnb.tunnels(it.ran_id).map(on_n3).collect(),
             });
         }
@@ -252,6 +261,8 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
         phone: phone_of(it.amf_id).map(name),
         ran_ue_ngap_id: it.ran_id.map(|id| id.0),
         amf_ue_ngap_id: Some(it.amf_id.into()),
+        source_ue_xnap_id: None,
+        target_ue_xnap_id: None,
         data_sessions: Vec::new(),
     }));
     connections
@@ -260,9 +271,9 @@ fn connections(simulation: &Simulation, by_supi: &BTreeMap<Supi, NodeId>) -> Vec
 fn on_n3(tunnels: Tunnels) -> OnN3 {
     OnN3 {
         number: tunnels.session,
-        gnb_teid: tunnels.downlink.0,
-        upf_teid: tunnels.uplink.0,
-        from_gnb_teid: tunnels.from_gnb.map(|teid| teid.0),
+        gnb_teid: tunnels.downlink,
+        upf_teid: tunnels.uplink,
+        from_gnb_teid: tunnels.from_gnb,
     }
 }
 
@@ -273,84 +284,125 @@ fn passed_on(simulation: &Simulation) -> Vec<PassedOn> {
             all.extend(gnb.passed_on().map(|it| PassedOn {
                 gnb: name(simulation, id),
                 phone: name(simulation, it.phone),
-                gnb_teid: it.tunnel.0,
+                gnb_teid: it.tunnel,
                 to: name(simulation, it.to),
-                to_teid: it.next.0,
+                to_teid: it.next,
             }));
         }
     }
     all
 }
 
-/// What the SMFs have, and then what only a UPF has.
+/// The sessions of UPFs, each with the address of its phone, by the UPF, the SMF, and what that one calls it.
+type AtUpfs = BTreeMap<(NodeId, NodeId, Seid), (Option<Ipv4Addr>, OnN4)>;
+
+fn at_upfs(simulation: &Simulation) -> AtUpfs {
+    let by_address: BTreeMap<_, _> = (simulation.addresses.iter())
+        .map(|(&id, &address)| (address, id))
+        .collect();
+    let mut sessions = AtUpfs::new();
+    for (id, node) in simulation.sim.nodes() {
+        let AnyNode::Upf(upf) = node else {
+            continue;
+        };
+        for (Seid(seid), session) in upf.sessions() {
+            let rules = session.rules();
+            let to_gnb = |(address, gnb_teid)| {
+                let gnb = name(simulation, *by_address.get(&address)?);
+                Some(ToGnb { gnb, gnb_teid })
+            };
+            let on_n4 = OnN4 {
+                upf: name(simulation, id),
+                smf_seid: session.remote().0,
+                upf_seid: Some(seid),
+                upf_teids: rules.tunnels(),
+                to_gnbs: (rules.tunnels_to_gnbs().into_iter())
+                    .filter_map(to_gnb)
+                    .collect(),
+            };
+            let address = rules.phones().first().copied();
+            sessions.insert((id, session.smf(), session.remote()), (address, on_n4));
+        }
+    }
+    sessions
+}
+
+/// What the SMFs have, then what only a UPF has, and then what only the AMF thinks that an SMF has.
 fn network_sessions(
     simulation: &Simulation,
     by_supi: &BTreeMap<Supi, NodeId>,
 ) -> Vec<NetworkSession> {
-    // By the UPF, the SMF, and what that one calls it.
-    let mut at_upfs = BTreeMap::new();
-    for (id, node) in simulation.sim.nodes() {
-        if let AnyNode::Upf(upf) = node {
-            at_upfs.extend(upf.sessions().map(|(Seid(seid), session)| {
-                let at_upf = AtUpf {
-                    seid,
-                    address: session.rules().phones().first().copied(),
-                    teids: session
-                        .rules()
-                        .tunnels()
-                        .iter()
-                        .map(|teid| teid.0)
-                        .collect(),
-                };
-                ((id, session.smf(), session.remote()), at_upf)
-            }));
-        }
-    }
+    let name = |id| name(simulation, id);
+    let phone = |supi| by_supi.get(&supi).copied().map(name);
+    let mut at_upfs = at_upfs(simulation);
     let mut sessions = Vec::new();
+    let mut contexts = BTreeSet::new();
     for (id, node) in simulation.sim.nodes() {
         let AnyNode::Smf(smf) = node else {
             continue;
         };
-        sessions.extend(smf.known_sessions().map(|it| NetworkSession {
-            phone: (by_supi.get(&it.supi)).map(|&id| name(simulation, id)),
-            number: Some(it.session),
-            address: it.in_upf.map(|it| it.address),
-            data_network: Some(it.data_network.to_string()),
-            slice: Some(it.slice.to_string()),
-            smf: name(simulation, id),
-            context: it.context.map(|context| context.0),
-            n4: it.in_upf.map(|it| {
+        for it in smf.known_sessions() {
+            contexts.extend(it.context.map(|context| (id, context)));
+            let n4 = it.in_upf.map(|it| {
                 let at_upf = at_upfs.remove(&(it.upf, id, it.local));
-                let known_by_smf = it.remote.map(|Seid(seid)| seid);
-                OnN4 {
-                    upf: name(simulation, it.upf),
-                    smf_seid: it.local.0,
-                    upf_seid: at_upf.as_ref().map(|it| it.seid).or(known_by_smf),
-                    upf_teids: at_upf.map_or_else(BTreeSet::new, |it| it.teids),
-                }
-            }),
-        }));
+                at_upf.map_or_else(|| only_at_smf(name(it.upf), it), |(_, on_n4)| on_n4)
+            });
+            sessions.push(NetworkSession {
+                phone: phone(it.supi),
+                number: Some(it.session),
+                address: it.in_upf.map(|it| it.address),
+                data_network: Some(it.data_network.to_string()),
+                slice: Some(it.slice.to_string()),
+                smf: name(id),
+                context: it.context.map(|context| context.0),
+                n4,
+            });
+        }
     }
-    sessions.extend(
-        at_upfs
-            .into_iter()
-            .map(|((upf, smf, local), it)| NetworkSession {
-                phone: None,
-                number: None,
-                address: it.address,
-                data_network: None,
-                slice: None,
-                smf: name(simulation, smf),
-                context: None,
-                n4: Some(OnN4 {
-                    upf: name(simulation, upf),
-                    smf_seid: local.0,
-                    upf_seid: Some(it.seid),
-                    upf_teids: it.teids,
+    let forgotten_by_smf = at_upfs
+        .into_iter()
+        .map(|((_, smf, _), (address, n4))| NetworkSession {
+            phone: None,
+            number: None,
+            address,
+            data_network: None,
+            slice: None,
+            smf: name(smf),
+            context: None,
+            n4: Some(n4),
+        });
+    sessions.extend(forgotten_by_smf);
+    for (_, node) in simulation.sim.nodes() {
+        if let AnyNode::Amf(amf) = node {
+            let others = amf
+                .session_contexts()
+                .filter(|it| !contexts.contains(&(it.3, it.4)));
+            sessions.extend(
+                others.map(|(supi, number, slice, smf, context)| NetworkSession {
+                    phone: phone(supi),
+                    number: Some(number),
+                    address: None,
+                    data_network: None,
+                    slice: Some(slice.to_string()),
+                    smf: name(smf),
+                    context: Some(context.0),
+                    n4: None,
                 }),
-            }),
-    );
+            );
+        }
+    }
     sessions
+}
+
+/// The UPF has not got it yet, or has deleted it already.
+fn only_at_smf(upf: String, session: InUpf) -> OnN4 {
+    OnN4 {
+        upf,
+        smf_seid: session.local.0,
+        upf_seid: session.remote.map(|Seid(seid)| seid),
+        upf_teids: BTreeSet::new(),
+        to_gnbs: Vec::new(),
+    }
 }
 
 fn phone_now(
@@ -359,7 +411,7 @@ fn phone_now(
     simulation: &Simulation,
     mut gutis: BTreeSet<String>,
 ) -> PhoneNow {
-    gutis.extend(phone.guti().map(|guti| guti.to_string()));
+    gutis.extend(phone.temporary_identity().map(|guti| guti.to_string()));
     let sessions = phone.data_sessions().map(|(number, session)| Session {
         number,
         address: match session.address {

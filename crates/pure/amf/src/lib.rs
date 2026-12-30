@@ -277,7 +277,7 @@ use core::time::Duration;
 
 use rusty_core_codec::{
     ngap::{self, EncodeError, NodeName},
-    sbi::{Peers, RecoveryTime},
+    sbi::{Peers, RecoveryTime, nsmf::SmContextRef},
 };
 use rusty_core_crypto::NasAlgorithm;
 use rusty_core_node::{Ctx, Input, Node, NodeId};
@@ -420,6 +420,14 @@ impl Amf {
     #[must_use]
     pub fn registration(&self, supi: Supi) -> Option<&Registration> {
         self.phones.registration(supi)
+    }
+
+    /// What SMFs call the data sessions of phones, as far as they have told the AMF. An SMF can have
+    /// lost them since.
+    pub fn session_contexts(
+        &self,
+    ) -> impl Iterator<Item = (Supi, PduSessionId, Snssai, NodeId, SmContextRef)> {
+        self.sessions.contexts()
     }
 
     /// The data sessions for which an SMF has a context, whether they are accepted yet or not.

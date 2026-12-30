@@ -310,13 +310,11 @@ fn it_lists_what_there_was() {
     let n4 = &in_network["n4"];
     assert_eq!(n4["upf"], "upf");
     assert_eq!(n4["upf_teids"], json!([tunnel["upf_teid"]]));
-    for (at, key) in [
-        (tunnel, "gnb_teid"),
-        (tunnel, "upf_teid"),
-        (in_network, "context"),
-        (n4, "smf_seid"),
-        (n4, "upf_seid"),
-    ] {
+    // As the event table writes them.
+    let teid = tunnel["gnb_teid"].as_str().unwrap();
+    assert_eq!(teid.len(), 8);
+    assert_eq!(n4["to_gnbs"], json!([{"gnb": "gnb-1", "gnb_teid": teid}]));
+    for (at, key) in [(in_network, "context"), (n4, "smf_seid"), (n4, "upf_seid")] {
         assert!(at[key].is_u64(), "{key}: {at}");
     }
 
@@ -349,11 +347,16 @@ fn it_lists_both_connections_of_a_phone_on_its_way() {
         };
         assert_eq!((&old["gnb"], &new["gnb"]), (&json!("west"), &json!("east")));
         assert!(new["amf_ue_ngap_id"].is_u64());
+        // Without Xn, they have no numbers on it.
+        assert_eq!(old["target_ue_xnap_id"].is_u64(), next == "east");
+        for key in ["source_ue_xnap_id", "target_ue_xnap_id"] {
+            assert_eq!(old.get(key), new.get(key), "{key}");
+        }
         let [old, new] = [old, new].map(|it| &it["data_sessions"][0]);
         assert_eq!(old["number"], new["number"]);
         assert!(old.get("from_gnb_teid").is_none());
         let from_gnb = &new["from_gnb_teid"];
-        assert!(from_gnb.is_u64());
+        assert!(from_gnb.is_string());
         let [passed_on] = &start["passed_on"].as_array().unwrap()[..] else {
             panic!("{start}");
         };
@@ -563,7 +566,7 @@ fn it_lists_what_only_one_side_still_has() {
 
     // The SMF has forgotten everything, and the UPF does not know that yet.
     let start = start_at(CRASH, 3200);
-    let [forgotten] = &start["network_sessions"].as_array().unwrap()[..] else {
+    let [forgotten, at_amf] = &start["network_sessions"].as_array().unwrap()[..] else {
         panic!("{start}");
     };
     assert_eq!(forgotten["address"], "10.0.0.1");
@@ -573,6 +576,22 @@ fn it_lists_what_only_one_side_still_has() {
     }
     let tunnel = &start["connections"][0]["data_sessions"][0]["upf_teid"];
     assert_eq!(forgotten["n4"]["upf_teids"], json!([tunnel]));
+
+    // Nor does the AMF.
+    assert_eq!(at_amf["phone"], "phone-1");
+    assert_eq!(at_amf["number"], 1);
+    assert_eq!(at_amf["smf"], "smf");
+    assert!(at_amf["context"].is_u64());
+    assert!(at_amf.get("n4").is_none());
+
+    // The gNB has let the phone go with the AMF, and the UPF does not know that.
+    let start = start_at("  crash: {at: 3s, who: amf, do: restart}", 3200);
+    assert_eq!(start["connections"], json!([]));
+    let [session] = &start["network_sessions"].as_array().unwrap()[..] else {
+        panic!("{start}");
+    };
+    assert_eq!(session["n4"]["to_gnbs"][0]["gnb"], "gnb-1");
+    assert!(session["n4"]["to_gnbs"][0]["gnb_teid"].is_string());
 
     // The gNB has let the phone go, and the AMF does not know that yet.
     let has_left = |millis| {
@@ -586,6 +605,57 @@ fn it_lists_what_only_one_side_still_has() {
     assert_eq!(connection["phone"], "phone-1", "{start}");
     assert_eq!(connection["ran_ue_ngap_id"], 0);
     assert_eq!(connection["amf_ue_ngap_id"], 1);
+}
+
+/// The AMF gives numbers that the gNB does not know at first.
+#[test]
+fn it_lists_what_a_gnb_was_asked_for() {
+    let slow = "  slow: {at: 0s, who: {interface: n2}, do: delay, by: 100ms, fault: false}";
+    let mut run = Run::new(&everything(&with(PING, slow)));
+    run.play_to(1150);
+    run.record();
+    let start = json(&run.finish(Rest::Unrecorded), "start.json");
+    let [connection] = &start["connections"].as_array().unwrap()[..] else {
+        panic!("{start}");
+    };
+    assert_eq!(connection["ran_ue_ngap_id"], 0);
+    assert_eq!(connection["amf_ue_ngap_id"], 1);
+
+    let area = "tracking_area: \"000001\"";
+    let over_n2 = STOLEN.replace(area, &format!("{area}\n    xn: []"));
+    let mut run = Run::new(&everything(&with(&over_n2, slow)));
+    let mut found = false;
+    for millis in (10_000..14_000).step_by(20) {
+        run.play_to(millis);
+        run.record();
+        let start = json(&run.finish(Rest::Unrecorded), "start.json");
+        let connections = start["connections"].as_array().unwrap();
+        for it in connections.iter().filter(|it| it["phone"] == "bus-1") {
+            assert!(it["amf_ue_ngap_id"].is_u64(), "{start}");
+            let same = |other: &&Value| {
+                (&other["gnb"], &other["amf_ue_ngap_id"]) == (&it["gnb"], &it["amf_ue_ngap_id"])
+            };
+            assert_eq!(connections.iter().filter(same).count(), 1, "{start}");
+            found |= it["gnb"] == "east" && it.get("ran_ue_ngap_id").is_none();
+        }
+    }
+    assert!(found);
+}
+
+/// The AMF does not know it then, but the phone uses it later.
+#[test]
+fn it_lists_the_identity_of_a_phone_that_registers_again() {
+    let again = "  crash: {at: 3s, who: amf, do: restart}
+  lose: {at: 3100ms, who: {interface: radio, from: gnb-1}, do: drop}
+  again: {at: 3100ms, who: phone-1, do: DO}";
+    for what in ["register", "deregister"] {
+        let steps = again.replace("DO", what);
+        let gutis =
+            [2900, 3050, 3200].map(|millis| start_at(&steps, millis)["phones"][0]["gutis"].clone());
+        assert_eq!(gutis[0].as_array().unwrap().len(), 1);
+        assert_eq!(gutis[0], gutis[1]);
+        assert_eq!(gutis[0], gutis[2], "{what}");
+    }
 }
 
 /// The numbers in a row that functions call phones and data sessions by. Those of the AMF count from 1, and

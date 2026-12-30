@@ -44,6 +44,10 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    pub(crate) const fn guti(&self) -> Option<Guti> {
+        self.guti
+    }
+
     fn stop_waiting(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(timer) = self.answer_due.take() {
             ctx.cancel_timer(timer);

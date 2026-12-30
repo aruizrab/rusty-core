@@ -112,7 +112,7 @@ use rusty_core_codec::{
     },
     session::{Ambr, Protected},
     traffic::Amount,
-    xnap::CauseRadioNetwork,
+    xnap::{CauseRadioNetwork, UeXnapId},
 };
 use rusty_core_node::{Input, Node, NodeId, TimerId};
 use rusty_core_types::{GnbId, PduSessionId, Plmn, Snssai, Tac, Tai, Teid};
@@ -260,6 +260,9 @@ pub struct OnN2 {
     pub ran_id: ngap::RanUeNgapId,
     /// The one that the AMF gave it, once the gNB knows that.
     pub amf_id: Option<ngap::AmfUeNgapId>,
+    /// If it goes to another gNB over Xn or comes from there, what the old and the new one call it, once
+    /// this gNB knows that.
+    pub on_xn: Option<(UeXnapId, Option<UeXnapId>)>,
 }
 
 /// The tunnels of a data session at a gNB.
@@ -357,6 +360,7 @@ impl Gnb {
             phone: it.phone,
             ran_id: it.ran_id,
             amf_id: it.amf_id,
+            on_xn: self.handovers.numbers_on_xn(it.ran_id),
         })
     }
 
