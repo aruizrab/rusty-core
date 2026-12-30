@@ -36,8 +36,9 @@ use rusty_core_node::{EventKind, FaultEffect, NodeId};
 use rusty_core_nssf as nssf;
 use rusty_core_pcf as pcf;
 use rusty_core_scenario::NamedStep;
+use rusty_core_scenario::Part;
 use rusty_core_setup::{
-    Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short,
+    Change, Event, Limit, LimitEvent, Message, StepEvent, StepName, Timer, cut_short, is_fault,
 };
 use rusty_core_smf::{self as smf, ChangeFailure};
 use rusty_core_types::{Dnn, PduSessionId, Snssai, Tac, Teid};
@@ -85,7 +86,7 @@ pub(crate) fn describe(
         EventKind::Fault { fault, effect } => {
             let number = usize::try_from(*fault).ok();
             let step = number.and_then(|number| steps.get(number));
-            let kind = if step.is_none_or(|step| step.fault) {
+            let kind = if is_fault(step, effect) {
                 "fault"
             } else {
                 "step"
@@ -600,16 +601,30 @@ fn step_event(event: &StepEvent) -> String {
         None => String::new(),
         Some(members) => format!(" for {members}"),
     };
+    let kept = |average: Option<Part>| match average {
+        None => String::new(),
+        Some(Part::Share(share)) => format!(", {share}% of them on average"),
+        Some(Part::Count(count)) => format!(", {count} of them on average"),
+    };
     let StepName { step, .. } = event.step();
     match event {
-        StepEvent::Began { members: count, .. } => {
-            format!("step {step} begins{}", members(*count))
+        StepEvent::Began {
+            members: count,
+            average,
+            ..
+        } => {
+            format!("step {step} begins{}{}", members(*count), kept(*average))
         }
         StepEvent::NextRound {
             round,
             members: count,
+            average,
             ..
-        } => format!("round {round} of step {step} begins{}", members(*count)),
+        } => format!(
+            "round {round} of step {step} begins{}{}",
+            members(*count),
+            kept(*average)
+        ),
         StepEvent::NextStage {
             stage,
             members: count,

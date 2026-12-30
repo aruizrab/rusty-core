@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     StepName,
+    averages::Keeps,
     people::{Choice, Dice, Directory},
 };
 use crate::{
@@ -71,6 +72,7 @@ pub(super) enum Does {
     Fail,
     SwitchOn,
     SwitchOff,
+    KeepOnline(Keeps),
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
     /// Only one function has this setting.
@@ -119,6 +121,7 @@ impl Planned {
             What::Fail(who) => (choice(who)?, Does::Fail),
             What::SwitchOn(who) => (choice(who)?, Does::SwitchOn),
             What::SwitchOff(who) => (choice(who)?, Does::SwitchOff),
+            What::KeepOnline(average) => (choice(&average.who)?, Does::KeepOnline(average.into())),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::WithdrawSlice(Withdrawal {
                 slice,
@@ -197,9 +200,7 @@ impl Planned {
         seed: u64,
     ) -> Option<Time> {
         let (rounds, round) = self.last_round()?;
-        let lasts = self
-            .lasts(round, seed)
-            .map_or(Duration::ZERO, |(time, _)| time);
+        let lasts = self.goes_on_for(round, seed);
         let mut stages = self.stages.iter().zip(parts);
         let Some((_, first)) = stages.next() else {
             let length = self.pace.length(members.len());
@@ -229,9 +230,7 @@ impl Planned {
         let Some((rounds, round)) = self.last_round() else {
             return BTreeMap::new();
         };
-        let lasts = self
-            .lasts(round, seed)
-            .map_or(Duration::ZERO, |(time, _)| time);
+        let lasts = self.goes_on_for(round, seed);
         let dice = self.dice(seed);
         let times = if self.stages.is_empty() {
             members.times(self.pace, now, round, dice)
@@ -278,6 +277,14 @@ impl Planned {
         Some((time, !span.is_fixed()))
     }
 
+    /// How long this round still goes on for each one who has begun it.
+    fn goes_on_for(&self, round: u32, seed: u64) -> Duration {
+        if let Does::KeepOnline(keeps) = &self.does {
+            return keeps.ramp;
+        }
+        self.lasts(round, seed).map_or_default(|(time, _)| time)
+    }
+
     pub(super) fn dice(&self, seed: u64) -> Dice<'_> {
         Dice {
             seed,
@@ -289,7 +296,10 @@ impl Planned {
 impl Does {
     /// Whether a gNB can be off because of it, or start.
     pub(super) const fn switches(&self) -> bool {
-        matches!(self, Self::Fail | Self::SwitchOn | Self::SwitchOff)
+        matches!(
+            self,
+            Self::Fail | Self::SwitchOn | Self::SwitchOff | Self::KeepOnline(_)
+        )
     }
 
     /// Whether only one function can do it.
@@ -322,6 +332,13 @@ pub(super) enum Members {
 }
 
 impl Members {
+    pub(super) fn nodes(&self) -> Vec<NodeId> {
+        match self {
+            Self::Together(nodes) => nodes.clone(),
+            Self::Each { own, .. } => own.iter().map(|(_, node)| *node).collect(),
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Together(nodes) => nodes.len(),

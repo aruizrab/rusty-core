@@ -34,10 +34,11 @@ pub struct Expected {
     /// absent.
     pub answered_pings: BTreeMap<NodeId, u64>,
     /// The phones of which nobody can say in which state they are, because they
-    /// misbehaved after they last registered, or because all of their slices go away at times.
+    /// misbehaved after they last registered, because all of their slices go away at times, or
+    /// because they come and go by an average.
     pub unpredictable: BTreeSet<NodeId>,
     /// The phones of which nobody can say how many pings are answered, because they sent some
-    /// in such a state, because of their slices, while a gNB was off, or at the very moment when they started to misbehave.
+    /// in such a state, because of their slices, while a gNB was off, while they came and went by an average, or at the very moment when they started to misbehave.
     pub uncounted_pings: BTreeSet<NodeId>,
     /// The phones of which nobody can say how much of their traffic arrives, because they left the
     /// network, lost the data session or their gNB, or misbehaved while they had some, or before it started.
@@ -218,8 +219,9 @@ impl Expected {
         }
     }
 
-    /// The phone hears no gNB while it is told something. It may do that later, in part or never.
-    pub(crate) fn hears_nothing(&mut self, node: NodeId) {
+    /// The phone hears no gNB while it is told something, so it may do that later, in part or never. Or
+    /// chance decides what it is told.
+    pub(crate) fn leaves_to_chance(&mut self, node: NodeId) {
         self.uncounted_pings.insert(node);
         self.uncounted_traffic.insert(node);
         self.expect_anything(node);

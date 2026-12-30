@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
+use super::averages::AverageFile;
 use super::moves::{Nowhere, ToFile};
 use super::radio::{AreaFile, MobilityFile, Points, PositionFile, Speed};
 use super::spread::{StageFile, check_more_than_zero};
@@ -16,6 +17,7 @@ use super::start::{SpanFile, WhenFile, Window, Windows};
 use super::user_plane::{Gnbs, chosen_server};
 use super::values::{FiveQiNumber, Rate, TacText};
 use super::who::{Known, Link, Members, WhoFile};
+use super::yaml::Yaml;
 use super::{
     DEFAULT_SESSION, DnnText, File, Percent, Problems, SliceText, TIMELINE, Time, Word, present,
     without_default,
@@ -213,6 +215,25 @@ pub(super) struct StepFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "PhoneRateFile", transform = without_default)]
     phone_rate: Option<Spanned<PhoneRateFile>>,
+    /// How many of the members of `keep_online` are there on average. The newest one counts.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "AverageFile", transform = without_default)]
+    pub(super) average: Option<Spanned<Yaml>>,
+    /// How long each one stays before it leaves, on average. How long it is away then follows from
+    /// `average`.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) stay: Option<Spanned<Time>>,
+    /// How many of those who leave do so without a word: phones that vanish, and gNBs that fail. None if
+    /// absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Percent", transform = without_default)]
+    pub(super) abrupt: Option<Spanned<Percent>>,
+    /// How long `average` takes to get from the value before to the new one, in a straight line. It
+    /// changes at once if absent.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Time", transform = without_default)]
+    pub(super) ramp: Option<Spanned<Time>>,
 }
 
 /// What a phone may use in both directions. At least one of them.
@@ -300,6 +321,12 @@ pub(super) enum ActionWord {
     /// Needs at least one of `uplink`, `downlink` and `five_qi`. Or it lets whole phones do more
     /// or less, with `phone_rate`.
     ChangePolicy,
+    /// The phones or gNBs of whole groups come and go by themselves, so that `average` of them are
+    /// there. Needs `average` and `stay`.
+    KeepOnline,
+    /// The word above for gNBs. See [`File::find_members`].
+    #[serde(skip)]
+    KeepGnbsOnline,
 }
 
 /// Whom a word is for.
@@ -330,10 +357,15 @@ impl ActionWord {
             | Self::Flood
             | Self::Malformed
             | Self::WrongKeys
-            | Self::TakeOver => For::Phones,
+            | Self::TakeOver
+            | Self::KeepOnline => For::Phones,
             Self::Drop | Self::Delay | Self::Change | Self::Duplicate => For::Links,
             Self::Restart => For::Nodes,
-            Self::Disconnect | Self::Fail | Self::SwitchOn | Self::SwitchGnbOff => For::Gnbs,
+            Self::Disconnect
+            | Self::Fail
+            | Self::SwitchOn
+            | Self::SwitchGnbOff
+            | Self::KeepGnbsOnline => For::Gnbs,
             Self::WithdrawSlice => For::Function(NSSF),
             Self::ChangePolicy => For::Function(PCF),
         }
@@ -358,13 +390,30 @@ impl ActionWord {
     /// See [`Step::interferes`].
     const fn interferes(self) -> bool {
         matches!(self.is_for(), For::Links | For::Nodes | For::Gnbs)
-            && !matches!(self, Self::SwitchOn | Self::SwitchGnbOff)
+            && !matches!(
+                self,
+                Self::SwitchOn | Self::SwitchGnbOff | Self::KeepGnbsOnline
+            )
+    }
+
+    /// The word for the same with gNBs, if there are two.
+    pub(super) const fn of_gnbs(self) -> Self {
+        match self {
+            Self::SwitchOff => Self::SwitchGnbOff,
+            Self::KeepOnline => Self::KeepGnbsOnline,
+            _ => self,
+        }
+    }
+
+    pub(super) const fn keeps_average(self) -> bool {
+        matches!(self, Self::KeepOnline | Self::KeepGnbsOnline)
     }
 
     /// Whether `for` can undo it.
-    const fn can_end(self) -> bool {
+    pub(super) const fn can_end(self) -> bool {
         matches!(self, Self::Vanish)
             || matches!(self.is_for(), For::Links | For::Gnbs | For::Function(_))
+                && !self.keeps_average()
     }
 }
 
@@ -413,9 +462,9 @@ impl StepFile {
         self.spread() == Spread::Together && self.stages.is_none() && self.every.is_none()
     }
 
-    /// Whether it strikes messages, or restarts or disconnects a node.
+    /// Whether it strikes messages, or restarts or disconnects a node, or lets some fail.
     pub(super) fn interferes(&self) -> bool {
-        self.word().interferes()
+        self.word().interferes() || self.word() == ActionWord::KeepGnbsOnline && self.is_abrupt()
     }
 
     /// Whether it goes on until the run ends, so that it is never over.
@@ -438,12 +487,14 @@ impl StepFile {
             word,
             ActionWord::CloseSession | ActionWord::NetworkCloseSession | ActionWord::Ping
         );
-        let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs);
+        let keeps = word.keeps_average();
+        let many = matches!(word.is_for(), For::Phones | For::Nodes | For::Gnbs) && !keeps;
         let links = word.is_for() == For::Links;
         let withdraws = word == ActionWord::WithdrawSlice;
         let changes = word == ActionWord::ChangePolicy;
         let of_many = "what phones do, and to `restart`, `disconnect`, `fail`, `switch_on` and \
-                       `switch_off`";
+                       `switch_off`. For `keep_online`, there is `ramp`";
+        let average = "`keep_online`";
         let of_links = "`drop`, `delay`, `change` and `duplicate`";
         let of_sessions = "`open_session`, `close_session`, `network_close_session` and `ping`";
         let ending = "`vanish`, `fail`, `disconnect`, `switch_on` and `switch_off` of gNBs, `drop`, `delay`, \
@@ -510,6 +561,10 @@ impl StepFile {
                 changes,
                 policy,
             ),
+            ("average", place(self.average.as_ref()), keeps, average),
+            ("stay", place(self.stay.as_ref()), keeps, average),
+            ("abrupt", place(self.abrupt.as_ref()), keeps, average),
+            ("ramp", place(self.ramp.as_ref()), keeps, average),
         ] {
             if let Some(at) = found
                 && !allowed
@@ -568,6 +623,8 @@ impl StepFile {
             ("gap", &self.gap),
             ("over", &self.over),
             ("every", &self.every),
+            ("stay", &self.stay),
+            ("ramp", &self.ramp),
         ] {
             check_more_than_zero(key, found.as_ref(), problems);
         }
@@ -653,6 +710,7 @@ impl StepFile {
             .then(|| self.action())
             .flatten();
         let gnb = self.chosen_gnb().cloned();
+        let average = self.average();
         let start = self.start();
         let lasts = self.lasts.as_ref().map(|lasts| lasts.value.span());
         let optional = self.optional;
@@ -671,6 +729,7 @@ impl StepFile {
                 who: who?,
                 to: gnb?,
             },
+            For::Phones | For::Gnbs if word.keeps_average() => What::KeepOnline(average?),
             For::Phones => What::Phones {
                 who: who?,
                 action: action?,
@@ -768,6 +827,7 @@ fn first_reason(
 
 impl File {
     pub(super) fn check_steps(&self, problems: &mut Problems) {
+        self.check_averages(problems);
         self.check_starts(problems);
         let windows = self.windows();
         let first_registrations = self.first_registrations(&windows);
@@ -782,6 +842,7 @@ impl File {
             step.check_keys(problems);
             self.check_movement(step, &mut nowhere, problems);
             step.check_numbers(problems);
+            self.check_average(step, problems);
             self.check_who(name, step, &windows, problems);
             if let Some(slice) = &step.slice {
                 self.check_slice(slice, problems);

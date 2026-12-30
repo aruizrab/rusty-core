@@ -23,6 +23,7 @@ use crate::{
     spanned::Spanned,
 };
 
+mod averages;
 mod drawn;
 mod gnb_groups;
 mod groups;

@@ -4,6 +4,8 @@
 //! round or stage of a step waits here, so a step that repeats for a week takes no more memory
 //! than one that does not.
 
+mod averages;
+mod course;
 mod people;
 mod steps;
 #[cfg(test)]
@@ -15,13 +17,15 @@ use std::time::Duration;
 use rusty_core_amf as amf;
 use rusty_core_gnb::{self as gnb, Downlink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent, Time};
-use rusty_core_scenario::{Name, Scenario};
+use rusty_core_scenario::{Name, Part, Scenario};
 use rusty_core_sim::{Action, Incident, Nodes, Report, Sim};
 use rusty_core_types::Supi;
 use rusty_core_udm::Subscriber;
 use rusty_core_ue::Command;
 use serde::{Deserialize, Serialize};
 
+pub use averages::is_fault;
+use averages::{Kept, Member};
 pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
 use steps::{Does, Members, Pace, Planned, habit};
@@ -64,6 +68,9 @@ pub enum StepEvent {
         /// After how long this round is undone, in nanoseconds, if the seed decided that.
         #[serde(skip_serializing_if = "Option::is_none")]
         for_ns: Option<u64>,
+        /// How many there are on average from now on, if it keeps one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        average: Option<Part>,
     },
     /// It repeats, and those who do it do so again because of this event.
     NextRound {
@@ -78,6 +85,9 @@ pub enum StepEvent {
         /// See [`StepEvent::Began`].
         #[serde(skip_serializing_if = "Option::is_none")]
         for_ns: Option<u64>,
+        /// How many there are on average from now on, if it keeps one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        average: Option<Part>,
     },
     /// More phones or nodes do it because of this event.
     NextStage {
@@ -297,6 +307,12 @@ pub(crate) struct Timeline {
     /// The gNBs that phones do not hear any more from this moment on, or hear again, with the event.
     #[serde(default)]
     news: BTreeMap<NodeId, EventId>,
+    /// The newest round of each step that keeps an average.
+    #[serde(default)]
+    kept: BTreeMap<u32, Kept>,
+    /// The phones and gNBs that come and go by themselves.
+    #[serde(default)]
+    members: BTreeMap<NodeId, Member>,
 }
 
 /// Why a gNB is off.
@@ -395,6 +411,8 @@ enum Happens {
     Opens(NodeId, Option<EventId>),
     /// This phone or gNB comes back, or a link to the AMF, which the step with this number took away.
     Returns(NodeId, u32),
+    /// This phone or gNB comes or goes by itself, because of its average.
+    ChangesSides(NodeId),
     /// Phones notice which gNBs went off or on.
     Noticed,
     /// This gNB can be switched off, as it says in this event.
@@ -601,6 +619,7 @@ impl Timeline {
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Returns(..)
+                | Happens::ChangesSides(_)
                 | Happens::Noticed
                 | Happens::IsReady(..)
                 | Happens::N2Silent(..)
@@ -675,10 +694,10 @@ impl Timeline {
                 Happens::Joins(before, step) => self.join(before, step, nodes),
                 Happens::BeginsForEach(step, members) => {
                     self.go_on_after(step, &members, &[], nodes);
-                    return self.start_round(1, step, members, faults);
+                    return self.start_round(1, step, members, nodes, faults);
                 }
                 Happens::NextRound(round, step, members) => {
-                    return self.start_round(round, step, members, faults);
+                    return self.start_round(round, step, members, nodes, faults);
                 }
                 Happens::NextStage(stage, step, parts) => {
                     return self.start_stage(stage, step, parts);
@@ -698,9 +717,10 @@ impl Timeline {
                     let returning = self.returning(step);
                     if returning.get(&node) == Some(&place.number) {
                         returning.remove(&node);
-                        return self.bring_back(node, step, nodes);
+                        return self.bring_back(node, step, nodes, expected);
                     }
                 }
+                Happens::ChangesSides(node) => self.turn(node, place.number, nodes, expected),
                 Happens::Noticed => self.tell_phones(nodes, expected),
                 Happens::IsReady(gnb, event) => self.switch_off(gnb, event),
                 Happens::N2Silent(gnb, since) => self.tell_amf(gnb, since, nodes),
@@ -1008,7 +1028,7 @@ impl Timeline {
         if step.stages.is_empty() {
             let members = Members::Together(members);
             self.go_on_after(number, &members, &[], nodes);
-            return self.start_round(1, number, members, faults);
+            return self.start_round(1, number, members, nodes, faults);
         }
         let parts = self.parts(step, &members);
         self.go_on_after(number, &Members::Together(members), &parts, nodes);
@@ -1038,9 +1058,11 @@ impl Timeline {
         round: u32,
         number: u32,
         nodes: Members,
+        world: &dyn Nodes<AnyNode>,
         faults: &mut Faults,
     ) -> Option<Action<AnyNode>> {
         let now = self.now;
+        let average = self.keep(number, round, &nodes, world);
         let step = self.step(number)?;
         let times = nodes.times(step.pace, now, round, step.dice(self.seed));
         let is_link = matches!(step.does, Does::Strike);
@@ -1091,6 +1113,7 @@ impl Timeline {
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,
+                    average,
                 }
             } else {
                 StepEvent::NextRound {
@@ -1098,6 +1121,7 @@ impl Timeline {
                     round,
                     members,
                     for_ns,
+                    average,
                 }
             },
         ))
@@ -1144,6 +1168,7 @@ impl Timeline {
                     event: self.waiting.event(number),
                     wait_ns: self.waiting.drawn_wait(number).map(nanoseconds),
                     for_ns,
+                    average: None,
                 }
             } else {
                 StepEvent::NextStage {
@@ -1182,7 +1207,8 @@ impl Timeline {
             | Does::Disconnect
             | Does::Fail
             | Does::SwitchOn
-            | Does::SwitchOff => TIMELINE,
+            | Does::SwitchOff
+            | Does::KeepOnline(_) => TIMELINE,
         };
         Some(self.say(number, node, StepEvent::Undone(name)))
     }
@@ -1194,7 +1220,9 @@ impl Timeline {
         node: NodeId,
         number: u32,
         nodes: &dyn Nodes<AnyNode>,
+        expected: &mut Expected,
     ) -> Option<Action<AnyNode>> {
+        let is_kept_away = self.release(node, number);
         let step = self.step(number)?;
         let name = step.name.clone();
         let is_due = match step.does {
@@ -1203,6 +1231,13 @@ impl Timeline {
                 self.cut.remove(&node);
                 return Some(self.say(number, node, StepEvent::Undone(name)));
             }
+            Does::Tell(Order::Misbehave { .. }) => {
+                // It stops by itself, and nothing is undone.
+                self.take_back(node, None, nodes, expected);
+                return None;
+            }
+            // The average says where it belongs now.
+            _ if let Some(is_kept_away) = is_kept_away => is_kept_away,
             Does::Fail | Does::SwitchOff => self.is_going_off(node),
             Does::SwitchOn => !self.is_going_off(node),
             _ => {
@@ -1295,6 +1330,10 @@ impl Timeline {
             }
             (Some((_, node)), None) => {
                 let Some(round) = round else {
+                    if self.has_average(node) {
+                        self.take_back(node, cause, nodes, expected);
+                        return;
+                    }
                     match self.step(step).map(|step| &step.does) {
                         Some(Does::Fail | Does::SwitchOff) => {
                             self.start_gnb(node, step, cause);
@@ -1313,7 +1352,8 @@ impl Timeline {
                     return;
                 };
                 let has_effect = self.apply((step, round, lasts), node, cause, nodes, expected);
-                if has_effect
+                let lasts = self.hold(node, step, lasts);
+                if (has_effect || self.has_average(node))
                     && let Some(end) = lasts.map(|lasts| self.now.after(lasts))
                     && end < self.stop
                 {
@@ -1381,6 +1421,9 @@ impl Timeline {
                     self.due.extend(gnbs);
                 }
                 self.due.push_back(Due::Restarted { step, cause, node });
+            }
+            Does::KeepOnline(_) => {
+                self.follow_average(node, step, cause, nodes, expected);
             }
             Does::Fail => return self.fail(node, step, cause),
             Does::SwitchOn => {
@@ -1528,6 +1571,9 @@ impl Timeline {
                 effect: effect @ (FaultEffect::Failed | FaultEffect::SwitchedOff),
             } => {
                 self.starting_gnbs.remove(&gnb);
+                if *effect == FaultEffect::Failed {
+                    self.remember_failure(gnb, *fault, event.id);
+                }
                 // One that is switched off closes its association. One that failed before is silent since then.
                 let is_planned = *effect == FaultEffect::SwitchedOff;
                 if is_planned || !self.unheard.contains_key(&gnb) {
@@ -1667,8 +1713,8 @@ impl Timeline {
         }
         let is_reaction = self.reacted == Some(self.now);
         expected.told(self.now, is_reaction, phone, order);
-        if self.hears_nothing(phone, nodes) {
-            expected.hears_nothing(phone);
+        if self.has_average(phone) || self.hears_nothing(phone, nodes) {
+            expected.leaves_to_chance(phone);
         }
         let (to, message) = order.message(phone, self.now, self.stop);
         self.due.push_back(Due::Told { cause, to, message });
@@ -1748,6 +1794,7 @@ impl Timeline {
                 | Happens::Ends(_)
                 | Happens::Opens(..)
                 | Happens::Returns(..)
+                | Happens::ChangesSides(_)
                 | Happens::Noticed
                 | Happens::IsReady(..)
                 | Happens::N2Silent(..)

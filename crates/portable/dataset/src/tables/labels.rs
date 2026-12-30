@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, RunEvent};
 use rusty_core_scenario::NamedStep;
-use rusty_core_setup::{Event, LimitEvent, Message, StepEvent, Timer};
+use rusty_core_setup::{Event, LimitEvent, Message, StepEvent, Timer, is_fault};
 use rusty_core_ue as ue;
 
 /// Follows the causes of a run while it goes on.
@@ -114,7 +114,7 @@ impl Labels {
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
                 let step = number.and_then(|number| steps.get(number));
-                let own = if step.is_none_or(|step| step.fault) {
+                let own = if is_fault(step, effect) {
                     Some(id)
                 } else {
                     label

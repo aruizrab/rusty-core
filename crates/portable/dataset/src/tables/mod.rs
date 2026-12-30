@@ -25,7 +25,9 @@ use rusty_core_codec::{
 use rusty_core_gnb::{self as gnb, Downlink, Uplink};
 use rusty_core_node::{EventId, EventKind, FaultEffect, Input, NodeId, Observed, RunEvent};
 use rusty_core_scenario::{NamedStep, Scenario, TableFormat};
-use rusty_core_setup::{Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer};
+use rusty_core_setup::{
+    Antenna, Change, Event, Limit, LimitEvent, Measured, Message, Part, Timer, is_fault,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -511,7 +513,7 @@ impl<'a> Row<'a> {
             EventKind::Fault { fault, effect } => {
                 let number = usize::try_from(*fault).ok();
                 let step = number.and_then(|number| run.steps.get(number));
-                self.kind = if step.is_none_or(|step| step.fault) {
+                self.kind = if is_fault(step, effect) {
                     "fault"
                 } else {
                     "step"

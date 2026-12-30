@@ -28,6 +28,7 @@ rusty-core-types = { path = "../../pure/types" }
 rusty-core-udm = { path = "../../pure/udm" }
 rusty-core-ue = { path = "../../pure/ue" }
 rusty-core-upf = { path = "../../pure/upf" }
+libm = "0.2.16"
 serde.workspace = true
 sha2 = "0.11"
 

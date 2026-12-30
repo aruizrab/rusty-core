@@ -298,13 +298,15 @@ impl Seen {
             if expected.is_refused(node) {
                 continue;
             }
-            // Nobody can say what a phone can do once it has misbehaved, heard no gNB, or its slice has gone.
+            // Nobody can say what a phone can do once it has misbehaved, heard no gNB, or its slice has gone,
+            // nor whether one is there that has an average.
             // That it has nothing to replay is about the step itself. Nobody is told to send a
             // burst, so it is no step that a phone does not send one.
             let gone = self.gone.get(..excuses.gone).unwrap_or_default();
             let slice = expected.slice_that_goes_away(node);
             let is_open = undone == Undone::Burst
                 || excuses.struck
+                || end.has_average(node)
                 || ((excuses.misbehaved || excuses.unheard) && undone != Undone::Replay)
                 || slice.is_some_and(|slice| gone.contains(&slice));
             let found = if is_open { &mut notes } else { &mut problems };
@@ -326,7 +328,9 @@ impl Seen {
     fn faults(&self, end: &Simulation) -> Check {
         let mut problems = Found::default();
         for (step, number) in end.steps.iter().zip(0..) {
-            let is_idle = step.interferes && !self.struck.contains(&number);
+            // Chance decides whether somebody fails who comes and goes by an average.
+            let is_to_strike = step.interferes && !step.keeps_average;
+            let is_idle = is_to_strike && !self.struck.contains(&number);
             if is_idle && !end.is_optional(number) {
                 let name = &step.name;
                 problems.add(|| format!("fault `{name}` struck nothing"));

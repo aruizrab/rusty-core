@@ -309,6 +309,11 @@ impl StepFile {
         }
     }
 
+    /// Whether it is for some of many.
+    pub(super) fn chooses(&self) -> bool {
+        self.choice().is_some()
+    }
+
     /// Where it says which profiles its phones have.
     pub(super) fn names_profile(&self) -> Option<Location> {
         let profile = self.choice()?.profile.as_ref()?;
@@ -480,7 +485,7 @@ impl File {
         Arc::clone(known)
     }
 
-    /// Finds out who may do each step, and which steps switch off gNBs and not phones.
+    /// Finds out who may do each step, and which steps are for gNBs and not for phones.
     pub(super) fn find_members(&mut self) {
         let steps: Vec<_> = self.timeline.values().collect();
         let numbers: BTreeMap<_, _> = self.timeline.keys().zip(0..).collect();
@@ -510,8 +515,8 @@ impl File {
         for (step, (members, is_for_gnbs)) in self.timeline.values_mut().zip(found) {
             step.members = members;
             let word = &mut step.action.value.0;
-            if *word == ActionWord::SwitchOff && is_for_gnbs {
-                *word = ActionWord::SwitchGnbOff;
+            if is_for_gnbs {
+                *word = word.of_gnbs();
             }
         }
     }

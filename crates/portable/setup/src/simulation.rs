@@ -217,6 +217,12 @@ impl Simulation {
         self.sim.hook().timeline.is_optional(step)
     }
 
+    /// Whether this phone or gNB comes and goes by itself, to keep an average.
+    #[must_use]
+    pub fn has_average(&self, node: NodeId) -> bool {
+        self.sim.hook().timeline.has_average(node)
+    }
+
     /// Remembers what a change can ask for later: what every phone sent last, so that it can
     /// replay that, and who has begun each step.
     pub fn remember(&mut self) {
@@ -262,7 +268,11 @@ impl Simulation {
         let restarts = restarts.any(|step| {
             matches!(
                 step.what,
-                What::Restart(_) | What::Fail(_) | What::SwitchOn(_) | What::SwitchOff(_)
+                What::Restart(_)
+                    | What::Fail(_)
+                    | What::SwitchOn(_)
+                    | What::SwitchOff(_)
+                    | What::KeepOnline(_)
             )
         });
         let fresh = restarts.then(|| Self::without_phones(&all)).transpose()?;

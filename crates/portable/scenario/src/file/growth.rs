@@ -382,11 +382,22 @@ impl Growth {
     /// no `crowd`.
     fn phone_steps(&self, step: &StepFile, crowd: Option<Crowd>) -> u64 {
         let rounds = step.all_rounds(step.earliest(), self.end);
+        let left = self.end.saturating_sub(step.earliest());
         if step.word().is_for() != For::Phones {
             let nodes = crowd.map_or(1, |crowd| crowd.names.max(1));
-            return step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
+            let rounds = step.repeat().map_or(0, |_| rounds.saturating_mul(nodes));
+            // Whoever comes leaves again.
+            let comings = step.comings(nodes, left);
+            return rounds.saturating_add(comings.saturating_mul(2));
         }
         let crowd = crowd.unwrap_or_else(|| self.everybody());
+        if step.keeps_average() {
+            let members = crowd.members();
+            let all = rounds.saturating_mul(crowd.things(u64::MAX, 1, true));
+            let habits = crowd.most_habits().unwrap_or(0) as u64;
+            let comings = step.comings(members, left);
+            return all.saturating_add(comings.saturating_mul(2 + habits));
+        }
         let comes_back = step.word() == ActionWord::Vanish && step.lasts.is_some();
         let limit = step.most_members().map_or(u64::MAX, u64::from);
         let registers = step.word() == ActionWord::Register || comes_back;

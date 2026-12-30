@@ -73,7 +73,7 @@ pub use device::{Imei, Imeisv};
 pub use error::InvalidIdentifier;
 pub use network_name::ServingNetworkName;
 pub use plmn::{Mcc, Mnc, Plmn};
-pub use random::{Random, below, mix};
+pub use random::{Random, below, mix, unit};
 pub use session::PduSessionId;
 pub use slice::{Sd, Snssai};
 pub use small_map::SmallMap;
