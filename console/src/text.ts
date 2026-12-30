@@ -1,5 +1,5 @@
 // How the console writes times and events.
-import { kindNumber as kinds, NONE, type Run } from "./run/run.ts";
+import { kindNumber as kinds, NONE, OUTSIDE, type Run } from "./run/run.ts";
 
 /** Hundredths of a decibel, with a real minus sign. */
 export function decibels(hundredths: number): string {
@@ -72,6 +72,7 @@ export function sentence(run: Run, row: number): string {
     case kinds.reported:
       return `${node} reports ${name}`;
     case kinds.fault:
+      if (run.message[row] === OUTSIDE) return `A fault strikes a message of ${node} outside of the open part: ${name}`;
       return run.message[row] === NONE
         ? `A fault strikes ${node}: ${name}`
         : `A fault strikes ${nameOf(run, run.message[row] as number)} of ${node}: ${name}`;

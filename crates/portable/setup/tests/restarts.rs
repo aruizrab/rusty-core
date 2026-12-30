@@ -793,6 +793,198 @@ fn a_late_registration_at_the_udm_leaves_nothing_there() {
     }
 }
 
+const LOST_SBI: [(&str, &str); 2] = [("amf", "smf"), ("smf", "amf")];
+
+/// Any single message between the AMF and the SMF is lost while a phone opens a session, sleeps, is
+/// called, closes the session, leaves without a word and comes back.
+#[test]
+fn a_lost_message_between_amf_and_smf_leaves_nothing_behind() {
+    let phone = [
+        (1000, "register"),
+        (2000, "open_session"),
+        (30_000, "ping"),
+        (70_000, "ping"),
+        (80_000, "close_session"),
+        (120_000, "open_session"),
+        (130_000, "switch_off"),
+        (170_000, "register"),
+        (171_000, "open_session, session: 2"),
+        (200_000, "ping, session: 2"),
+    ];
+    let timeline = in_order(steps("p1", &phone));
+    for (from, to) in LOST_SBI {
+        for number in 0..16 {
+            let skip = match number {
+                0 => String::new(),
+                _ => format!("skip: {number}, "),
+            };
+            let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
+            let fault =
+                format!("  lost: {{at: 0s, for: 240s, who: {who}, {skip}count: 1, do: drop}}\n");
+            let mut run = Run::new(&["p1"], &timeline, &fault, 240);
+            run.until(240_000);
+            assert_eq!(run.pings()["p1"], 3, "{fault}");
+            assert_eq!(run.all_agree(&fault).len(), 1, "{fault}");
+        }
+    }
+}
+
+/// Messages between the AMF and the SMF are lost at random, or all of them for a while, when phones
+/// open sessions, move, sleep and come back.
+#[test]
+fn lost_messages_between_amf_and_smf_leave_nothing_behind() {
+    for seed in 1..=2 {
+        for xn in XN {
+            for (from, to) in LOST_SBI {
+                for what in [
+                    "for: 60s, chance: \"20%\"",
+                    "for: 15s, chance: \"100%\"",
+                    "for: 45s, chance: \"100%\"",
+                ] {
+                    let who = format!("{{interface: sbi, from: {from}, to: {to}}}");
+                    let fault = format!("  lost: {{at: 9s, {what}, who: {who}, do: drop}}\n");
+                    stays_consistent(seed, xn, &fault);
+                }
+            }
+        }
+    }
+}
+
+/// One message is lost while a phone with two data sessions moves back and forth, over Xn or through
+/// the AMF. If a session does not move with it, the phone can still use it.
+#[test]
+fn a_lost_message_during_a_handover_does_not_cut_a_session_off() {
+    for (xn, moments) in [
+        (
+            XN[1],
+            [
+                "HandoverRequired",
+                "HandoverRequestAcknowledge",
+                "HandoverNotify",
+            ]
+            .as_slice(),
+        ),
+        (XN[0], ["PathSwitchRequest"].as_slice()),
+    ] {
+        for moment in moments {
+            for (from, to) in LOST_SBI {
+                for skip in ["", "skip: 1, "] {
+                    let fault = format!(
+                        "when: {{kind: sent, interface: n2, name: {moment}}}, for: 500ms, who: {{interface: sbi, from: {from}, to: {to}}}, {skip}count: 1, do: drop"
+                    );
+                    let yaml = format!(
+                        "format: 2
+seed: 1
+network: {{plmn: 999-70, slices: [\"1\"]}}
+radio: {{environment: urban_macro, measure_every: 100ms}}
+gnbs:
+  west: {{id: 000001/24, tracking_area: \"000001\", position: {{x: 0, y: 0}}{xn}}}
+  east: {{id: 000002/24, tracking_area: \"000001\", position: {{x: 600, y: 0}}{xn}}}
+phones: {{}}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    mobility: {{model: path, speed: 36km/h}}
+    points: [{{x: 0, y: 30}}, {{x: 600, y: 30}}]
+timeline:
+  arrive: {{at: 1s, who: bus, do: register}}
+  second: {{at: 5s, who: bus, do: open_session, session: 2}}
+  lost: {{{fault}}}
+  ping-1: {{at: 40s, who: bus, do: ping, session: 1}}
+  ping-2: {{at: 40s, who: bus, do: ping, session: 2}}
+capture: {{interfaces: []}}
+stop: {{at: 50s}}
+"
+                    );
+                    let scenario = Scenario::parse(&yaml).unwrap();
+                    let mut run = Run {
+                        simulation: Simulation::new(&scenario).unwrap(),
+                        phones: vec!["bus-1".to_owned()],
+                    };
+                    run.until(50_000);
+                    assert_eq!(run.pings()["bus-1"], 2, "{fault}");
+                }
+            }
+        }
+    }
+}
+
+/// The SMF says that a session ended, and the message is lost. Other messages are late or come twice.
+#[test]
+fn a_lost_end_of_a_session_is_repeated() {
+    let lost = "do: drop, chance: \"30%\"";
+    for (seed, xn, other) in [
+        (19, XN[0], "do: delay, by: 3s, chance: \"20%\""),
+        (23, XN[0], "do: delay, by: 3s, chance: \"20%\""),
+        (28, XN[0], "do: duplicate, by: 5s, chance: \"50%\""),
+    ] {
+        let faults = format!(
+            "  a: {{at: 5s, for: 60s, who: {{interface: sbi, from: smf}}, {lost}}}
+  b: {{at: 5s, for: 60s, who: {{interface: sbi, from: amf, to: smf}}, {other}}}
+"
+        );
+        stays_consistent(seed, xn, &faults);
+    }
+}
+
+/// The PCF knows a session, but the SMF gives it up before it hears of that.
+#[test]
+fn a_policy_does_not_outlast_its_session() {
+    let lost = |name: &str, from: &str| {
+        let who = format!("{{interface: sbi, from: {from}, to: smf}}");
+        format!("  {name}: {{at: 5s, for: 60s, who: {who}, do: drop, chance: \"30%\"}}\n")
+    };
+    for (seed, xn, others) in [(1, XN[0], ["pcf", "udm"]), (2, XN[1], ["amf", "pcf"])] {
+        let faults = [lost("a", others[0]), lost("b", others[1])].concat();
+        stays_consistent(seed, xn, &faults);
+    }
+}
+
+/// The new gNB has the phone, and the SMF does not get to know at first. Until then, packets go to
+/// the old gNB, which does not know the phone any more.
+#[test]
+fn a_lost_end_of_a_handover_is_repeated() {
+    let yaml = "format: 2
+seed: 1
+network: {plmn: 999-70, slices: [\"1\"]}
+radio: {environment: urban_macro, measure_every: 100ms}
+gnbs:
+  west: {id: 000001/24, tracking_area: \"000001\", position: {x: 0, y: 0}, xn: []}
+  east: {id: 000002/24, tracking_area: \"000001\", position: {x: 600, y: 0}, xn: []}
+phones: {}
+groups:
+  bus:
+    count: 1
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    open_session_after: 500ms
+    mobility: {model: path, speed: 36km/h}
+    points: [{x: 0, y: 30}, {x: 600, y: 30}]
+timeline:
+  arrive: {at: 1s, who: bus, do: register}
+  ping: {at: 45s, who: bus, do: ping}
+  lost: {at: 20s, for: 30s, who: {interface: sbi, from: amf, to: smf}, skip: 2, count: 1, do: drop}
+capture: {interfaces: []}
+stop: {at: 60s}
+";
+    let scenario = Scenario::parse(yaml).unwrap();
+    let mut run = Run {
+        simulation: Simulation::new(&scenario).unwrap(),
+        phones: Vec::new(),
+    };
+    run.until(60_000);
+    let mut names = run.simulation.names.iter();
+    let (id, _) = names.find(|(_, name)| *name == "bus-1").unwrap();
+    let AnyNode::Gnb(east) = run.node("east") else {
+        panic!("no gNB");
+    };
+    assert_eq!(east.data_sessions(*id).count(), 1);
+    assert_eq!(run.phone("bus-1").answered_pings(), 1);
+}
+
 /// Whom the gNBs let go, and which phones got a packet that is not for them.
 #[derive(Default)]
 struct Mistakes(Vec<Event>);

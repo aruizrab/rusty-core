@@ -168,7 +168,7 @@ fn runs_a_scenario_and_tells_what_happens() {
 0.000000000  smf       sends AssociationSetupRequest (25 octets) to upf
 0.000000000  gnb-1     connected to AMF amf
 0.000000000  upf       works for smf
-0.000000000  upf       sends AssociationSetupResponse (36 octets) to smf
+0.000000000  upf       sends AssociationSetupResponse (38 octets) to smf
 0.000000000  upf       sends HeartbeatRequest (16 octets) to smf
 0.000000000  smf       can use upf
 0.000000000  smf       sends HeartbeatResponse (16 octets) to upf
@@ -1967,11 +1967,11 @@ fn an_interrupted_restore_leaves_nothing() {
 /// The last measurements come with the end.
 #[test]
 fn an_event_can_come_with_the_end() {
-    let (_, _, answers) = enter("event 303\n", &["play", PING]);
+    let (_, _, answers) = enter("event 309\n", &["play", PING]);
     assert!(answers.contains("ended at 5"), "{answers}");
     assert!(!answers.contains("before event"), "{answers}");
-    let (_, _, answers) = enter("event 304\n", &["play", PING]);
-    assert!(answers.contains("the run ended before event 304"));
+    let (_, _, answers) = enter("event 310\n", &["play", PING]);
+    assert!(answers.contains("the run ended before event 310"));
 }
 
 #[test]

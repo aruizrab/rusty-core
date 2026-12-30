@@ -1,6 +1,6 @@
 // What of a run is on the screen: the filters, the silences, and why something happened.
 import { PROCEDURES } from "./derive.ts";
-import { kindNumber as kinds, NONE, type Run } from "./run.ts";
+import { isUnderWay, kindNumber as kinds, NONE, type Run } from "./run.ts";
 
 /** What messages and other events can be filtered by. The services of the core are one interface each, and count as one here. */
 export const GROUPS = [
@@ -300,6 +300,28 @@ export function lostBefore(run: Run, row: number): number[] {
   const lost: number[] = [];
   for (let next = handled + 1; next < run.count && run.time[next] === run.time[set]; next++) {
     if (run.cause[next] === handled && run.kind[next] === kinds.sent && neverArrived(run, next)) lost.push(next);
+  }
+  return lost;
+}
+
+/** For a timer that ran out: messages back to its node that never arrived, and that what was sent when it was set led to. */
+export function answersLostBefore(run: Run, row: number): number[] {
+  if (run.kind[row] !== kinds.timer_expired) return [];
+  const set = run.cause[row] as number;
+  const handled = set >= 0 ? (run.cause[set] as number) : NONE;
+  if (handled < 0) return [];
+  const lost: number[] = [];
+  /** What was sent then, and what came from it without a way through the node itself. */
+  const led = new Set<number>();
+  for (let next = handled + 1; next < row; next++) {
+    const from = run.cause[next] as number;
+    // What happened to a message under way has its sender as the node, and the arrival comes from that.
+    if (run.node[next] === run.node[row] && !isUnderWay(run.kind[next])) {
+      if (from === handled && run.kind[next] === kinds.sent && run.time[next] === run.time[set]) led.add(next);
+    } else if (led.has(from)) {
+      led.add(next);
+      if (run.peer[next] === run.node[row] && neverArrived(run, next)) lost.push(next);
+    }
   }
   return lost;
 }

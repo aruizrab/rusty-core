@@ -74,6 +74,7 @@ impl Amf {
         let Some(k_gnb) = self.phones.security(id).map(|security| security.k_gnb()) else {
             return;
         };
+        self.service_request_ended(id);
         self.keep_sessions(id, supi, update.sessions.as_ref(), ctx);
         self.pages.hold(supi, ctx);
         let request = Request {

@@ -21,6 +21,7 @@ mod path_switch;
 mod policy;
 mod reachability;
 mod recovery;
+mod repeating;
 mod reset;
 mod restart;
 mod service;
@@ -504,6 +505,7 @@ fn a_phone_only_gets_slices_that_the_area_has() {
                 let reject = RegistrationReject {
                     cause,
                     refused_slices,
+                    wait: None,
                 };
                 assert_eq!(phone.open(log.nas()), Ok(reject.into()));
                 network.assert_released();
