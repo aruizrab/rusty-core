@@ -41,7 +41,8 @@ So the issue has the report encrypted, and the log does not say which target fai
 3. **Decide whether it is a vulnerability.** It is if a released version has the fault and somebody else can send it the input,
    also in a file. Then the maintainer opens a draft [advisory](https://github.com/aruizrab/rusty-core/security/advisories)
    before anything about it is public. Otherwise say on the issue what is wrong, without the input until it is fixed.
-4. **Fix it**, with the octets as a test, and close the issue with the pull request.
+4. **Fix it**, with the octets as a test, and close the issue with the pull request. The fix of a vulnerability
+   [goes another way](../SECURITY.md#how-a-fix-gets-out).
 
 To replace the key, make one with `age-keygen`, and put the public one in `scripts/fuzz-night.sh`.
 Reports from before need the old one.

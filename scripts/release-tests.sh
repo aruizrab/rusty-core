@@ -213,6 +213,8 @@ expect "its tag is on main" "$(git rev-parse HEAD)" "$(git rev-parse 'v0.2.0^{co
 expect "it is not released twice" "release list --exclude-drafts --limit 100 --json tagName --jq .[].tagName" \
   "$(run update-release.sh)"
 expect "a candidate without changes is refused" failed "$(run start-candidate.sh)"
+land 'Merge commit from fork'
+expect "a merge from the private fork of an advisory is a patch" 0.2.1 "$(scripts/next-version.sh)"
 land 'fix: mend c (#8)'
 expect "a fix is a patch" 0.2.1 "$(scripts/next-version.sh)"
 land 'revert: mend c (#12)'
@@ -233,6 +235,7 @@ expect "a release has only what is new" "### Breaking changes
 ### Fixes
 
 - mend c ([#8](https://github.com/aruizrab/rusty-core/pull/8))
+- close a vulnerability, see the [advisories](https://github.com/aruizrab/rusty-core/security/advisories)
 
 ### Reverted
 

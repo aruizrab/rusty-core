@@ -35,7 +35,7 @@
 //! keep.
 //!
 //! AES with its modes, SHA-256, HMAC and the curve secp256r1 come from the `RustCrypto`
-//! crates, and Curve25519 from `x25519-dalek`.
+//! crates, and Curve25519 from `x25519-dalek` and `curve25519-dalek`.
 
 #![no_std]
 
