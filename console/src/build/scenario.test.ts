@@ -6,6 +6,7 @@ import {
   addGroup,
   addPhone,
   addStep,
+  addUpf,
   begin,
   changed,
   connect,
@@ -74,6 +75,7 @@ describe("a scenario that people build", () => {
       { kind: "gnbs", name: "east", gnbs: [], count: 1 },
       { kind: "phones", name: "anna", gnbs: ["west"], count: 1 },
       { kind: "groups", name: "bus", gnbs: ["west", "east"], count: 3 },
+      { kind: "upfs", name: "upf", gnbs: ["west", "east"], count: 1 },
     ]);
     const moving = example("moving-phones.yaml");
     assert.deepEqual(read(moving).pieces[1]?.position, { x: 500, y: 0 });
@@ -110,6 +112,45 @@ describe("a scenario that people build", () => {
       ["east"],
     ]);
     for (const name of ["edge", "cache"]) assert.throws(() => rename(text, "west", name), /is called .* already/);
+  });
+
+  it("adds, connects, renames and removes UPFs", () => {
+    const reached = (one: string) =>
+      Object.fromEntries(read(one).pieces.flatMap(({ kind, name, gnbs }) => (kind === "upfs" ? [[name, gnbs]] : [])));
+    const both = ["west", "east"];
+    assert.deepEqual(reached(SMALL), { upf: both });
+    const { text: two, name } = addUpf(SMALL);
+    assert.equal(name, "upf-1");
+    // What the file only implied is there now, or the network would lose it.
+    assert.deepEqual(changes(SMALL, two), ["+  upfs:", "+    upf: {}", "+    upf-1: {}"]);
+    assert.equal(addUpf(two).name, "upf-2");
+    const near = disconnect(two, name, "east");
+    assert.deepEqual(reached(near), { upf: both, "upf-1": ["west"] });
+    assert.throws(() => disconnect(near, name, "west"), /needs a gNB/);
+    // One that reaches everything also reaches what comes later.
+    assert.equal(connect(near, name, "east"), two);
+    assert.equal(connect(two, name, "east"), two);
+    assert.throws(() => connect(near, name, "north"), /No gNB/);
+    assert.deepEqual(reached(rename(SMALL, "upf", "center")), { center: both });
+    assert.deepEqual(reached(rename(remove(two, "upf"), name, "upf")), { upf: both });
+    assert.throws(() => rename(two, name, "upf"), /is called upf already/);
+    assert.throws(() => rename(SMALL, "anna", "upf"), /is called upf already/);
+    assert.throws(() => rename(two, name, "anna"), /is called anna already/);
+    assert.throws(() => remove(SMALL, "upf"), /needs a UPF/);
+    assert.throws(() => remove(remove(two, "upf"), name), /needs a UPF/);
+    assert.throws(() => addStep(two, name, "ping"), Refusal);
+    assert.throws(() => addUpf("gnbs: {}\n"), /no network/);
+    // Other UPFs and steps name them too.
+    const more = SMALL.replace("network:\n", "network:\n  upfs: {center: {upfs: [edge]}, edge: {}}\n").replace(
+      "timeline:\n",
+      "timeline:\n  crash: {at: 5s, who: edge, do: restart}\n",
+    );
+    const renamed = rename(more, "edge", "harbor");
+    assert.match(renamed, /center: \{upfs: \[harbor\]\}, harbor: \{\}/);
+    assert.match(renamed, /who: harbor/);
+    const left = remove(more, "edge");
+    assert.match(left, /upfs: \{center: \{upfs: \[\]\}\}/);
+    assert.doesNotMatch(left, /crash/);
   });
 
   it("follows the gNB that a phone is handed over to", () => {
@@ -170,7 +211,7 @@ describe("a scenario that people build", () => {
     const many = rename(SMALL, "bus", "gnb").replace("count: 3", "count: 99999999999");
     assert.equal(addGnb(many).name, "gnb-100000000000");
     const full = SMALL.replace("imsi-999700000000007", "imsi-999709999999998");
-    assert.equal(read(addGroup(full, ["east"], 1).text).pieces.length, 5);
+    assert.equal(read(addGroup(full, ["east"], 1).text).pieces.length, 6);
     assert.throws(() => addGroup(full, ["east"], 2), /No identities are left/);
     assert.throws(() => addPhone(SMALL.replace("999-70", "none"), "east"), /PLMN/);
   });
@@ -315,6 +356,7 @@ describe("a scenario that people build", () => {
     // The core refuses these, but people can still go on from here.
     assert.deepEqual(read("gnbs: 3\nphones:\n  anna:\ngroups: [a]\n").pieces, [
       { kind: "phones", name: "anna", gnbs: [], count: 1 },
+      { kind: "upfs", name: "upf", gnbs: [], count: 1 },
     ]);
     assert.match(addGnb("gnbs:\n").text, /gnb-1:/);
   });
@@ -329,7 +371,7 @@ describe("a scenario that people build", () => {
     assert.throws(() => resize(SMALL, "bus", 1.5), Refusal);
     assert.throws(() => resize(SMALL, "anna", 2), Refusal);
     const near = rename(SMALL, "anna", "bus-4");
-    assert.equal(read(resize(near, "bus", 2)).pieces.length, 4);
+    assert.equal(read(resize(near, "bus", 2)).pieces.length, 5);
     assert.throws(() => resize(near, "bus", 4), Refusal);
     assert.match(rename(SMALL, "bus", "bus-1"), /who: bus-1-3/);
   });

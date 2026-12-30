@@ -47,7 +47,7 @@ export function ElementCard(props: {
   const card = useRef<HTMLElement>(null);
   const action = useRef<HTMLSelectElement>(null);
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
-  const what = { gnbs: "gNB", phones: "Phone", groups: "Group" }[kind];
+  const what = { gnbs: "gNB", phones: "Phone", groups: "Group", upfs: "UPF" }[kind];
   return (
     <section
       ref={card}
@@ -107,9 +107,15 @@ export function ElementCard(props: {
           </select>
         </label>
       )}
-      {kind === "groups" && (
+      {(kind === "groups" || kind === "upfs") && (
         <fieldset>
-          <legend>{isMap ? "gNBs that its phones can use" : "gNBs, which its phones take in turn"}</legend>
+          <legend>
+            {kind === "upfs"
+              ? "gNBs that it reaches"
+              : isMap
+                ? "gNBs that its phones can use"
+                : "gNBs, which its phones take in turn"}
+          </legend>
           {[...new Set([...gnbs, ...element.gnbs])].map((gnb) => (
             <label key={gnb} class="check">
               <input
@@ -140,7 +146,7 @@ export function ElementCard(props: {
           ))}
         </div>
       )}
-      {kind !== "gnbs" && (
+      {(kind === "phones" || kind === "groups") && (
         <fieldset class="steps">
           <legend>{kind === "groups" ? "What all its phones do" : "What it does"}</legend>
           {steps.map((step) => {

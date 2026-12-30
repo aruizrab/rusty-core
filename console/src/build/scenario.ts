@@ -19,12 +19,12 @@ import {
 } from "yaml";
 
 /** What people place on the canvas, with the section that it is in. */
-export type Kind = "gnbs" | "phones" | "groups";
+export type Kind = "gnbs" | "phones" | "groups" | "upfs";
 
 export interface Piece {
   readonly kind: Kind;
   readonly name: string;
-  /** The gNBs that it connects to. Some of them may not exist. */
+  /** The gNBs that it connects to. Some of them may not exist. A UPF that names none has all of them here. */
   readonly gnbs: readonly string[];
   /** How many phones this is. */
   readonly count: number;
@@ -63,7 +63,11 @@ export type Action = keyof typeof ACTIONS;
 /** A change that is not possible, in words for people. */
 export class Refusal extends Error {}
 
-const KINDS: readonly Kind[] = ["gnbs", "phones", "groups"];
+const KINDS: readonly Kind[] = ["gnbs", "phones", "groups", "upfs"];
+/** Those that are a section of the file. */
+const PLACED = KINDS.filter((kind) => kind !== "upfs");
+/** The UPF of a network that lists none. */
+const ONLY_UPF = "upf";
 const NAME = /^[a-z0-9-]{1,63}$/;
 /** What the core and the network already have. */
 const TAKEN = new Set(["amf", "ausf", "udm", "smf", "upf", "nssf", "pcf", "eir", "internet", "timeline"]);
@@ -124,7 +128,12 @@ export interface Content {
 export function read(text: string): Content {
   const lines = new LineCounter();
   const file = open(text, lines);
-  const pieces = KINDS.flatMap((kind) => entries(file, kind).map(([name, node]) => pieceOf(kind, name, node)));
+  const upfs = upfsOf(file);
+  const all = entries(file, "gnbs").map(([name]) => name);
+  const pieces = [
+    ...PLACED.flatMap((kind) => entries(file, kind).map(([name, node]) => pieceOf(kind, name, node))),
+    ...upfs.map(({ name, gnbs = all }): Piece => ({ kind: "upfs", name, gnbs, count: 1 })),
+  ];
   const network = file.get("network", true);
   const extra = ["nssf", "pcf", "eir"].filter((name) => isMap(network) && network.has(name));
   const lineOf = (place: number | undefined) => (place === undefined ? Number.NaN : lines.linePos(place).line);
@@ -141,7 +150,7 @@ export function read(text: string): Content {
     end: wordOf(file.get("stop", true), "at") ?? "",
     core: {
       functions: ["ausf", "udm", "amf", "smf", ...extra],
-      upfs: upfsOf(file),
+      upfs,
       servers: ["internet", ...entries(file, "servers").map(([name]) => name)],
     },
     pieceAt(line) {
@@ -176,6 +185,16 @@ export function addGnb(text: string, position?: Position): { text: string; name:
   });
 }
 
+/** A new UPF, which reaches every gNB and server. */
+export function addUpf(text: string): { text: string; name: string } {
+  return change(text, (file) => {
+    const upfs = listUpfs(file);
+    const name = freeName(file, "upf");
+    upfs.add({ key: plain(name), value: map({}) } as never);
+    return name;
+  });
+}
+
 /** A new phone that registers after one second. */
 export function addPhone(text: string, gnb: string): { text: string; name: string } {
   return change(text, (file) => {
@@ -203,7 +222,7 @@ export function addGroup(text: string, gnbs: readonly string[], count: number): 
   });
 }
 
-/** Connects a phone to this gNB instead of its own, or a group to this one too. */
+/** Connects a phone to this gNB instead of its own, or a group or UPF to this one too. */
 export function connect(text: string, name: string, gnb: string): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
@@ -213,15 +232,24 @@ export function connect(text: string, name: string, gnb: string): string {
       const gnbs = node.get("gnbs", true);
       if (!isSeq(gnbs)) node.set(plain("gnbs"), list([gnb]));
       else if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(plain(gnb));
-    } else throw new Refusal("Only phones and groups connect to a gNB.");
+    } else if (kind === "upfs") {
+      const gnbs = node.get("gnbs", true);
+      if (!isSeq(gnbs)) return;
+      if (!gnbs.items.some((one) => wordIn(one) === gnb)) gnbs.add(plain(gnb));
+      // One that reaches all of them does so with those that come later too.
+      const reached = new Set(gnbs.items.map(wordIn));
+      if (entries(file, "gnbs").every(([name]) => reached.has(name))) node.delete("gnbs");
+    } else throw new Refusal("A gNB does not connect to another one here.");
   });
 }
 
-/** Takes one of several gNBs from a group. */
+/** Takes one of several gNBs from a group or UPF. */
 export function disconnect(text: string, name: string, gnb: string): string {
   return edit(text, (file) => {
     const { kind, node } = find(file, name);
-    const gnbs = kind === "groups" ? node.get("gnbs", true) : undefined;
+    if (kind === "upfs" && !isSeq(node.get("gnbs", true)))
+      node.set(plain("gnbs"), list(entries(file, "gnbs").map(([one]) => one)));
+    const gnbs = kind === "groups" || kind === "upfs" ? node.get("gnbs", true) : undefined;
     if (!isSeq(gnbs) || gnbs.items.length < 2)
       throw new Refusal(`${name} needs a gNB. Connect it to another one first.`);
     without(gnbs, gnb);
@@ -260,7 +288,8 @@ export function rename(text: string, before: string, after: string): string {
     const { kind, node } = find(file, before);
     if (before === after) return;
     if (!NAME.test(after)) throw new Refusal("A name has 1 to 63 lowercase letters, digits and hyphens.");
-    if (isTaken(file, after, kind === "groups" ? pieceOf(kind, before, node).count : 0, before))
+    const isOwnName = kind === "upfs" && after === ONLY_UPF && !entries(file, "upfs").some(([name]) => name === after);
+    if (!isOwnName && isTaken(file, after, kind === "groups" ? pieceOf(kind, before, node).count : 0, before))
       throw new Refusal(`Something else is called ${after} already.`);
     const key = entries(file, kind).find(([name]) => name === before)?.[2] as Scalar;
     key.value = after;
@@ -282,7 +311,12 @@ export function remove(text: string, name: string): string {
     const { kind } = find(file, name);
     const isGone = (word: string | undefined) =>
       word === name || (kind === "groups" && word !== undefined && numberIn(word, name) !== undefined);
+    if (kind === "upfs" && entries(file, "upfs").length < 2) throw new Refusal("A network needs a UPF.");
     take(file, kind, name);
+    for (const [, node] of entries(file, "upfs")) {
+      const others = node?.get("upfs", true);
+      if (kind === "upfs" && isSeq(others)) without(others, name);
+    }
     const stolen = stolenIn(file);
     if (stolen) stolen.items = stolen.items.filter((one) => !isGone(wordIn(one)));
     // Whatever is left of a list goes on.
@@ -316,7 +350,7 @@ export function remove(text: string, name: string): string {
 export function addStep(text: string, who: string, does: Action): string {
   return edit(text, (file) => {
     const { kind } = find(file, who);
-    if (kind === "gnbs") throw new Refusal("Only phones and groups do this.");
+    if (kind === "gnbs" || kind === "upfs") throw new Refusal("Only phones and groups do this.");
     const ends = entries(file, "timeline")
       .filter(([, node]) => wordOf(node, "who") === who)
       .map(([, node]) => secondsOf(wordOf(node, "at")) + secondsOf(wordOf(node, "over")));
@@ -406,12 +440,29 @@ const edit = (text: string, work: (file: Document) => void) => change(text, work
 type Entry = [name: string, node: YAMLMap | undefined, key: Scalar];
 
 /** What a file has names for. The last two are in the section `network`. */
-type Section = Kind | "timeline" | "upfs" | "servers";
+type Section = Kind | "timeline" | "servers";
+
+/** UPFs and servers are a part of the network. */
+function sectionOf(file: Document, section: Section): unknown {
+  if (section !== "upfs" && section !== "servers") return file.get(section, true);
+  const network = file.get("network", true);
+  return isMap(network) ? network.get(section, true) : undefined;
+}
+
+/** The UPFs of the network. If the file lists none, it does from now on. */
+function listUpfs(file: Document): YAMLMap {
+  const before = sectionOf(file, "upfs");
+  if (isMap(before)) return before;
+  const network = file.get("network", true);
+  if (!isMap(network)) throw new Refusal("The file has no network.");
+  const upfs = map({ [ONLY_UPF]: map({}) });
+  network.set(plain("upfs"), upfs);
+  return upfs;
+}
 
 /** What a section maps names to. A value that is no map belongs to a file that the core refuses. */
 function entries(file: Document, section: Section): Entry[] {
-  const network = section === "upfs" || section === "servers" ? file.get("network", true) : undefined;
-  const map = isMap(network) ? network.get(section, true) : file.get(section, true);
+  const map = sectionOf(file, section);
   if (!isMap(map)) return [];
   return map.items.flatMap(({ key, value }): Entry[] =>
     isScalar(key) ? [[String(key.value), isMap(value) ? value : undefined, key]] : [],
@@ -433,7 +484,7 @@ function pieceOf(kind: Kind, name: string, node: YAMLMap | undefined): Piece {
 
 function upfsOf(file: Document): Upf[] {
   const network = file.get("network", true);
-  if (!isMap(network) || !network.has("upfs")) return [{ name: "upf" }];
+  if (!isMap(network) || !network.has("upfs")) return [{ name: ONLY_UPF }];
   return entries(file, "upfs").map(([name, node]) => {
     const [gnbs, servers] = (["gnbs", "servers"] as const).map((key) => {
       const all = node?.get(key, true);
@@ -444,6 +495,7 @@ function upfsOf(file: Document): Upf[] {
 }
 
 function find(file: Document, name: string): { kind: Kind; node: YAMLMap } {
+  if (name === ONLY_UPF && entries(file, "upfs").length === 0) listUpfs(file);
   for (const kind of KINDS) {
     const [, node] = entries(file, kind).find(([one]) => one === name) ?? [];
     if (node) return { kind, node };
@@ -465,7 +517,7 @@ function numberIn(name: string, group: string): number | undefined {
 /** If something else than `self` has this name, or would have that of one of the `count` phones of a group with it. */
 function isTaken(file: Document, name: string, count = 0, self?: string): boolean {
   if (TAKEN.has(name)) return true;
-  const beyond = (["upfs", "servers"] as const).flatMap((section) => entries(file, section));
+  const beyond = entries(file, "servers");
   if (beyond.some(([one]) => one === name || (numberIn(one, name) ?? Number.POSITIVE_INFINITY) <= count)) return true;
   const isIn = (one: string, group: string, many: number) => (numberIn(one, group) ?? Number.POSITIVE_INFINITY) <= many;
   return KINDS.some((kind) =>
@@ -573,7 +625,7 @@ function add(file: Document, section: Kind | "timeline", name: string, node: YAM
 }
 
 function take(file: Document, section: Kind | "timeline", name: string): void {
-  const all = file.get(section, true) as YAMLMap;
+  const all = sectionOf(file, section) as YAMLMap;
   all.delete(name);
   if (all.items.length > 0) return;
   // This section may be absent, and the others may not.
@@ -633,15 +685,11 @@ function namesIn(file: Document): Scalar[] {
   for (const kind of KINDS) {
     for (const [, node] of entries(file, kind)) {
       found.push(node?.get("gnb", true));
-      for (const key of ["gnbs", "xn"]) {
+      for (const key of ["gnbs", "xn", "upfs"]) {
         const all = node?.get(key, true);
         if (isSeq(all)) found.push(...all.items);
       }
     }
-  }
-  for (const [, node] of entries(file, "upfs")) {
-    const gnbs = node?.get("gnbs", true);
-    if (isSeq(gnbs)) found.push(...gnbs.items);
   }
   for (const [, node] of entries(file, "timeline")) {
     for (const one of peopleIn(node)) found.push(...(isSeq(one) ? one.items : [one]));

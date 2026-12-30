@@ -140,7 +140,7 @@ describe("the console", { concurrency: 3 }, () => {
         await back.until("the start page", () => document.querySelector(".runs button"));
         await check(back, "the start page", size);
         const built = await build({ ...size, isDark });
-        for (const part of ["gNB", "Phone", "Group"]) await press(built, part);
+        for (const part of ["gNB", "Phone", "Group", "UPF"]) await press(built, part);
         await built.until("the card", () => document.querySelector(".card"));
         await canRun(built);
         await check(built, "a network that somebody builds", size);
@@ -577,6 +577,29 @@ stop: {at: 200s}
     await canRun(page);
     await page.press("Enter");
     await page.until("it pings later", () => /phone-1-pings: {at: 5s, /.test(document.querySelector("textarea").value));
+    await canRun(page);
+    assert.deepEqual(page.problems, []);
+  });
+
+  test("adds a UPF near one of the gNBs", async () => {
+    const page = await build(LAPTOP);
+    for (const what of ["gNB", "gNB", "UPF"]) await press(page, what);
+    await page.until("the card of the UPF", () => document.activeElement.ariaLabel === "UPF upf-1");
+    const lines = () => page.do(() => document.querySelectorAll(".wire[data-group='N3']").length);
+    assert.equal(await lines(), 4, "each UPF reaches each gNB");
+    await page.do(() => [...document.querySelectorAll(".element .check input")].at(-1).click());
+    await page.until("it is in the file", () => /upf-1: {gnbs: \[gnb-1\]}|upf-1:\n +gnbs: \[gnb-1\]\n/.test(document.querySelector("textarea").value));
+    assert.equal(await lines(), 3);
+    await canRun(page);
+    const mark = "[data-mark='upfs upf-1'] .body";
+    const from = await middle(page, mark);
+    const gnb = await middle(page, "[data-mark='gnbs gnb-1'] .body");
+    const text = await file(page);
+    await page.drag(from, [gnb[0] - from[0], gnb[1] - from[1] + 20]);
+    assert.notDeepEqual(await middle(page, mark), from, "it stays where it was dropped");
+    assert.equal(await file(page), text, "and its place is not in the file");
+    await press(page, "Remove it");
+    await page.until("it is gone", () => !document.querySelector("[data-mark='upfs upf-1']"));
     await canRun(page);
     assert.deepEqual(page.problems, []);
   });
