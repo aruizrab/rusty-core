@@ -35,7 +35,8 @@ groups:
     first_supi: imsi-999700000001001
     gnbs: [west, east]
     open_session_after: 1s
-    mobility: {model: path, points: [{x: 0, y: 30}, {x: 700, y: 30}], speed: 50km/h}
+    points: [{x: 0, y: 30}, {x: 700, y: 30}]
+    mobility: {model: path, speed: 50km/h}
 timeline:
   start: {at: 1s, who: bus, do: register}
   ping: {at: 45s, who: bus, do: ping, optional: true}

@@ -14,7 +14,8 @@ scripts/build-browser.sh target/browser
 The directory then has all that a page needs: `core.js`, which the page imports, and two workers with their
 WebAssembly, `worker.js` for a live core and `recorder.js` for [recording](#record-a-dataset). A browser loads the second
 only when a page records. Keep all files together and serve them from the origin of the page, with the type
-`application/wasm` for those that end in `.wasm`.
+`application/wasm` for those that end in `.wasm`. `licenses/` has our license and those of the crates and the standard
+library in both. They ask whoever passes the core on, as a public page does, to pass these texts on too.
 
 ## Browsers
 
@@ -79,8 +80,8 @@ link.download = "dataset.tar";
 that `rusty-core sim` prints. The second argument can be left out. Its `signal` ends the recording early.
 The first recording loads the recorder, which is [as large as the core](#how-large-a-run-can-be) again, because it
 runs the scenario itself. Later ones take it from the cache of the browser, if the server allows that.
-The snapshot of a run that somebody changed while it was running cannot be recorded yet, because a dataset has one
-scenario from its start to its end.
+If somebody added phones or faults to the run of the snapshot, the dataset has
+[these too](datasets.md#runs-that-somebody-changed).
 
 If the scenario has `export_keys: true`, the dataset has the keys of the simulated phones, as everywhere else. The
 control API never returns them.
@@ -95,8 +96,8 @@ and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download until the core answers, compressed with Brotli | 1.45 MB | 1.7 MB |
-| Download for the first recording, in addition | 1.60 MB | 1.9 MB |
+| Download until the core answers, compressed with Brotli | 1.49 MB | 1.7 MB |
+| Download for the first recording, in addition | 1.65 MB | 1.9 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.1 s | 0.3 s |

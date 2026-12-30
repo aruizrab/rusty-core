@@ -301,15 +301,23 @@ const tests = {
     }
   },
 
-  // A dataset of it would name a scenario that gives other events.
-  async "a run that was changed is not recorded"() {
+  async "the dataset of a run that was changed has the changes"() {
     const core = new Core();
     const run = await create(core, await load("/scenario.yaml"));
-    const change = "timeline: {second-crash: {at: 0s, do: restart, who: amf}}";
+    await core.call("Step", message({ 1: run, 2: 1000 }));
+    const change = `
+phones: {late: {supi: imsi-999700000900001, gnb: gnb-1}}
+timeline:
+  late-registers: {at: 0s, who: late, do: register}
+  second-crash: {at: 0s, do: restart, who: amf}`;
     await core.call("ChangeRun", message({ 1: run, 2: change }));
+    await core.call("Step", message({ 1: run, 2: 1000 }));
     const snapshot = new TextDecoder().decode(fields(await core.call("SaveRun", message({ 1: run })))[1]);
-    await fails(Core.record({ snapshot }), 3, "cannot be recorded");
     core.close();
+    const { checksum, file } = await Core.record({ snapshot });
+    await fetch("/changed.json", { method: "POST", body: snapshot });
+    await fetch("/changed.sum", { method: "POST", body: checksum });
+    await fetch("/changed.tar", { method: "POST", body: file });
   },
 
   async "a recording can be stopped"() {

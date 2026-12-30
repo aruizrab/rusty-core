@@ -478,6 +478,7 @@ fn the_manifest_describes_every_other_file() {
             "n2.pcapng",
             "n3.pcapng",
             "n4.pcapng",
+            "phones.parquet",
             "scenario.yaml",
             "validation.json"
         ]
@@ -569,6 +570,7 @@ fn a_scenario_that_captures_nothing_still_has_its_events() {
             "events.parquet",
             "manifest.json",
             "metrics.txt",
+            "phones.parquet",
             "scenario.yaml",
             "validation.json"
         ]
@@ -590,10 +592,12 @@ fn a_scenario_can_choose_its_tables() {
     for (formats, file, other, writer) in [
         ("parquet", "events.parquet", "events.jsonl", true),
         ("jsonl", "events.jsonl", "events.parquet", false),
+        ("parquet", "phones.parquet", "phones.jsonl", true),
+        ("jsonl", "phones.jsonl", "phones.parquet", false),
     ] {
         let one = choose(formats);
         assert_eq!(one.files[file], both.files[file]);
-        assert_eq!(one.files.len(), both.files.len() - 1);
+        assert_eq!(one.files.len(), both.files.len() - 2);
         assert_eq!(one.files.keys().eq(default.files.keys()), writer);
         let manifest = json(&one, "manifest.json");
         assert!(manifest["files"].get(file).is_some());
@@ -607,7 +611,11 @@ fn a_scenario_can_choose_its_tables() {
 
 /// The rows of the JSONL file.
 fn jsonl_rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
-    let text = std::str::from_utf8(&dataset.files["events.jsonl"]).unwrap();
+    lines(dataset, "events.jsonl")
+}
+
+fn lines(dataset: &Dataset<Vec<u8>>, file: &str) -> Vec<Value> {
+    let text = std::str::from_utf8(&dataset.files[file]).unwrap();
     assert!(text.ends_with('\n'));
     text.lines()
         .map(|line| serde_json::from_str(line).expect("valid JSON"))
@@ -616,7 +624,11 @@ fn jsonl_rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
 
 /// The rows of the Parquet file, in the form of those in the JSONL file.
 fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
-    let file = Bytes::from(dataset.files["events.parquet"].clone());
+    parquet_rows(dataset, "events.parquet")
+}
+
+fn parquet_rows(dataset: &Dataset<Vec<u8>>, file: &str) -> Vec<Value> {
+    let file = Bytes::from(dataset.files[file].clone());
     let reader = SerializedFileReader::new(file).expect("a Parquet file");
     let rows = reader.get_row_iter(None).unwrap();
     let rows = rows.map(|row| {
@@ -625,7 +637,9 @@ fn rows(dataset: &Dataset<Vec<u8>>) -> Vec<Value> {
             let value = match field {
                 Field::Null => return None,
                 Field::ULong(number) => (*number).into(),
-                Field::Str(text) if name == "data" => serde_json::from_str(text).unwrap(),
+                Field::Str(text) if name == "data" || name == "values" => {
+                    serde_json::from_str(text).unwrap()
+                }
                 Field::Str(text) => text.clone().into(),
                 Field::Bytes(octets) if name == "octets" => hexadecimal(octets.data()).into(),
                 other => panic!("{name} is {other:?}"),
@@ -1450,4 +1464,51 @@ fn the_dataset_says_which_events_are_missing() {
     }
     let whole = record(&yaml, ());
     assert_eq!(json(&whole, "manifest.json")["missing"], Value::Null);
+}
+
+#[test]
+fn the_table_of_phones_says_what_each_one_is() {
+    let scenario = include_str!("../../../../scenarios/mixed-group.yaml");
+    let alone = "phones:\n  alone: {supi: imsi-999700000009999, gnb: hill}\n";
+    let scenario = scenario.replace("phones: {}\n", alone);
+    let scenario = scenario.replace("at: 5min", "at: 20s");
+    let scenario = scenario.replace("over: 1min", "over: 10s");
+    let scenario = scenario.replace("real_packets: \"10%\"", "real_packets: \"50%\"");
+    let scenario = scenario.replace("at: 7min", "at: 40s");
+    let dataset = record(&with_tables(&scenario, "parquet, jsonl"), ());
+    let phones = lines(&dataset, "phones.jsonl");
+    assert_eq!(phones, parquet_rows(&dataset, "phones.parquet"));
+
+    let supi = "imsi-999700000009999";
+    assert_eq!(phones[0], json!({ "phone": "alone", "supi": supi }));
+    let names = phones[1..].iter().map(|phone| phone["phone"].clone());
+    let expected = (1..=30).map(|number| json!(format!("village-{number}")));
+    assert!(names.eq(expected));
+    let count = |profile: &str| {
+        let own = phones.iter().filter(|phone| phone["profile"] == profile);
+        own.count()
+    };
+    assert_eq!(["resident", "camera", "meter"].map(count), [21, 6, 3]);
+
+    // What it says is what the phones do.
+    let events = rows(&dataset);
+    for phone in &phones[1..] {
+        let own = events.iter().filter(|row| row["node"] == phone["phone"]);
+        let own: Vec<_> = own.collect();
+        let has = |name: &str| own.iter().any(|row| row["name"] == name);
+        let is_resident = phone["profile"] == "resident";
+        let leaves = own
+            .iter()
+            .any(|row| row["kind"] == "received" && row["name"] == "SwitchOff");
+        assert_eq!(leaves, is_resident, "{phone}");
+        assert!(has("SessionOpened"), "{phone}");
+        assert_eq!(phone["group"], "village");
+        // Each burst of a camera has more than one packet.
+        if phone["profile"] == "camera" {
+            let stands_for_many = own
+                .iter()
+                .any(|row| row["data"].get("stands_for").is_some());
+            assert_eq!(phone["values"]["real_packets"], !stands_for_many);
+        }
+    }
 }
