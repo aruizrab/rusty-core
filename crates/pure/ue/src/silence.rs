@@ -1,0 +1,138 @@
+//! What a phone does when its gNB is off.
+//!
+//! In real life, a phone notices that by itself. Here, whoever switches the gNB off tells the phones that
+//! use it ([`Downlink::Silence`]), because no message can say so, and the same when it is on again
+//! ([`Downlink::Signal`]). All others see it when they look for a gNB.
+//!
+//! A phone with a connection waits for T310 and then gives it up (TS 38.331 §5.3.10.3). A real one would
+//! look for another gNB at once and ask that to go on with the connection (§5.3.7). This one asks for a
+//! new connection when it needs one, as after a handover that failed. The time that it takes to count bad
+//! signals before T310 starts (N310) is left out.
+//!
+//! A phone that hears no gNB keeps what it wants for later (TS 24.501 §5.2.2.3.6 and
+//! §5.2.3.2.6). No attempt counts, because none was made.
+
+use core::time::Duration;
+
+use rusty_core_node::NodeId;
+
+use crate::{Ctx, Downlink, Event, Phone, Reach, State, Timer};
+
+/// T310. The value that applies if a gNB names none (TS 38.331 §9.2.3).
+const T310: Duration = Duration::from_secs(1);
+
+impl Phone {
+    /// The gNBs of which the phone would notice that they go off, or are on again.
+    pub fn noticed_gnbs(&self) -> impl Iterator<Item = NodeId> {
+        let own = [Some(self.gnb), self.arriving_or_second()];
+        own.into_iter().flatten().filter(|_| self.uses_radio())
+    }
+
+    /// Whether it is switched on and has something to do with the network.
+    fn uses_radio(&self) -> bool {
+        match &self.state {
+            State::Deregistered(deregistered) => {
+                self.waits_for_release()
+                    || deregistered.vanished.is_none() && deregistered.will_register()
+            }
+            State::Registering(_) | State::Registered(_) | State::Leaving(_) => true,
+        }
+    }
+
+    pub(crate) fn hears_nothing_from(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
+        if !ctx.is_off(gnb) || !self.noticed_gnbs().any(|own| own == gnb) {
+            return;
+        }
+        if self.gnb != gnb {
+            self.lose_second(ctx);
+        } else if !self.has_radio() {
+            self.look_for_cell(ctx);
+        } else if !matches!(self.reach, Reach::Silent(_)) {
+            self.stop_waiting_for_room(ctx);
+            self.reach = Reach::Silent(ctx.set_timer(T310, Timer::Silence));
+        }
+    }
+
+    /// The gNB is on again. It has forgotten its connections, but a phone learns that only when it uses its
+    /// own.
+    pub(crate) fn hears_again(&mut self, gnb: NodeId, ctx: &mut Ctx<'_>) {
+        if self.gnb == gnb && !ctx.is_off(gnb) {
+            // The gNB does not know who listens.
+            self.listening = None;
+            self.hears_its_gnb(ctx);
+            self.find_cell(ctx);
+        }
+    }
+
+    /// Stops T310.
+    fn hears_its_gnb(&mut self, ctx: &mut Ctx<'_>) {
+        if let Reach::Silent(timer) = self.reach {
+            ctx.cancel_timer(timer);
+            self.reach = Reach::Open;
+        }
+    }
+
+    /// T310 expired.
+    pub(crate) fn link_failed(&mut self, ctx: &mut Ctx<'_>) {
+        self.reach = Reach::Open;
+        let at = self.gnb;
+        // The phone can have gone to another one meanwhile.
+        if !ctx.is_off(at) {
+            return;
+        }
+        if self.has_radio() {
+            ctx.emit(|| Event::RadioLinkFailed { at });
+            self.stop_arriving(ctx);
+            if self.waits_for_release() {
+                self.not_released(ctx);
+            } else {
+                self.handle_downlink(Downlink::Release, ctx);
+            }
+        }
+        if !self.has_radio() && ctx.is_off(self.gnb) && self.uses_radio() {
+            self.look_for_cell(ctx);
+        }
+    }
+
+    /// The gNB of a phone without a connection is off.
+    fn look_for_cell(&mut self, ctx: &mut Ctx<'_>) {
+        self.choose_gnb(ctx);
+        if ctx.is_off(self.gnb) {
+            self.lose_cell(ctx);
+            return;
+        }
+        if matches!(self.reach, Reach::Full(_)) {
+            self.try_again(ctx);
+        }
+        self.check_area(ctx);
+    }
+
+    /// There is no gNB that the phone can use.
+    pub(crate) fn lose_cell(&mut self, ctx: &mut Ctx<'_>) {
+        if self.reach == Reach::None {
+            return;
+        }
+        self.stop_waiting_for_room(ctx);
+        self.hears_its_gnb(ctx);
+        self.reach = Reach::None;
+        ctx.emit(|| Event::NoCell);
+    }
+
+    /// Goes on if there was no gNB, and there is one now.
+    pub(crate) fn find_cell(&mut self, ctx: &mut Ctx<'_>) {
+        if self.reach == Reach::None && !ctx.is_off(self.gnb) {
+            self.has_cell(ctx);
+            self.check_area(ctx);
+            self.try_again(ctx);
+        }
+    }
+
+    /// The gNB of the phone is on.
+    pub(crate) fn has_cell(&mut self, ctx: &mut Ctx<'_>) {
+        if self.reach == Reach::None {
+            self.reach = Reach::Open;
+            let at = self.gnb;
+            ctx.emit(|| Event::CellFound { at });
+        }
+    }
+}

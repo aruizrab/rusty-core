@@ -128,10 +128,10 @@ impl Failure {
 impl Phone {
     /// Starts a registration, or waits until the gNB may have room for the phone.
     pub(crate) fn register(&mut self, known: Known, ctx: &mut Ctx<'_>) -> State {
-        if self.has_to_wait_for_room(ctx) {
+        if self.has_to_wait(ctx) {
             return State::Deregistered(Deregistered {
                 known,
-                register_on: Some(Occasion::Room),
+                register_on: Some(Occasion::Reach),
                 ..Deregistered::default()
             });
         }

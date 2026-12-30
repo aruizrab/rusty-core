@@ -59,8 +59,12 @@ pub enum What {
     Messages(MessageFault),
     /// Core functions or gNBs lose their state and start again.
     Restart(Who),
-    /// The N2 associations of these gNBs are lost.
+    /// The N2 associations of these gNBs are lost. If the step is undone after some time, they stay away
+    /// until then.
     Disconnect(Who),
+    /// These gNBs are off from one moment to the next. If the step is undone, they start again without
+    /// their state.
+    Fail(Who),
     /// A slice is not there. No two steps take the same one away in the same place at the same
     /// time.
     WithdrawSlice(Withdrawal),
@@ -204,7 +208,7 @@ impl Step {
     #[must_use]
     pub const fn interferes(&self) -> bool {
         match self.what {
-            What::Messages(_) | What::Restart(_) | What::Disconnect(_) => true,
+            What::Messages(_) | What::Restart(_) | What::Disconnect(_) | What::Fail(_) => true,
             What::Phones { .. }
             | What::HandOver { .. }
             | What::WithdrawSlice(_)

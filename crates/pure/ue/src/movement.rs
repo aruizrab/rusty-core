@@ -15,8 +15,8 @@ use rusty_core_types::{PduSessionId, Tai};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Ctx, Downlink, Event, Message, Phone, Registered, State, Timer, Uplink, radio_keys::RadioKeys,
-    refusals::forbids_area, second_gnb::Second,
+    Ctx, Downlink, Event, Message, Phone, Reach, Registered, State, Timer, Uplink,
+    radio_keys::RadioKeys, refusals::forbids_area, second_gnb::Second,
 };
 
 /// T304: how long a new gNB may take to answer. Our gNB names this value in its command (`t304`).
@@ -30,6 +30,10 @@ pub struct Cells {
     /// The gNB of each cell, in the order of the map. A cell that the phone may not use has
     /// none, but still disturbs the others.
     pub gnbs: Vec<Option<NodeId>>,
+    /// The gNB of each cell, also of those that the phone may not use, in the same order. Without it, the
+    /// phone hears the others also while they are off.
+    #[serde(default)]
+    pub senders: Vec<NodeId>,
     /// The tracking area that each cell broadcasts, in the same order.
     pub areas: Vec<Tai>,
     /// The physical cell identity of each, at most 1007 (TS 38.331 §6.3.2), in the same order.
@@ -37,9 +41,16 @@ pub struct Cells {
 }
 
 impl Cells {
-    /// How strong each cell is at a place, with its number.
-    fn heard_at(&self, position: Position) -> Vec<(usize, Level)> {
-        self.map.all_rsrp(position).enumerate().collect()
+    /// How strong each cell is at a place, with its number. Nobody hears those that are off.
+    fn heard_at(&self, position: Position, ctx: &Ctx<'_>) -> Vec<(usize, Level)> {
+        let heard = self.map.all_rsrp(position).enumerate();
+        let is_on = |number: usize| {
+            let sender = self.senders.get(number).copied();
+            sender
+                .or_else(|| self.gnb(number))
+                .is_none_or(|gnb| !ctx.is_off(gnb))
+        };
+        heard.filter(|(number, _)| is_on(*number)).collect()
     }
 
     fn gnb(&self, number: usize) -> Option<NodeId> {
@@ -292,10 +303,11 @@ impl Phone {
         };
         let before = self.gnb;
         self.measure(radio, ctx);
-        if self.gnb != before && self.no_room.is_some() {
+        if self.gnb != before && matches!(self.reach, Reach::Full(_)) {
             // Only its old gNB had no room (TS 38.331 §5.3.3.6).
-            self.try_again_for_room(ctx);
+            self.try_again(ctx);
         }
+        self.find_cell(ctx);
         if radio == Radio::Free {
             self.check_area(ctx);
         }
@@ -433,7 +445,7 @@ impl Phone {
         if registered.has_radio() {
             return false;
         }
-        self.choose_gnb(ctx.now());
+        self.choose_gnb(ctx);
         self.enters_area(registered, ctx);
         if registered.is_outdated && registered.answers_call() {
             registered.end_pause(ctx);
@@ -555,7 +567,7 @@ impl Phone {
 
         let position = moving.position(ctx.now());
         let movement = &mut moving.movement;
-        let heard = movement.cells.heard_at(position);
+        let heard = movement.cells.heard_at(position, ctx);
         let cells = &movement.cells;
         if radio == Radio::Free
             && let Some(best) = cells.best(&heard, &moving.refused_in)
@@ -603,11 +615,12 @@ impl Phone {
 
     /// A phone that moves takes the gNB that it hears best now, because it is about to connect.
     /// Its last measurement can be long ago.
-    pub(crate) fn choose_gnb(&mut self, now: Time) {
+    pub(crate) fn choose_gnb(&mut self, ctx: &Ctx<'_>) {
+        let now = ctx.now();
         if let Some(moving) = &mut self.moving {
             moving.forget_old_refusals(now);
             let position = moving.position(now);
-            let heard = moving.movement.cells.heard_at(position);
+            let heard = moving.movement.cells.heard_at(position, ctx);
             if let Some(best) = moving.best(&heard) {
                 self.gnb = best;
             }

@@ -1,0 +1,393 @@
+//! gNBs that fail, start again or lose their link to the core, and what the phones and the core make
+//! of it.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "clippy.toml allows it in tests, but not in what tests call"
+)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::time::Duration;
+
+use rusty_core_gnb as gnb;
+use rusty_core_node::{EventId, EventKind, FaultEffect, NodeId, Observer, RunEvent, Time};
+use rusty_core_scenario::Scenario;
+use rusty_core_setup::{AnyNode, Between, Event, Message, Simulation, StepEvent, Timer};
+use rusty_core_sim::{RandomStream, Sim};
+use rusty_core_ue as ue;
+
+const MOVING: &str = include_str!("../../../../scenarios/moving-phones.yaml");
+const TWO: &str = r#"
+format: 2
+seed: 1
+network: {plmn: 999-70, slices: ["1"]}
+gnbs:
+  gnb-1: {id: 000001/24, tracking_area: "000001"}
+  gnb-2: {id: 000002/24, tracking_area: "000001"}
+phones:
+  phone-1: {supi: imsi-999700000000001, gnb: gnb-1}
+  phone-2: {supi: imsi-999700000000002, gnb: gnb-2}
+capture: {interfaces: []}
+stop: {at: 5min}
+timeline:
+  join: {at: 1s, who: phone-1, do: register}
+  join-too: {at: 1s, who: phone-2, do: register}
+  open: {at: 2s, who: phone-1, do: open_session}
+"#;
+
+/// What is of interest here, with the time in milliseconds and the name of the node.
+#[derive(Default)]
+struct Log {
+    names: BTreeMap<NodeId, String>,
+    said: Vec<(u128, String, String)>,
+    /// The cause of each event, and what it was if it is of interest.
+    causes: BTreeMap<EventId, (Option<EventId>, Option<String>)>,
+}
+
+impl Observer<AnyNode> for Log {
+    fn event(&mut self, event: &RunEvent<'_, Message, Timer, Event>) {
+        let what = match &event.kind {
+            EventKind::Fault { effect, .. } => match effect {
+                FaultEffect::Failed => Some("failed"),
+                FaultEffect::Started => Some("started"),
+                FaultEffect::Restarted => Some("restarted"),
+                FaultEffect::Disconnected { .. } => Some("disconnected"),
+                FaultEffect::Dropped => Some("dropped"),
+                _ => None,
+            },
+            EventKind::Reported(Event::Phone(event)) => match event {
+                ue::Event::RadioLinkFailed { .. } => Some("link failed"),
+                ue::Event::NoCell => Some("no cell"),
+                ue::Event::CellFound { .. } => Some("cell found"),
+                ue::Event::Registered { .. } => Some("registered"),
+                ue::Event::PingAnswered { .. } => Some("answered"),
+                _ => None,
+            },
+            EventKind::Reported(Event::Gnb(gnb::Event::SetupComplete { .. })) => Some("ready"),
+            EventKind::Reported(Event::Step(StepEvent::Undone(_))) => Some("undone"),
+            _ => None,
+        };
+        let what = what.map(str::to_owned);
+        if let Some(what) = &what {
+            let at = event.time.since(Time::ZERO).as_millis();
+            let name = self.names.get(&event.node).cloned().unwrap_or_default();
+            self.said.push((at, name, what.clone()));
+        }
+        self.causes.insert(event.id, (event.cause, what));
+    }
+}
+
+impl Log {
+    /// When this happened to this node.
+    fn times(&self, node: &str, what: &str) -> Vec<u128> {
+        let said = self.said.iter();
+        let said = said.filter(|(_, name, said)| name == node && said == what);
+        said.map(|(at, ..)| *at).collect()
+    }
+
+    /// Whether each event of the second kind goes back to one of the first.
+    fn all_follow(&self, from: &str, what: &str) -> bool {
+        let of_kind = self
+            .causes
+            .values()
+            .filter(|(_, own)| own.as_deref() == Some(what));
+        of_kind.clone().count() > 0
+            && of_kind.clone().all(|(cause, _)| {
+                let mut cause = *cause;
+                while let Some((next, own)) = cause.and_then(|id| self.causes.get(&id)) {
+                    if own.as_deref() == Some(from) {
+                        return true;
+                    }
+                    cause = *next;
+                }
+                false
+            })
+    }
+}
+
+fn ready(yaml: &str) -> Simulation {
+    Simulation::new(&Scenario::parse(yaml).unwrap_or_else(|error| panic!("{yaml}{error:?}")))
+        .unwrap()
+}
+
+/// Runs until the end. What the steps expect has to be true then.
+fn run(steps: &[&str]) -> (Simulation, Log) {
+    let steps = steps.iter().map(|step| format!("  {step}\n"));
+    let yaml = format!("{TWO}{}", steps.collect::<String>());
+    let mut simulation = ready(&yaml);
+    let mut log = Log {
+        names: simulation.names.clone(),
+        ..Log::default()
+    };
+    let end = Scenario::parse(&yaml).unwrap().stop.at;
+    simulation.sim.run_until(Time::ZERO.after(end), &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+    assert_eq!(simulation.wrong_steps(), [""; 0], "{yaml}");
+    (simulation, log)
+}
+
+fn node<'a>(simulation: &'a Simulation, name: &str) -> &'a AnyNode {
+    let mut names = simulation.names.iter();
+    let (id, _) = names.find(|(_, own)| *own == name).unwrap();
+    simulation.sim.node(*id).unwrap()
+}
+
+/// Whether the AMF has an association with so many gNBs.
+fn associations(simulation: &Simulation) -> usize {
+    let AnyNode::Amf(amf) = node(simulation, "amf") else {
+        panic!("no AMF");
+    };
+    let gnbs = simulation.sim.nodes().filter_map(|(id, node)| match node {
+        AnyNode::Gnb(_) => amf.gnb(id),
+        _ => None,
+    });
+    gnbs.count()
+}
+
+const FAIL: &str = "gone: {at: 10s, for: 30s, who: gnb-1, do: fail}";
+
+#[test]
+fn a_gnb_fails_and_starts_again() {
+    let ping = "ping: {at: 60s, who: phone-1, do: ping}";
+    let (_, log) = run(&[FAIL, ping]);
+    assert_eq!(log.times("gnb-1", "failed"), [10_000]);
+    // T310 runs for a second (TS 38.331 §5.3.10.3).
+    assert_eq!(log.times("phone-1", "link failed"), [11_000]);
+    assert_eq!(log.times("phone-1", "no cell"), [11_000]);
+    // The AMF gets no answer any more.
+    assert_eq!(log.times("gnb-1", "disconnected"), [30_000]);
+    assert_eq!(log.times("gnb-1", "undone"), [40_000]);
+    assert_eq!(log.times("gnb-1", "started"), [40_000]);
+    assert_eq!(log.times("gnb-1", "ready"), [0, 40_000]);
+    assert_eq!(log.times("phone-1", "cell found"), [40_000]);
+    assert_eq!(log.times("phone-1", "answered"), [60_000]);
+    // It stays registered all the time, and nobody at the other gNB notices anything.
+    assert_eq!(log.times("phone-1", "registered"), [1000]);
+    assert!(
+        !log.said
+            .iter()
+            .any(|(at, name, _)| *at > 1000 && name == "phone-2")
+    );
+    for (from, what) in [
+        ("failed", "link failed"),
+        ("failed", "no cell"),
+        ("failed", "disconnected"),
+        ("undone", "started"),
+        ("started", "cell found"),
+    ] {
+        assert!(log.all_follow(from, what), "{what}");
+    }
+}
+
+/// Nobody misses it if it is back soon enough.
+#[test]
+fn a_gnb_is_back_before_anybody_notices() {
+    for away in ["1ns", "999ms"] {
+        let gone = format!("gone: {{at: 10s, for: {away}, who: gnb-1, do: fail}}");
+        let ping = "ping: {at: 12s, who: phone-1, do: ping}";
+        let again = "again: {at: 60s, who: phone-1, do: ping}";
+        let (_, log) = run(&[&gone, ping, again]);
+        assert_eq!(log.times("phone-1", "link failed"), [0; 0], "{away}");
+        assert_eq!(log.times("gnb-1", "disconnected"), [0; 0], "{away}");
+        assert_eq!(
+            log.times("phone-1", "answered").last(),
+            Some(&60_000),
+            "{away}"
+        );
+    }
+}
+
+#[test]
+fn a_gnb_stays_off_until_the_end() {
+    let (simulation, log) = run(&["gone: {at: 10s, who: gnb-1, do: fail}"]);
+    assert_eq!(log.times("gnb-1", "started"), [0; 0]);
+    let totals = simulation.outcome().0.to_string();
+    assert!(totals.starts_with("1 of 2 gNBs connected"), "{totals}");
+    assert_eq!(associations(&simulation), 1);
+}
+
+/// Another step changes when it is back, and what is off cannot restart.
+#[test]
+fn the_newest_failure_counts() {
+    for (other, back) in [
+        (
+            "more: {at: 20s, for: 1min, who: gnb-1, do: fail}",
+            vec![80_000],
+        ),
+        (
+            "more: {at: 20s, for: 1s, who: gnb-1, do: fail}",
+            vec![21_000],
+        ),
+        ("more: {at: 20s, who: gnb-1, do: fail}", vec![]),
+        ("more: {at: 20s, who: gnb-1, do: restart}", vec![40_000]),
+        ("more: {at: 20s, who: gnb-1, do: disconnect}", vec![40_000]),
+        // It fails again at the moment when it is back.
+        (
+            "more: {at: 40s, for: 5s, who: gnb-1, do: fail}",
+            vec![40_000, 45_000],
+        ),
+    ] {
+        let (_, log) = run(&[FAIL, other]);
+        assert_eq!(log.times("gnb-1", "started"), back, "{other}");
+        assert_eq!(log.times("gnb-1", "restarted"), [0; 0], "{other}");
+    }
+}
+
+/// The AMF hears of each loss once, and an AMF that restarted has nothing to lose.
+#[test]
+fn the_amf_loses_a_gnb_once() {
+    for (other, lost) in [
+        ("amf: {at: 20s, who: amf, do: restart}", vec![20_000]),
+        ("amf: {at: 30s, who: amf, do: restart}", vec![30_000]),
+        (
+            "cut: {at: 9s, for: 10s, who: gnb-1, do: disconnect}",
+            vec![9000],
+        ),
+        (
+            "cut: {at: 9s, for: 40s, who: gnb-1, do: disconnect}",
+            vec![9000],
+        ),
+        ("cut: {at: 9999ms, who: gnb-1, do: disconnect}", vec![9999]),
+        // It learns that at 20 s, and not later because of that.
+        (
+            "cut: {at: 15s, for: 40s, who: gnb-1, do: disconnect}",
+            vec![30_000],
+        ),
+    ] {
+        let again = "z: {at: 100s, who: [phone-1, phone-2], do: register}";
+        let open = "z-open: {at: 200s, who: phone-1, do: open_session}";
+        let (simulation, log) = run(&[FAIL, other, again, open]);
+        let is_amf = other.starts_with("amf");
+        let gnb = if is_amf { "gnb-2" } else { "gnb-1" };
+        assert_eq!(log.times(gnb, "disconnected"), lost, "{other}");
+        if is_amf {
+            assert_eq!(log.times("gnb-1", "disconnected"), [0; 0], "{other}");
+        }
+        assert_eq!(associations(&simulation), 2, "{other}");
+    }
+}
+
+/// All messages between the gNB and the AMF are lost for that time.
+#[test]
+fn a_gnb_loses_its_link_for_a_while() {
+    let cut = "cut: {at: 10s, for: 30s, who: gnb-1, do: disconnect}";
+    let ping = "ping: {at: 70s, who: phone-1, do: ping}";
+    let (_, log) = run(&[cut, ping]);
+    assert_eq!(log.times("gnb-1", "disconnected"), [10_000]);
+    assert_eq!(log.times("gnb-1", "undone"), [40_000]);
+    let ready = log.times("gnb-1", "ready");
+    // It asks every five seconds.
+    assert!(matches!(ready[..], [0, 40_000..=45_000]), "{ready:?}");
+    assert!(log.times("gnb-1", "dropped").len() >= 5);
+    assert_eq!(log.times("phone-1", "answered").len(), 1);
+    // The phone hears its gNB all the time.
+    assert_eq!(log.times("phone-1", "link failed"), [0; 0]);
+
+    // A gNB that starts sends nothing before it is connected to the core.
+    let longer = "cut: {at: 20s, for: 40s, who: gnb-1, do: disconnect}";
+    let (_, log) = run(&[FAIL, longer]);
+    assert_eq!(log.times("gnb-1", "started"), [40_000]);
+    let ready = log.times("gnb-1", "ready");
+    assert!(matches!(ready[..], [0, 60_000..=65_000]), "{ready:?}");
+    assert_eq!(log.times("phone-1", "cell found"), ready[1..]);
+
+    // The newest one says when the link is back, unless it only cuts what is there.
+    for (other, back) in [
+        (
+            "more: {at: 20s, for: 1s, who: gnb-1, do: disconnect}",
+            21_000,
+        ),
+        (
+            "more: {at: 20s, for: 50s, who: gnb-1, do: disconnect}",
+            70_000,
+        ),
+        ("more: {at: 20s, who: gnb-1, do: disconnect}", 40_000),
+    ] {
+        let (_, log) = run(&[cut, other]);
+        assert_eq!(log.times("gnb-1", "undone"), [back], "{other}");
+        assert_eq!(log.times("gnb-1", "ready").len(), 2, "{other}");
+    }
+}
+
+/// A phone that wants to join while there is no gNB does so once it is back.
+#[test]
+fn a_phone_waits_for_a_gnb() {
+    let off = "off: {at: 3s, who: phone-1, do: switch_off}";
+    let on = "on: {at: 20s, who: phone-1, do: register}";
+    let (_, log) = run(&[off, FAIL, on]);
+    assert_eq!(log.times("phone-1", "no cell"), [20_000]);
+    assert_eq!(log.times("phone-1", "registered"), [1000, 40_000]);
+}
+
+/// Where the gNBs of a scenario are, the phones of the one that failed go to the others.
+#[test]
+fn phones_find_another_gnb() {
+    let steps = "timeline:\n  gone: {at: 20s, who: middle, do: fail}\n";
+    let yaml = MOVING.replacen("timeline:\n", steps, 1);
+    let mut simulation = ready(&yaml);
+    let mut log = Log::default();
+    simulation
+        .sim
+        .run_until(Time::ZERO.after(Duration::from_secs(30)), &mut log);
+    assert_eq!(simulation.outcome().1, [""; 0]);
+    let failed = log.said.iter().filter(|(.., said)| said == "link failed");
+    assert!(failed.count() > 3);
+    assert!(!log.said.iter().any(|(.., said)| said == "no cell"));
+    let names = simulation.names.clone();
+    for (_, node) in simulation.sim.nodes() {
+        if let AnyNode::Phone(phone) = node {
+            assert_ne!(names[&phone.gnb()], "middle");
+        }
+    }
+}
+
+/// gNBs fail, start again and lose their link at any time, while phones move and other parts of the
+/// core restart. Long after the last of it, everybody is served, and all agree about it.
+#[test]
+fn everybody_recovers() {
+    for seed in 0..12 {
+        let mut random = RandomStream::new(seed, NodeId::new(9, 9));
+        let mut steps = String::from("timeline:\n");
+        for number in 0..8 {
+            let at = random.below(60_000) + 2000;
+            let lasts = random.below(20_000) + 1;
+            let gnb = match random.below(3) {
+                0 => "west",
+                1 => "middle",
+                _ => "east",
+            };
+            let what = match random.below(7) {
+                0..3 => format!("for: {lasts}ms, who: {gnb}, do: fail"),
+                3 => format!("for: {lasts}ms, who: {gnb}, do: disconnect"),
+                4 => format!("who: {gnb}, do: restart"),
+                5 => format!("who: {gnb}, do: disconnect"),
+                _ => "who: amf, do: restart".to_owned(),
+            };
+            writeln!(steps, "  z-{number}: {{at: {at}ms, {what}}}").unwrap();
+        }
+        // They register again, because some lost their sessions.
+        steps.push_str(
+            "  zz-again: {at: 200s, who: [walkers, bus, sensors], do: register, over: 5s}\n",
+        );
+        let yaml = MOVING.replacen("timeline:\n", &steps, 1);
+        let yaml = yaml.replacen("at: 30s", "at: 240s", 1);
+        let yaml = yaml.replacen("seed: 1", &format!("seed: {seed}"), 1);
+        let mut simulation = ready(&yaml);
+        // A saved run goes on in the same way.
+        let half = Time::ZERO.after(Duration::from_millis(random.below(80_000)));
+        simulation.sim.run_until(half, &mut ());
+        let saved = serde_json::to_string(&simulation.sim).unwrap();
+        let mut restored: Sim<AnyNode, Between> = serde_json::from_str(&saved).unwrap();
+        let end = Time::ZERO.after(Duration::from_secs(240));
+        simulation.sim.run_until(end, &mut ());
+        restored.run_until(end, &mut ());
+        assert_eq!(
+            serde_json::to_string(&simulation.sim).unwrap(),
+            serde_json::to_string(&restored).unwrap(),
+            "{yaml}"
+        );
+        assert_eq!(simulation.outcome().1, [""; 0], "{yaml}");
+        assert_eq!(associations(&simulation), 3, "{yaml}");
+    }
+}

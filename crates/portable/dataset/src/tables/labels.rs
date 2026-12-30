@@ -192,6 +192,16 @@ impl Labels {
                     .retain(|_, pending| pending.only_for != Some(node));
                 self.remember(id, own, Some(node));
             }
+            FaultEffect::Failed | FaultEffect::Started => {
+                self.pending
+                    .retain(|_, pending| pending.only_for != Some(node));
+                // What phones hear and what is lost on the way to it follows from it, for as long as it is off.
+                if own == Some(id) {
+                    self.steps.insert(id);
+                } else {
+                    self.remember(id, own, Some(node));
+                }
+            }
         }
     }
 }
@@ -274,6 +284,12 @@ mod tests {
                         self.timers.retain(|_, node| *node != event.node);
                         self.timers.insert(id, event.node);
                     }
+                    FaultEffect::Failed => {
+                        self.timers.retain(|_, node| *node != event.node);
+                    }
+                    FaultEffect::Started => {
+                        self.timers.insert(id, event.node);
+                    }
                     FaultEffect::Disconnected { .. } => {}
                 },
                 EventKind::Reported(Event::Limit(LimitEvent::Dropped { rest, .. })) => {
@@ -304,7 +320,9 @@ mod tests {
   d-late: {at: 5s, do: delay, by: 5ms, who: {interface: n2}, chance: \"20%\"}
   crash: {at: 12s, do: restart, who: amf}
   crash-again: {at: 12s, do: restart, who: amf}
-  cut: {at: 14s, do: disconnect, who: gnb-1}";
+  cut: {at: 14s, do: disconnect, who: gnb-1}
+  cut-off: {at: 15s, for: 2s, do: disconnect, who: gnb-1}
+  gone: {at: 18s, for: 3s, do: fail, who: gnb-1}";
         let scenario = Scenario::parse(&yaml.replace("timeline:", faults)).unwrap();
         let simulation = Simulation::new(&scenario).unwrap();
         let mut in_small_cells = simulation.clone();

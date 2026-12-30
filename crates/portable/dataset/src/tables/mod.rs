@@ -578,6 +578,8 @@ impl<'a> Row<'a> {
                 "Duplicated"
             }
             FaultEffect::Restarted => "Restarted",
+            FaultEffect::Failed => "Failed",
+            FaultEffect::Started => "Started",
             FaultEffect::Disconnected { from } => {
                 self.peer = Some(node_name(names, *from));
                 "Disconnected"
@@ -711,6 +713,8 @@ impl Sent {
                 | Downlink::UseSecond { .. }
                 | Downlink::SecondServes(_)
                 | Downlink::LeaveSecond
+                | Downlink::Silence
+                | Downlink::Signal
                 | Downlink::Page(_)
                 | Downlink::Release
                 | Downlink::NoConnection) => in_words("radio", tagged(downlink)?),
@@ -1108,6 +1112,14 @@ mod tests {
                 changed(&radio),
                 json!({ "name": "Changed", "interface": "radio", "octets": "45",
                     "data": { "fault": "cut", "session": 1 } }),
+            ),
+            (
+                fault(FaultEffect::Failed),
+                json!({ "name": "Failed", "data": { "fault": "cut" } }),
+            ),
+            (
+                fault(FaultEffect::Started),
+                json!({ "name": "Started", "data": { "fault": "cut" } }),
             ),
             (
                 fault(FaultEffect::Restarted),

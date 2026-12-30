@@ -205,7 +205,7 @@ impl Phone {
         if !is_needed
             || registered.is_asking()
             || registered.may_not_update()
-            || !registered.connected && self.has_to_wait_for_room(ctx)
+            || !registered.connected && self.has_to_wait(ctx)
         {
             return State::Registered(registered);
         }

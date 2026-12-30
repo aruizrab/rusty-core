@@ -326,6 +326,22 @@ fn all_agree_after_a_restart_of_the_upf() {
     }
 }
 
+/// Phones lose their first gNB, their second one, or both.
+#[test]
+fn all_agree_after_gnbs_failed() {
+    let failures = "timeline:
+  gone: {at: 8s, for: 4s, who: [west, middle, east], do: fail, gap: 2s, every: 12s, times: 2}
+  short: {at: 17s, for: 300ms, who: [east, west], do: fail, gap: 1s}
+  cut: {at: 14s, for: 6s, who: middle, do: disconnect}
+";
+    let yaml = EXAMPLE.replace("timeline:\n", failures);
+    assert_ne!(yaml, EXAMPLE);
+    let mut found = Seen::default();
+    let pairs: usize = (0..6).map(|seed| run(&yaml, seed, &mut found)).sum();
+    // Fewer than without, because phones that do not send anything connect to no gNB again.
+    assert!(pairs > 5, "{pairs}");
+}
+
 /// Neither gNB keeps anything of a phone that is gone, whether it is back or not. In the end nobody
 /// comes back.
 #[test]

@@ -50,9 +50,12 @@ impl Phone {
     }
 
     pub(crate) fn is_second_gnb(&self, gnb: NodeId) -> bool {
-        let moving = self.moving.as_ref();
-        let second = moving.and_then(|moving| moving.second.as_ref());
-        second.is_some_and(|second| second.gnb == gnb)
+        self.arriving_or_second() == Some(gnb)
+    }
+
+    /// The second gNB, also if the phone has yet to arrive there.
+    pub(crate) fn arriving_or_second(&self) -> Option<NodeId> {
+        Some(self.moving.as_ref()?.second.as_ref()?.gnb)
     }
 
     /// Goes to a second gNB too, or to another one than before (TS 38.331 §5.3.5.3).

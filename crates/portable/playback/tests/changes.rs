@@ -663,6 +663,9 @@ fn contents(lines: &Lines) -> Vec<String> {
     let contents = rows.map(|mut row| {
         let time = row["time_ns"].as_u64().unwrap();
         row["id"].take();
+        if let Some(data) = row["data"].as_object_mut() {
+            data.remove("request");
+        }
         row["cause"].take();
         row["timer"].take();
         row["label"] = (!row["label"].is_null()).into();
@@ -726,6 +729,19 @@ fn each_group_that_vanishes_does_the_same_when_it_is_added_later() {
     let yaml = MOVING.replacen("timeline:\n", vanishing, 1);
     let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
     assert_eq!(each_step_later(&yaml), 4);
+}
+
+#[test]
+fn each_failure_of_a_gnb_does_the_same_when_it_is_added_later() {
+    let failures = "timeline:
+  b-gone: {at: 12s, for: 3s, who: [west, middle], do: fail, gap: 2s}
+  c-cut: {at: 13s, for: 6s, who: east, do: disconnect}
+  d-gone: {at: 14s, for: 2s, who: east, do: fail, every: 6s, times: 2}
+  e-gone: {at: 25s, who: middle, do: fail}
+";
+    let yaml = MOVING.replacen("timeline:\n", failures, 1);
+    let yaml = yaml.replace("{at: 1s, who", "{at: 0s, who");
+    assert_eq!(each_step_later(&yaml), 5);
 }
 
 /// Some follow one another directly.

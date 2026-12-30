@@ -334,7 +334,7 @@ impl Phone {
             && !registered.has_to_update_first()
             && !self.updates_first(&mut registered, ctx);
         let is_called = registered.service.as_ref().is_some_and(|it| it.is_called);
-        if wants_service && !registered.connected && !is_called && self.has_to_wait_for_room(ctx) {
+        if wants_service && !registered.connected && !is_called && self.has_to_wait(ctx) {
             return State::Registered(registered);
         }
         let Some(service) = registered.service.as_mut().filter(|_| wants_service) else {

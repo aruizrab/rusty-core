@@ -337,7 +337,7 @@ impl Measurements {
             // What the node counted goes on in the measurements, but what it had is gone.
             (
                 EventKind::Fault {
-                    effect: FaultEffect::Restarted,
+                    effect: FaultEffect::Restarted | FaultEffect::Failed,
                     ..
                 },
                 node,

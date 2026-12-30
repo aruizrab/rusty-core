@@ -176,7 +176,7 @@ impl Phone {
         else {
             return gone(known, departure(switch_off), ctx);
         };
-        if self.has_to_wait_for_room(ctx) {
+        if self.has_to_wait(ctx) {
             let security = Some(security);
             return gone(Known { guti, security }, departure(switch_off), ctx);
         }

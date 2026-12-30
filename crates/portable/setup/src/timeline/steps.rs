@@ -68,6 +68,7 @@ pub(super) enum Does {
     Tell(Order),
     Restart,
     Disconnect,
+    Fail,
     /// The gNB of each phone hands it over to this one.
     HandOver(NodeId),
     /// Only one function has this setting.
@@ -126,6 +127,7 @@ impl Planned {
             What::HandOver { who, to } => (choice(who)?, Does::HandOver(directory.node(to)?)),
             What::Restart(who) => (choice(who)?, Does::Restart),
             What::Disconnect(who) => (choice(who)?, Does::Disconnect),
+            What::Fail(who) => (choice(who)?, Does::Fail),
             What::Messages(_) => (Choice::default(), Does::Strike),
             What::WithdrawSlice(Withdrawal {
                 slice,

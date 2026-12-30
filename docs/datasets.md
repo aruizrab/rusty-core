@@ -256,6 +256,7 @@ A phone that leaves and one that vanishes differ:
 
 Without a `StillRegistered`, the network did not count the phone that is back as registered any more, or not yet. The phone reports `NotHeard` for what is sent to
 it while it is away. On the radio, the message `Silence` is not a real one: it stands for the end of its signal.
+If it comes from a gNB, that [is off](scenarios.md#gnbs-that-fail), and `Signal` says that phones hear it again.
 
 `name` of a `step` is `Began`, `Undone`, `NeverBegan` or `CutShort`, or `NextRound` or `NextStage` for each later
 [round](scenarios.md#steps-that-repeat) or [stage](scenarios.md#many-phones-in-one-step). `data` has the name of the step in
@@ -296,8 +297,10 @@ the names of the new `phones`, `groups` and `steps`.
 | `Changed` | It arrives as in `octets` of this row. These are all zeros if it is an N2 or Xn message that cannot be read any more, because nobody can tell where a key is |
 | `Duplicated` | A copy arrives too, `after_ns` later. This row is the cause of the copy only |
 | `Restarted` | The node lost its state and starts again |
+| `Failed` | The gNB [is off](scenarios.md#gnbs-that-fail) from now on. It is the cause of what the phones and the core make of it |
+| `Started` | The gNB was off, and starts again without its state |
 | `Disconnected` | The node and `peer` lost their association. Both get an `N2Lost`, which is no real message, except an AMF that restarts at that moment |
-| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected` or `Restarted` row |
+| `LostUnderWay` | A message to `peer` was lost with the association, or still waited in the cell of a gNB that restarted, or it reached a gNB that is off. `request` in `data` is the row that would have caused its arrival, and `cause` is the `Disconnected`, `Restarted` or `Failed` row |
 
 | `interface` | Between | Content |
 |---|---|---|

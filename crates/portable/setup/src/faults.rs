@@ -211,6 +211,7 @@ impl OnMessages {
 const fn interface(message: &Message) -> Option<FaultInterface> {
     Some(match message {
         Message::Uplink(Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence)
+        | Message::Downlink(Downlink::Silence | Downlink::Signal)
         // No node sends these.
         | Message::UplinkNotSent(_)
         | Message::DownlinkNotSent(_) => return None,
@@ -271,6 +272,8 @@ const fn octets(message: &mut Message) -> Option<&mut Vec<u8>> {
             | Downlink::UseSecond { .. }
             | Downlink::SecondServes(_)
             | Downlink::LeaveSecond
+            | Downlink::Silence
+            | Downlink::Signal
             | Downlink::Page(_)
             | Downlink::Release
             | Downlink::NoConnection,

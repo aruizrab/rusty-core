@@ -740,7 +740,8 @@ const fn place(carried: &Carried<Message>) -> Option<(NodeId, NodeId, Direction)
     match carried.message {
         Message::Uplink(
             Uplink::Listen(_) | Uplink::StopListening(_) | Uplink::Silence | Uplink::Release,
-        ) => None,
+        )
+        | Message::Downlink(Downlink::Silence | Downlink::Signal) => None,
         Message::Uplink(_) => Some((carried.to, carried.from, Direction::Up)),
         Message::Downlink(_) => Some((carried.from, carried.to, Direction::Down)),
         _ => None,

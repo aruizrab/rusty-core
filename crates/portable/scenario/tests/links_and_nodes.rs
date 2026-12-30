@@ -102,6 +102,7 @@ fn reads_steps_for_nodes() {
         "a: {at: 1s, do: restart, who: upf}",
         "b: {at: 1s, do: restart, who: gnb-1, fault: false}",
         "c: {at: 1s, do: disconnect, who: gnb-1}",
+        "f: {at: 1s, for: 3s, do: fail, who: [gnb-1, gnb-2], gap: 1s}",
     ]);
     let found: Vec<_> = found.into_iter().map(|it| (it.what, it.fault)).collect();
     let only = |node| Who::all_of(vec![name(node)]);
@@ -109,6 +110,10 @@ fn reads_steps_for_nodes() {
         (What::Restart(only("upf")), true),
         (What::Restart(only("gnb-1")), false),
         (What::Disconnect(only("gnb-1")), true),
+        (
+            What::Fail(Who::all_of(vec![name("gnb-1"), name("gnb-2")])),
+            true,
+        ),
     ];
     assert_eq!(found, expected);
 }
@@ -165,7 +170,7 @@ fn says_which_steps_show_themselves() {
 #[test]
 fn rejects_keys_that_are_missing_or_mean_nothing() {
     let links = "only belongs to `drop`, `delay`, `change` and `duplicate`";
-    let ending = "only belongs to `vanish`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
+    let ending = "only belongs to `vanish`, `fail`, `disconnect`, `drop`, `delay`, `change`, `duplicate`, `withdraw_slice` and `change_policy`";
     for (step, word, message) in [
         (
             "at: 1s, do: drop",
@@ -188,7 +193,7 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
             "`by` only belongs to `delay` and `duplicate`".into(),
         ),
         (
-            "at: 1s, do: disconnect, who: gnb-1, for: 7s",
+            "at: 1s, do: restart, who: gnb-1, for: 7s",
             "7s",
             format!("`for` {ending}"),
         ),
@@ -210,7 +215,8 @@ fn rejects_keys_that_are_missing_or_mean_nothing() {
         (
             "at: 1s, do: drop, who: {interface: n2}, over: 9s",
             "9s",
-            "`over` only belongs to what phones do, and to `restart` and `disconnect`".into(),
+            "`over` only belongs to what phones do, and to `restart`, `disconnect` and `fail`"
+                .into(),
         ),
     ] {
         rejects(step, word, &message);

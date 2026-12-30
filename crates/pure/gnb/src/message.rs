@@ -321,6 +321,11 @@ pub enum Downlink {
     Release,
     /// There is no connection for what the phone sent. It is no news if a release came before.
     NoConnection,
+    /// Not sent by a gNB. Whoever runs it says to a phone that it went off, so the phone hears nothing of
+    /// it from now on.
+    Silence,
+    /// Not sent by a gNB. It is on again, and the phone hears it.
+    Signal,
 }
 
 /// NAS messages and packets carry no keys, so this changes nothing.
@@ -337,6 +342,8 @@ impl HideKeys for Downlink {
             | Self::UseSecond { .. }
             | Self::SecondServes(_)
             | Self::LeaveSecond
+            | Self::Silence
+            | Self::Signal
             | Self::Page(_)
             | Self::Release
             | Self::NoConnection => self.clone(),

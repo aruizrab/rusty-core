@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A gNB without power, and two that lose their link to the core one after the other.
+#
+# The visitors walk around in the area of three gNBs. When the middle one fails, those who are there hear
+# nothing any more. After a second they go to one of the others. The meter does not move and hears only
+# the middle one, so it waits until that is back. The core notices after 20 seconds that the gNB is gone.
+# Later, both others lose their link to the core for a while. Phones still hear them, but get no
+# service there. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  middle:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 500, y: 0}
+  east:
+    id: 000003/24
+    tracking_area: "000001"
+    position: {x: 1000, y: 0}
+
+phones: {}
+
+groups:
+  visitors:
+    count: 30
+    first_supi: imsi-999700000000001
+    gnbs: [west, middle, east]
+    area: {from: {x: 0, y: -100}, to: {x: 1000, y: 100}}
+    open_session_after: 1s
+    mobility:
+      model: random_waypoint
+      speed: 5km/h
+    traffic:
+      every: 1s
+      uplink: {packets: 1, octets: 200}
+      downlink: {packets: 5, octets: 1000}
+  meter:
+    count: 1
+    first_supi: imsi-999700000001001
+    gnbs: [middle] # It may use no other one.
+    area: {from: {x: 510, y: 20}, to: {x: 510, y: 20}}
+    open_session_after: 1s
+
+timeline:
+  arrive: {at: 1s, who: visitors, do: register, over: 5s}
+  meter-starts: {at: 1s, who: meter, do: register}
+  meter-reports: {at: 10s, who: meter, do: ping, every: 10s, times: 12}
+  power-cut: {at: 25s, for: 30s, who: middle, do: fail}
+  dug-up-cable: {at: 80s, for: 15s, who: [west, east], do: disconnect, gap: 20s}
+
+capture:
+  interfaces: [n1, n2, n3, xn]
+  export_keys: true
+
+stop:
+  at: 150s
