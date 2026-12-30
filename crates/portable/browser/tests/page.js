@@ -126,14 +126,14 @@ network: {plmn: 999-70, slices: ["1"]}
 gnbs:
   gnb-1: {id: 000001/24, tracking_area: "000001"}
 phones: {}
+profiles: {person: {preset: simple_phone/1, open_session_after: 500ms}}
 groups:
   people:
     count: ${count}
     first_supi: imsi-999700000000001
     gnbs: [gnb-1]
     slice: "1"
-    open_session_after: 500ms
-    device: smartphone
+    profile: person
 capture: {interfaces: [n1, n2, n3, n4], tables: [parquet, jsonl]}
 timeline:
   arrive: {at: 1s, who: people, do: register, over: 30s}

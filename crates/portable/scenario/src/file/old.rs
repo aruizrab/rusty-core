@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
+use rusty_core_codec::load::Burst;
 use serde_json::Value;
 use serde_saphyr::Location;
 
@@ -159,12 +160,25 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
             );
             problems.add(arrival.referenced, message);
         }
+        if let Some(traffic) = group.value.get("traffic")
+            && let Some(advice) = of_traffic(&traffic.value)
+        {
+            let message = format!(
+                "a phone can have several streams of packets now, each with a name. {advice}"
+            );
+            problems.add(traffic.referenced, message);
+        }
+        say_device(name.name(), &group.value, true, problems);
         for key in ["area", "points"] {
             let mobility = group.value.get("mobility");
             if let Some(place) = mobility.and_then(|mobility| mobility.value.get(key)) {
                 problems.add(place.referenced, belongs_into_group(key));
             }
         }
+    }
+    let profiles = file.get("profiles").into_iter();
+    for (name, profile) in profiles.flat_map(|profiles| profiles.value.entries()) {
+        say_device(name.name(), &profile.value, false, problems);
     }
     for (function, key, action, entries) in settings {
         let Some(Yaml::List(entries)) = entries.map(|entries| &entries.value) else {
@@ -179,6 +193,60 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
             problems.add(entry.referenced, message);
         }
     }
+}
+
+/// Says which preset has the traffic that `device` stood for until version 0.3.0.
+fn say_device(name: &str, phones: &Yaml, is_group: bool, problems: &mut Problems) {
+    let Some(device) = phones.get("device") else {
+        return;
+    };
+    let preset = match &*text(device) {
+        "smartphone" => "simple_phone/1",
+        "sensor" => "simple_sensor/1",
+        "camera" => "simple_camera/1",
+        _ => return,
+    };
+    let advice = if phones.get("traffic").is_some() {
+        "Remove it, because `traffic` says it already".to_owned()
+    } else {
+        // The presets open a session after a second. Whatever else the phones do is a change.
+        let wait = phones
+            .get("open_session_after")
+            .map_or_else(|| "none".to_owned(), text);
+        let mut keys = vec![("preset", preset.to_owned())];
+        if wait != "1s" {
+            keys.push(("open_session_after", wait));
+        }
+        if let Some(mobility) = phones.get("mobility") {
+            keys.push(("mobility", text(mobility)));
+        }
+        match keys.as_slice() {
+            [_] if is_group => {
+                format!("Write `profile: {preset}` instead, and remove `open_session_after`")
+            }
+            _ if is_group => {
+                let profile = in_braces(&keys);
+                let moved = ["open_session_after", "mobility"].into_iter();
+                let moved = moved.filter(|key| phones.get(key).is_some());
+                let moved = moved.map(|key| format!("`{key}`")).collect::<Vec<_>>();
+                let remove = if moved.is_empty() {
+                    String::new()
+                } else {
+                    format!(" remove {} here,", moved.join(" and "))
+                };
+                format!(
+                    "Write `profile: {name}` instead,{remove} and in the section `profiles`, write \
+                     `{name}: {profile}`"
+                )
+            }
+            [_, ("open_session_after", wait), ..] if wait == "none" => {
+                format!("Write `preset: {preset}` and `open_session_after: none` instead")
+            }
+            _ => format!("Write `preset: {preset}` instead"),
+        }
+    };
+    let message = format!("what a kind of device sends is in a preset now. {advice}");
+    problems.add(device.referenced, message);
 }
 
 fn say_steps(steps: &[Node], names: &mut Names, problems: &mut Problems) {
@@ -253,6 +321,48 @@ fn of_setting(name: String, who: &str, action: &str, setting: &Yaml) -> Written 
     step
 }
 
+/// The only stream of a group. `None` if there are streams with names already.
+fn of_traffic(traffic: &Yaml) -> Option<String> {
+    let every = traffic.get("every")?;
+    let Yaml::Plain(_) = &every.value else {
+        return None;
+    };
+    let is_steady = traffic.get("timing").map(text).as_deref() == Some("steady");
+    let every = match time(every).filter(|_| !is_steady) {
+        Some(average) => {
+            let to = in_units(average.saturating_mul(2));
+            format!("{{each_time: {{from: 0s, to: {to}}}}}")
+        }
+        None => text(every),
+    };
+    let mut keys = vec![("every", every)];
+    let mut is_longer = false;
+    for name in ["uplink", "downlink"] {
+        let Some(burst) = traffic.get(name) else {
+            continue;
+        };
+        let mut burst = burst.clone();
+        if let Yaml::Map(keys) = &mut burst.value
+            && let Some((_, octets)) = keys.iter_mut().find(|(key, _)| key.name() == "octets")
+            && matches!(&octets.value, Yaml::Plain(it) if it.as_u64().is_some_and(|it| it < SHORTEST))
+        {
+            *octets = Node::plain(SHORTEST);
+            is_longer = true;
+        }
+        keys.push((name, text(&burst)));
+    }
+    let stream = in_braces(&keys);
+    let reason = if is_longer {
+        format!(". The shortest packet has {SHORTEST} octets now")
+    } else {
+        String::new()
+    };
+    Some(format!("Write `traffic: {{data: {stream}}}`{reason}"))
+}
+
+/// How long a packet of traffic has to be. It was less before.
+const SHORTEST: u64 = Burst::MIN_OCTETS as u64;
+
 fn time(value: &Node) -> Option<Duration> {
     let Yaml::Plain(Value::String(text)) = &value.value else {
         return None;
@@ -279,8 +389,5 @@ fn in_units(time: Duration) -> String {
 
 /// A value in YAML.
 fn text(value: &Node) -> String {
-    match &value.value {
-        Yaml::Plain(_) | Yaml::List(_) => value.to_string(),
-        Yaml::Map(_) => "{}".to_owned(),
-    }
+    value.to_string()
 }

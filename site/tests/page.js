@@ -275,10 +275,10 @@ for (const address of ["/site/", "/without/webgl/"]) {
     hold(find);
     const tape = readTape(find).filter(({ wrong }) => wrong.length > 0);
     check(tape.length > 0, "the tape does not mark what goes wrong");
-    // At 22 s it comes with a message that arrives, and later alone.
-    const trouble = "The phone wants to send a packet, but cannot.";
-    const missing = [22, 32, 42].filter((time) => !tape.some(({ text, wrong }) => text.includes(`${time}.000 s`) && wrong.some((part) => part.includes(trouble))));
-    check(missing.length === 0, `the tape does not say what went wrong at ${missing}`);
+    // This comes with a message that arrives.
+    const trouble = "The data session of the phone is gone";
+    const isTold = tape.some(({ text, wrong }) => text.includes("12.000 s") && wrong.some((part) => part.includes(trouble)));
+    check(isTold, "the tape does not say what went wrong at 12 s");
     const arrived = tape.filter(({ isArrived, isMarked }) => isArrived && isMarked);
     check(arrived.length === 0, `the tape marks messages that arrived: ${arrived.map(({ text }) => text)}`);
   });

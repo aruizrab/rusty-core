@@ -1,26 +1,27 @@
 //! The section `groups` as written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_core_codec::load::{Burst, InvalidBurst};
+use rusty_core_codec::stream::MAX_STREAMS;
 use rusty_core_types::{Snssai, Supi};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_saphyr::Location;
 
-use super::profiles::{MixFile, Part, ProfileFile, Profiles, with_profile_keys, without_traffic};
+use super::profiles::{
+    MixFile, Part, PortionFile, ProfileFile, Profiles, with_profile_keys, without_traffic,
+};
 use super::radio::{AreaFile, MobilityFile, Place, Points, PositionFile};
+use super::timeline::ActionWord;
+use super::traffic::{StreamFile, TrafficFile};
 use super::user_plane::Gnbs;
 use super::{
-    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present, without_default,
-    word,
+    DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, present,
+    without_default,
 };
-use crate::{
-    Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
-    spanned::Spanned,
-};
+use crate::{Authentication, Group, Name, Subscription, faults::DATA_NETWORK, spanned::Spanned};
 
 /// The most phones that all groups can have together. This is our choice: so many can have
 /// a data session at once, whatever slices they use, if the slices times the UPFs are at most 16.
@@ -108,115 +109,11 @@ impl From<WrittenGroup> for GroupFile {
                 slice: group.slice,
                 requested_slices: group.requested_slices,
                 open_session_after: group.open_session_after,
-                device: group.device,
                 traffic: group.traffic,
                 server: group.server,
                 mobility: group.mobility,
                 ..ProfileFile::default()
             },
-        }
-    }
-}
-
-/// Bursts of packets that a phone sends to a host in the data network, and what it gets
-/// back.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct TrafficFile {
-    /// Time from one burst of a phone to its next, and before its first. An average if
-    /// `timing` is `random`.
-    #[schemars(with = "Time")]
-    every: Spanned<Time>,
-    /// How regular the bursts are.
-    #[serde(default, deserialize_with = "word")]
-    timing: Timing,
-    /// What the phone sends in each burst.
-    #[schemars(with = "BurstFile")]
-    uplink: Spanned<BurstFile>,
-    /// What the host sends back for each burst. If absent, nothing.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BurstFile", transform = without_default)]
-    downlink: Option<Spanned<BurstFile>>,
-}
-
-/// Packets that are sent at once.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct BurstFile {
-    /// How many packets.
-    #[schemars(range(min = 1, max = Burst::MAX_PACKETS))]
-    packets: u16,
-    /// Length of each IP packet.
-    #[schemars(range(min = Burst::MIN_OCTETS, max = Burst::MAX_OCTETS))]
-    octets: u16,
-}
-
-impl BurstFile {
-    fn burst(&self) -> Result<Burst, InvalidBurst> {
-        Burst::new(self.packets, self.octets)
-    }
-}
-
-impl ProfileFile {
-    /// Whether such phones send traffic.
-    pub(super) const fn sends(&self) -> bool {
-        self.device.is_some() || self.traffic.is_some()
-    }
-
-    /// What the phones send. Nothing if the file says something impossible.
-    pub(super) fn traffic(&self) -> Option<GroupTraffic> {
-        let Some(Spanned { value: written, .. }) = &self.traffic else {
-            return self.device.as_ref().map(|device| device.value.0.traffic());
-        };
-        Some(GroupTraffic {
-            every: written.every.value.0,
-            timing: written.timing,
-            uplink: written.uplink.value.burst().ok()?,
-            downlink: match &written.downlink {
-                Some(downlink) => Some(downlink.value.burst().ok()?),
-                None => None,
-            },
-            real_percent: 100,
-            server: None,
-        })
-    }
-
-    /// Reports what cannot be about data sessions and traffic.
-    pub(super) fn check_traffic(&self, problems: &mut Problems) {
-        match &self.open_session_after {
-            Some(wait) if wait.value.0.is_zero() => {
-                let message = "a phone is not registered yet at the moment that it starts to \
-                               register, so this has to be more than zero"
-                    .to_owned();
-                problems.add(wait.referenced, message);
-            }
-            Some(_) => {}
-            None => {
-                let device = self.device.as_ref().map(|device| device.referenced);
-                let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
-                for (key, at) in [("device", device), ("traffic", traffic)] {
-                    if let Some(at) = at {
-                        let message = format!("`{key}` needs the key `open_session_after`");
-                        problems.add(at, message);
-                    }
-                }
-            }
-        }
-        let Some(traffic) = &self.traffic else { return };
-        let TrafficFile {
-            every,
-            uplink,
-            downlink,
-            ..
-        } = &traffic.value;
-        if every.value.0.is_zero() {
-            let message = "the time between bursts has to be more than zero".to_owned();
-            problems.add(every.referenced, message);
-        }
-        for burst in std::iter::once(uplink).chain(downlink) {
-            if let Err(error) = burst.value.burst() {
-                problems.add(burst.referenced, error.to_string());
-            }
         }
     }
 }
@@ -402,13 +299,11 @@ impl File {
                 problems.add(at, without_traffic(key, group.profile.is_some()));
             }
         }
+        self.check_sessions(&portions, problems);
         let gnbs = group.used_gnbs(None);
         for portion in sending.filter(|portion| portion.count > 0) {
             let server = portion.server();
-            let traffic = portion.keys.traffic.as_ref();
-            let traffic = traffic.map(|traffic| traffic.referenced);
-            let device = portion.keys.device.as_ref();
-            let sends = traffic.or(device.map(|device| device.referenced));
+            let sends = portion.keys.traffic_place();
             let at = match (portion.name, &group.own.server) {
                 (_, Some(server)) => server.referenced,
                 // Other groups with this profile may have a way.
@@ -422,6 +317,38 @@ impl File {
             }
             if let Some(message) = self.why_no_server(server, &gnbs, portion.only_slice()) {
                 problems.add(at, message);
+            }
+        }
+    }
+
+    /// Reports phones whose traffic uses a data session that nobody opens.
+    fn check_sessions(&self, portions: &[PortionFile<'_>], problems: &mut Problems) {
+        for portion in portions.iter().filter(|portion| portion.count > 0) {
+            let mut reported = BTreeSet::new();
+            for (stream, session) in portion.keys.used_sessions() {
+                let is_first = session == DEFAULT_SESSION;
+                let opens_first = is_first && portion.keys.open_session_after.is_some();
+                let is_opened = opens_first
+                    || (self.timeline.values()).any(|step| {
+                        step.word() == ActionWord::OpenSession && step.session() == session
+                    });
+                // For a profile, all of its streams have the same place here.
+                if is_opened || portion.name.is_some() && !reported.insert(session) {
+                    continue;
+                }
+                let whose = portion
+                    .name
+                    .map_or_default(|name| format!(" of the profile {name}"));
+                let first = if is_first {
+                    "the key `open_session_after`, or "
+                } else {
+                    ""
+                };
+                let message = format!(
+                    "`traffic`{whose} needs {first}a step with `do: open_session` for data session \
+                     {session}"
+                );
+                problems.add(portion.name.map_or(stream, |_| portion.at), message);
             }
         }
     }

@@ -33,6 +33,7 @@ mod start;
 mod timeline;
 mod traffic;
 mod user_plane;
+mod value;
 mod yaml;
 
 pub use events::{
@@ -54,8 +55,9 @@ pub use start::{Anchor, Span, Start, When};
 pub use timeline::{
     NamedStep, Part, PhoneRate, PolicyChange, Repeat, Spread, Stage, Step, What, Who, Withdrawal,
 };
-pub use traffic::{Device, GroupTraffic, Timing};
+pub use traffic::{BurstSize, FirstBurst, GroupStream, GroupTraffic, stream_key, traffic_key};
 pub use user_plane::{Upf, UpfChoice};
+pub use value::Value;
 
 /// A validated experiment. Together with the version of the program, it
 /// determines every byte of a simulated run.

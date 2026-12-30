@@ -169,6 +169,27 @@ expect "a guide with a block that does not end fails" fail "$(follow "$print"$'~
 expect "a guide without commands fails" fail "$(follow 'Text')"
 rm "$guide"
 
+# Releases with two presets, of which a change of the checksums may only add others.
+presets=$(mktemp -d)
+mkdir -p "$presets"/{scripts,crates/portable/scenario/presets}
+cp scripts/check-presets.sh "$presets/scripts"
+in_presets() { git -C "$presets" -c user.name=a -c user.email=a@example.org "$@"; }
+in_presets init -q
+in_presets commit -q --allow-empty -m "Before there were presets"
+in_presets tag v0.1.0
+printf '%s\n' "1a  a/1" "1b  b/1" >"$presets/crates/portable/scenario/presets/checksums.txt"
+in_presets add .
+in_presets commit -q -m "The first ones"
+in_presets tag v0.2.0-rc.1
+checksums() { # lines
+  printf '%s\n' "$@" >"$presets/crates/portable/scenario/presets/checksums.txt"
+  if "$presets/scripts/check-presets.sh" "$presets" 2>/dev/null; then echo pass; else echo fail; fi
+}
+expect "presets of a release that stay are fine" pass "$(checksums "1a  a/1" "1b  b/1")"
+expect "so are new ones and new versions" pass "$(checksums "1a  a/1" "2a  a/2" "1b  b/1" "1c  c/1")"
+expect "a preset of a release cannot change" fail "$(checksums "2a  a/1" "1b  b/1")"
+expect "it cannot go away" fail "$(checksums "1a  a/1")"
+
 specs=$(mktemp -d)
 mkdir -p "$specs/docs/specs/clauses"
 printf '# comment\n24.501\t17.0.0\t-\n33.501\t17.0.0\t-\n' >"$specs/docs/specs/documents.tsv"

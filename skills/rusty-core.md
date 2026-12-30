@@ -89,7 +89,7 @@ groups:                       # Many phones that are alike, named meters-1, mete
     first_supi: imsi-999700000001001
     gnbs: [gnb-1]
     open_session_after: 1s
-    traffic: {every: 5s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}
+    traffic: {readings: {every: 5s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}}
 timeline:                     # Everything that happens. Each step has a name of your choice.
   join: {at: 1s, who: phone-1, do: register}
   meters-join: {at: 1s, who: meters, do: register, over: 10s}       # Each at a random time of its own.
@@ -195,6 +195,7 @@ In the documents, `scenarios/` is `references/scenarios/`, and `./rusty-core` in
 |---|---|
 | Commands, exit codes, output | `docs/command-line.md` |
 | A guided first run | `docs/quick-start.md` |
+| Typical phones to start from, instead of numbers of your own | `docs/presets.md`, `rusty-core presets` |
 | Keys of a scenario, steps, groups, traffic, movement, faults, misbehaving phones, and what cannot be simulated | `docs/scenarios.md`, `docs/scenario.schema.json` |
 | Examples of scenarios | `scenarios/` |
 | Files, columns, labels and measurements of a recording | `docs/datasets.md` |

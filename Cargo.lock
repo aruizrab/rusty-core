@@ -2076,6 +2076,7 @@ dependencies = [
  "rusty-core-codec",
  "rusty-core-node",
  "rusty-core-sim",
+ "rusty-core-types",
  "serde",
 ]
 
@@ -2320,6 +2321,7 @@ dependencies = [
 name = "rusty-core-types"
 version = "0.3.0"
 dependencies = [
+ "libm",
  "proptest",
  "serde",
  "serde_json",

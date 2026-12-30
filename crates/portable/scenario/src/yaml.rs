@@ -13,11 +13,20 @@ use serde_saphyr::Location;
 
 use crate::spanned::{SPANNED, known};
 
+/// What is wrong, and where.
+pub(crate) type WrongAt = (Location, String);
+
+/// A key and its value.
+pub(crate) type Entry = (Node, Node);
+
+/// The entries of a map, in the order of the file.
+pub(crate) type Map = Vec<Entry>;
+
 /// Any YAML. A type for each section would make the program for browsers larger.
 #[derive(Clone, Debug)]
 pub(crate) enum Yaml {
     /// In the order of the file. The library refuses a key that comes twice.
-    Map(Vec<(Node, Node)>),
+    Map(Map),
     List(Vec<Node>),
     /// A text, a number, `true`, `false` or nothing.
     Plain(Value),
@@ -155,12 +164,13 @@ impl Node {
         }
     }
 
-    pub(crate) const fn map(map: Vec<(Self, Self)>) -> Self {
+    pub(crate) const fn map(map: Map) -> Self {
         Self::new(Yaml::Map(map))
     }
 
-    pub(crate) fn text_of(text: &str) -> Self {
-        Self::new(Yaml::Plain(text.into()))
+    /// A text or a number.
+    pub(crate) fn plain(value: impl Into<Value>) -> Self {
+        Self::new(Yaml::Plain(value.into()))
     }
 
     /// Reads any YAML with this, which is a function of the library.
@@ -181,6 +191,10 @@ impl Node {
                 for (key, value) in map {
                     key.keep_numbers(yaml);
                     value.keep_numbers(yaml);
+                    // A key is always a name.
+                    if let Some(written) = &key.written {
+                        key.value = Yaml::Plain(written.as_str().into());
+                    }
                 }
             }
             Yaml::List(list) => {
@@ -225,7 +239,7 @@ impl Node {
     pub(crate) fn name(&self) -> &str {
         match &self.value {
             Yaml::Plain(Value::String(text)) => text,
-            _ => self.written.as_deref().unwrap_or_default(),
+            Yaml::Plain(_) | Yaml::Map(_) | Yaml::List(_) => "",
         }
     }
 
@@ -248,16 +262,53 @@ impl Node {
     }
 }
 
+impl Node {
+    pub(crate) fn wrong<T>(&self, message: impl Into<String>) -> Result<T, WrongAt> {
+        Err((self.referenced, message.into()))
+    }
+
+    /// What is under each of these keys. There can be no other ones.
+    pub(crate) fn keys<const N: usize>(
+        &self,
+        names: [&str; N],
+    ) -> Result<[Option<&Self>; N], WrongAt> {
+        let mut found = [None; N];
+        self.find(&names, &mut found)?;
+        Ok(found)
+    }
+
+    fn find<'a>(&'a self, names: &[&str], found: &mut [Option<&'a Self>]) -> Result<(), WrongAt> {
+        let expected = || names.join("`, `");
+        let Yaml::Map(map) = &self.value else {
+            return self.wrong(format!("expected a map with keys such as `{}`", expected()));
+        };
+        for (key, value) in map {
+            let place = names.iter().position(|name| *name == key.name());
+            let Some(place) = place.and_then(|place| found.get_mut(place)) else {
+                let expected = expected();
+                return value.wrong(format!(
+                    "unknown field `{}`, expected one of `{expected}`",
+                    key.name()
+                ));
+            };
+            if matches!(value.value, Yaml::Plain(Value::Null)) {
+                return value.wrong(format!("`{}` has no value", key.name()));
+            }
+            *place = Some(value);
+        }
+        Ok(())
+    }
+}
+
 /// Writes it on one line, so that it is read as the same.
 impl fmt::Display for Node {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(written) = &self.written {
+            return f.write_str(written);
+        }
         match &self.value {
             Yaml::Plain(Value::String(text)) => f.write_str(&quoted(text)),
-            Yaml::Plain(Value::Null) => f.write_str("null"),
-            Yaml::Plain(value) => match &self.written {
-                Some(written) => f.write_str(written),
-                None => write!(f, "{value}"),
-            },
+            Yaml::Plain(value) => write!(f, "{value}"),
             Yaml::List(values) => {
                 f.write_str("[")?;
                 for (number, value) in values.iter().enumerate() {
@@ -270,7 +321,7 @@ impl fmt::Display for Node {
                 f.write_str("{")?;
                 for (number, (key, value)) in map.iter().enumerate() {
                     let comma = if number > 0 { ", " } else { "" };
-                    write!(f, "{comma}{}: {value}", key)?;
+                    write!(f, "{comma}{key}: {value}")?;
                 }
                 f.write_str("}")
             }
@@ -300,13 +351,15 @@ const WIDTH: usize = 100;
 
 /// Writes the entries of a map as a file, with everything that is short on one line. `indent` is the
 /// number of spaces before each.
-pub(crate) fn write_map(map: &[(Node, Node)], indent: usize, out: &mut String) {
+pub(crate) fn write_map(map: &[Entry], indent: usize, out: &mut String) {
     for (key, value) in map {
-        let line = format!("{:indent$}{key}: {value}", "");
+        let key = format!("{:indent$}{key}:", "");
+        let line = format!("{key} {value}");
         let is_short = indent > 0 && line.chars().count() <= WIDTH;
         match &value.value {
             Yaml::Map(inner) if !inner.is_empty() && !is_short => {
-                out.push_str(&format!("{:indent$}{key}:\n", ""));
+                out.push_str(&key);
+                out.push('\n');
                 write_map(inner, indent + 2, out);
             }
             Yaml::Map(_) | Yaml::List(_) | Yaml::Plain(_) => {
@@ -492,7 +545,7 @@ impl<'de> SeqAccess<'de> for Values<'de> {
 }
 
 struct Entries<'de> {
-    left: std::slice::Iter<'de, (Node, Node)>,
+    left: std::slice::Iter<'de, Entry>,
     value: Option<&'de Node>,
 }
 

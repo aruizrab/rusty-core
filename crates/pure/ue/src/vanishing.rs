@@ -49,7 +49,6 @@ impl Phone {
         // Reads what the next line forgets.
         let is_coming_back = self.is_coming_back();
         self.behave(ctx);
-        self.traffic.stop(ctx);
         self.unsent.clear();
         self.pings.forget(ctx);
         self.stop_measuring(ctx);

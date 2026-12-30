@@ -3,7 +3,13 @@ about: Sends video all the time
 values:
   open_session_after: 1s
   mobility: {model: still}
-  traffic: {every: 1s, timing: steady, uplink: {packets: 100, octets: 1358}, downlink: {packets: 5, octets: 60}}
+  traffic:
+    video:
+      every: 1s
+      first: every
+      uplink: {packets: 100, octets: 1358}
+      downlink: {packets: 5, octets: 60}
+      session: 1
 sources:
   open_session_after: {kind: assumption}
   mobility: {kind: assumption}

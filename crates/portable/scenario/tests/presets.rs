@@ -5,7 +5,8 @@
     reason = "clippy.toml allows it in tests, but not in what tests call"
 )]
 
-use rusty_core_scenario::{OpenScenario, Preset, Problem, Scenario};
+use rusty_core_scenario::{Growth, OpenScenario, Preset, Problem, Scenario, json_schema};
+use serde_json::Value;
 
 /// A scenario with these profiles and one group with these keys.
 fn with(profiles: &str, group: &str) -> String {
@@ -61,10 +62,6 @@ fn same(changed: &str, plain: &str) {
     assert_eq!(changed.hash(), plain.hash(), "{changed:#?}\n{plain:#?}");
 }
 
-fn values(name: &str) -> String {
-    Preset::find(name).unwrap().values
-}
-
 #[test]
 fn each_preset_is_the_same_as_its_printed_values() {
     for preset in Preset::all() {
@@ -93,13 +90,12 @@ fn a_file_with_its_presets_written_out_means_the_same() {
   # This is not kept.
   other: &other {slice: 2, requested_slices: [2, \"1\"], open_session_after: 5s}
   same: *other
-  q: {preset: simple_phone/1, traffic: none, server: none}
+  q: {preset: simple_phone/1, traffic: none}
   p:
     preset: simple_camera/1
     authentication: eap_aka_prime
-    open_session_after: 0x7s
+    open_session_after: 7s
 ";
-    let profiles = profiles.replace("0x7s", "7s").replace(", server: none", "");
     let mix = "profile: {p: 30%, q: 20%, simple_phone/1: 40%, other: 5%, same: 5%}";
     let yaml = with("", mix).replace("profiles: {}", &format!("profiles:{profiles}"));
     let full = Preset::write_out(&yaml).unwrap();
@@ -181,4 +177,217 @@ fn what_is_wrong_in_a_profile_is_said_as_in_a_group() {
         };
         assert_eq!(start(in_group), start(in_profile), "{keys}");
     }
+}
+
+const APP: &str = "app: {every: {each_time: {from: 0s, to: 40s}}, uplink: {packets: 20, octets: 100}, \
+                   downlink: {packets: 100, octets: 1358}}";
+
+#[test]
+fn a_profile_changes_its_preset() {
+    // Streams are changed one by one, and so are their keys. Everything else changes as a whole.
+    same(
+        "{preset: simple_phone/1, traffic: {app: {every: 5s, first: random}, \
+         news: {every: 1min, downlink: {size: 20kB}}}, slice: \"2\"}",
+        "{open_session_after: 1s, slice: \"2\", traffic: {news: {every: 1min, downlink: {size: 20kB}}, \
+         app: {every: 5s, first: random, uplink: {packets: 20, octets: 100}, \
+         downlink: {packets: 100, octets: 1358}}}}",
+    );
+    let app = |uplink: &str, downlink: &str| {
+        let app = APP.replace("uplink: {packets: 20, octets: 100}", uplink);
+        app.replace("downlink: {packets: 100, octets: 1358}", downlink)
+    };
+    same(
+        "{preset: simple_phone/1, traffic: {app: {uplink: {size: 3kB}, downlink: none}}}",
+        &format!(
+            "{{open_session_after: 1s, traffic: {{{}}}}}",
+            app("uplink: {size: 3kB}", "session: 1")
+        ),
+    );
+    same(
+        "{preset: simple_phone/1, open_session_after: none, traffic: none}",
+        "{}",
+    );
+    let other = "news: {every: 1min, downlink: {size: 20kB}}";
+    same(
+        &format!("{{preset: simple_phone/1, traffic: {{app: none, {other}}}}}"),
+        &format!("{{open_session_after: 1s, traffic: {{{other}}}}}"),
+    );
+    // A stream can have the name of a key.
+    let named = other.replace("news", "traffic");
+    same(
+        &format!("{{preset: simple_phone/1, traffic: {{{named}}}}}"),
+        &format!("{{open_session_after: 1s, traffic: {{{named}, {APP}}}}}"),
+    );
+}
+
+#[test]
+fn says_what_is_wrong_in_a_change() {
+    let simple = "simple_camera/1, simple_phone/1, simple_sensor/1";
+    for (profile, at, message) in [
+        (
+            "{preset: phone/1}",
+            "phone/1",
+            format!("there is no preset phone/1, only {simple}"),
+        ),
+        (
+            "{preset: simple_phone/9}",
+            "simple_phone",
+            "there is no preset simple_phone/9, only simple_phone/1".to_owned(),
+        ),
+        (
+            "{preset: simple_phone}",
+            "simple_phone",
+            "a preset needs its version, so write simple_phone/1".to_owned(),
+        ),
+        (
+            "{preset: simple_phone/1, server: none}",
+            "server",
+            "simple_phone/1 has no `server` here that could be taken out, only \
+             `open_session_after`, `mobility`, `traffic`"
+                .to_owned(),
+        ),
+        (
+            "{preset: simple_phone/1, traffic: {video: none}}",
+            "video",
+            "simple_phone/1 has no `video` here that could be taken out, only `app`".to_owned(),
+        ),
+        (
+            "{preset: simple_phone/1, traffic: {app: {every: none}}}",
+            "{every",
+            "a stream needs the key `every`".to_owned(),
+        ),
+        (
+            "{preset: simple_phone/1, traffic: {video: {uplink: {size: 1kB}}}}",
+            "{uplink",
+            "a stream needs the key `every`, because the preset has only `app` here".to_owned(),
+        ),
+        (
+            "{preset: simple_phone/1, based_on: simple_phone/1}",
+            "simple_phone",
+            "`based_on` only informs if the values of a preset are written out. Remove it, because \
+             this profile has `preset`"
+                .to_owned(),
+        ),
+    ] {
+        refuses(&format!("p: {profile}"), at, &message);
+    }
+    let unknown = problems(&with(
+        "p: {preset: simple_phone/1, colour: red}",
+        "profile: p",
+    ));
+    assert!(
+        unknown[0].1.starts_with("unknown field `colour`"),
+        "{unknown:?}"
+    );
+    let unknown = "p: {preset: simple_phone/1, traffic: {app: {often: 5s}}}";
+    let unknown = problems(&with(unknown, "profile: p"));
+    assert!(
+        unknown[0].1.starts_with("unknown field `often`"),
+        "{unknown:?}"
+    );
+
+    let own = with("simple_phone/1: {}", "profile: simple_phone/1");
+    let message = "only presets have a `/` in their names, so give this profile another one";
+    assert!(problems(&own).iter().any(|(_, found)| found == message));
+    let gone = problems(&with(
+        "",
+        "profile: {simple_phone/2: 50%, simple_phone/1: 50%}",
+    ));
+    let message = "there is no preset simple_phone/2, only simple_phone/1";
+    assert_eq!(gone, [("simple_phone".to_owned(), message.to_owned())]);
+}
+
+/// The phones of a preset can be chosen by its name, and a run can get more of them.
+#[test]
+fn steps_and_pieces_know_presets() {
+    let step =
+        "timeline: {quiet: {at: 9s, who: {of: g, profile: simple_sensor/1}, do: close_session}, ";
+    let yaml = with("", "profile: [simple_phone/1, simple_sensor/1]");
+    let yaml = yaml.replace("timeline: {", step);
+    parse(&yaml);
+    let other = yaml.replace("profile: simple_sensor/1}", "profile: simple_camera/1}");
+    let found = problems(&other);
+    let [(at, message)] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(at, "simple_camer");
+    assert_eq!(message, "there is no profile named simple_camera/1");
+
+    let open = OpenScenario::parse(&yaml).unwrap();
+    let piece = "profiles: {rare: {preset: simple_sensor/1, traffic: {readings: {every: 30s}}}}
+groups:
+  h: {count: 4, first_supi: imsi-999700000000101, gnbs: [a], profile: [rare, simple_camera/1]}
+timeline:
+  go-h: {at: 1s, who: {profile: simple_camera/1}, do: register}
+  rest: {at: 9s, who: {profile: simple_sensor/1}, do: deregister}";
+    let now = std::time::Duration::from_secs(20);
+    let added = open.add(piece, now);
+    let added = added.unwrap_or_else(|problems| panic!("{problems:?}"));
+    let portions = &added.new.groups["h"].portions;
+    let of = |name: &str| {
+        let mut portions = portions.iter();
+        let found = portions.find(|it| it.name.as_ref().unwrap().as_str() == name);
+        found.unwrap()
+    };
+    assert!(of("simple_camera/1").until > 0);
+    let rare = of("rare").preset.as_ref().unwrap();
+    assert_eq!(rare.as_str(), "simple_sensor/1");
+    let size = Growth::start(&yaml).unwrap().with(piece).unwrap().size();
+    assert_eq!(size.phones, 14);
+    let wrong = piece.replace("simple_camera/1]", "simple_camera/2]");
+    let found = open.add(&wrong, now).err().unwrap();
+    assert_eq!(
+        found[0].message,
+        "there is no preset simple_camera/2, only simple_camera/1"
+    );
+}
+
+/// A preset says all that it means, so that another default cannot change it.
+#[test]
+fn no_preset_relies_on_a_default() {
+    /// They are about the subscriber, whom a preset leaves open, or about the preset.
+    const LEFT_OPEN: [&str; 6] = [
+        "subscription",
+        "authentication",
+        "slice",
+        "requested_slices",
+        "server",
+        "based_on",
+    ];
+    let schema: Value = serde_json::from_str(&json_schema()).unwrap();
+    let keys = |of: &str| {
+        let keys = &schema["$defs"][of]["properties"];
+        let keys = keys
+            .as_object()
+            .unwrap_or_else(|| panic!("no keys of {of}"));
+        keys.clone()
+    };
+    for preset in Preset::all() {
+        let name = preset.name;
+        let values: Value = serde_saphyr::from_str(&preset.values).unwrap();
+        for key in keys("ProfileFile").keys() {
+            let is_open = LEFT_OPEN.contains(&key.as_str());
+            assert_ne!(values.get(key).is_some(), is_open, "{name}: {key}");
+        }
+        for stream in values["traffic"].as_object().unwrap().values() {
+            for (key, value) in keys("Stream") {
+                let has_default = value.get("default").is_some();
+                assert!(!has_default || stream.get(&key).is_some(), "{name}: {key}");
+            }
+        }
+        // No model of movement that a preset uses has a default.
+        assert_eq!(values["mobility"]["model"], "still", "{name}");
+    }
+}
+
+/// `scripts/document-presets.sh` writes them there.
+#[test]
+fn the_documentation_has_each_preset() {
+    let page = include_str!("../../../../docs/presets.md");
+    let (_, presets) = page.split_once("\n## The presets\n").unwrap();
+    let expected = Preset::all().map(|preset| {
+        let profile = preset.as_profile();
+        format!("\n### `{}`\n\n```yaml\n{profile}```\n", preset.name)
+    });
+    assert_eq!(presets, expected.collect::<String>());
 }

@@ -1,5 +1,6 @@
 //! What a phone is and does by itself, and which phones of a group have which profile.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use rusty_core_types::{Snssai, Supi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Authentication, Device, Group, GroupTraffic, ProfileName, Subscription, chance};
+use crate::{Authentication, Group, GroupTraffic, ProfileName, Subscription, chance};
 
 /// What phones are and do by themselves. Those of a group share it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -34,10 +35,6 @@ pub struct Profile {
         skip_serializing_if = "Option::is_none"
     )]
     pub open_session_after: Option<Duration>,
-    /// What kind of device they are. This is only a label, because `traffic` says what
-    /// they send.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device: Option<Device>,
     /// What each phone sends once it opens its data session. If absent, nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<GroupTraffic>,
@@ -49,14 +46,17 @@ pub struct Profile {
 
 impl Profile {
     /// What the seed decides once for this phone, by the key in the file.
-    pub(crate) fn drawn(&self, seed: u64, supi: Supi) -> BTreeMap<&'static str, Value> {
-        let shares = self.traffic.iter().map(|traffic| traffic.real_percent);
-        let unsure = shares.filter(|percent| (1..100).contains(percent));
-        let real = unsure.map(|percent| {
-            let is_real = chance::sends_real_packets(percent, seed, &supi);
-            ("real_packets", is_real.into())
-        });
-        real.collect()
+    pub(crate) fn drawn(&self, seed: u64, supi: Supi) -> BTreeMap<Cow<'static, str>, Value> {
+        let mut values = BTreeMap::new();
+        if let Some(traffic) = &self.traffic {
+            if (1..100).contains(&traffic.real_percent) {
+                let is_real = chance::sends_real_packets(traffic.real_percent, seed, &supi);
+                values.insert("real_packets".into(), is_real.into());
+            }
+            let drawn = traffic.drawn(seed, supi);
+            values.extend(drawn.map(|(key, value)| (key.into(), value.into())));
+        }
+        values
     }
 }
 

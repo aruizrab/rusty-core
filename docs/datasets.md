@@ -21,6 +21,7 @@ breaks messages.
 | File | Holds | Written |
 |---|---|---|
 | `scenario.yaml` | A copy of the scenario file | By `sim` |
+| `scenario-full.yaml` | The same scenario with the values of its [presets](presets.md) written out | By `sim`, if the scenario uses presets |
 | `configuration.yaml` | A copy of the [configuration](run.md#configuration), and never of the keys | By `run` |
 | `events.parquet` | [Everything that happened](#events), as a table | Always, unless `tables` in `capture` leaves it out |
 | `events.jsonl` | The same table as lines of JSON | If `tables` in `capture` has `jsonl` |
@@ -51,6 +52,11 @@ Run `scenario.yaml` with the version of Rusty Core that the manifest names, buil
 command prints the checksum of the manifest at the end. If it is the same as
 before, so is every file but `host.json`, which the manifest leaves out for this
 reason.
+
+A scenario that uses [presets](presets.md) is there a second time, as `scenario-full.yaml`: each profile has all of its values
+and says with `based_on` which preset they come from. Presets that a group names directly are profiles there too. This
+file has the same hash and gives the same events, so you can see what each phone was without looking up a preset. The
+manifest is another one, because the files of the two recordings differ.
 
 CI runs a ping through the core twice as a native program and once as wasm, as a browser would,
 and compares every event and every file but `host.json`. If this check fails, it
@@ -138,7 +144,7 @@ What the report does not say:
 - **That a step had an effect.** Some steps can do nothing without anybody saying so, such as a
   `network_close_session` of a session that does not exist.
 - **That a step was finished.** A step ran once it began and everyone whom it was for was told. The end of the run can cut off what it started,
-  such as a `flood` that has many messages left, or the traffic of a group that has not sent yet.
+  such as a `flood` that has many messages left.
 - **That a recording of `run` reached the end of the run.** One that ended at its
   [size limit](run.md) passes, because what it has is complete. Only `run` says that it ended there.
 - **That the data suits your study.** Whether there is enough of something, or too much, depends on what you
@@ -315,8 +321,8 @@ the phones that the scenario lists, then those of each group by their numbers.
 | `supi` | Text | Its permanent identity |
 | `group` | Text | Its group, if it is in one |
 | `profile` | Text | Its [profile](scenarios.md#profiles), if it has one |
-| `preset` | Text | Always empty for now. Presets will come with [#717](https://github.com/aruizrab/rusty-core/issues/717) |
-| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. For now, that is whether it sends `real_packets`, if just a share of its group does, and its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`) |
+| `preset` | Text | The [preset](presets.md) on which its profile builds, such as `simple_phone/1`, if there is one |
+| `values` | JSON | What the seed decided for this phone once and for the whole run, by the key in the scenario. That is whether it sends `real_packets`, if just a share of its group does; its `position` if it stays at a random place, in centimeters to the east (`x`) and north (`y`); and the numbers of its [traffic](scenarios.md#traffic) that it drew once, by the way to each, such as `traffic/video/downlink/rate`: times in nanoseconds, sizes in octets, rates in bits per second |
 
 This counts the messages that phones of each profile sent:
 

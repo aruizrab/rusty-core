@@ -202,8 +202,13 @@ fn the_tables_name_both_ends_of_a_link() {
 #[test]
 fn parts_on_their_way_say_the_same_after_a_restart() {
     let yaml = include_str!("../../../../scenarios/traffic.yaml");
+    // Five times as much as the cell can carry.
+    let yaml = yaml.replace(
+        "open_session_after: 500ms}",
+        "open_session_after: 500ms, traffic: {app: {every: 4s, uplink: {packets: 1, octets: 100}}}}",
+    );
     let crash = "timeline:\n  crash: {at: 15s, do: restart, who: gnb-1}";
-    let [without, with] = [yaml.to_owned(), yaml.replace("timeline:", crash)].map(|yaml| {
+    let [without, with] = [yaml.clone(), yaml.replace("timeline:", crash)].map(|yaml| {
         let mut simulation = Simulation::new(&Scenario::parse(&yaml).unwrap()).unwrap();
         let nodes = simulation.sim.nodes();
         let mut gnbs = nodes.filter(|(_, node)| matches!(node, AnyNode::Gnb(_)));
@@ -230,7 +235,7 @@ fn parts_on_their_way_say_the_same_after_a_restart() {
         simulation.sim.run_until(end, &mut watch);
         let after = watch.said.into_iter().filter(|row| {
             let is_part = row.kind == "received" && row.name.as_deref() == Some("Data");
-            is_part && row.node != "gnb-1" && row.time_ns > 15_000_000_000
+            is_part && row.node.starts_with("people") && row.time_ns > 15_000_000_000
         });
         let parts = after.map(|row| (row.time_ns, row.node, row.data.to_string()));
         parts.collect::<Vec<_>>()

@@ -25,6 +25,8 @@ use crate::{
     yaml::Node,
 };
 
+mod changes;
+mod drawn;
 mod groups;
 mod growth;
 mod old;
@@ -35,6 +37,7 @@ mod radio;
 mod spread;
 mod start;
 mod timeline;
+mod traffic;
 mod user_plane;
 mod values;
 mod who;
@@ -91,7 +94,7 @@ pub(crate) struct File {
     phones: BTreeMap<Name, PhoneFile>,
     /// What phones of groups are and do by themselves, by the name of the profile.
     #[serde(default, rename = "profiles")]
-    #[schemars(with = "BTreeMap<ProfileName, profiles::ProfileFile>", transform = without_default)]
+    #[schemars(with = "BTreeMap<ProfileName, changes::WrittenProfile>", transform = without_default)]
     #[expect(dead_code, reason = "they are read by themselves")]
     written_profiles: Option<IgnoredAny>,
     /// What these say, and the presets that groups name themselves.

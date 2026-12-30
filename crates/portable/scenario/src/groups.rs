@@ -1,5 +1,6 @@
 //! Groups of phones, and the phones that they stand for.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,8 +50,9 @@ pub struct Member<'a> {
     /// The preset of which this is made, if it is.
     pub preset: Option<&'a ProfileName>,
     /// What the seed decided for it once and for the whole run, by the key in the file. The place
-    /// of a phone that stays there is its `position`, in centimeters.
-    pub values: BTreeMap<&'static str, Value>,
+    /// of a phone that stays there is its `position`, in centimeters. Numbers of its traffic have the way
+    /// to them, such as `traffic/video/downlink/rate`: nanoseconds, octets or bits per second.
+    pub values: BTreeMap<Cow<'static, str>, Value>,
 }
 
 /// If the group says itself what its phones are, the hash has that without a portion around it.
@@ -115,13 +117,18 @@ impl Group {
     }
 
     /// What the seed decides once for the phone with this position, by the key in the file.
-    fn drawn(&self, profile: &Profile, seed: u64, index: u32) -> BTreeMap<&'static str, Value> {
+    fn drawn(
+        &self,
+        profile: &Profile,
+        seed: u64,
+        index: u32,
+    ) -> BTreeMap<Cow<'static, str>, Value> {
         let mut values = profile.drawn(seed, self.supi(index));
         if let Some(Mobility::Still(_)) = profile.mobility
             && let Some(mut route) = self.route(profile, seed, index)
         {
             let Position { x, y } = route.position(Time::ZERO);
-            values.insert("position", json!({ "x": x, "y": y }));
+            values.insert("position".into(), json!({ "x": x, "y": y }));
         }
         values
     }

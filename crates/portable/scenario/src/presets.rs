@@ -9,7 +9,7 @@ use serde_saphyr::Location;
 
 use crate::ProfileName;
 use crate::file::{Problems, read_tree};
-use crate::yaml::{Node, Wrong, Yaml, write_map};
+use crate::yaml::{Entry, Map, Node, Wrong, Yaml, write_map};
 
 /// A preset, to show how a name is written.
 pub(crate) const EXAMPLE: &str = "simple_phone/1";
@@ -128,7 +128,7 @@ fn said(source: &Node) -> Option<String> {
     Some(format!("{kind}, {}", source.value.get("from")?.text()?))
 }
 
-fn entries(map: &Node) -> &[(Node, Node)] {
+fn entries(map: &Node) -> &[Entry] {
     match &map.value {
         Yaml::Map(map) => map,
         Yaml::List(_) | Yaml::Plain(_) => &[],
@@ -213,13 +213,13 @@ impl Presets {
     }
 
     /// Lays the preset under a profile that names one. Any other stays as it is. Reports what
-    /// cannot be changed that way.
-    pub(crate) fn merge(&mut self, mut profile: Node, problems: &mut Problems) -> Merged {
+    /// cannot be changed that way. `None` if there is no such preset.
+    pub(crate) fn merge(&mut self, mut profile: Node, problems: &mut Problems) -> Option<Merged> {
         let mut new = Vec::new();
         let preset = profile.value.get("preset");
         let preset = preset.and_then(|preset| Some((preset.text()?, preset.referenced)));
         let (Some((name, at)), Yaml::Map(own)) = (preset, &profile.value) else {
-            return Merged { node: profile, new };
+            return Some(Merged { node: profile, new });
         };
         let base = match self.values(&name, at) {
             Ok(Node {
@@ -229,7 +229,7 @@ impl Presets {
             Ok(_) => Vec::new(),
             Err(message) => {
                 problems.add(at, message);
-                return Merged { node: profile, new };
+                return None;
             }
         };
         let mut merge = Merge {
@@ -239,7 +239,7 @@ impl Presets {
         };
         let merged = merge.keys(own, base);
         profile.value = Yaml::Map(merged);
-        Merged { node: profile, new }
+        Some(Merged { node: profile, new })
     }
 }
 
@@ -248,16 +248,20 @@ impl Merged {
     pub(crate) fn explain(&self, wrong: Wrong) -> (Location, String) {
         let (at, mut message) = wrong.into_parts();
         let at = at.unwrap_or(self.node.referenced);
-        let mut new = self.new.iter();
-        if message.starts_with("missing field")
-            && let Some(new) = new.find(|new| new.at == at)
-        {
-            message.push_str(&format!(
-                ", because the preset has only {} here",
-                new.others
-            ));
-        }
+        self.explain_missing(at, &mut message);
         (at, message)
+    }
+
+    /// Says what the preset has if a key is missing in something that it does not have.
+    pub(crate) fn explain_missing(&self, at: Location, message: &mut String) {
+        let is_there = |new: &&New| (new.at.line(), new.at.column()) == (at.line(), at.column());
+        if (message.starts_with("missing field") || message.contains("needs the key"))
+            && let Some(New { others, .. }) = self.new.iter().find(is_there)
+        {
+            message.push_str(", because the preset has only ");
+            message.push_str(others);
+            message.push_str(" here");
+        }
     }
 }
 
@@ -269,7 +273,7 @@ struct Merge<'a> {
 
 impl Merge<'_> {
     /// The keys of a profile or of something with a name in it.
-    fn keys(&mut self, own: &[(Node, Node)], base: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
+    fn keys(&mut self, own: &[Entry], base: Map) -> Map {
         self.entries(own, base, |merge, key, own, base| {
             if NAMED.contains(&key) {
                 merge.names(own, base)
@@ -280,7 +284,7 @@ impl Merge<'_> {
     }
 
     /// Things that have a name.
-    fn names(&mut self, own: &[(Node, Node)], base: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
+    fn names(&mut self, own: &[Entry], base: Map) -> Map {
         let others = all_names(&base);
         let new = own.iter().filter(|(key, _)| {
             let mut base = base.iter();
@@ -297,28 +301,31 @@ impl Merge<'_> {
     /// Takes `own` instead of what is in `base`. `both` decides about two maps under the same key.
     fn entries(
         &mut self,
-        own: &[(Node, Node)],
-        mut base: Vec<(Node, Node)>,
-        both: fn(&mut Self, &str, &[(Node, Node)], Vec<(Node, Node)>) -> Vec<(Node, Node)>,
-    ) -> Vec<(Node, Node)> {
-        for (key, value) in own {
-            let place = base
-                .iter()
-                .position(|(other, _)| other.name() == key.name());
-            if matches!(&value.value, Yaml::Plain(Value::String(text)) if text == NOTHING) {
-                if let Some(place) = place {
-                    base.remove(place);
-                } else {
-                    let message = format!(
-                        "{} has no `{}` here that could be taken out, only {}",
-                        self.preset,
-                        key.name(),
-                        all_names(&base)
-                    );
-                    self.problems.add(key.referenced, message);
-                }
-                continue;
+        own: &[Entry],
+        mut base: Map,
+        both: fn(&mut Self, &str, &[Entry], Map) -> Map,
+    ) -> Map {
+        let is_out = |value: &Node| matches!(&value.value, Yaml::Plain(Value::String(text)) if text == NOTHING);
+        let place = |base: &[Entry], key: &Node| {
+            let mut base = base.iter();
+            base.position(|(other, _)| other.name() == key.name())
+        };
+        // These come first, so that what is said about the preset has nothing of `own`.
+        for (key, _) in own.iter().filter(|(_, value)| is_out(value)) {
+            if let Some(place) = place(&base, key) {
+                base.remove(place);
+            } else {
+                let message = format!(
+                    "{} has no `{}` here that could be taken out, only {}",
+                    self.preset,
+                    key.name(),
+                    all_names(&base)
+                );
+                self.problems.add(key.referenced, message);
             }
+        }
+        for (key, value) in own.iter().filter(|(_, value)| !is_out(value)) {
+            let place = place(&base, key);
             let Some((_, old)) = place.and_then(|place| base.get_mut(place)) else {
                 base.push((key.clone(), value.clone()));
                 continue;
@@ -333,7 +340,7 @@ impl Merge<'_> {
     }
 }
 
-fn all_names(map: &[(Node, Node)]) -> String {
+fn all_names(map: &[Entry]) -> String {
     let names = map.iter().map(|(key, _)| format!("`{}`", key.name()));
     names.collect::<Vec<_>>().join(", ")
 }
@@ -358,14 +365,14 @@ fn written_out(yaml: &str) -> Option<String> {
         let mut profile = profile.clone();
         if profile.value.get("preset").is_some() {
             has_changed = true;
-            profile = presets.merge(profile, &mut problems).node;
+            profile = presets.merge(profile, &mut problems)?.node;
             let Yaml::Map(keys) = &mut profile.value else {
                 return None;
             };
             // It comes first.
             let place = keys.iter().position(|(key, _)| key.name() == "preset")?;
             let (_, name) = keys.remove(place);
-            keys.insert(0, (Node::text_of(BASED_ON), name));
+            keys.insert(0, (Node::plain(BASED_ON), name));
         }
         profiles.push((name.clone(), profile));
     }
@@ -373,9 +380,9 @@ fn written_out(yaml: &str) -> Option<String> {
         has_changed = true;
         let mut profile = presets.values(&name, Location::UNKNOWN).ok()?;
         if let Yaml::Map(keys) = &mut profile.value {
-            keys.insert(0, (Node::text_of(BASED_ON), Node::text_of(&name)));
+            keys.insert(0, (Node::plain(BASED_ON), Node::plain(&*name)));
         }
-        profiles.push((Node::text_of(&name), profile));
+        profiles.push((Node::plain(&*name), profile));
     }
     if !has_changed {
         return None;
@@ -389,7 +396,7 @@ fn written_out(yaml: &str) -> Option<String> {
         sections.get_mut(place)?.1 = profiles;
     } else {
         let place = place("groups")?;
-        sections.insert(place, (Node::text_of("profiles"), profiles));
+        sections.insert(place, (Node::plain("profiles"), profiles));
     }
     let mut out =
         "# The scenario with all values of its presets. It gives the same run.\n".to_owned();
@@ -415,6 +422,7 @@ fn names_in(mix: &Node) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::fmt::Write as _;
 
     use sha2::{Digest, Sha256};
 
@@ -430,6 +438,7 @@ mod tests {
         file.value.get("values").expect("`values`")
     }
 
+    #[expect(clippy::disallowed_methods, reason = "no test runs in a browser")]
     #[test]
     fn a_file_is_called_like_its_preset() {
         let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/presets");
@@ -440,7 +449,7 @@ mod tests {
                 .into_string()
                 .expect("text")
         });
-        let files: BTreeSet<_> = files.filter(|file| file.ends_with(".yaml")).collect();
+        let files: BTreeSet<_> = files.filter(|file| file != "checksums.txt").collect();
         let named = FILES.map(|(name, _)| format!("{}.yaml", name.replace('/', "-")));
         assert_eq!(files, BTreeSet::from(named));
         for (name, file) in FILES {
@@ -462,10 +471,10 @@ mod tests {
     fn the_checksums_are_those_of_the_presets() {
         let checksums = files().map(|(name, file)| {
             let checksum = Sha256::digest(values(&file).to_string());
-            let checksum: String = checksum
-                .iter()
-                .map(|octet| format!("{octet:02x}"))
-                .collect();
+            let checksum = checksum.iter().fold(String::new(), |mut text, octet| {
+                write!(text, "{octet:02x}").expect("a text takes everything");
+                text
+            });
             format!("{checksum}  {name}\n")
         });
         let checksums: String = checksums.collect();
