@@ -430,7 +430,7 @@ impl<W: Write + Send, F> Recorder<W, F> {
     fn record(&mut self, event: &RunEvent<'_, Message, Timer, Event>) -> io::Result<()> {
         let mut message = None;
         if let EventKind::Sent { to, message: sent } = event.kind {
-            let hidden = Sent::new(self.privacy.apply(sent.without_keys()));
+            let hidden = Sent::hidden(sent, &mut self.privacy);
             self.capture(event, to, sent, &hidden)?;
             message = Some(hidden);
         }
