@@ -182,7 +182,7 @@ groups:
     first_supi: imsi-999700000000910
     gnbs: [gnb-1]
     open_session_after: 100ms
-    traffic: {every: 200ms, uplink: {packets: 2, octets: 100}}
+    traffic: {app: {every: {each_time: {average: 200ms}}, uplink: {packets: 2, octets: 100}}}
 timeline:
   crowd-arrives: {at: 10ms, who: crowd, do: register, over: 100ms}
 ";

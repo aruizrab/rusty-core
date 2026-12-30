@@ -6,6 +6,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use rusty_core_types::below;
 use sha2::{Digest, Sha256};
 
 /// A random number. `purpose` says what it is for, and `who` whom it is about, such as a SUPI.
@@ -13,13 +14,6 @@ use sha2::{Digest, Sha256};
 pub fn bits(purpose: &str, seed: u64, who: &impl Display) -> u64 {
     let hash = Sha256::digest(format!("rusty-core random time/{purpose}/{seed}/{who}"));
     u64::from_be_bytes(std::array::from_fn(|i| hash[i]))
-}
-
-/// A number from zero up to `limit`, but not `limit` itself unless that is zero.
-#[must_use]
-pub fn below(limit: u64, bits: u64) -> u64 {
-    let number = (u128::from(bits) * u128::from(limit)) >> 64;
-    u64::try_from(number).unwrap_or(u64::MAX)
 }
 
 /// A time from zero up to `limit`, but not `limit` itself unless that is zero.

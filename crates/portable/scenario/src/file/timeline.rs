@@ -810,7 +810,7 @@ impl File {
             let opens = last.saturating_add(wait.value.0);
             let message = if opens >= self.stop.at.0 {
                 "the run stops before all of these phones open their data sessions"
-            } else if group.sends() && opens >= self.traffic_end() {
+            } else if group.sends_at_once() && opens >= self.traffic_end() {
                 "not all of these phones can send traffic, because that ends one second before the \
                  run"
             } else {

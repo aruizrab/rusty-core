@@ -4,20 +4,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusty_core_codec::load::{Burst, InvalidBurst};
-use rusty_core_types::{Snssai, Supi};
+use rusty_core_codec::stream::MAX_STREAMS;
+use rusty_core_types::{PduSessionId, Snssai, Supi};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::Location;
 
 use super::radio::MobilityFile;
+use super::timeline::ActionWord;
+use super::traffic::{self, StreamFile, TrafficFile};
 use super::user_plane::{Gnbs, chosen_server};
 use super::{
-    File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word, check_requested_slices,
-    present, requested_slices, without_default, word,
+    DEFAULT_SESSION, File, MAX_REQUESTED_SLICES, Percent, Problems, SliceText, Time, Word,
+    check_requested_slices, present, requested_slices, without_default, word,
 };
 use crate::{
-    Authentication, Device, Group, GroupTraffic, Name, Subscription, Timing, faults::DATA_NETWORK,
+    Authentication, Device, Group, GroupTraffic, Name, Subscription, faults::DATA_NETWORK,
     spanned::Spanned,
 };
 
@@ -73,10 +75,15 @@ pub(super) struct GroupFile {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Device", transform = without_default)]
     device: Option<Spanned<Word<Device>>>,
-    /// What each phone sends from when it opens its data session until one second before the
-    /// end of the run. If this and `device` are absent, nothing.
+    /// What each phone sends and gets while it has its data sessions, until one second before the end of
+    /// the run: up to 32 streams by name, such as one for each app. If this and `device` are absent,
+    /// nothing.
     #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "TrafficFile", transform = without_default)]
+    #[schemars(
+        with = "BTreeMap<Name, StreamFile>",
+        extend("minProperties" = 1, "maxProperties" = MAX_STREAMS),
+        transform = without_default
+    )]
     traffic: Option<Spanned<TrafficFile>>,
     /// Which share of the phones sends and gets every packet of its traffic, such as "10%".
     /// For the others, one message stands for many packets, which is much faster. It is the
@@ -105,49 +112,16 @@ where
     T::deserialize(deserializer).map(|value| Some(Arc::new(value)))
 }
 
-/// Bursts of packets that a phone sends to a host in the data network, and what it gets
-/// back.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct TrafficFile {
-    /// Time from one burst of a phone to its next, and before its first. An average if
-    /// `timing` is `random`.
-    #[schemars(with = "Time")]
-    every: Spanned<Time>,
-    /// How regular the bursts are.
-    #[serde(default, deserialize_with = "word")]
-    timing: Timing,
-    /// What the phone sends in each burst.
-    #[schemars(with = "BurstFile")]
-    uplink: Spanned<BurstFile>,
-    /// What the host sends back for each burst. If absent, nothing.
-    #[serde(default, deserialize_with = "present")]
-    #[schemars(with = "BurstFile", transform = without_default)]
-    downlink: Option<Spanned<BurstFile>>,
-}
-
-/// Packets that are sent at once.
-#[derive(Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct BurstFile {
-    /// How many packets.
-    #[schemars(range(min = 1, max = Burst::MAX_PACKETS))]
-    packets: u16,
-    /// Length of each IP packet.
-    #[schemars(range(min = Burst::MIN_OCTETS, max = Burst::MAX_OCTETS))]
-    octets: u16,
-}
-
-impl BurstFile {
-    fn burst(&self) -> Result<Burst, InvalidBurst> {
-        Burst::new(self.packets, self.octets)
-    }
-}
-
 impl GroupFile {
     /// Whether its phones send traffic.
     pub(super) const fn sends(&self) -> bool {
         self.device.is_some() || self.traffic.is_some()
+    }
+
+    /// Whether they do so as soon as they have the session of `open_session_after`.
+    pub(super) fn sends_at_once(&self) -> bool {
+        let mut used = self.used_sessions().into_iter();
+        used.any(|(_, session)| session == DEFAULT_SESSION)
     }
 
     /// Other phones like these.
@@ -165,26 +139,16 @@ impl GroupFile {
 
     /// What the phones send. Nothing if the file says something impossible.
     fn traffic(&self) -> Option<GroupTraffic> {
-        let of_device = || self.device.as_ref().map(|device| device.value.0.traffic());
-        let traffic = match &self.traffic {
-            None => of_device()?,
-            Some(Spanned { value: written, .. }) => GroupTraffic {
-                every: written.every.value.0,
-                timing: written.timing,
-                uplink: written.uplink.value.burst().ok()?,
-                downlink: match &written.downlink {
-                    Some(downlink) => Some(downlink.value.burst().ok()?),
-                    None => None,
-                },
-                real_percent: 100,
-                server: None,
-            },
+        let streams = match (&self.traffic, &self.device) {
+            (Some(traffic), _) => traffic::streams(&traffic.value)?,
+            (None, Some(device)) => device.value.0.streams(),
+            (None, None) => return None,
         };
         let share = self.real_packets.as_ref();
         Some(GroupTraffic {
             real_percent: share.map_or(100, |share| share.value.0),
             server: chosen_server(self.server.clone()),
-            ..traffic
+            streams,
         })
     }
 
@@ -197,17 +161,7 @@ impl GroupFile {
                     .to_owned();
                 problems.add(wait.referenced, message);
             }
-            Some(_) => {}
-            None => {
-                let device = self.device.as_ref().map(|device| device.referenced);
-                let traffic = self.traffic.as_ref().map(|traffic| traffic.referenced);
-                for (key, at) in [("device", device), ("traffic", traffic)] {
-                    if let Some(at) = at {
-                        let message = format!("`{key}` needs the key `open_session_after`");
-                        problems.add(at, message);
-                    }
-                }
-            }
+            _ => {}
         }
         if let Some(share) = &self.real_packets
             && self.device.is_none()
@@ -222,21 +176,17 @@ impl GroupFile {
             let message = "`server` needs the key `device` or `traffic`".to_owned();
             problems.add(server.referenced, message);
         }
-        let Some(traffic) = &self.traffic else { return };
-        let TrafficFile {
-            every,
-            uplink,
-            downlink,
-            ..
-        } = &traffic.value;
-        if every.value.0.is_zero() {
-            let message = "the time between bursts has to be more than zero".to_owned();
-            problems.add(every.referenced, message);
+        if let Some(traffic) = &self.traffic {
+            traffic::check(traffic, problems);
         }
-        for burst in std::iter::once(uplink).chain(downlink) {
-            if let Err(error) = burst.value.burst() {
-                problems.add(burst.referenced, error.to_string());
-            }
+    }
+
+    /// The data sessions that the traffic uses, each with a place.
+    pub(super) fn used_sessions(&self) -> Vec<(Location, PduSessionId)> {
+        match (&self.traffic, &self.device) {
+            (Some(traffic), _) => traffic::sessions(&traffic.value).collect(),
+            (None, Some(device)) => vec![(device.referenced, DEFAULT_SESSION)],
+            (None, None) => Vec::new(),
         }
     }
 
@@ -405,6 +355,29 @@ impl File {
         }
 
         group.check_traffic(problems);
+        for (at, session) in group.used_sessions() {
+            let opens_first = session == DEFAULT_SESSION && group.open_session_after.is_some();
+            let is_opened = opens_first
+                || (self.timeline.values()).any(|step| {
+                    step.word() == ActionWord::OpenSession && step.session() == session
+                });
+            if !is_opened {
+                let key = if group.traffic.is_some() {
+                    "traffic"
+                } else {
+                    "device"
+                };
+                let first = if session == DEFAULT_SESSION {
+                    "the key `open_session_after`, or "
+                } else {
+                    ""
+                };
+                let message = format!(
+                    "`{key}` needs {first}a step with `do: open_session` for data session {session}"
+                );
+                problems.add(at, message);
+            }
+        }
         if group.sends() {
             let sends = group.traffic.as_ref().map(|traffic| traffic.referenced);
             let sends = sends.or(group.device.as_ref().map(|device| device.referenced));

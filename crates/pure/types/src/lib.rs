@@ -1,4 +1,5 @@
-//! Identifiers that several crates share, and [`SmallMap`] for what each phone has few of.
+//! Identifiers that several crates share, [`SmallMap`] for what each phone has few of, and [`Random`]
+//! numbers that everybody draws alike.
 //!
 //! Each identifier has its own type, so the compiler rejects a mix-up, and a
 //! value that exists is valid. Text goes in through [`FromStr`] and comes out
@@ -56,6 +57,7 @@ mod digits;
 mod error;
 mod network_name;
 mod plmn;
+mod random;
 mod session;
 mod slice;
 mod small_map;
@@ -71,6 +73,7 @@ pub use device::{Imei, Imeisv};
 pub use error::InvalidIdentifier;
 pub use network_name::ServingNetworkName;
 pub use plmn::{Mcc, Mnc, Plmn};
+pub use random::{Random, below, mix};
 pub use session::PduSessionId;
 pub use slice::{Sd, Snssai};
 pub use small_map::SmallMap;

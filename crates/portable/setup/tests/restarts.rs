@@ -260,7 +260,7 @@ groups:
     first_supi: imsi-999700000000001
     gnbs: [west, east]
     open_session_after: 1s
-    traffic: {{every: 3s, timing: steady, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}
+    traffic: {{app: {{every: 3s, uplink: {{packets: 1, octets: 100}}, downlink: {{packets: 1, octets: 100}}}}}}
     mobility:
       model: path
       points: [{{x: 0, y: 30}}, {{x: 300, y: 30}}]

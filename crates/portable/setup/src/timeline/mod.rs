@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use people::{ByPhone, Directory, Row};
 pub(crate) use steps::Order;
-use steps::{Does, Habit, Members, Pace, Planned};
+use steps::{Does, Members, Pace, Planned, habit};
 
 use crate::{
     AnyNode, Between, Event, Expected, Faults, Message, SetupError, Timer,
@@ -155,7 +155,8 @@ pub(crate) struct Addition {
     /// See [`Scenario::ranks`]. They come after those that a run has already.
     ranks: Vec<u32>,
     waiters: Waiters,
-    habits: ByPhone<Habit>,
+    /// After how long phones open a data session by themselves once they register.
+    habits: ByPhone<Duration>,
     /// How the nodes start that one of the steps can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
 }
@@ -179,10 +180,7 @@ impl Addition {
         let mut habits = ByPhone::default();
         for (name, group) in &scenario.groups {
             if let Some(wait) = group.open_session_after {
-                let traffic = group.traffic.as_ref();
-                let to = directory.host(traffic.and_then(|traffic| traffic.server.as_ref()))?;
-                let habit = Habit::new(wait, traffic, to, scenario.traffic_end());
-                habits.insert(directory.find(name)?, habit);
+                habits.insert(directory.find(name)?, wait);
             }
         }
         let find = |name: &Name| {
@@ -219,7 +217,8 @@ pub(crate) struct Timeline {
     ranks: Vec<u32>,
     waiting: Waiting,
     changes: Changes,
-    habits: ByPhone<Habit>,
+    /// After how long phones open a data session by themselves once they register.
+    habits: ByPhone<Duration>,
     gnbs: Vec<NodeId>,
     /// How the nodes start that a step can restart.
     fresh: BTreeMap<NodeId, AnyNode>,
@@ -1125,9 +1124,9 @@ impl Timeline {
             }
         }
         if *order == Order::Phone(Command::Register)
-            && let Some(habit) = self.habits.get(phone)
+            && let Some(&wait) = self.habits.get(phone)
         {
-            let at = self.now.after(habit.wait);
+            let at = self.now.after(wait);
             let number = self.enqueue(at, Turn::Habits, 0, Happens::Opens(phone, cause));
             self.opening.insert(phone, (number, self.now));
         }
@@ -1137,14 +1136,9 @@ impl Timeline {
         self.due.push_back(Due::Told { cause, to, message });
     }
 
-    /// A phone opens its data session by itself, and sends what it always sends.
+    /// A phone opens its data session by itself.
     fn open(&mut self, phone: NodeId, cause: Option<EventId>, expected: &mut Expected) {
-        let habit = self.habits.get(phone);
-        let orders = habit.map(|habit| habit.orders(self.seed, phone, self.now));
-        let orders: Vec<_> = orders.into_iter().flatten().collect();
-        for order in orders {
-            self.tell(phone, &order, cause, expected);
-        }
+        self.tell(phone, &habit(), cause, expected);
     }
 
     /// What else is in the queue for this moment.

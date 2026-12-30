@@ -50,6 +50,7 @@ pub mod pfcp;
 pub mod rrc;
 pub mod sbi;
 pub mod session;
+pub mod stream;
 pub mod traffic;
 pub mod udp;
 pub mod xnap;

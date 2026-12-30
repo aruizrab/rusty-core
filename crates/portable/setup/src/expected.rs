@@ -47,14 +47,23 @@ pub struct Expected {
     /// The steps that the end of the run cut short although they are not optional, and how many
     /// times somebody would still have done them.
     pub cut_short: BTreeMap<String, u64>,
-    /// In which data session a phone has traffic.
-    traffic: BTreeMap<NodeId, PduSessionId>,
+    /// The traffic of the phones that have some.
+    traffic: ByPhone<Traffic>,
     /// The phones that the core refuses.
     refused: ByPhone<()>,
     /// The phones whose slices go away at times, with the one that does.
     #[serde(with = "crate::pairs")]
     without_slices: BTreeMap<NodeId, Snssai>,
     now: Now,
+}
+
+/// What matters here about the traffic of a phone.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Traffic {
+    /// The data sessions that it uses. It runs while the phone has them.
+    pub(crate) sessions: BTreeSet<PduSessionId>,
+    /// Whether some of it can get lost although nothing goes wrong.
+    pub(crate) is_uncounted: bool,
 }
 
 /// What phones were told at this moment, because some of it has another effect if it comes at the
@@ -89,9 +98,7 @@ impl Told {
     const fn new(order: &Order) -> Self {
         match order {
             Order::Phone(Command::Register) => Self::Register,
-            Order::Phone(
-                Command::OpenSession { .. } | Command::Ping { .. } | Command::StartTraffic { .. },
-            ) => Self::UseSession,
+            Order::Phone(Command::OpenSession { .. } | Command::Ping { .. }) => Self::UseSession,
             Order::Phone(
                 Command::CloseSession(_)
                 | Command::Deregister
@@ -106,9 +113,14 @@ impl Told {
 }
 
 impl Expected {
-    /// `refused` has the phones that the core refuses.
-    pub(crate) fn new(scenario: &Scenario, refused: ByPhone<()>) -> Self {
+    /// `refused` has the phones that the core refuses, and `traffic` those that have some.
+    pub(crate) fn new(
+        scenario: &Scenario,
+        refused: ByPhone<()>,
+        traffic: ByPhone<Traffic>,
+    ) -> Self {
         let mut expected = Self {
+            traffic,
             refused,
             ..Self::default()
         };
@@ -116,10 +128,17 @@ impl Expected {
         expected
     }
 
-    /// Something is added to the run now. `all` has everything, and `refused` the new phones that
-    /// the core refuses.
-    pub(crate) fn change(&mut self, all: &Scenario, refused: ByPhone<()>, now: Time) {
+    /// Something is added to the run now. `all` has everything, and the others are about the new
+    /// phones.
+    pub(crate) fn change(
+        &mut self,
+        all: &Scenario,
+        refused: ByPhone<()>,
+        traffic: ByPhone<Traffic>,
+        now: Time,
+    ) {
         self.refused.extend(refused);
+        self.traffic.extend(traffic);
         self.expect_outages(all);
         if self.now.time == now {
             // Nobody knows how far the phones got with what they were told before.
@@ -188,22 +207,11 @@ impl Expected {
                 self.expect_closed((node, *session));
             }
             Order::Phone(Command::Ping { session, .. }) => self.expect_answer((node, *session)),
-            Order::Phone(Command::StartTraffic { session, .. }) => {
-                self.traffic.insert(node, *session);
-                if self.unpredictable.contains(&node) {
-                    self.uncounted_traffic.insert(node);
-                }
-            }
             Order::Phone(Command::Misbehave { .. }) | Order::Misbehave { .. } => {
                 self.expect_anything(node);
             }
         }
         self.expect_lost_answers(node);
-        if let Some(session) = self.traffic.get(&node)
-            && interrupts(order, *session)
-        {
-            self.uncounted_traffic.insert(node);
-        }
         if self.without_slices.contains_key(&node) {
             self.expect_anything(node);
         }
@@ -223,6 +231,12 @@ impl Expected {
     }
 
     fn expect_open(&mut self, session: (NodeId, PduSessionId)) {
+        if let Some(traffic) = self.traffic.get(session.0)
+            && traffic.sessions.contains(&session.1)
+            && (traffic.is_uncounted || self.unpredictable.contains(&session.0))
+        {
+            self.uncounted_traffic.insert(session.0);
+        }
         // A phone does not open a session again that it has, also if it loses it at the same
         // time. If it only just started to register, it has none.
         if self.registered.contains(&session.0)
@@ -270,10 +284,19 @@ impl Expected {
         }
     }
 
+    /// The phone loses this data session. If it had traffic there, some may still be on its way.
+    fn expect_lost_traffic(&mut self, (phone, session): (NodeId, PduSessionId)) {
+        let traffic = self.traffic.get(phone);
+        if traffic.is_some_and(|traffic| traffic.sessions.contains(&session)) {
+            self.uncounted_traffic.insert(phone);
+        }
+    }
+
     /// The phone or the network closes a data session, unless it is only just being opened.
     fn expect_closed(&mut self, session: (NodeId, PduSessionId)) {
         if !self.now.opened.contains(&session) && self.sessions.remove(&session) {
             self.now.closed.insert(session);
+            self.expect_lost_traffic(session);
         }
     }
 
@@ -329,24 +352,7 @@ impl Expected {
         let own: Vec<_> = own.copied().collect();
         for session in own {
             self.sessions.remove(&session);
+            self.expect_lost_traffic(session);
         }
-    }
-}
-
-/// Whether traffic in this data session can get lost because of what the phone is told.
-fn interrupts(order: &Order, session: PduSessionId) -> bool {
-    match order {
-        Order::NetworkDeregister | Order::Misbehave { .. } => true,
-        Order::NetworkCloseSession(closed) => *closed == session,
-        Order::Phone(command) => match command {
-            Command::Register
-            | Command::Deregister
-            | Command::SwitchOff
-            | Command::Misbehave { .. } => true,
-            Command::CloseSession(closed) => *closed == session,
-            Command::OpenSession { .. } | Command::Ping { .. } | Command::StartTraffic { .. } => {
-                false
-            }
-        },
     }
 }

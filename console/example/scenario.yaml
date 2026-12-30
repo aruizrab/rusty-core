@@ -31,9 +31,10 @@ groups:
     gnbs: [west, east]
     open_session_after: 1s
     traffic:
-      every: 10s
-      uplink: { packets: 2, octets: 200 }
-      downlink: { packets: 1, octets: 60 }
+      readings:
+        every: { each_time: { average: 10s } }
+        uplink: { packets: 2, octets: 200 }
+        downlink: { packets: 1, octets: 60 }
     mobility:
       model: path
       points: [{ x: 0, y: 30 }, { x: 600, y: 30 }]

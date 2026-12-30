@@ -89,7 +89,7 @@ groups:                       # Many phones that are alike, named meters-1, mete
     first_supi: imsi-999700000001001
     gnbs: [gnb-1]
     open_session_after: 1s
-    traffic: {every: 5s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}
+    traffic: {readings: {every: 5s, uplink: {packets: 2, octets: 200}, downlink: {packets: 1, octets: 60}}}
 timeline:                     # Everything that happens. Each step has a name of your choice.
   join: {at: 1s, who: phone-1, do: register}
   meters-join: {at: 1s, who: meters, do: register, over: 10s}       # Each at a random time of its own.

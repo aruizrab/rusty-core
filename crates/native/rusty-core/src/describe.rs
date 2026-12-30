@@ -542,9 +542,6 @@ fn command_name(command: &ue::Command) -> String {
         ue::Command::Ping { session, to } => {
             format!("command to ping {to} in data session {session}")
         }
-        ue::Command::StartTraffic { session, to, .. } => {
-            format!("command to exchange traffic with {to} in data session {session}")
-        }
         ue::Command::Misbehave { how, .. } => format!("command to {}", misbehavior(*how)),
     }
 }
@@ -1200,11 +1197,14 @@ fn data_network_event(event: &data_network::Event, names: &BTreeMap<NodeId, Stri
         data_network::Event::TrafficReceived { from, amount } => {
             format!("got {} of traffic from {from}", size(*amount))
         }
+        data_network::Event::TrafficOrdered { by } => {
+            format!("sends {by} traffic from now on, as it asked")
+        }
         data_network::Event::TrafficSent { to, amount } => {
             format!("sent {} of traffic to {to}", size(*amount))
         }
         data_network::Event::Dropped => {
-            "dropped a packet that is neither a ping nor traffic for it".to_owned()
+            "dropped a packet that is neither a ping, traffic nor an order for it".to_owned()
         }
         data_network::Event::Unexpected { from } => {
             format!("dropped an unexpected message from {}", name(names, *from))
@@ -1491,6 +1491,7 @@ fn refused_slices(slices: &[RefusedSlice]) -> String {
     list(slices)
 }
 
+#[expect(clippy::too_many_lines, reason = "a table with one entry per event")]
 fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<String> {
     Some(match event {
         // Like the measurements of the network, there are too many.
@@ -1573,18 +1574,43 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::PingNotSent { session, reason } => {
             format!("could not send a ping in data session {session}: {reason}")
         }
-        ue::Event::BurstSent { session, amount } => {
-            format!(
-                "sent {} of traffic in data session {session}",
-                size(*amount)
-            )
+        ue::Event::BurstSent {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("sent {size} of {stream} in data session {session}")
         }
-        ue::Event::BurstNotSent { session, reason } => {
-            format!("could not send traffic in data session {session}: {reason}")
+        ue::Event::TrafficOrdered {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("asked for {size} of {stream} in data session {session}")
         }
-        ue::Event::TrafficReceived { session, amount } => {
-            format!("got {} of traffic in data session {session}", size(*amount))
+        ue::Event::TrafficReceived {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("got {size} of {stream} in data session {session}")
         }
+        ue::Event::TrafficRepeated {
+            session,
+            stream,
+            amount,
+        } => {
+            let size = size(*amount);
+            format!("got again {size} of {stream} in data session {session}")
+        }
+        ue::Event::BurstNotSent {
+            session,
+            stream,
+            reason,
+        } => format!("could not send traffic of {stream} in data session {session}: {reason}"),
         ue::Event::HandedOver { to } => format!("moves to {}", name(names, *to)),
         ue::Event::NotArrived { at } => format!("got no answer from {}", name(names, *at)),
         ue::Event::Misbehaves(how) => format!("starts to {}", misbehavior(*how)),

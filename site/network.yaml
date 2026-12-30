@@ -37,10 +37,10 @@ groups:
       points: [{x: 0, y: 30}, {x: 600, y: 30}]
       speed: 100km/h
     traffic:
-      every: 10s
-      timing: steady
-      uplink: {packets: 1, octets: 1000}
-      downlink: {packets: 1, octets: 1000}
+      hello:
+        every: 10s
+        uplink: {packets: 1, octets: 1000}
+        downlink: {packets: 1, octets: 1000}
 
 timeline:
   start: {at: 1s, who: phone, do: register}

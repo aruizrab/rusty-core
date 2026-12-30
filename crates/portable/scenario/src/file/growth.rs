@@ -27,7 +27,6 @@ struct GroupSize {
     count: u32,
     listed_gnbs: usize,
     opens_sessions: bool,
-    sends: bool,
 }
 
 /// Those whom a step may concern.
@@ -55,7 +54,7 @@ impl Crowd {
 impl GroupSize {
     /// How many things each phone does by itself after it registers.
     fn habits(&self) -> u64 {
-        u64::from(self.opens_sessions) + u64::from(self.opens_sessions && self.sends)
+        u64::from(self.opens_sessions)
     }
 }
 
@@ -120,7 +119,6 @@ impl Growth {
                 count: group.count.value,
                 listed_gnbs: group.listed_gnbs(),
                 opens_sessions: group.open_session_after.is_some(),
-                sends: group.sends(),
             };
             self.add_group(name, size);
         }

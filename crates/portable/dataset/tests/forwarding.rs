@@ -29,10 +29,10 @@ groups:
     open_session_after: 1s
     mobility: {model: path, points: [{x: 0, y: 30}, {x: 600, y: 30}], speed: 200km/h}
     traffic:
-      every: 10ms
-      timing: steady
-      uplink: {packets: 1, octets: 60}
-      downlink: {packets: 1, octets: 60}
+      app:
+        every: 10ms
+        uplink: {packets: 1, octets: 60}
+        downlink: {packets: 1, octets: 60}
 timeline:
   start: {at: 1s, who: car, do: register}
   far: {at: 0s, do: delay, by: 5ms, who: {interface: n6}}

@@ -678,7 +678,7 @@ fn restoring_a_run_with_too_much_under_way_fails() {
 #[test]
 fn a_burst_of_packets_does_not_keep_anybody_waiting() {
     let mut control = Control::default();
-    let traffic = "traffic: {every: 1s, uplink: {packets: 5000, octets: 100}}, real_packets: 100%";
+    let traffic = "traffic: {app: {every: {each_time: {average: 1s}}, uplink: {packets: 5000, octets: 100}}}, real_packets: 100%";
     let groups = format!(
         "groups:\n  a: {{count: 20, first_supi: imsi-999700000000901, gnbs: [gnb-1], \
          open_session_after: 100ms, {traffic}}}\ntimeline:\n  a: {{at: 0s, who: a, do: register}}\n"

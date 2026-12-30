@@ -317,9 +317,8 @@ mod tests {
         assert!(!failed.iter().any(is_about_traffic), "{failed:?}");
         let text = String::from_utf8(out).unwrap();
         for line in [
-            "2.000000000  timeline   sends command to exchange traffic with 198.51.100.1 in data session 1 to cameras-1\n",
-            "3.000000000  cameras-1  sent 100 packets (135800 octets) of traffic in data session 1\n",
-            "3.000000000  cameras-1  got 5 packets (300 octets) of traffic in data session 1\n",
+            "3.000000000  cameras-1  sent 100 packets (135800 octets) of video in data session 1\n",
+            "3.000000000  cameras-1  got 5 packets (300 octets) of video in data session 1\n",
             "3.000000000  internet   got 100 packets (135800 octets) of traffic from 10.0.0.",
             "3.000000000  internet   sent 5 packets (300 octets) of traffic to 10.0.0.",
         ] {
@@ -344,7 +343,7 @@ mod tests {
     #[test]
     fn a_packet_that_a_handover_lost_is_no_failure() {
         let moving = include_str!("../../../../scenarios/moving-phones.yaml");
-        let steady = "traffic: {every: 390ms, timing: steady, uplink: {packets: 1, octets: 100}, downlink: {packets: 1100, octets: 100}}\n    mobility:\n      model: path";
+        let steady = "traffic: {app: {every: 390ms, uplink: {packets: 1, octets: 100}, downlink: {packets: 1100, octets: 100}}}\n    mobility:\n      model: path";
         let yaml = moving.replace("mobility:\n      model: path", steady);
         let yaml = yaml.replace(
             "count: 5\n    first_supi: imsi-999700000001001",

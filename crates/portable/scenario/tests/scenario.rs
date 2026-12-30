@@ -523,7 +523,7 @@ fn places_of_words(schema: &Value, at: &str) -> BTreeSet<String> {
 }
 
 /// Where the schema expects a word, how to get a word there in the example, and one of them.
-const WORDS: [(&str, &str, &str, &str); 18] = [
+const WORDS: [(&str, &str, &str, &str); 17] = [
     (
         "/$defs/StepFile/properties/session_type",
         "do: deregister",
@@ -598,14 +598,6 @@ const WORDS: [(&str, &str, &str, &str); 18] = [
         "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
              open_session_after: 1ms, device: WORD}\ntimeline:",
         "camera",
-    ),
-    (
-        "/$defs/TrafficFile/properties/timing",
-        "timeline:",
-        "groups:\n  a: {count: 1, first_supi: imsi-999700000000002, gnbs: [gnb-1], \
-             open_session_after: 1ms, \
-             traffic: {every: 1s, timing: WORD, uplink: {packets: 1, octets: 100}}}\ntimeline:",
-        "steady",
     ),
     (
         "/$defs/Link/properties/interface",
@@ -1112,19 +1104,19 @@ fn knows_how_large_a_file_is_before_checking_it() {
         (1, 1, 0, 2)
     );
 
-    // Each of the 20 people registers, opens a session and starts its traffic. So do the 4
+    // Each of the 20 people registers and opens a session. So do the 4
     // cameras and the 30 meters.
     let traffic = include_str!("../../../../scenarios/traffic.yaml");
-    assert_eq!(size(traffic).phone_steps, 54 * 3);
+    assert_eq!(size(traffic).phone_steps, 54 * 2);
     let more = "timeline:\n  a: {at: 9s, who: people, do: flood}\n  \
                 b: {at: 9s, who: people-3, do: register}\n  \
                 c: {at: 9s, who: amf, do: restart}\n  \
                 d: {at: 9s, who: {interface: n2}, do: drop}\n  \
                 e: {at: 9s, who: nobody, do: ping}";
     let more = size(&traffic.replace("timeline:", more));
-    assert_eq!(more.phone_steps, 54 * 3 + 20 + 3 + 1);
+    assert_eq!(more.phone_steps, 54 * 2 + 20 + 2 + 1);
     assert_eq!(more.faults, 2);
     // Only an answer about a file that makes no sense, but quickly.
     let huge = traffic.replace("count: 20", "count: 4000000000");
-    assert_eq!(size(&huge).phone_steps, (4_000_000_000 + 34) * 3);
+    assert_eq!(size(&huge).phone_steps, (4_000_000_000 + 34) * 2);
 }

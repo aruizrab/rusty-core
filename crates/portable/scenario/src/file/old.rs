@@ -246,6 +246,15 @@ fn say_what_to_change(file: &Yaml, problems: &mut Problems) {
             );
             problems.add(arrival.referenced, message);
         }
+        if let Some(traffic) = group.value.get("traffic")
+            && let Some(stream) = of_traffic(&traffic.value)
+        {
+            let message = format!(
+                "a phone can have several streams of packets now, each with a name. Write `traffic: \
+                 {{data: {stream}}}`"
+            );
+            problems.add(traffic.referenced, message);
+        }
     }
     for (function, key, action, entries) in settings {
         let Some(Yaml::List(entries)) = entries.map(|entries| &entries.value) else {
@@ -334,6 +343,26 @@ fn of_setting(name: String, who: &str, action: &str, setting: &Yaml) -> Written 
     step
 }
 
+/// The only stream of a group. `None` if there are streams with names already.
+fn of_traffic(traffic: &Yaml) -> Option<String> {
+    let every = traffic.get("every")?;
+    let Yaml::Plain(_) = &every.value else {
+        return None;
+    };
+    let is_steady = traffic.get("timing").map(text).as_deref() == Some("steady");
+    let every = match time(every).filter(|_| !is_steady) {
+        Some(average) => {
+            let to = in_units(average.saturating_mul(2));
+            format!("{{each_time: {{from: 0s, to: {to}}}}}")
+        }
+        None => text(every),
+    };
+    let bursts = ["uplink", "downlink"].into_iter();
+    let bursts = bursts.filter_map(|key| Some((key, text(traffic.get(key)?))));
+    let keys: Vec<_> = std::iter::once(("every", every)).chain(bursts).collect();
+    Some(in_braces(&keys))
+}
+
 fn time(value: &Spanned<Yaml>) -> Option<Duration> {
     let Yaml::Plain(Value::String(text)) = &value.value else {
         return None;
@@ -379,6 +408,11 @@ fn text(value: &Spanned<Yaml>) -> String {
             let values = values.iter().map(text);
             format!("[{}]", values.collect::<Vec<_>>().join(", "))
         }
-        Yaml::Map(_) => "{}".to_owned(),
+        Yaml::Map(values) => {
+            let values = values
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", text(value)));
+            format!("{{{}}}", values.collect::<Vec<_>>().join(", "))
+        }
     }
 }

@@ -41,7 +41,9 @@ impl Observer<AnyNode> for Watch<'_> {
         };
         if matches!(
             report,
-            ue::Event::BurstSent { .. } | ue::Event::BurstNotSent { .. }
+            ue::Event::BurstSent { .. }
+                | ue::Event::BurstNotSent { .. }
+                | ue::Event::TrafficOrdered { .. }
         ) {
             let phone = self.0.names[&event.node].clone();
             let events = self.1.phones.entry(phone).or_default();
@@ -175,11 +177,7 @@ fn a_phone_that_the_core_refuses_sends_nothing() {
     );
     let run = Run::new(&edited(&[refused]));
     let camera = run.phones["cameras-1"];
-    let expected = TrafficCounts {
-        bursts_not_sent: 26,
-        ..TrafficCounts::default()
-    };
-    assert_eq!(camera, expected);
+    assert_eq!(camera, TrafficCounts::default());
 }
 
 #[test]
