@@ -173,7 +173,7 @@ async function visit() {
     await until("the start page is not there", () => button("Start with nothing"));
     [...page.querySelectorAll("button")].find((one) => one.innerText.startsWith("Phones that attack")).click();
     await until("the scenario with attacks did not start", () => button("Run until"));
-    for (const width of [390, 701, 760, 900, 901, 960, 1024, 1100, 1101, 1280, 1440, 1560, 1561]) {
+    for (const width of [390, 701, 760, 900, 901, 960, 1000, 1001, 1100, 1101, 1200, 1201, 1280, 1440, 1560, 1561]) {
       frame.width = width;
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const { scrollWidth, clientWidth } = page.querySelector(".bar h1");

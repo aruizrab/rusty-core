@@ -832,13 +832,25 @@ dialog::backdrop {
   }
 }
 
-/* Without room for three columns, the chosen event lies over the lower part. */
-@media (max-width: 1100px) {
-  /* The name of the run needs the room, and "About this run" says it too. */
+/* The name of the run needs the room, and "About this run" says it too. */
+@media (max-width: 1200px) {
   .bar .live {
     display: none;
   }
+}
 
+@media (min-width: 701px) and (max-width: 1000px) {
+  .bar {
+    gap: 6px;
+  }
+
+  .bar button {
+    padding-inline: 7px;
+  }
+}
+
+/* Without room for three columns, the chosen event lies over the lower part. */
+@media (max-width: 1100px) {
   .run {
     grid-template-columns: 180px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
