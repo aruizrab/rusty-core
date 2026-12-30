@@ -18,6 +18,9 @@ use rusty_core_setup::{
 const PING: &str = include_str!("../../../../scenarios/one-ping.yaml");
 const TRAFFIC: &str = include_str!("../../../../scenarios/traffic.yaml");
 const PHONE: u64 = 11 << 10;
+/// Whatever waits does so with its time and two numbers, in a queue that is half full.
+const ENTRY: u64 = 2
+    * (size_of::<(Time, EventId)>() + size_of::<u64>() + size_of::<Input<Message, Timer>>()) as u64;
 
 fn start(yaml: &str) -> Simulation {
     Simulation::new(&Scenario::parse(yaml).unwrap()).unwrap()
@@ -55,9 +58,10 @@ fn with_pings_on(interface: &str) -> u64 {
 #[test]
 fn what_is_on_its_way_counts_with_its_octets() {
     let [n6, n3, radio] = ["n6", "n3", "radio"].map(with_pings_on);
-    // The packet, and what the queue needs for it.
-    let each = (n6 - PHONE) / 1000;
-    assert!((84 + 64 + 200..84 + 64 + 1000).contains(&each), "{each}");
+    // With each packet waits a timer of the phone, and hardly anything else is there.
+    let pings = 1000 * (84 + 64 + 2 * ENTRY);
+    let rest = n6 - PHONE - pings;
+    assert!(rest < 20 * ENTRY, "{rest}");
     assert_eq!(radio, n6);
     // In a tunnel, it has a header of 16 octets more.
     assert_eq!(n3 - n6, 16 * 1000);

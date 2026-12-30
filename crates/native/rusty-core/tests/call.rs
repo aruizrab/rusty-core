@@ -255,6 +255,27 @@ fn a_recording_has_what_was_added_to_the_run() {
 }
 
 #[test]
+fn runs_have_the_limits_of_the_configuration() {
+    let limits = "limits: {events: 100, time: 2min, memory_mib: 3}\n";
+    let core = Core::start_with("call-limits", limits);
+    let hello: Value = serde_json::from_str(&core.call(&["--json", "Hello"])).unwrap();
+    for (name, expected) in [
+        ("events", "100"),
+        ("seconds", "120"),
+        ("memory_octets", "3145728"),
+    ] {
+        assert_eq!(hello["limits"][name], expected, "{hello}");
+    }
+    let scenario = format!("scenario=@{PING}");
+    let refused = core.fail(&["create-run", &scenario, "limits.events=101"], 1);
+    assert!(refused.contains("`events` can be at most 100"), "{refused}");
+    core.call(&["create-run", &scenario]);
+    let run = core.call(&["step", "run=run-1", "steps=1000"]);
+    let problem = "problem: the run has reached the limit of 100 events\n";
+    assert!(run.contains(problem), "{run}");
+}
+
+#[test]
 fn a_core_that_does_not_record_says_so() {
     let core = Core::with_ping("call-no-record");
     let refused = core.fail(&["start-recording", "run=run-1"], 1);
