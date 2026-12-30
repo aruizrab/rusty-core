@@ -189,6 +189,9 @@ pub enum Event {
     /// A phone came back with a temporary identity that this AMF gave it, and proved
     /// with the keys from then that it is the same one.
     Recognized(AmfUeNgapId),
+    /// A phone that proved who it is registers from the start, although it still counted as
+    /// registered. It vanished and is back, for example. The AMF deletes what it had for it.
+    StillRegistered(AmfUeNgapId),
     /// A phone asked to be registered.
     RegistrationRequested {
         /// The phone.

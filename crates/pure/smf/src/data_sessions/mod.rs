@@ -96,8 +96,8 @@ struct DataSession {
     user_plane: Option<Seid>,
     /// What a gNB needs to set the session up, once the UPF has its end of the tunnel.
     for_gnb: Option<Transfer>,
-    /// Whether the UDM was told that this SMF serves the session.
-    is_registered: bool,
+    /// The request that told the UDM that this SMF serves the session.
+    registration: Option<RequestId>,
     /// What the PCF decided, if there is one.
     policy: Option<Box<Policy>>,
     /// A handover, which can only go on while the session is active.
@@ -734,7 +734,7 @@ impl Smf {
         if let Some(timer) = data.timer {
             ctx.cancel_timer(timer);
         }
-        if data.is_registered {
+        if let Some(registration) = data.registration {
             let operation = DeregisterSmf {
                 supi,
                 session,
@@ -744,9 +744,7 @@ impl Smf {
             let udm = self.config.udm;
             self.tell_until_answered(udm, request, ctx);
             // A copy of the registration that arrives long after this would bring the session back.
-            if let Some(question) = data.question {
-                self.was_answered(udm, question, ctx);
-            }
+            self.was_answered(udm, registration, ctx);
         }
         if let Some(policy) = &data.policy {
             self.delete_policy(policy.reference, ctx);

@@ -862,14 +862,29 @@ fn a_session_stays_although_the_udm_does_not_answer() {
 /// A copy would bring a session back at the UDM that has ended there.
 #[test]
 fn a_session_that_ended_is_not_registered_again() {
-    let mut core = Core::new();
-    let (context, transfer) = core.offered(1);
-    core.answer_transfer(&transfer, Ok(Transferred::Initiated));
-    core.gnb_says(context, gnb_is_ready()).0.unwrap();
-    core.release(context);
-    core.sent();
-    core.network.run(SECONDS * 300);
-    assert_eq!(core.sent(), []);
+    for by_network in [false, true] {
+        let mut core = Core::new();
+        let (context, transfer) = core.offered(1);
+        core.answer_transfer(&transfer, Ok(Transferred::Initiated));
+        core.gnb_says(context, gnb_is_ready()).0.unwrap();
+        if by_network {
+            // The SMF asks the AMF something meanwhile.
+            core.command(SmCause::RegularDeactivation);
+            core.sent();
+            core.gnb_says(context, gnb_released()).0.unwrap();
+            let complete = message(None, sm::ReleaseComplete { cause: None });
+            core.update_from(AMF, context, Some(complete), None);
+        } else {
+            core.release(context);
+        }
+        let sent = core.sent();
+        let is_end = |(_, message): &(NodeId, Message)| {
+            matches!(message, Message::Nudm(nudm::Message::DeregisterSmf(_)))
+        };
+        assert!(sent.iter().any(is_end), "{sent:?}");
+        core.network.run(SECONDS * 300);
+        assert_eq!(core.sent(), []);
+    }
 }
 
 #[test]
