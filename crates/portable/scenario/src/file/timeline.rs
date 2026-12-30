@@ -224,20 +224,25 @@ pub(super) struct StepFile {
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Rates")]
-struct RatesFile {
-    /// The most that it may send. As before if absent.
+pub(super) struct RatesFile {
+    /// The most that it may send. If absent, this says nothing about it.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Rate", transform = without_default)]
     uplink: Option<Rate>,
-    /// The most that it may receive. As before if absent.
+    /// The most that it may receive. If absent, this says nothing about it.
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Rate", transform = without_default)]
     downlink: Option<Rate>,
 }
 
 impl RatesFile {
+    /// Whether it says nothing at all.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.uplink.is_none() && self.downlink.is_none()
+    }
+
     /// From the phone and to it.
-    fn into_rates(self) -> (Option<BitRate>, Option<BitRate>) {
+    pub(super) fn into_rates(self) -> (Option<BitRate>, Option<BitRate>) {
         let rate = |rate: Option<Rate>| rate.map(|Rate(rate)| rate);
         (rate(self.uplink), rate(self.downlink))
     }
@@ -899,7 +904,7 @@ impl File {
         let is_sure = members.is_sure;
         let mut why_not = members.of.present().map(|name| {
             let who = self.moving_group_of(name).unwrap_or(name);
-            let slices = self.slices_of(name, &members.of.profiles);
+            let slices = self.slices_of(name, &members.of.filter.profiles);
             let mut why_not = slices.into_iter().map(|slice| {
                 let known = known.entry((who, slice, server, is_sure));
                 let why_not = known.or_insert_with(|| {
@@ -971,7 +976,7 @@ impl File {
             for who in known.present() {
                 let mut profiles = vec![None];
                 if self.groups.contains_key(who) {
-                    let portions = self.portions_of(who, &known.profiles).into_iter();
+                    let portions = self.portions_of(who, &known.filter.profiles).into_iter();
                     let portions = portions.filter(|portion| portion.count > 0);
                     profiles = portions.map(|portion| portion.name).collect();
                 }
@@ -1027,7 +1032,7 @@ impl File {
         let mut waits = Waits::new();
         for who in known.present() {
             let group = self.group_of(who);
-            for portion in self.portions_of(who, &known.profiles) {
+            for portion in self.portions_of(who, &known.filter.profiles) {
                 let Some(wait) = &portion.keys.open_session_after else {
                     continue;
                 };

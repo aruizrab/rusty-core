@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 pub mod chance;
+mod contracts;
 mod events;
 mod faults;
 mod file;
@@ -34,6 +35,7 @@ mod timeline;
 mod traffic;
 mod user_plane;
 
+pub use contracts::{Contract, ContractMix, Contracts, Rates};
 pub use events::{
     EXCHANGES, EventInterface, EventPattern, Exchange, Kind, REPORTS, Reports, SeenKind,
 };
@@ -87,6 +89,9 @@ pub struct Scenario {
     /// Simulated phones that the file lists one by one, by name.
     /// [`Scenario::every_phone`] also has those of the groups.
     pub phones: BTreeMap<Name, Phone>,
+    /// What the network lets phones do, by the name of the contract.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub contracts: BTreeMap<Name, Contract>,
     /// Groups of simulated phones by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Name, Group>,
@@ -204,6 +209,9 @@ pub struct Phone {
     /// gives it the default one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requested_slices: Vec<Snssai>,
+    /// Its contract, one of [`Scenario::contracts`]. If absent, the usual rates count for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Name>,
     /// How it moves, if its group says so. This is not a part of the hash, because no listed
     /// phone has it.
     #[serde(skip)]

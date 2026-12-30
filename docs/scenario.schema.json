@@ -309,6 +309,10 @@
           "$ref": "#/$defs/Names",
           "description": "Only phones that use one of these gNBs when the step begins."
         },
+        "contract": {
+          "$ref": "#/$defs/Names",
+          "description": "Only phones with one of these contracts. That is decided before `share` and `count`."
+        },
         "count": {
           "description": "Exactly so many of them. The seed and the name of the step decide which ones.",
           "format": "uint32",
@@ -372,6 +376,21 @@
           "type": "string"
         }
       ]
+    },
+    "Contract": {
+      "additionalProperties": false,
+      "description": "What the network lets a phone do. As soon as a file has contracts, phones, gNBs and UPFs keep to\nall rates, also to the usual ones of phones without a contract.",
+      "properties": {
+        "phone_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that all data sessions of a phone may use together. If absent, 1 Gbit/s in each\ndirection."
+        },
+        "session_rate": {
+          "$ref": "#/$defs/Rates",
+          "description": "The most that each data session may use. If absent, 50 Mbit/s up and 100 Mbit/s down."
+        }
+      },
+      "type": "object"
     },
     "Device": {
       "description": "A kind of device. Each has traffic of its own.",
@@ -711,6 +730,10 @@
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
         },
+        "contract": {
+          "$ref": "#/$defs/Mix",
+          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
+        },
         "count": {
           "description": "How many phones the group has. All groups together have at most 500000.",
           "format": "uint32",
@@ -974,7 +997,7 @@
           "type": "object"
         }
       ],
-      "description": "Which profiles the phones of a group have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
+      "description": "Which profiles or contracts phones have: the name of one, a list of names for equal parts, or names with\nshares that add up to 100%. Which phone has which one is random, but how many is not."
     },
     "MobilityFile": {
       "additionalProperties": false,
@@ -1149,6 +1172,10 @@
           "default": "5g_aka",
           "description": "How this phone and the core authenticate each other."
         },
+        "contract": {
+          "$ref": "#/$defs/Name",
+          "description": "The contract of the phone, from the section `contracts`, which says what the network lets it\ndo. If absent, it has the usual rates."
+        },
         "gnb": {
           "$ref": "#/$defs/Name",
           "description": "Name of the gNB it connects to."
@@ -1229,6 +1256,10 @@
           "$ref": "#/$defs/Authentication",
           "default": "5g_aka",
           "description": "How these phones and the core authenticate each other."
+        },
+        "contract": {
+          "$ref": "#/$defs/Mix",
+          "description": "The contracts of these phones, from the section `contracts`, which say what the network\nlets them do. Does not go with `slice`. If absent, they have the usual rates."
         },
         "device": {
           "$ref": "#/$defs/Device",
@@ -1368,11 +1399,11 @@
       "properties": {
         "downlink": {
           "$ref": "#/$defs/Rate",
-          "description": "The most that it may receive. As before if absent."
+          "description": "The most that it may receive. If absent, this says nothing about it."
         },
         "uplink": {
           "$ref": "#/$defs/Rate",
-          "description": "The most that it may send. As before if absent."
+          "description": "The most that it may send. If absent, this says nothing about it."
         }
       },
       "type": "object"
@@ -1951,6 +1982,16 @@
     "capture": {
       "$ref": "#/$defs/CaptureFile",
       "description": "What to record."
+    },
+    "contracts": {
+      "additionalProperties": false,
+      "description": "What the network lets phones do, by the name of the contract. As soon as a file has this, phones, gNBs\nand UPFs drop what is more than a rate.",
+      "patternProperties": {
+        "^[a-z0-9-]{1,63}$": {
+          "$ref": "#/$defs/Contract"
+        }
+      },
+      "type": "object"
     },
     "format": {
       "const": 2,
