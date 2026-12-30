@@ -893,8 +893,12 @@ that it is back at once and the core has nothing to do. If something comes for i
 [`resting-phones.yaml`](../scenarios/resting-phones.yaml) shows both.
 
 - Up to 32 packets wait at the gNB for each phone. The last line of a run says how many it dropped.
-- A phone that moves to another gNB connects anew there, and what waited for it at the old one is lost. Real gNBs can
-  fetch what the old one knows ([#763](https://github.com/aruizrab/rusty-core/issues/763)).
+- A phone that moves can rest on at the gNBs that are connected to its own over [Xn](#movement) and belong to the area
+  where it is registered. It goes there without a word, and all of them call it. When it has something to send or hears
+  a call, the gNB where it is gets what the last one knows of it, also the packets that wait. The core only learns where
+  the phone is now, as after a handover (TS 23.502 §4.8.2.2).
+- If it comes to a gNB in another area, it says so and rests on. At one that is not connected to its last gNB, it
+  connects anew, and what waited for it is lost.
 - A phone that does not answer three calls, or does not say now and then that it is still there, loses its connection.
 - A phone that rests still counts in the [limit](#limits-of-the-network) `phones` of its cell.
 - A phone without a data session, or whose sessions gave their radio back, does not rest (TS 38.331 §5.3.8.2).

@@ -159,7 +159,7 @@ impl Gnb {
         }
     }
 
-    /// The last gNB of a phone does not know it (§8.2.4.3).
+    /// The last gNB of a phone does not know it (TS 38.423 §8.2.4.3).
     pub(crate) fn not_fetched(
         &mut self,
         gnb: NodeId,
@@ -265,7 +265,7 @@ impl Gnb {
         Some((sessions.collect(), refused))
     }
 
-    /// Another gNB looks for a phone that rests, which may be in this cell (§8.2.5.2).
+    /// Another gNB looks for a phone that rests, which may be in this cell (TS 38.423 §8.2.5.2).
     pub(crate) fn call_visitor(&self, page: &RanPaging, ctx: &mut Ctx<'_>) {
         let here = self.config.location();
         let is_here = page.area.plmn == here.cell_plmn && page.area.cells.contains(&here.cell);
@@ -340,7 +340,9 @@ impl Gnb {
                 context.proves(self.config.cell.pci, cell, identity, request.code.0)
             })
         })?;
-        self.connections.of_ran_id(id)
+        // Its last session may be gone since it rests. Then there is nothing to go on with.
+        let has_session = self.sessions.of(id).next().is_some();
+        self.connections.of_ran_id(id).filter(|_| has_session)
     }
 
     /// A phone that rests here wants to come back at another gNB, which gets what it needs for that
@@ -370,11 +372,10 @@ impl Gnb {
             source_id,
             guami,
             context: RestedContext(context),
-            diagnostics: ignored.clone(),
+            diagnostics: ignored,
         };
-        // It cannot be said without a session, which may be gone since the phone rests.
         if !send_xn(gnb, response, ctx) {
-            refuse(gnb, target_id, ignored, ctx);
+            // The other gNB does not wait for long.
             return;
         }
         let xn = OnXn {
@@ -408,7 +409,7 @@ impl Gnb {
         true
     }
 
-    /// The new gNB of a phone says where it wants the packets that still come here (§8.2.6.2).
+    /// The new gNB of a phone says where it wants the packets that still come here (TS 38.423 §8.2.6.2).
     pub(crate) fn follow(
         &mut self,
         gnb: NodeId,

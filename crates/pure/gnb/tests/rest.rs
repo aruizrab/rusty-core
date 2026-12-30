@@ -20,9 +20,9 @@ use common::{
 };
 use rusty_core_codec::{
     ngap::{
-        self, Cause, CauseRadioNetwork, CellIdentity, InactiveAssistance, InactiveReports,
-        InitialContextSetupRequest, KGnb, ListedSession, NasNonDeliveryIndication, PeriodicUpdate,
-        RrcInactiveTransitionReport, RrcState, UeContextModificationRequest,
+        self, Cause, CauseRadioNetwork, CellIdentity, ChainingCount, InactiveAssistance,
+        InactiveReports, InitialContextSetupRequest, KGnb, ListedSession, NasNonDeliveryIndication,
+        PeriodicUpdate, RrcInactiveTransitionReport, RrcState, UeContextModificationRequest,
         UeContextModificationResponse, UeContextReleaseCommand, UeContextReleaseRequest, UeNgapIds,
         UserLocation,
     },
@@ -94,6 +94,8 @@ fn rest() -> [Did; 2] {
     let command = Downlink::Rest {
         identity: rnti(),
         update_every: Duration::from_secs(HALF_AN_HOUR),
+        neighbors: vec![],
+        chaining_count: ChainingCount::default(),
     };
     [
         Did::ToPhone(PHONE, command),
@@ -122,7 +124,13 @@ fn call() -> [Did; 2] {
 
 fn resume(bench: &mut Bench, cause: ResumeCause) -> Vec<Did> {
     let identity = rnti();
-    bench.phone(PHONE, Uplink::Resume { identity, cause })
+    let code = None;
+    let uplink = Uplink::Resume {
+        identity,
+        cause,
+        code,
+    };
+    bench.phone(PHONE, uplink)
 }
 
 fn resumed(cause: ResumeCause) -> [Did; 2] {
@@ -131,6 +139,7 @@ fn resumed(cause: ResumeCause) -> [Did; 2] {
         Did::Reported(Event::PhoneResumed {
             phone: PHONE,
             cause,
+            from: None,
         }),
     ]
 }
@@ -543,7 +552,12 @@ fn an_unknown_phone_has_to_connect_anew() {
     let mut bench = resting();
     let identity = InactiveRnti::new(2, 0);
     let cause = ResumeCause::Data;
-    let did = bench.phone(PHONE, Uplink::Resume { identity, cause });
+    let uplink = Uplink::Resume {
+        identity,
+        cause,
+        code: None,
+    };
+    let did = bench.phone(PHONE, uplink);
     assert_eq!(did, refused);
     // The gNB does not know who that was.
     assert_eq!(resume(&mut bench, cause), resumed(cause));

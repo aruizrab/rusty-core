@@ -117,6 +117,15 @@ impl Rests {
         Some(resting)
     }
 
+    /// A phone of another gNB, which rests, is in this cell now.
+    pub(crate) fn has_come(&mut self, identity: InactiveRnti, phone: NodeId) {
+        self.visitors.insert((identity, phone));
+    }
+
+    pub(crate) fn has_gone(&mut self, identity: InactiveRnti, phone: NodeId) {
+        self.visitors.remove(&(identity, phone));
+    }
+
     /// What the AMF said about a phone that may rest.
     pub(crate) fn assistance(&self, id: RanUeNgapId) -> Option<&InactiveAssistance> {
         self.known.get(&id)?.assistance.as_deref()
@@ -257,7 +266,7 @@ impl Gnb {
             identity: self.identity_of(id),
             update_every: every,
             neighbors: self.rest_area(id),
-            chaining_count: context.map(Context::next_count).unwrap_or_default(),
+            chaining_count: context.map_or_default(Context::next_count),
         };
         ctx.send(phone, Message::Downlink(rest));
     }

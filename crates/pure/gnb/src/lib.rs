@@ -161,6 +161,10 @@ const CELL: u16 = 1;
 const DEFAULT_DRX: PagingDrx = PagingDrx::V128;
 
 /// The identity that the cell of a gNB broadcasts.
+///
+/// # Panics
+///
+/// Never: a gNB identity leaves at least 4 of 36 bits for the cell.
 #[must_use]
 pub fn cell_identity(gnb: GnbId) -> CellIdentity {
     CellIdentity::new(gnb, CELL).expect("a gNB identity leaves at least 4 of 36 bits for the cell")
@@ -599,12 +603,8 @@ impl Gnb {
                 cause,
                 code,
             } => self.resume(phone, identity, (cause, code), ctx),
-            Uplink::ListenForCall(identity) => {
-                self.rests.visitors.insert((identity, phone));
-            }
-            Uplink::StopListeningForCall(identity) => {
-                self.rests.visitors.remove(&(identity, phone));
-            }
+            Uplink::ListenForCall(identity) => self.rests.has_come(identity, phone),
+            Uplink::StopListeningForCall(identity) => self.rests.has_gone(identity, phone),
             Uplink::Silence => {
                 self.stop_fetching(phone, ctx);
                 self.hears_nothing(phone, ctx);

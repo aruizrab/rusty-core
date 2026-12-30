@@ -100,6 +100,10 @@ pub(crate) fn not_connected(inactivity_timer: Option<Duration>) -> Bench {
     }))
 }
 
+pub(crate) fn alone_as(config: Config) -> Bench {
+    start(gnb(config))
+}
+
 fn gnb(config: Config) -> Gnb {
     let config = Config {
         neighbors: [(OTHER_GNB, other(2)), (THIRD_GNB, other(3))].into(),

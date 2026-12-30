@@ -1469,7 +1469,7 @@ fn gnb_event(event: &gnb::Event, names: &BTreeMap<NodeId, String>) -> String {
             format!("gives {}, which rested, to {}", name(phone), name(to))
         }
         gnb::Event::PhoneNotResumed { phone } => {
-            format!("does not know {}, which rested", name(phone))
+            format!("cannot take {} back, which rested", name(phone))
         }
         gnb::Event::PhoneRejected { phone, wait: None } => format!("turned {} away", name(phone)),
         gnb::Event::PhoneRejected {
@@ -1785,7 +1785,7 @@ fn phone_event(event: &ue::Event, names: &BTreeMap<NodeId, String>) -> Option<St
         ue::Event::Disconnected(failure) => format!("dropped its connection: {failure}"),
         ue::Event::Rests => "rests".to_owned(),
         ue::Event::Resumed => "has its radio again".to_owned(),
-        ue::Event::NotResumed => "rested, and cannot come back to its gNB".to_owned(),
+        ue::Event::NotResumed => "rested, and cannot come back".to_owned(),
         ue::Event::Paged => "was called by the network".to_owned(),
         ue::Event::ServiceAccepted => "is served again".to_owned(),
         ue::Event::RegistrationUpdated => "updated its registration".to_owned(),
