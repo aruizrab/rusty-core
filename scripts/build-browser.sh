@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the core for a browser: core.js for pages, and the worker with its wasm.
+# Build the core for a browser: core.js for pages, the worker with its wasm, and the licenses of what is in it.
 # Usage: scripts/build-browser.sh <directory>. Needs wasm-bindgen-cli in the version of
 # wasm-bindgen in Cargo.lock.
 set -euo pipefail
@@ -12,3 +12,8 @@ cargo build --locked --profile browser --package rusty-core-browser --target was
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$out" \
   "$target/wasm32-unknown-unknown/browser/rusty_core_browser.wasm"
 cp crates/portable/browser/web/*.js "$out"
+# Whoever serves the wasm passes on the code in it, which has to come with its licenses.
+mkdir -p "$out/licenses"
+cp LICENSE "$out/licenses/rusty-core.txt"
+scripts/crate-licenses.sh rusty-core-browser wasm32-unknown-unknown >"$out/licenses/crates.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$out/licenses/rust-standard-library.html"

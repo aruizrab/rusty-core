@@ -13,7 +13,8 @@ scripts/build-browser.sh target/browser
 
 The directory then has all that a page needs: `core.js`, which the page imports, `worker.js`, and the core with
 the code that loads it. Keep them together and serve them from the origin of the page, with the type
-`application/wasm` for the file that ends in `.wasm`.
+`application/wasm` for the file that ends in `.wasm`. `licenses/` has our license and those of the crates and the standard
+library in the core. They ask whoever passes the core on, as a public page does, to pass these texts on too.
 
 ## Browsers
 
