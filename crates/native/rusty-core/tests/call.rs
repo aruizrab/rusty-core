@@ -276,6 +276,31 @@ fn runs_have_the_limits_of_the_configuration() {
 }
 
 #[test]
+fn the_log_says_where_a_recording_failed() {
+    let core = Core::start_with(
+        "failed",
+        "recordings: {directory: runs, keep_free_mib: 0}\n",
+    );
+    let scenario = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../scenarios/one-ping.yaml"
+    );
+    core.call(&[
+        "create-run",
+        &format!("scenario=@{scenario}"),
+        "record=true",
+    ]);
+    let recording = core.directory.join("runs/recording-1");
+    fs::remove_dir_all(recording).unwrap();
+    let state = core.call(&["stop-recording", "run=run-1"]);
+    let problem = "cannot write it: its directory is gone";
+    assert!(state.contains(problem), "{state}");
+    let log = fs::read_to_string(core.directory.join("errors")).unwrap();
+    let expected = format!("warning: the recording in runs/recording-1 failed: {problem}\n");
+    assert_eq!(log, expected);
+}
+
+#[test]
 fn a_core_that_does_not_record_says_so() {
     let core = Core::with_ping("call-no-record");
     let refused = core.fail(&["start-recording", "run=run-1"], 1);

@@ -159,7 +159,8 @@ rusty-core call stop-recording run=run-1
   too, but is [not valid](datasets.md#is-the-dataset-valid), because the run was cut off. So stop it first.
 - At a limit, it is completed there, its state is `RECORDING_STATE_FULL`, and the run goes on.
   If the list of [what there was](datasets.md#a-part-of-a-run) alone is larger, `StartRecording` fails with `RESOURCE_EXHAUSTED`.
-- If something goes wrong, for example with the disk, its state is `RECORDING_STATE_FAILED`, `problem` says why, and the run goes on.
+- If something goes wrong, for example with the disk, its state is `RECORDING_STATE_FAILED`, `problem` says why, and the run goes on. The log of
+  the server says so too, with the path.
 - A run waits if the disk is slower than it. Other runs and calls do not wait for that, but all wait while a recording is
   started or completed, and so also if the disk hangs then. That took up to 0.3 seconds with 10,000 phones, on a disk that works.
 - A fork is not recorded with its parent. A restored run with `record` in `RestoreRun` is recorded with everything from its start.

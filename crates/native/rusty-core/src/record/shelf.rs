@@ -23,6 +23,8 @@ const NAME: &str = "recording-";
 const LEAST: u64 = 1 << 20;
 /// How often somebody else can take the next name before this gives up.
 const ATTEMPTS: usize = 100;
+/// Names with a higher number are not from here, because nobody makes as many recordings.
+const HIGHEST: u64 = u32::MAX as u64;
 
 /// Where the recordings are, and how much they may take.
 pub(crate) struct Shelf {
@@ -55,15 +57,25 @@ impl Shelf {
         directory: PathBuf,
         configuration: &RecordingsConfiguration,
     ) -> io::Result<Self> {
-        fs::create_dir_all(&directory)?;
-        #[cfg(unix)]
-        {
-            use rustix::fs::Access;
-            rustix::fs::access(
-                &directory,
-                Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
-            )?;
+        if let Err(error) = fs::create_dir_all(&directory) {
+            let is_there = error.kind() == io::ErrorKind::AlreadyExists;
+            let why = "it is a file, or a link that leads nowhere";
+            return Err(if is_there {
+                io::Error::new(error.kind(), why)
+            } else {
+                error
+            });
         }
+        fs::read_dir(&directory)?;
+        // Only an attempt shows it, because some file systems refuse what the permissions allow.
+        let attempt = directory.join(format!(".rusty-core-{}", std::process::id()));
+        // It is there already if a core in another container tries the same, or one was killed here.
+        let unless = |kind, done: io::Result<()>| match done {
+            Err(error) if error.kind() == kind => Ok(()),
+            done => done,
+        };
+        unless(io::ErrorKind::AlreadyExists, fs::create_dir(&attempt))?;
+        unless(io::ErrorKind::NotFound, fs::remove_dir(&attempt))?;
         Ok(Self {
             directory,
             limits: RecordingLimits {
@@ -108,8 +120,9 @@ impl Shelf {
         let room = all.saturating_sub(used).min(each);
         if room < LEAST.min(each) {
             return Err(full(format!(
-                "all recordings together may take {} MiB, and nothing is left of that. Whoever \
-                 started the core can delete some",
+                "all recordings together may take {} MiB, and nothing is left of that. Each one that \
+                 goes on counts with all that it may take, so end one, or ask whoever started the \
+                 core to delete some",
                 all >> 20
             )));
         }
@@ -123,7 +136,8 @@ impl Shelf {
             let name = entry?.file_name();
             let number = name.to_str().and_then(|name| name.strip_prefix(NAME));
             let number = number.and_then(|number| number.parse::<u64>().ok());
-            next = next.max(number.and_then(|number| number.checked_add(1)).unwrap_or(0));
+            let number = number.filter(|&number| number < HIGHEST);
+            next = next.max(number.map_or(0, |number| number + 1));
         }
         Ok(next)
     }
@@ -144,7 +158,8 @@ impl control::Recordings for Shelf {
         let options = Options::simulation(1);
         for number in (self.next().map_err(|error| self.cannot_record(&error))?..).take(ATTEMPTS) {
             let name = format!("{NAME}{number}");
-            match join(&self.directory.join(&name), options, run, history) {
+            let directory = self.directory.join(&name);
+            match join(&directory, options, run, history) {
                 Ok(recording) => {
                     // What there is now can be large.
                     if recording.octets() >= limit {
@@ -165,6 +180,7 @@ impl control::Recordings for Shelf {
                         limit,
                         keep_free: self.keep_free,
                         name,
+                        directory,
                         place,
                         open: self.open.clone(),
                         reached: None,
@@ -187,6 +203,7 @@ struct Reel {
     limit: u64,
     keep_free: u64,
     name: String,
+    directory: PathBuf,
     place: Same,
     open: Open,
     /// The limit that it has reached.
@@ -246,6 +263,20 @@ impl control::Recording for Reel {
     }
 
     fn finish(mut self: Box<Self>, run: &Playback, rest: Rest) -> Result<Recorded, String> {
+        let recorded = self.end(run, rest);
+        if let Err(problem) = &recorded {
+            // Whoever can solve that may not be the one who makes the calls.
+            let directory = self.directory.display();
+            warn(format_args!(
+                "the recording in {directory} failed: {problem}"
+            ));
+        }
+        recorded
+    }
+}
+
+impl Reel {
+    fn end(&mut self, run: &Playback, rest: Rest) -> Result<Recorded, String> {
         let recording = self.recording.take();
         let mut recording = recording.ok_or_else(|| "it has ended already".to_owned())?;
         // It would complete the recording of somebody else who has the same name now.
@@ -410,9 +441,17 @@ mod tests {
         }
         assert_eq!(start(&mut shelf).unwrap().name(), "recording-11");
         assert_eq!(tenth.name(), "recording-10");
-        // No number comes after this one.
-        fs::create_dir(shelf.directory.join(format!("{NAME}{}", u64::MAX))).unwrap();
+        // Nobody has made that many, and the numbers must not begin again after them.
+        for number in [HIGHEST, u64::MAX - 1, u64::MAX] {
+            fs::create_dir(shelf.directory.join(format!("{NAME}{number}"))).unwrap();
+        }
         assert_eq!(start(&mut shelf).unwrap().name(), "recording-12");
+        fs::create_dir(shelf.directory.join(format!("{NAME}{}", HIGHEST - 1))).unwrap();
+        for next in [HIGHEST + 1, HIGHEST + 2] {
+            let name = format!("{NAME}{next}");
+            assert_eq!(start(&mut shelf).unwrap().name(), name);
+            fs::remove_dir_all(shelf.directory.join(name)).unwrap();
+        }
         remove(&shelf);
     }
 
@@ -443,9 +482,19 @@ mod tests {
         let new = |directory: &Path| Shelf::new(directory.to_owned(), &configuration);
         assert!(new(&shelf.directory).is_ok());
         assert!(shelf.directory.is_dir());
+        // A core that was killed at that moment is no obstacle to the next with its number.
+        fs::create_dir(
+            shelf
+                .directory
+                .join(format!(".rusty-core-{}", std::process::id())),
+        )
+        .unwrap();
+        assert!(new(&shelf.directory).is_ok());
         let file = shelf.directory.join("file");
         fs::write(&file, "").unwrap();
-        assert!(new(&file).is_err());
+        assert_eq!(fs::read_dir(&shelf.directory).unwrap().count(), 1);
+        let error = new(&file).err().unwrap();
+        assert!(error.to_string().contains("it is a file"), "{error}");
         assert!(new(&file.join("below")).is_err());
         remove(&shelf);
     }
@@ -621,6 +670,7 @@ mod tests {
             limit: u64::MAX,
             keep_free: u64::MAX,
             name: "other".to_owned(),
+            directory: shelf.directory.join("other"),
             open: shelf.open.clone(),
             reached: None,
         };
