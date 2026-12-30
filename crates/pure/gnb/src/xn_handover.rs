@@ -34,7 +34,7 @@ use crate::{
     Setup, Timer,
     connections::Connection,
     context::Context,
-    handover::{Handovers, Stage, Stop},
+    handover::{Handovers, Reason, Stage, Stop},
     sessions::listed,
     user_plane::Link,
     xn::{WRONG_STATE, send_xn},
@@ -162,6 +162,7 @@ impl Gnb {
         &mut self,
         connection: Connection,
         to: NodeId,
+        reason: Reason,
         ctx: &mut Ctx<'_>,
     ) -> bool {
         let neighbor = self.config.neighbors.get(&to);
@@ -182,7 +183,7 @@ impl Gnb {
         let source_id = self.new_xnap_id();
         let request = HandoverRequest {
             source_id,
-            cause: Cause::RadioNetwork(CauseRadioNetwork::HandoverDesirableForRadioReasons),
+            cause: reason.on_xn(),
             target,
             guami,
             context,
@@ -672,6 +673,9 @@ impl Gnb {
             let session = *session;
             if self.remove_session(ran_id, session, ctx) {
                 ctx.emit(|| Event::SessionReleased { phone, session });
+                // Nobody else tells the phone, which would send its packets for nothing.
+                let released = Downlink::SessionReleased { session };
+                ctx.send(phone, Message::Downlink(released));
             }
         }
         self.expect_end(ran_id, HandoverPath::Xn, ctx);

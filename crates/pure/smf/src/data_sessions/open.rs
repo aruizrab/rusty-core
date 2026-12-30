@@ -125,7 +125,7 @@ impl Smf {
             call: None,
             user_plane: None,
             for_gnb: None,
-            is_registered: false,
+            registration: None,
             policy: None,
             handover: None,
             relay: None,
@@ -707,11 +707,10 @@ impl Smf {
             return;
         };
         let gnb = switch.and_then(|switch| session.path_switched(switch));
-        if session.is_registered {
+        if session.registration.is_some() {
             self.enter(id, Stage::Active, None, ctx);
             return self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         }
-        session.is_registered = true;
         let operation = RegisterSmf {
             supi: session.supi,
             session: session.session,
@@ -724,7 +723,12 @@ impl Smf {
         let seid = session.user_plane;
         self.enter(id, Stage::Active, None, ctx);
         let request = |id| nudm::Message::RegisterSmf(Request { id, operation }).into();
-        self.ask(id, self.config.udm, request, ctx);
+        let udm = self.config.udm;
+        let registration = self.tell_until_answered(udm, request, ctx);
+        if let Some(session) = self.data_sessions.contexts.get_mut(&id) {
+            session.registration = Some(registration);
+        }
+        self.wait_for(id, udm, registration);
         self.answer_update(update, Ok(Updated { nas: None, gnb }), ctx);
         let plane = seid.and_then(|seid| self.data_sessions.user_planes.get(&seid));
         if let Some(&UserPlane { address, .. }) = plane {
@@ -750,7 +754,7 @@ impl Smf {
         let Some(session) = self.data_sessions.contexts.get_mut(&id) else {
             return;
         };
-        session.is_registered = false;
+        session.registration = None;
         // It could be on its way out already.
         if !session.stage.is_offered() {
             return;

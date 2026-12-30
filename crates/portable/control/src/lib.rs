@@ -28,10 +28,11 @@ pub mod v1alpha1 {
 pub const DEFINITION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/definition.binpb"));
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 
 use prost::Message;
-use rusty_core_dataset::VERSION;
+use rusty_core_dataset::{ReachedLimit, VERSION};
 use rusty_core_node::Observer;
 use rusty_core_playback::Playback;
 use rusty_core_setup::AnyNode;
@@ -72,6 +73,12 @@ pub struct Limits {
     pub event_octets: usize,
     /// How often something can be added to one run.
     pub changes: u32,
+    /// Events of one run.
+    pub events: u64,
+    /// For how long one run can play or be restored, in real time.
+    pub time: Duration,
+    /// The memory for the phones of one run, what waits in it and its newest events, roughly.
+    pub memory_octets: u64,
 }
 
 impl Limits {
@@ -90,6 +97,9 @@ impl Limits {
         scenario_octets: usize::MAX,
         event_octets: 0,
         changes: u32::MAX,
+        events: u64::MAX,
+        time: Duration::MAX,
+        memory_octets: u64::MAX,
     };
 }
 
@@ -108,7 +118,53 @@ impl Default for Limits {
             scenario_octets: 1 << 20,
             event_octets: 64 << 20,
             changes: 1000,
+            events: 1_000_000_000,
+            time: Duration::from_hours(24),
+            memory_octets: 512 << 20,
         }
+    }
+}
+
+impl Limits {
+    /// The limits of a run whose creator `wants` to allow less.
+    fn within(mut self, wants: Option<api::RunLimits>) -> Result<Self, Error> {
+        let api::RunLimits {
+            phones,
+            events,
+            seconds,
+            memory_octets,
+        } = wants.unwrap_or_default();
+        if let Some(phones) = less("phones", phones, self.phones)? {
+            self.phones = phones;
+        }
+        if let Some(events) = less("events", events, self.events)? {
+            self.events = events;
+        }
+        if let Some(seconds) = less("seconds", seconds, self.time.as_secs())? {
+            self.time = Duration::from_secs(seconds);
+        }
+        if let Some(octets) = less("memory_octets", memory_octets, self.memory_octets)? {
+            self.memory_octets = octets;
+        }
+        Ok(self)
+    }
+}
+
+/// A limit that somebody `wants`, which cannot be more than `most`.
+fn less<T: Copy + Ord + Default + fmt::Display>(
+    name: &str,
+    wants: Option<T>,
+    most: T,
+) -> Result<Option<T>, Error> {
+    match wants {
+        Some(wants) if wants == T::default() => {
+            let message = format!("the limit `{name}` has to be at least 1, or absent");
+            Err(Error::invalid(message))
+        }
+        Some(wants) if wants > most => Err(Error::invalid(format!(
+            "the limit `{name}` can be at most {most} here, and not {wants}"
+        ))),
+        wants => Ok(wants),
     }
 }
 
@@ -227,12 +283,14 @@ impl Control {
                 Ok(self.hello().encode_to_vec())
             }
             Unary::CreateRun => {
-                let api::CreateRunRequest { scenario } = decode(request)?;
-                self.add(|control| Run::new(&scenario, &control.limits))
+                let api::CreateRunRequest { scenario, limits } = decode(request)?;
+                let limits = self.limits.within(limits)?;
+                self.add(|_| Run::new(&scenario, limits))
             }
             Unary::RestoreRun => {
-                let api::RestoreRunRequest { snapshot } = decode(request)?;
-                self.add(|control| Run::restore(&snapshot, &control.limits))
+                let api::RestoreRunRequest { snapshot, limits } = decode(request)?;
+                let limits = self.limits.within(limits)?;
+                self.add(|_| Run::restore(&snapshot, limits))
             }
             Unary::ForkRun => {
                 let api::ForkRunRequest { run } = decode(request)?;
@@ -248,14 +306,13 @@ impl Control {
                 let run = self.run_mut(&request.run)?;
                 run.step(request.to)?;
                 // Usually, it is there at once. Steps need no clock.
-                run.advance(Duration::ZERO, STEPS, observer);
+                run.proceed(Duration::ZERO, STEPS, observer);
                 Ok(run.describe(request.run).encode_to_vec())
             }
             Unary::ChangeRun => {
                 let api::ChangeRunRequest { run: name, change } = decode(request)?;
-                let limits = self.limits;
                 let run = self.run_mut(&name)?;
-                let event = run.change(&change, &limits, observer)?.as_u64();
+                let event = run.change(&change, observer)?.as_u64();
                 let run = Some(run.describe(name));
                 Ok(api::ChangeRunResponse { run, event }.encode_to_vec())
             }
@@ -401,6 +458,12 @@ impl Control {
         self.run(run).ok().map(Run::playback)
     }
 
+    /// The limit that a run has reached, so that it cannot go on.
+    #[must_use]
+    pub fn reached(&self, run: &str) -> Option<ReachedLimit> {
+        self.run(run).ok()?.reached()
+    }
+
     fn hello(&self) -> api::HelloResponse {
         let capabilities = [
             api::Capability::CreateRuns,
@@ -422,6 +485,9 @@ impl Control {
             scenario_octets,
             event_octets,
             changes,
+            events,
+            time,
+            memory_octets,
         } = self.limits;
         api::HelloResponse {
             version: VERSION.to_owned(),
@@ -441,6 +507,9 @@ impl Control {
                 scenario_octets: scenario_octets as u64,
                 event_octets: event_octets as u64,
                 changes,
+                events,
+                seconds: time.as_secs(),
+                memory_octets,
             }),
         }
     }

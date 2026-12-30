@@ -28,16 +28,21 @@ profiles:
   resident:
     slice: "1"
     open_session_after: 1s
-    traffic: {every: 20s, uplink: {packets: 20, octets: 100}, downlink: {packets: 100, octets: 1358}}
+    traffic:
+      web: {every: {each_time: {average: 20s}}, uplink: {packets: 20, octets: 100}, downlink: {packets: 100, octets: 1358}}
+      # Each phone keeps the pace that it draws, and the host begins.
+      messages: {every: {from: 20s, to: 2min}, first: random, downlink: {packets: 1, octets: 200}}
     mobility: {model: random_waypoint, speed: 5km/h, pause: 1min}
   camera:
     slice: "1"
     open_session_after: 1s
-    traffic: {every: 1s, timing: steady, uplink: {packets: 100, octets: 1358}, downlink: {packets: 5, octets: 60}}
+    traffic:
+      video: {every: 1s, uplink: {packets: 100, octets: 1358}, downlink: {packets: 5, octets: 60}}
   meter:
     slice: "3"
     open_session_after: 1s
-    traffic: {every: 1min, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}
+    traffic:
+      readings: {every: 1min, first: random, uplink: {packets: 1, octets: 100}, downlink: {packets: 1, octets: 60}}
 
 phones: {}
 

@@ -4,13 +4,14 @@
 outside. [UERANSIM](https://github.com/aligungr/UERANSIM) and
 [PacketRusher](https://github.com/HewlettPackard/PacketRusher) use it on every pull request.
 
-It needs Linux, and [a released program](../README.md#download-and-verify) after v0.2.0 or one that you built. **It is made for
+It needs Linux, and the program from the [install script](install.md). **It is made for
 experiments, not for a production network.** Nothing on the way to the radios is encrypted, so keep it on your own
 machine or in a network that only you use, or read [who may attach](#who-may-attach) first.
 
 ```sh
-sudo setcap cap_net_raw+p rusty-core    # Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
-./rusty-core run core.yaml keys.yaml runs/first
+# Not needed as root, or if the kernel has SCTP. See docs/sctp.md.
+sudo setcap cap_net_raw+p "$(readlink -f ~/.local/bin/rusty-core)"
+rusty-core run core.yaml keys.yaml runs/first
 ```
 
 It also runs [in a container](container.md), where one command starts it with either of the two.
@@ -20,7 +21,8 @@ until it is interrupted with Ctrl+C or gets the signal TERM. With a directory at
 [records the run](datasets.md) there. A second Ctrl+C ends it at once, and then the recording is not complete.
 
 A recording also ends when its files have 10 GiB, or the `size_limit_mib` in the configuration. It is complete then, up to
-20 MiB larger because some of it is written only at the end, and the core goes on and says so.
+20 MiB larger because some of it is written only at the end, and the core goes on and says so. So does
+[`reached_limit`](datasets.md#runs-with-limits) in its manifest.
 
 If the machine has more than one processor, a thread of its own writes the recording, so the core slows down much
 less. [How much](performance.md#recording-in-real-time) depends on the traffic and on what is recorded. Up to about
@@ -275,8 +277,8 @@ In these files, the core has the address `10.200.53.11` and the gNB `10.200.53.2
 
 Then set `protected_links: true` in the configuration of the core, so that it does not warn at every start. It cannot
 check that itself. The same setting fits links that need no IPsec, because the place is physically secure. Start the
-core and the gNB. `sudo swanctl --list-sas` shows the connection as soon as strongSwan runs on both, and `sudo nft list
-table inet radio_links` how many packets the firewall dropped.
+core and the gNB. `sudo swanctl --list-sas` shows the connection as soon as strongSwan runs on both, or at the latest
+once the gNB sent something, and `sudo nft list table inet radio_links` how many packets the firewall dropped.
 
 - **The firewall is not optional.** It drops everything for N2 and N3 that is not in IPsec. Without it, other machines
   still reach the core without a certificate, and the two talk unencrypted if strongSwan does not run. It adds its own
@@ -295,7 +297,9 @@ table inet radio_links` how many packets the firewall dropped.
 - To shut a gNB out, take its connection out of `core.conf` and restart strongSwan. There are no lists of revoked
   certificates, which TS 33.310 §6.1.3 wants. If you need them, use an authority of your own.
 - Between the two, nothing may change addresses, such as a router with NAT.
-- 3GPP also wants DTLS on N2, in addition to IPsec (TS 33.501 §9.2). The core does not have it.
+- 3GPP also wants DTLS on N2, in addition to IPsec (TS 33.501 §9.2). The core does not have it yet, and
+  [ADR 25](adr/0025-protected-links.md) says why. If your radio needs it, say so in
+  [#1034](https://github.com/aruizrab/rusty-core/issues/1034).
 
 ## Prometheus
 

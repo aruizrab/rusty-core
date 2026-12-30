@@ -429,6 +429,7 @@ impl Node for Smf {
                 Timer::DeleteAgain(id) => self.delete_again(id, ctx),
                 Timer::LastReports(id) => self.last_reports_came(id, ctx),
                 Timer::DataSession(id) => self.data_session_expired(id, ctx),
+                Timer::Repeat(id) => self.repeat(id, ctx),
                 Timer::Relay(id) => self.relay_expired(id, ctx),
             },
         }

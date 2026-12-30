@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use rusty_core_codec::{
     pfcp::{
-        ApplyAction, AssociationReleaseRequest, Body, Cause, CreateUrr, DeletionResponseFlags,
-        FailedRuleId, MeasurementInformation, MeasurementMethod, Message as Pfcp,
-        ModificationFlags, NodeId as Name, PdrId, QueryUrr, RemovePdr, RemoveUrr,
+        ApplyAction, AssociationReleaseRequest, BitRates, Body, Cause, CreateUrr,
+        DeletionResponseFlags, FailedRuleId, MeasurementInformation, MeasurementMethod,
+        Message as Pfcp, ModificationFlags, NodeId as Name, PdrId, QueryUrr, RemovePdr, RemoveUrr,
         ReportResponseFlags, ReportType, ReportingTriggers, SessionDeletionRequest,
         SessionModificationRequest, SessionModificationResponse, SessionReportResponse, Timestamp,
         UpdateUrr, UrrId, UsageReport, UsageReportTrigger, Volume, delivery::Datagram,
@@ -316,6 +316,49 @@ fn counts_what_a_packet_stands_for() {
     });
     assert_eq!(upf.hear(sent).len(), 1);
     assert_eq!(upf.told(), [(0, UsageReportTrigger::VOLTH, 3200)]);
+}
+
+/// The volume is that after the rates were enforced (TS 29.244 §5.2.2.3.1), also of packets that
+/// waited.
+#[test]
+fn what_is_above_a_rate_does_not_count() {
+    // Two seconds have room for 15 packets of 32 octets from the phone, and for 23 to it.
+    let rates = BitRates {
+        uplink: 2,
+        downlink: 3,
+    };
+    let mut rule = urr(FIRST, VOLUME, ReportingTriggers::VOLTH);
+    rule.volume_threshold = Some(total(38 * 32));
+    let request = with(session(PHONE), |request| {
+        request.qers = vec![with(qer(1, 9), |qer| qer.maximum = Some(rates))];
+        request.fars[1].action = ApplyAction::BUFF;
+        request
+            .pdrs
+            .iter_mut()
+            .for_each(|pdr| pdr.urrs = vec![FIRST]);
+        request.urrs = vec![rule];
+    });
+    let bench = Bench::associated_with(|config| config.enforces_rates = true);
+    let mut upf = Measuring::on(Running::on(bench, request));
+    assert_eq!(upf.uplink(20), 15);
+    let message = Message::N6(IpPacket {
+        octets: to_phone(),
+        stands_for: Some(packets(100).into()),
+    });
+    let from = INTERNET;
+    let sent = upf.upf.bench.input(Input::Message { from, message });
+    assert_eq!(upf.hear(sent), []);
+    assert_eq!(upf.reports, []);
+
+    let request = with(modification(), |request| {
+        request.update_fars = vec![update_far(DOWNLINK.into(), None)];
+    });
+    let octets = upf.upf.bench.encoded(Some(upf.upf.id), request);
+    let message = Message::N4(Datagram(octets));
+    let sent = upf.upf.bench.input(Input::Message { from: SMF, message });
+    // The answer, and what passed.
+    assert_eq!(upf.hear(sent).len(), 2);
+    assert_eq!(upf.told(), [(0, UsageReportTrigger::VOLTH, 38 * 32)]);
 }
 
 #[test]

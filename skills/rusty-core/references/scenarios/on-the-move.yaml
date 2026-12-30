@@ -1,0 +1,81 @@
+# yaml-language-server: $schema=../docs/scenario.schema.json
+#
+# A bus full of people who watch videos drives to the next gNB, so their phones change the gNB
+# during heavy traffic. Visitors walk around in a park until they all go to an exit. And whoever
+# runs the network hands a camera over by hand. The format is described in docs/scenarios.md.
+format: 2
+seed: 1
+
+network:
+  plmn: 999-70 # Country code 999 is for internal use, so it matches no operator.
+  slices: ["1"]
+
+radio:
+  environment: urban_macro
+
+gnbs:
+  west:
+    id: 000001/24
+    tracking_area: "000001"
+    position: {x: 0, y: 0}
+  east:
+    id: 000002/24
+    tracking_area: "000001"
+    position: {x: 600, y: 0}
+
+phones: {}
+
+groups:
+  bus:
+    count: 5
+    first_supi: imsi-999700000000001
+    gnbs: [west, east]
+    area: {from: {x: 50, y: 20}, to: {x: 60, y: 22}} # A bus stop.
+    open_session_after: 1s
+    device: camera
+    traffic:
+      video: # 8 Mbit/s for each phone
+        every: {each_time: {from: 0s, to: 20ms}}
+        uplink: {packets: 1, octets: 100}
+        downlink: {packets: 10, octets: 1000}
+  visitors:
+    count: 20
+    first_supi: imsi-999700000001001
+    gnbs: [west, east]
+    area: {from: {x: 0, y: -200}, to: {x: 200, y: 0}}
+    mobility:
+      model: random_waypoint
+      speed: 4km/h
+    open_session_after: 1s
+  camera:
+    count: 1
+    first_supi: imsi-999700000002001
+    gnbs: [west, east]
+    area: {from: {x: 290, y: 0}, to: {x: 290, y: 0}}
+    open_session_after: 1s
+
+timeline:
+  all-start: {at: 1s, who: [bus, visitors, camera], do: register, over: 1s}
+  bus-leaves: {at: 5s, who: bus, do: move, to: {x: 550, y: 20}, speed: 90km/h}
+  park-closes:
+    at: 10s
+    who: visitors
+    do: move
+    to: {from: {x: 380, y: -20}, to: {x: 400, y: 0}}
+    speed: 7km/h
+    over: 5s
+  camera-changes: {at: 15s, who: camera, do: hand_over, to: east}
+  # The bus drives back and forth between its two stops from now on.
+  bus-line:
+    after: bus-leaves
+    wait: 21s
+    who: bus
+    do: move
+    mobility: {model: path, speed: 50km/h}
+    points: [{x: 50, y: 20}, {x: 550, y: 20}]
+
+capture:
+  interfaces: [n2, xn]
+
+stop:
+  at: 40s

@@ -23,8 +23,10 @@ use crate::{
     spanned::Spanned,
 };
 
+mod drawn;
 mod groups;
 mod growth;
+mod moves;
 mod old;
 mod open;
 mod order;
@@ -33,9 +35,11 @@ mod radio;
 mod spread;
 mod start;
 mod timeline;
+mod traffic;
 mod user_plane;
 mod values;
 mod who;
+mod yaml;
 
 use groups::GroupFile;
 pub use growth::Growth;
@@ -370,6 +374,15 @@ impl TryFrom<String> for Time {
             .map(|nanos| Self(Duration::from_nanos(nanos)))
             .ok_or_else(|| format!("time {text:?} is too long, the limit is about 584 years"))
     }
+}
+
+/// Reads a time as scenario files have it: a whole number and one of the units ns, us, ms, s, min and h.
+///
+/// # Errors
+///
+/// What is wrong with it.
+pub fn duration(text: &str) -> Result<Duration, String> {
+    Time::try_from(text.to_owned()).map(|Time(time)| time)
 }
 
 /// A share: a whole number from 0 to 100 and a percent sign.

@@ -18,12 +18,12 @@ use rusty_core_codec::{
         },
     },
 };
-use rusty_core_node::{Ctx, NodeId};
+use rusty_core_node::{Ctx, NodeId, Time};
 use rusty_core_types::{PduSessionId, Supi};
 
 use super::{
     Delivery, GnbPart,
-    contexts::{Owner, Question, State},
+    contexts::{Owner, State, Topic},
     radio::{Client, Task},
 };
 use crate::{Amf, Event, Message, n2::send_ngap, phones::Reach};
@@ -99,11 +99,19 @@ impl Amf {
         ctx: &mut Ctx<'_, Self>,
     ) {
         let Response { id, result } = response;
-        let Some(Question { supi, session, .. }) = self.sessions.answered(smf, id) else {
+        let before = self.sessions.created.receive(smf, id, ctx.now());
+        if let Ok(created) = &result
+            && before == Arrival::New
+        {
+            self.sessions.created.answer(smf, id, created.context);
+        }
+        let Some(Topic::Creation(supi, session)) = self.answered_by_smf(smf, id, ctx) else {
             ctx.emit(|| Event::Ignored);
             // A very late copy of the question can have opened a session. The answer that named a
-            // session of a phone can arrive twice, too.
-            if let Ok(SmContextCreated { context, .. }) = result {
+            // session of a phone can arrive twice, too, and a very late one looks new.
+            if let Ok(SmContextCreated { context, .. }) = result
+                && before != Arrival::Answered(context)
+            {
                 let owner = Owner { smf, context };
                 if !self.sessions.has(owner) {
                     self.release_context(owner, ctx);
@@ -154,13 +162,8 @@ impl Amf {
         response: ResponseTo<UpdateSmContext>,
         ctx: &mut Ctx<'_, Self>,
     ) {
-        let Some(Question {
-            context: Some(context),
-            supi,
-            session,
-            ..
-        }) = self.sessions.answered(smf, response.id)
-        else {
+        let topic = self.answered_by_smf(smf, response.id, ctx);
+        let Some(Topic::Update(supi, session, context)) = topic else {
             return ctx.emit(|| Event::Ignored);
         };
         let owner = Owner { smf, context };
@@ -450,7 +453,17 @@ impl Amf {
         delivery: &Delivery,
         ctx: &mut Ctx<'_, Self>,
     ) -> Result<Transferred, namf::Error> {
+        if self.is_being_set_up(id, delivery, ctx.now()) {
+            return Ok(Transferred::Initiated);
+        }
         let result = self.send_delivery(id, delivery, ctx);
+        if result.is_ok()
+            && let Some(part) = &delivery.gnb
+            && let ToGnb::SetUp(transfer) = &part.command
+            && let Some(radio) = self.phones.radio(id)
+        {
+            radio.told_set_up(delivery.session, transfer.clone());
+        }
         if result.is_ok()
             && delivery.nas.is_some()
             && let Some(by) = delivery.asked_by
@@ -572,6 +585,25 @@ impl Amf {
             radio.told(session, task, (Client::Smf(*owner), asked_by), ctx.now());
         }
         Ok(Transferred::Initiated)
+    }
+
+    /// Whether the gNB is at just this already. When a phone comes back by itself while packets wait
+    /// for it, the SMF hears of both and asks for the same twice. If the gNB let go of the session
+    /// for that, it would lose what the phone sends at once.
+    fn is_being_set_up(&mut self, id: AmfUeNgapId, delivery: &Delivery, now: Time) -> bool {
+        let Some(GnbPart {
+            owner,
+            command: ToGnb::SetUp(transfer),
+            ..
+        }) = &delivery.gnb
+        else {
+            return false;
+        };
+        delivery.nas.is_none()
+            && self
+                .phones
+                .radio(id)
+                .is_some_and(|radio| radio.is_setting_up(delivery.session, (*owner, transfer), now))
     }
 
     /// Whether the gNB has to set a session up that it has already, or may have.

@@ -137,11 +137,13 @@ impl Core {
     /// What the SMF told the PCF, and nobody else anything.
     fn reports(&mut self) -> Vec<Report> {
         let sent = self.sent().into_iter();
-        sent.map(|sent| match sent {
+        sent.filter_map(|sent| match sent {
             (PCF, Message::Npcf(npcf::Message::UpdateSmPolicy(report))) => {
                 assert_eq!(report.operation.policy, policy());
-                report
+                Some(report)
             }
+            // Nobody answers that in these tests.
+            (_, Message::Nudm(nudm::Message::RegisterSmf(_))) => None,
             other => panic!("{other:?}"),
         })
         .collect()
@@ -155,6 +157,13 @@ impl Core {
         };
         assert_eq!(report.operation.used, expected);
         report.clone()
+    }
+
+    /// The same, and the PCF wants to hear after another 1000 octets.
+    #[track_caller]
+    fn answered_report(&mut self, expected: Used) {
+        let report = self.report(expected);
+        self.answer(&report, Ok(Some(1000)));
     }
 
     fn answer(&mut self, report: &Report, result: Result<Option<u64>, npcf::Error>) {
@@ -339,7 +348,7 @@ fn a_session_that_had_to_wait_for_the_upf_is_counted() {
         core.downlink_to(SECOND, almost, None);
         assert_eq!(core.reports(), []);
         core.downlink_to(SECOND, 40, None);
-        core.report(used(0, threshold + 39));
+        core.answered_report(used(0, threshold + 39));
         core.downlink_to(SECOND, 44, None);
         core.release(context);
         assert_eq!(core.deleted_policy(), [Some(used(0, 44))]);
@@ -367,7 +376,7 @@ fn the_rest_comes_with_the_end() {
     let (mut core, context) = Core::counted(Some(1000));
     core.uplink(300);
     core.downlink(1000, None);
-    core.report(used(300, 1000));
+    core.answered_report(used(300, 1000));
     core.uplink(200);
     core.downlink(44, None);
     // The UPF gets the first request, but its answer is lost.
@@ -494,7 +503,7 @@ fn waits_for_reports_of_a_rule_that_is_gone() {
         core.noted();
     }
     core.uplink(1100);
-    core.report(used(1100, 0));
+    core.answered_report(used(1100, 0));
     core.release(context);
     core.network.run(SECONDS * 12);
     assert_eq!(core.deleted_policy(), []);
@@ -569,7 +578,7 @@ fn a_report_that_comes_twice_counts_once() {
     });
     core.downlink(1000, None);
     core.network.run(SECONDS * 5);
-    core.report(used(0, 1000));
+    core.answered_report(used(0, 1000));
     // The answer of the SMF is lost, so the UPF asks again.
     core.network.fate = common::lose_first(REPORT + 1, 1);
     core.downlink(1100, None);
@@ -580,25 +589,102 @@ fn a_report_that_comes_twice_counts_once() {
 /// Types of PFCP messages (TS 29.244 §7.3).
 const REPORT: u8 = 56;
 
-/// Only the answer to the last report says how it goes on.
+/// Only one report is under way, and what is used meanwhile comes with the next one. So nothing can count
+/// twice, and an answer that comes twice says nothing new.
 #[test]
-fn a_late_answer_does_not_count() {
+fn a_report_waits_for_the_answer_to_the_one_before() {
     let (mut core, _) = Core::counted(Some(1000));
     core.downlink(1000, None);
     let first = core.report(used(0, 1000));
-    core.downlink(1000, None);
-    let second = core.report(used(0, 1000));
-    core.answer(&second, Ok(Some(500)));
+    for _ in 0..2 {
+        core.downlink(1000, None);
+        assert_eq!(core.reports(), []);
+    }
+    core.answer(&first, Ok(Some(500)));
+    let second = core.report(used(0, 2000));
     core.answer(&first, Ok(None));
     assert!(core.is_measured());
+    core.answer(&second, Ok(Some(500)));
+    assert_eq!(core.reports(), []);
     core.downlink(500, None);
-    let third = core.report(used(0, 500));
-    // The same answer again says nothing new.
-    core.answer(&second, Ok(None));
-    assert!(core.is_measured());
-    core.answer(&third, Ok(Some(500)));
-    core.answer(&third, Ok(None));
-    assert!(core.is_measured());
+    core.report(used(0, 500));
+}
+
+/// The SMF repeats a report as it was, until it is answered or it gives up.
+#[test]
+fn a_report_is_repeated_until_it_is_answered() {
+    let (mut core, context) = Core::counted(Some(1000));
+    core.downlink(1000, None);
+    let first = core.report(used(0, 1000));
+    core.downlink(1200, None);
+    core.network.run(SECONDS * 2);
+    assert_eq!(core.reports(), std::slice::from_ref(&first));
+    core.network.run(SECONDS * 4);
+    assert_eq!(core.reports(), std::slice::from_ref(&first));
+    core.answer(&first, Ok(Some(1000)));
+    let second = core.report(used(0, 1200));
+    // After that, what comes next has its turn.
+    for pause in [2, 4, 8, 16, 32, 64, 128] {
+        core.network.run(SECONDS * pause);
+        assert_eq!(core.reports(), std::slice::from_ref(&second));
+    }
+    core.network.run(SECONDS * 256);
+    assert_eq!(core.reports(), []);
+    core.downlink(1300, None);
+    let third = core.report(used(0, 1300));
+    core.uplink(40);
+    core.release(context);
+    assert_eq!(core.deleted_policy(), []);
+    core.answer(&third, Ok(Some(1000)));
+    assert_eq!(core.deleted_policy(), [Some(used(40, 0))]);
+    assert_eq!(core.kept(), 0);
+}
+
+/// The PCF can also be out of reach at the end. The rest still follows when the SMF has given up the
+/// report before.
+#[test]
+fn the_end_follows_a_report_that_nobody_answered() {
+    let (mut core, context) = Core::counted(Some(1000));
+    core.downlink(1000, None);
+    core.report(used(0, 1000));
+    core.uplink(40);
+    core.release(context);
+    core.sent();
+    core.network.run(SECONDS * 509);
+    let sent = core.sent();
+    let is_end =
+        |sent: &(_, Message)| matches!(sent.1, Message::Npcf(npcf::Message::DeleteSmPolicy(_)));
+    assert!(!sent.iter().any(is_end));
+    core.network.run(SECONDS * 2);
+    assert_eq!(core.deleted_policy(), [Some(used(40, 0))]);
+    assert_eq!(core.kept(), 0);
+}
+
+/// The PCF answers a report, changes its mind, and the answer arrives after that.
+#[test]
+fn a_late_answer_does_not_undo_a_newer_notice() {
+    let late = [
+        Ok(Some(1000)),
+        Ok(None),
+        Err(npcf::Error::PolicyAssociationNotFound),
+    ];
+    for answer in late {
+        let (mut core, context) = Core::counted(Some(1000));
+        core.downlink(1000, None);
+        let report = core.report(used(0, 1000));
+        let threshold = Some(300);
+        core.count_from_now(context, Some(Counting { threshold }));
+        core.noted();
+        core.answer(&report, answer);
+        core.downlink(299, None);
+        assert_eq!(core.reports(), [], "{answer:?}");
+        core.downlink(40, None);
+        let report = core.report(used(0, 339));
+
+        // This one is newer than the notice.
+        core.answer(&report, Ok(None));
+        assert!(!core.is_measured());
+    }
 }
 
 /// Without a threshold in its answer, the PCF does not want more. What was used until then still
@@ -655,6 +741,7 @@ fn the_pcf_changes_what_is_counted() {
     let [_, Message::Npcf(npcf::Message::UpdateSmPolicy(rest))] = &sent[..] else {
         panic!("{sent:?}");
     };
+    core.answer(rest, Ok(None));
     assert_eq!(rest.operation.used, used(50, 0));
     assert!(!core.is_measured());
     // And again.
@@ -727,6 +814,7 @@ fn a_restart_of_the_upf_loses_only_what_was_not_reported() {
     let (mut core, _) = Core::counted(Some(1000));
     core.downlink(1000, None);
     let report = core.report(used(0, 1000));
+    core.answer(&report, Ok(Some(1000)));
     core.downlink(900, None);
     core.network.restart_upf(SECONDS * 5);
     let mut deleted = Vec::new();

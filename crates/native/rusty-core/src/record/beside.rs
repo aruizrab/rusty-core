@@ -235,6 +235,7 @@ fn record(
                 }
             }
         }
+        keeper.measure();
         // At the end of the run, nobody wants it any more.
         drop(done.send(batch));
         waiting.fetch_sub(1, Ordering::Relaxed);
@@ -291,6 +292,7 @@ mod tests {
             readers: Readers::Usual,
             limit: None,
             beside,
+            is_made: false,
         };
         let new = |create| Recorder::new(&scenario, yaml, names, addresses, create);
         let recording = Recording::start(directory, &options, new).unwrap();

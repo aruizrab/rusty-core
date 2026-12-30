@@ -11,6 +11,7 @@ use rusty_core_codec::{
         SessionModificationRequest, SessionReportRequest, Timestamp, UpdateUrr, UrrId,
         UsageInformation, UsageReport, UsageReportTrigger, Volume, VolumeMeasurement,
     },
+    rate::Way,
     traffic::Amount,
 };
 use rusty_core_node::{Ctx, Time, TimerId};
@@ -19,7 +20,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event, Purpose, Timer, Upf,
-    filter::Way,
     rules::{Refusal, Rules, ensure, failed},
 };
 
