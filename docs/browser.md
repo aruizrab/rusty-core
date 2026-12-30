@@ -90,7 +90,7 @@ and use it like smartphones for up to a minute:
 
 | What | Measured | Limit in CI |
 | --- | --- | --- |
-| Download, compressed with Brotli | 1.55 MB | 1.7 MB |
+| Download, compressed with Brotli | 1.64 MB | 1.7 MB |
 | From `new Core()` to its first answer, files from the same machine | 0.07 s | 1 s |
 | 60 seconds of 2,000 phones, as fast as possible | 8 s | 30 s |
 | Slowest answer to another call meanwhile | 0.06 s | 0.3 s |

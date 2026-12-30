@@ -7,7 +7,7 @@ use rusty_core_codec::{
     nas::{self, SecurityContext, UlNasTransport},
     ngap::{self, AmfUeNgapId, Cause, CauseNas, HandoverCancel, NasPdu, Transfer},
     sbi::{
-        RecoveryTime, Request, RequestId,
+        RecoveryTime, Request,
         namf::{self, N1N2MessageTransfer, Transferred},
         nausf,
         nsmf::{
@@ -22,9 +22,10 @@ use crate::{
     data_sessions::*,
     handover::{answer_all, arrived, commanded, required, updates},
     network::*,
-    path_switch::moved,
+    path_switch::{done, moved, says},
     recovery::protected,
     service,
+    update::changed,
 };
 
 const RESTARTED: RecoveryTime = RecoveryTime(Duration::from_secs(9));
@@ -254,6 +255,31 @@ fn a_gnb_releases_what_was_lost_during_a_handover() {
     }
 }
 
+/// The phone moves over Xn and updates its registration. The gNB does not wait for the end of that.
+#[test]
+fn a_gnb_releases_what_was_lost_during_a_path_switch_and_an_update() {
+    let (mut network, mut phone) = with_two_smfs();
+    // Another gNB, but where the phone has its slices.
+    let mut request = moved(&network, &[5, 6, 7], &[]);
+    request.location = Some(location(1));
+    let asked = network.n2_from(OTHER_GNB, request);
+    answer_all(&mut network, &asked, [done(1), done(2)]).assert_silent();
+    assert_eq!(transfer_in(&mut network, 5, RESTARTED).n2, []);
+    let mut update_request = says(&network, &mut phone, changed(&network, None));
+    update_request.location = Some(location(1));
+    network.n2_from(OTHER_GNB, update_request);
+    let answer = update(&asked.other_smf).respond(done(3));
+    let answer = nsmf::Message::UpdateSmContextResponse(answer);
+    let log = network.send(OTHER_SMF, Sent::Nsmf(answer));
+    let released = log.n2.iter().filter_map(|message| match message {
+        ngap::Message::PduSessionResourceReleaseCommand(command) => {
+            Some(command.sessions[0].session)
+        }
+        _ => None,
+    });
+    assert_eq!(released.collect::<Vec<_>>(), [5, 6].map(session));
+}
+
 /// An answer to a question of before must not count for another one.
 #[test]
 fn an_amf_that_restarted_counts_on() {
@@ -337,6 +363,7 @@ fn transfer_in(network: &mut Network, number: u8, recovery_time: RecoveryTime) -
     let operation = N1N2MessageTransfer {
         supi: supi(),
         session: session(number),
+        context: CURRENT,
         slice: "1".parse().unwrap(),
         nas: None,
         gnb: Some(ToGnb::SetUp(Transfer(vec![3]))),
@@ -344,9 +371,7 @@ fn transfer_in(network: &mut Network, number: u8, recovery_time: RecoveryTime) -
         notify: None,
         recovery_time,
     };
-    let id = RequestId(7);
-    let message = namf::Message::N1N2MessageTransfer(Request { id, operation });
-    network.send(SMF, Sent::Namf(message))
+    network.transfer(SMF, operation)
 }
 
 /// It means the session that had the number before.

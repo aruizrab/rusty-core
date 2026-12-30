@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use core::f64::consts::PI;
+use rusty_core_types::mix;
 
 /// A random value at each point of a plane, normally distributed with mean 0 and variance 1.
 ///
@@ -178,14 +179,6 @@ fn split(value: f64) -> (i64, f64) {
     (whole as i64, value - whole)
 }
 
-/// One step of the generator `SplitMix64`, which makes unrelated numbers of similar ones.
-pub(crate) fn mix(value: u64) -> u64 {
-    let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 /// The chance that a normally distributed value is smaller than this one.
 pub(crate) fn chance_below(value: f64) -> f64 {
     libm::erfc(-value / core::f64::consts::SQRT_2) / 2.0
@@ -194,12 +187,6 @@ pub(crate) fn chance_below(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The first output for the seed 0, as in the reference code of Sebastiano Vigna.
-    #[test]
-    fn mixes_like_splitmix64() {
-        assert_eq!(mix(0), 0xe220_a839_7b1d_cdaf);
-    }
 
     /// The mean of the products of values this far apart, in units of the spacing.
     fn correlation(distance: f64) -> f64 {
