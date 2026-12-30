@@ -726,7 +726,7 @@ fn returned(
 /// receiver.
 const fn cells_left(carried: &Carried<Message>) -> Option<fn(NodeId, NodeId) -> bool> {
     match carried.message {
-        Message::Uplink(Uplink::Arrive { .. }) => Some(|gnb, to| gnb != to),
+        Message::Uplink(Uplink::Arrive { stays: false, .. }) => Some(|gnb, to| gnb != to),
         Message::Uplink(Uplink::Release) => Some(|gnb, to| gnb == to),
         // It drops what it had.
         Message::Uplink(Uplink::Connect { .. }) => Some(|_, _| true),
@@ -1079,10 +1079,18 @@ mod tests {
         let arrive = Uplink::Arrive {
             identity: 1,
             code: [0; 4],
+            stays: false,
+        };
+        // It needs both gNBs then.
+        let arrive_too = Uplink::Arrive {
+            identity: 1,
+            code: [0; 4],
+            stays: true,
         };
         for (message, returned) in [
             (connect, 2),
             (arrive, 2),
+            (arrive_too, 0),
             (Uplink::Release, 0),
             (Uplink::HearsBetter(GNB), 0),
         ] {
@@ -1129,6 +1137,7 @@ mod tests {
         let arrive = Uplink::Arrive {
             identity: 1,
             code: [0; 4],
+            stays: false,
         };
         for (to, message) in [(GNB, Uplink::Release), (elsewhere, arrive)] {
             let mut sim = sim();

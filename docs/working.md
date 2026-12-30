@@ -35,6 +35,8 @@ These find them:
 
 - **Random scenarios**, with faults on each interface, moving phones and restarts, and many seeds. Compare at the end what the phone, the
   gNB, the AMF, the SMF and the UPF believe.
+- **The random test of N4**, after a change to the SMF, the UPF or PFCP. It loses, delays and repeats messages. Give it more
+  cases than CI does: `PROPTEST_CASES=2500 cargo test --release -p rusty-core-smf --test n4`.
 - **[cargo-mutants](https://mutants.rs) on the difference to `main`** (`--in-diff`). It does not take out single statements or
   parts of a condition, so do that by hand.
 
@@ -49,6 +51,14 @@ These find them:
   squashed on `main`, so a merge would conflict with its own commits.
 - **If the check `pr-policy` was cancelled**, because the description changed right after a push, run it again.
 
+## When you change a workflow
+
+- **A skipped job counts as passed**, also where the check is required. The job `ci` therefore looks at the results of the
+  others itself.
+- **A cancelled run still needs a machine** for a job with `if: always()`, and the next run of its group waits for that.
+- **To repeat something that fails only on GitHub's machines**, push a throwaway workflow with `on: push` to a branch
+  without a pull request. Take it out again before you open one.
+
 ## On your machine
 
 - **Give each worktree its own target directory.** Cargo mixes up crates of the same name otherwise, and tests an old build.
@@ -56,5 +66,18 @@ These find them:
   reviewers and testers leave in the temporary directory.
 - **Without SCTP in the kernel**, as in most cloud containers, use [`check-sctp.sh`](../scripts/check-sctp.sh). It starts a
   virtual machine, also without KVM. Do not load the module on a machine that tests our own SCTP, because it ends those connections.
+- **kind in a cloud container** needs `KIND_PATCH` for [`check-cluster.sh`](../scripts/check-cluster.sh), a file with these lines,
+  if the container has cgroups v1 and may not protect a process from being killed when memory runs out:
+
+  ```yaml
+  kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+  containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.cri.v1.runtime"]
+      restrict_oom_score_adj = true
+  ```
 - **Compare two builds by their event tables**, not by snapshots, which fit only the build that wrote them.
 - **Measure speed several times in turn**, old and new. Equal runs differ by up to 20%.
