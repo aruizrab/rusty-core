@@ -58,6 +58,9 @@ says how a new section is made.
 - If a phone moves to another gNB before a message of the AMF has reached it, and its old gNB says so with a NAS Non
   Delivery Indication, the AMF sends the message again through the new gNB. Before, it reported the indication as
   `Unreadable`.
+- A phone keeps its connection and its data sessions if the message with which it connects comes twice, and if it asks for
+  service during a handover. After a handover, the new gNB no longer keeps sessions that ended or stayed behind.
+  A scenario with such faults gives another run.
 - The new command `call` makes every call of the [control API](docs/control-api.md) from the command line,
   one at a time for scripts or as a prompt, on this machine or another. See [Command line](docs/control-api.md#command-line).
 - `Step` of the [control API](docs/control-api.md) can go on by a number of `messages`.
